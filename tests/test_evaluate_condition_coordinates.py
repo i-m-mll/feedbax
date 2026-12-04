@@ -42,6 +42,7 @@ from tests.support.environment_project import rollout_project
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_analyze_plan import _operations
+from tests.support.trial_replay import trial_rows
 
 
 DISTANCE = "/v1/task/variable/distance"
@@ -295,6 +296,15 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
                     replay = read_trial_record(data, trial_id, (0, 1), layout)
                     assert clock.values["bearing"] == replay.variables["bearing"] == -1
                     assert clock.values["load"] == replay.variables["load"] == "shift"
+
+        # Each replayed trial names the Load bank entry it got, as its recorded Load coordinate does.
+        replayed = expect(client.post(f"{path}/evaluate-replay", json={
+            "revision": revision, "key": addresses["rollout"], "job_id": jobs[source], "show": {"kind": "trials"},
+        }))
+        rows = trial_rows(replayed["drawn"])
+        assert [[(got["axis"], got["entry"], got["label"]) for got in row["set_entries"]] for row in rows] == [
+            [("load", load, {"quiet": "Quiet", "shift": "Shifted"}[load])] for load in _COHORT_VALUES[LOAD]
+        ]
 
         def window(revision):
             return expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]

@@ -27,11 +27,27 @@ _PERCENTILES = (5, 25, 50, 75, 95)
 
 @dataclass(frozen=True)
 class SetChoice:
-    """An entry a trial can get of a Set used in trials, which it got where its value of ``variable`` is ``value``."""
+    """An entry a trial can get of a Set used in trials, by its expanded ``key``. A trial got it where its value of
+    ``variable`` is ``value``, or where a recorded Listed choice holds ``key`` itself."""
 
     variable: str
     value: int | bool
+    key: str
     entry: TrialSetEntry
+
+
+def trial_set_entries(variables: Mapping[str, object], choices: Sequence[SetChoice] | None) -> list[TrialSetEntry] | None:
+    """The entries one trial got, read from its variables; none where the step uses no Set in trials."""
+    if choices is None:
+        return None
+    got = []
+    for choice in choices:
+        if choice.variable not in variables:
+            continue
+        value = np.asarray(variables[choice.variable]).item()
+        if value == choice.key if isinstance(value, str) else value == choice.value and type(value) is type(choice.value):
+            got.append(choice.entry)
+    return got
 
 
 def trial_record(
@@ -54,10 +70,7 @@ def trial_record(
         timeline=timeline,
         terms=terms,
         intervention_windows={address: mask.tolist() for address, mask in intervention_windows(trial.inputs, document).items()},
-        set_entries=None if set_choices is None else [
-            choice.entry for choice in set_choices
-            if choice.variable in trial.variables and np.asarray(trial.variables[choice.variable]).item() == choice.value
-        ],
+        set_entries=trial_set_entries(trial.variables, set_choices),
     )
 
 

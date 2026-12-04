@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -66,6 +66,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import imported_model_provenance, read_imported_model
 
 if TYPE_CHECKING:
+    from feedbax.execution.trial_record import SetChoice
     from feedbax.compiler.linear_state_geometry import LinearStatePoint
     from feedbax.component_registry import ComponentRegistry
     from feedbax.contracts.effective_success import BoundMember
@@ -695,9 +696,9 @@ class EvaluationResult:
 
     def replay(
         self, show: ReplaySelection, *, checkpoint: int | None = None, replicate: int | None = None,
-        components: ComponentRegistry | None = None,
+        components: ComponentRegistry | None = None, set_choices: Sequence[SetChoice] | None = None,
     ) -> StudioTrialReplayResponse:
-        """Read trial records for one retained replicate and checkpoint."""
+        """Read trial records for one retained replicate and checkpoint, each naming the Set entries it got."""
         from feedbax.dataset_replicates import select_replicate
         from feedbax.execution.trial_clock import mean_trial_paths
         from feedbax.execution.trial_record import aggregate_trials, shared_trial_records
@@ -743,7 +744,7 @@ class EvaluationResult:
             records = []
             for index in indices:
                 address = (*selection, index)
-                record = read_trial_record(dataset, trials[index], address, layout)
+                record = read_trial_record(dataset, trials[index], address, layout, set_choices)
                 for name, point in points:
                     record.states[name] = read_linear_state_track(dataset, point.vector, point.span, address)
                 records.append(record)

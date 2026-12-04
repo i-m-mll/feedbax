@@ -113,7 +113,7 @@ def trial_set_choices(project: Project, step: str) -> list[SetChoice]:
         choices.extend(
             SetChoice(
                 variable=scoped_set_member_id(axis, item.key) if cooccurring else axis,
-                value=True if cooccurring else index,
+                value=True if cooccurring else index, key=item.key,
                 entry=TrialSetEntry(
                     axis=axis, set=field.axis.set, entry=item.source_key,
                     member=item.key if item.coordinates else None, label=item.value.label,
