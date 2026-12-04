@@ -444,6 +444,9 @@
     "signals": "Signals",
     "validationTrials": "Validation Trials",
     "epochSteps": "Epoch Steps",
+    "addTrial": "Add Trial",
+    "addFamilyIndex": "Add Family Index",
+    "addIndexValue": "Add Value",
     "modelInputs": "Model Inputs",
     "outputs": "Outputs",
     "addTerm": "Add Term",
@@ -889,6 +892,9 @@
     "signals": "The values the Task gives over the trial, epoch by epoch.",
     "validationTrials": "Fixed trials scored the same way at every checkpoint.",
     "epochSteps": "The steps each epoch of this trial lasts.",
+    "addTrial": "Adds a validation trial that starts with the values of the trial above it.",
+    "addFamilyIndex": "Adds a family index: a rule of values, or named values.",
+    "addIndexValue": "Adds a named value to the family index.",
     "modelInputs": "The Model's inputs, and the signal each reads.",
     "outputs": "Values given out.",
     "addTerm": "Adds a term to the Objective.",
@@ -1170,6 +1176,7 @@
     "takesDistinct": "{value} takes distinct values",
     "takesIncreasingPair": "{value} takes a low and a high number",
     "takesNumberFormat": "{value} takes a format such as .2f or .1%",
+    "takesIndexName": "{value} takes a name of letters, digits and _ that starts with a letter",
     "unselectedWire": "No input of {value} selects it"
   },
   "format": {

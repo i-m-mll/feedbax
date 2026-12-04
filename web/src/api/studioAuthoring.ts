@@ -4,6 +4,8 @@ import { composedDrawn, type Composed } from '@/api/jobs';
 import type { CatalogEntry } from '@/components/ui/CatalogPicker';
 import {
   parseContract,
+  type ContractName,
+  type ContractTypeMap,
   type ExpressionPartSite,
   type StudioAuthoringCatalog,
   type StudioCheckpointRuleRequest,
@@ -19,6 +21,8 @@ import {
   type StudioTrialExpressionMenuRequest,
   type StudioTrialStructureDraw,
   type StudioTrialStructureRequest,
+  type StudioValidationMembers,
+  type StudioValidationMembersRequest,
   type StudioTrainAuthoring,
   type StudioTrainAuthoringRequest,
   type StudioTrainStartRequest,
@@ -199,12 +203,12 @@ export async function readTrialExpressionMenu(
   }
 }
 
-/** The task of a trial authoring read once structure changes are stored, as the rules process at `rules` draws it. */
-export async function drawTrialStructure(
-  rules: string, body: StudioTrialStructureRequest, signal: AbortSignal,
-): Promise<StudioTrialStructureDraw> {
-  const path = rules + '/structure';
-  const sent = sentBody('StudioTrialStructureRequest', body, path);
+/** The rules process at `rules` answering `body` at `route`: a function of the request alone. */
+async function askRules<Request extends ContractName, Answer extends ContractName>(
+  rules: string, route: string, request: Request, answer: Answer, body: ContractTypeMap[Request], signal: AbortSignal,
+): Promise<ContractTypeMap[Answer]> {
+  const path = rules + route;
+  const sent = sentBody(request, body, path);
   let response: Response;
   try {
     response = await fetch(path, { method: 'POST', body: sent, headers: { 'Content-Type': 'application/json' }, signal });
@@ -213,16 +217,24 @@ export async function drawTrialStructure(
     throw new ApiRequestError('network', path, 'The rules process did not answer.', { cause: error, method: 'POST' });
   }
   if (!response.ok) {
-    throw new ApiRequestError('http', path, `The rules process refused the draw with status ${response.status}.`, {
+    throw new ApiRequestError('http', path, `The rules process refused the request with status ${response.status}.`, {
       status: response.status, method: 'POST',
     });
   }
   try {
-    return parseContract('StudioTrialStructureDraw', await response.json());
+    return parseContract(answer, await response.json());
   } catch (error) {
     throw asApiRequestError(error, path);
   }
 }
+
+/** The task of a trial authoring read once structure changes are stored, as the rules process at `rules` draws it. */
+export const drawTrialStructure = (rules: string, body: StudioTrialStructureRequest, signal: AbortSignal): Promise<StudioTrialStructureDraw> =>
+  askRules(rules, '/structure', 'StudioTrialStructureRequest', 'StudioTrialStructureDraw', body, signal);
+
+/** The members of a validation trial family, as the rules process at `rules` lists them. */
+export const readValidationMembers = (rules: string, body: StudioValidationMembersRequest, signal: AbortSignal): Promise<StudioValidationMembers> =>
+  askRules(rules, '/validation-members', 'StudioValidationMembersRequest', 'StudioValidationMembers', body, signal);
 
 /** The trial authoring view a menu was asked of is no longer held by the service. */
 export const isExpiredTrialView = (error: unknown) => isHttpConflict(error) &&

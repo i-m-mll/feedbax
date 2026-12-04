@@ -17,7 +17,7 @@ from feedbax.contracts.task_document import (
 )
 from feedbax.contracts.expression_storage import store_expression
 from feedbax.contracts.task_structure import (
-    AddValidationColumn, AddValidationTrial, AddMember, MakeAbsent, MakePresent, MoveMember, RemoveMember, RenameMember, SetLink, SetSpan, SetType,
+    AddValidationColumn, AddValidationIndexValue, AddValidationTrial, AddMember, SetValidationIndex, MakeAbsent, MakePresent, MoveMember, RemoveMember, RenameMember, SetLink, SetSpan, SetType,
     RemoveRepeat, RepeatEpochs, SetRepeatCount, SetVariableCount, SetVariableMarker, TaskStructureChange,
 )
 from feedbax.tasks.document import zero
@@ -91,7 +91,7 @@ def restructure(document: TaskDocument, change: TaskStructureChange) -> TaskDocu
                 item.model_copy(update=update) if item.id == change.id else item
                 for item in document.variables
             )})
-        case AddValidationTrial() | AddValidationColumn():
+        case AddValidationTrial() | AddValidationColumn() | SetValidationIndex() | AddValidationIndexValue():
             return document
         case _:
             assert_never(change)
@@ -105,7 +105,7 @@ def restructured_stored(
     changed = task
     trials = dict(stored.validation_trials)
     for each in changes:
-        if isinstance(each, AddValidationTrial | AddValidationColumn):
+        if isinstance(each, _TrialChange):
             edited = _trials_edit(trials, changed, each)
             if isinstance(edited, Problem):
                 return (edited,)
@@ -128,10 +128,18 @@ def restructured_stored(
     return StoredTaskDocument.from_lowered(changed, validation_trials=trials, scopes=spellings)
 
 
+_TrialChange = AddValidationTrial | AddValidationColumn | SetValidationIndex | AddValidationIndexValue
+
+
 def _trials_edit(
-    trials: dict[str, StoredValidationTrial], task: TaskDocument, change: AddValidationTrial | AddValidationColumn,
+    trials: dict[str, StoredValidationTrial], task: TaskDocument, change: _TrialChange,
 ) -> dict[str, StoredValidationTrial] | Problem:
     items = list(trials.items())
+    if isinstance(change, SetValidationIndex | AddValidationIndexValue):
+        trial = trials.get(change.trial)
+        if trial is None:
+            return _missing("validation trial", change.trial)
+        return trials | {change.trial: _with_index(trial, change)}
     if isinstance(change, AddValidationTrial):
         key = re.sub(r"[^A-Za-z0-9_-]+", "-", change.name).strip("-")
         if not key or not (key[0].isalpha() or key[0] == "_"):
@@ -166,6 +174,28 @@ def _trials_edit(
         else trial.model_copy(update={field: getattr(trial, field) | {change.id: value}})
         for key, trial in items
     }
+
+
+def _with_index(trial: StoredValidationTrial, change: SetValidationIndex | AddValidationIndexValue) -> StoredValidationTrial:
+    """``trial`` with its family index ``change.index`` given a text rule, or a named value whose key is made from its
+    label; a named value replaces a text rule of that name."""
+    stored = trial.model_dump(mode="json", exclude_defaults=True)
+    over = dict(stored.get("over") or {})
+    if isinstance(change, SetValidationIndex):
+        over[change.index] = change.rule
+    else:
+        values = over.get(change.index)
+        values = dict(values) if isinstance(values, dict) else {}
+        key = re.sub(r"[^A-Za-z0-9_]+", "_", change.label).strip("_")
+        if not key or not (key[0].isalpha() or key[0] == "_"):
+            key = f"value_{key}" if key else "value"
+        name, number, taken = key, 2, set(values) | EXPRESSION_MEMBER_RESERVED_KEYS
+        while name in taken:
+            name, number = f"{key}_{number}", number + 1
+        key = name
+        values[key] = change.value if key == change.label else {"value": change.value, "label": change.label}
+        over[change.index] = values
+    return StoredValidationTrial.model_validate(stored | {"over": over})
 
 
 def shown_task(stored: StoredTaskDocument, scoped: Mapping[str, StoredVariable]) -> StoredTaskDocument:

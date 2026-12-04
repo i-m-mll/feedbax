@@ -223,3 +223,13 @@ def test_generated_labels_must_be_distinct_and_leave_trial_identity_unchanged():
     with pytest.raises(StoredTaskDraftError, match="Several validation trials have the label") as error:
         duplicate.lower()
     assert error.value.path == ("validation_trials", "plain", "label")
+
+
+def test_a_trial_missing_a_value_the_others_give_has_its_problem_on_that_cell():
+    """Catches the empty cell of a validation trial reported on the whole table rather than on the cell."""
+    problems = _compile(_task({
+        "early": {"label": "Early", "variables": {"assigned": 1}, "epoch_steps": {"prep": 1}},
+        "late": {"label": "Late", "variables": {"assigned": 2}},
+    }).lower())
+    assert not isinstance(problems, DocumentTask)
+    assert [problem.path for problem in problems] == [("validation_trials", "late", "epoch_steps", "prep")]

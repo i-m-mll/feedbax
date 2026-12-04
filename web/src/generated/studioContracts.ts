@@ -3124,6 +3124,14 @@ export type AddValidationColumn = {
   "id": string;
 };
 
+export type AddValidationIndexValue = {
+  "op": "add_validation_index_value";
+  "trial": string;
+  "index": IndexName;
+  "label": string;
+  "value": AuthoredExpressionText;
+};
+
 export type AddValidationTrial = {
   "op": "add_validation_trial";
   "name": string;
@@ -4639,6 +4647,13 @@ export type SetType = {
 };
 
 export type SetUse = "across_runs" | "in_trials";
+
+export type SetValidationIndex = {
+  "op": "set_validation_index";
+  "trial": string;
+  "index": IndexName;
+  "rule": AuthoredExpressionText;
+};
 
 export type SetValue = {
   "value": JsonValue;
@@ -6792,6 +6807,29 @@ export type StudioTrialVariable = {
   "set_entry"?: StudioSetVariableOrigin | null;
 };
 
+export type StudioValidationMember = {
+  "label": string;
+  "variables": Record<string, AuthoredExpressionValue>;
+  "epoch_steps": Record<string, AuthoredExpressionValue>;
+};
+
+export type StudioValidationMembers = StudioValidationMembersListed | StudioValidationMembersRefused;
+
+export type StudioValidationMembersListed = {
+  "kind": "listed";
+  "members": Array<StudioValidationMember>;
+};
+
+export type StudioValidationMembersRefused = {
+  "kind": "refused";
+  "reason": string;
+};
+
+export type StudioValidationMembersRequest = {
+  "key": string;
+  "trial": StoredValidationTrial;
+};
+
 export type StudioValueChoices = {
   "kind": "coordinate_value";
   "coordinates": Array<StudioCoordinateChoice>;
@@ -6932,7 +6970,7 @@ export type TaskPort = {
   "seed_input"?: string | null;
 };
 
-export type TaskStructureChange = AddMember | RemoveMember | feedbax__contracts__task_structure__RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker | AddValidationTrial | AddValidationColumn;
+export type TaskStructureChange = AddMember | RemoveMember | feedbax__contracts__task_structure__RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker | AddValidationTrial | AddValidationColumn | SetValidationIndex | AddValidationIndexValue;
 
 export type TextSpan = {
   "start": number;
@@ -12987,6 +13025,16 @@ export const AddValidationColumnSchema: z.ZodType<AddValidationColumn> = z.lazy(
   }).strict()
 ) as unknown as z.ZodType<AddValidationColumn>;
 
+export const AddValidationIndexValueSchema: z.ZodType<AddValidationIndexValue> = z.lazy(() =>
+  z.object({
+    "op": z.literal("add_validation_index_value"),
+    "trial": z.string(),
+    "index": IndexNameSchema,
+    "label": z.string().min(1),
+    "value": AuthoredExpressionTextSchema,
+  }).strict()
+) as unknown as z.ZodType<AddValidationIndexValue>;
+
 export const AddValidationTrialSchema: z.ZodType<AddValidationTrial> = z.lazy(() =>
   z.object({
     "op": z.literal("add_validation_trial"),
@@ -15042,6 +15090,15 @@ export const SetTypeSchema: z.ZodType<SetType> = z.lazy(() =>
 export const SetUseSchema: z.ZodType<SetUse> = z.lazy(() =>
   z.union([z.literal("across_runs"), z.literal("in_trials")])
 ) as unknown as z.ZodType<SetUse>;
+
+export const SetValidationIndexSchema: z.ZodType<SetValidationIndex> = z.lazy(() =>
+  z.object({
+    "op": z.literal("set_validation_index"),
+    "trial": z.string(),
+    "index": IndexNameSchema,
+    "rule": AuthoredExpressionTextSchema,
+  }).strict()
+) as unknown as z.ZodType<SetValidationIndex>;
 
 export const SetValueSchema: z.ZodType<SetValue> = z.lazy(() =>
   z.object({
@@ -17863,6 +17920,39 @@ export const StudioTrialVariableSchema: z.ZodType<StudioTrialVariable> = z.lazy(
   }).strict()
 ) as unknown as z.ZodType<StudioTrialVariable>;
 
+export const StudioValidationMemberSchema: z.ZodType<StudioValidationMember> = z.lazy(() =>
+  z.object({
+    "label": z.string(),
+    "variables": z.record(z.string(), AuthoredExpressionValueSchema),
+    "epoch_steps": z.record(z.string(), AuthoredExpressionValueSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioValidationMember>;
+
+export const StudioValidationMembersSchema: z.ZodType<StudioValidationMembers> = z.lazy(() =>
+  z.union([StudioValidationMembersListedSchema, StudioValidationMembersRefusedSchema])
+) as unknown as z.ZodType<StudioValidationMembers>;
+
+export const StudioValidationMembersListedSchema: z.ZodType<StudioValidationMembersListed> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("listed"),
+    "members": z.array(StudioValidationMemberSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioValidationMembersListed>;
+
+export const StudioValidationMembersRefusedSchema: z.ZodType<StudioValidationMembersRefused> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("refused"),
+    "reason": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioValidationMembersRefused>;
+
+export const StudioValidationMembersRequestSchema: z.ZodType<StudioValidationMembersRequest> = z.lazy(() =>
+  z.object({
+    "key": z.string(),
+    "trial": StoredValidationTrialSchema,
+  }).strict()
+) as unknown as z.ZodType<StudioValidationMembersRequest>;
+
 export const StudioValueChoicesSchema: z.ZodType<StudioValueChoices> = z.lazy(() =>
   z.object({
     "kind": z.literal("coordinate_value"),
@@ -18050,7 +18140,7 @@ export const TaskPortSchema: z.ZodType<TaskPort> = z.lazy(() =>
 ) as unknown as z.ZodType<TaskPort>;
 
 export const TaskStructureChangeSchema: z.ZodType<TaskStructureChange> = z.lazy(() =>
-  z.union([AddMemberSchema, RemoveMemberSchema, feedbax__contracts__task_structure__RenameMemberSchema, MoveMemberSchema, SetTypeSchema, SetSpanSchema, MakeAbsentSchema, MakePresentSchema, SetLinkSchema, RepeatEpochsSchema, SetRepeatCountSchema, RemoveRepeatSchema, SetVariableCountSchema, SetVariableMarkerSchema, AddValidationTrialSchema, AddValidationColumnSchema])
+  z.union([AddMemberSchema, RemoveMemberSchema, feedbax__contracts__task_structure__RenameMemberSchema, MoveMemberSchema, SetTypeSchema, SetSpanSchema, MakeAbsentSchema, MakePresentSchema, SetLinkSchema, RepeatEpochsSchema, SetRepeatCountSchema, RemoveRepeatSchema, SetVariableCountSchema, SetVariableMarkerSchema, AddValidationTrialSchema, AddValidationColumnSchema, SetValidationIndexSchema, AddValidationIndexValueSchema])
 ) as unknown as z.ZodType<TaskStructureChange>;
 
 export const TextSpanSchema: z.ZodType<TextSpan> = z.lazy(() =>
@@ -18480,6 +18570,8 @@ export const contractSchemas = {
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequestSchema,
   StudioTrialStructureRequest: StudioTrialStructureRequestSchema,
   StudioTrialStructureDraw: StudioTrialStructureDrawSchema,
+  StudioValidationMembersRequest: StudioValidationMembersRequestSchema,
+  StudioValidationMembers: StudioValidationMembersSchema,
   ExpressionPartSite: ExpressionPartSiteSchema,
   StudioTrialRelate: StudioTrialRelateSchema,
   StudioRelatePoint: StudioRelatePointSchema,
@@ -18715,6 +18807,8 @@ export interface ContractTypeMap {
   StudioTrialExpressionMenuRequest: StudioTrialExpressionMenuRequest;
   StudioTrialStructureRequest: StudioTrialStructureRequest;
   StudioTrialStructureDraw: StudioTrialStructureDraw;
+  StudioValidationMembersRequest: StudioValidationMembersRequest;
+  StudioValidationMembers: StudioValidationMembers;
   ExpressionPartSite: ExpressionPartSite;
   StudioTrialRelate: StudioTrialRelate;
   StudioRelatePoint: StudioRelatePoint;

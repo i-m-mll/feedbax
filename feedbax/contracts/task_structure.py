@@ -5,7 +5,9 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.expression_storage import AuthoredExpressionText
 from feedbax.contracts.expression_values import Expression, LiteralValue, ValueType
+from feedbax.contracts.member_family import IndexName
 from feedbax.contracts.task_document import Marker
 
 type Member = Literal["variable", "epoch", "signal"]
@@ -135,9 +137,30 @@ class AddValidationColumn(StrictModel):
     id: str
 
 
+class SetValidationIndex(StrictModel):
+    """The validation trial ``trial`` ranges over the family index ``index`` by the text rule ``rule``; the trial
+    becomes a family when it was not one."""
+
+    op: Literal["set_validation_index"]
+    trial: str
+    index: IndexName
+    rule: AuthoredExpressionText
+
+
+class AddValidationIndexValue(StrictModel):
+    """The family index ``index`` of the validation trial ``trial`` gains a value named ``label``; its key is made from
+    the label and never changes. The index is added when the trial has none of that name."""
+
+    op: Literal["add_validation_index_value"]
+    trial: str
+    index: IndexName
+    label: str = Field(min_length=1)
+    value: AuthoredExpressionText
+
+
 type TaskStructureChange = Annotated[
     AddMember | RemoveMember | RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink
     | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker
-    | AddValidationTrial | AddValidationColumn,
+    | AddValidationTrial | AddValidationColumn | SetValidationIndex | AddValidationIndexValue,
     Field(discriminator="op"),
 ]

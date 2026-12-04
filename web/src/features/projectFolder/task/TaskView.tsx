@@ -12,12 +12,15 @@ function TaskSection({ name, children }: { name: StudioNameId; children: ReactNo
   </section>;
 }
 
-/** A task document's view: Variables, the Sets the trials use, then the grid of epochs and signals. */
-export function TaskDocumentBody({ variables, sets, grid }: { variables: ReactNode; sets?: ReactNode; grid?: ReactNode }) {
+/** A task document's view: Variables, the Sets the trials use, the grid of epochs and signals, then the validation trials. */
+export function TaskDocumentBody({ variables, sets, grid, trials }: {
+  variables: ReactNode; sets?: ReactNode; grid?: ReactNode; trials?: ReactNode;
+}) {
   return <div className="grid min-w-0 gap-5 pb-4">
     <TaskSection name="variables">{variables}</TaskSection>
     {sets && <TaskSection name="sets">{sets}</TaskSection>}
     {grid && <TaskSection name="epochs">{grid}</TaskSection>}
+    {trials && <TaskSection name="validationTrials">{trials}</TaskSection>}
   </div>;
 }
 

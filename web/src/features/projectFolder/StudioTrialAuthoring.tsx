@@ -361,7 +361,7 @@ export function TrialTaskOutline({ sections, view, selected, select }: {
  * batch drawn, shows its plot over that trial or its median and percentile bands over the batch.
  */
 export function TrialTaskInspector({ view, commit, selected: { kind, id: key }, shown }: {
-  view: TrialView; commit?: Commit; selected: OutlineSelection; shown?: TrialShown;
+  view: TrialView; commit?: Commit; selected: { readonly kind: Exclude<OutlineSelection['kind'], 'trial'>; readonly id: string }; shown?: TrialShown;
 }) {
   if (kind === 'signal') {
     const value = view.signals.find(({ id }) => id === key);
@@ -380,7 +380,6 @@ export function TrialTaskInspector({ view, commit, selected: { kind, id: key }, 
     const epoch = view.epochs.find(({ id }) => id === key);
     return epoch ? <Inspector name={epoch.name} type={<StudioName id="epochs" />} /> : null;
   }
-  if (kind === 'trial') return <ValidationTrialInspector view={view} commit={commit} id={key} />;
   const input = view.inputs.find(({ id }) => id === key);
   if (!input) return null;
   return <Inspector name={input.name} type={<StudioName id="modelInputs" />}>
@@ -392,36 +391,6 @@ export function TrialTaskInspector({ view, commit, selected: { kind, id: key }, 
       ] },
       change: commit && ((value) => commit('Bind Task Signal', { kind: 'binding', input_id: input.id, signal_id: String(value) || null })),
     })} />
-  </Inspector>;
-}
-
-/**
- * The Inspector of a validation trial of a task document: its name, its Over group when it is a family, and the values
- * it gives the Task's variables and the steps it gives its epochs, each named and projected by the service.
- */
-function ValidationTrialInspector({ view, commit, id }: { view: TrialView; commit?: Commit; id: string }) {
-  const trial = 'variables' in view.task ? view.task.validation_trials?.[id] : undefined;
-  if (!trial) return null;
-  const member = ['validation_trials', id];
-  const over = familyOver(view, 'task', member, trial, commit);
-  const given = (group: 'variables' | 'epoch_steps') => Object.keys(trial[group] ?? {}).map((key) => {
-    const path = [...member, group, key];
-    const projection = view.fields.find((field) => field.path === authoredPointer(['task', ...path]));
-    if (!projection) throw new Error(`The validation trial field ${authoredPointer(path)} has no projection`);
-    return memberField(view, 'task', path, projection.label, `${authoredPointer(path)}`, commit);
-  });
-  const name = rawField({ id: `${id}:label`, ...studioLabel('name'), type: { kind: 'string' }, value: trial.label,
-    changed: changedAt(view, 'task', authoredPointer([...member, 'label']), commit),
-    change: commit && ((value: JsonValue) => typeof value === 'string' && value.trim()
-      ? commit(studioAccessibleName('set', studioName('name')), { kind: 'task', edits: [write(authoredPointer([...member, 'label']), value.trim(), true)] })
-      : undefined) });
-  const groups = [['variables', given('variables')], ['epochSteps', given('epoch_steps')]] as const;
-  return <Inspector name={trial.label} type={<StudioName id="validationTrials" />}>
-    <ValueField key={trial.label} model={name} />
-    {over && <FamilyOver {...over} />}
-    {groups.map(([group, fields]) => fields.length > 0 && <Section key={group} level="group" name={studioName(group)} help={group} bodyClassName="grid gap-1">
-      {fields.map((field) => <ValueField key={field.id + JSON.stringify(field.value ?? field.text)} model={field} />)}
-    </Section>)}
   </Inspector>;
 }
 

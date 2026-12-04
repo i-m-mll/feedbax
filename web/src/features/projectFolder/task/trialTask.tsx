@@ -21,6 +21,7 @@ import type { TrialShown } from './trialSample';
 import { TaskVariables, type VariableEdits } from './TaskVariables';
 import { TaskDocumentBody } from './TaskView';
 import { TaskSetInspector, TaskSets, type TaskSetUses } from './TaskSets';
+import { ValidationTrialInspector, ValidationTrials } from './ValidationTrials';
 import type { StudioSetEntryParts, WeightPart } from '@/generated/studioContracts';
 import type { ReactNode } from 'react';
 import {
@@ -300,7 +301,8 @@ export function trialTaskInspector({ view, commit, runs, entries, sets, uses, se
       if ('variables' in view.task) return <TrialGridInspector view={view} commit={commit} runs={runs} selected={selected!} shown={shown} />;
       return selection.kind === 'epoch' || selection.kind === 'signal'
         ? <TrialTaskInspector view={view} commit={commit} selected={{ kind: selection.kind, id: selection.id }} shown={shown} /> : undefined;
-    case 'trial': case 'input': return <TrialTaskInspector view={view} commit={commit} selected={selection} shown={shown} />;
+    case 'trial': return <ValidationTrialInspector view={view} commit={commit} id={selection.id} />;
+    case 'input': return <TrialTaskInspector view={view} commit={commit} selected={{ kind: 'input', id: selection.id }} shown={shown} />;
     default: return selection satisfies never;
   }
 }
@@ -326,7 +328,8 @@ export function TrialTaskDocument({ view, commit, runs, entries, selected, selec
     select={choose} edits={variableEdits(shown.task, commit, shown.owned, entries?.selected)}
     drawn={drawn} />}
     sets={(used.length > 0 || !!uses.add) && <TaskSets sets={used} uses={uses} selected={row} select={choose} />}
-    grid={<TrialTaskGrid view={view} commit={commit} runs={runs} selected={selected} select={select} />} />;
+    grid={<TrialTaskGrid view={view} commit={commit} runs={runs} selected={selected} select={select} />}
+    trials={<ValidationTrials view={view} commit={commit} selected={selected} select={select} />} />;
 }
 
 /** The Inspector of a task document's variable: its value with the value's parts, and its type. */

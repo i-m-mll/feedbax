@@ -1029,9 +1029,8 @@ def compile_task(
     epoch_columns: dict[str, list[np.ndarray]] = {}
     condition_families: dict[str, list[str]] = {}
     set_values = {axis: {entry: index for index, entry in enumerate(entries, 1)} for axis, entries in set_choices.items()}
-    first = document.validation_trials[0]
-    variable_keys = first.variables.keys() | set_values.keys()
-    epoch_keys = first.epoch_steps.keys() | first.epoch_rules.keys()
+    variable_keys = set(set_values).union(*(rule.variables.keys() for rule in document.validation_trials))
+    epoch_keys = set().union(*(rule.epoch_steps.keys() | rule.epoch_rules.keys() for rule in document.validation_trials))
 
     def evaluate_constant(value, expected, path):
         code = lower(value, expected, Level.RUN, (), path, structural=True)
@@ -1095,8 +1094,13 @@ def compile_task(
         if rule.over:
             assert rule.id is not None
             condition_families[rule.id] = [member.id for member in members if member.id is not None]
-        if rule.variables.keys() | set_values.keys() != variable_keys or rule.epoch_steps.keys() | rule.epoch_rules.keys() != epoch_keys:
-            problem(ProblemCode.STRUCTURE, "Validation rows must assign the same fields.", path)
+        empty = [
+            *((*path, "variables", name) for name in sorted(variable_keys - rule.variables.keys() - set_values.keys())),
+            *((*path, "epoch_steps", name) for name in sorted(epoch_keys - rule.epoch_steps.keys() - rule.epoch_rules.keys())),
+        ]
+        for at in empty:
+            problem(ProblemCode.STRUCTURE, "Each validation trial needs a value here.", at)
+        if empty:
             continue
         for axis, values in set_values.items():
             variable_columns.setdefault(axis, []).append(np.asarray(

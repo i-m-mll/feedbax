@@ -19,9 +19,11 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp
 
+from feedbax.contracts.member_family import FamilyProblem, expand_family, family_reason
 from feedbax.contracts.studio_trials import (
     StudioTrialStructureDraw, StudioTrialStructureDrawn, StudioTrialStructureRefused, StudioTrialStructureRequest,
-    StudioTrialTaskStructure,
+    StudioTrialTaskStructure, StudioValidationMember, StudioValidationMembers, StudioValidationMembersListed,
+    StudioValidationMembersRefused, StudioValidationMembersRequest,
 )
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.contracts.base import diagnostic_detail
@@ -30,6 +32,7 @@ from feedbax.tasks.structure import restructured_stored, shown_task
 from feedbax.web.origin import StudioOrigin
 
 STRUCTURE_ROUTE = "/structure"
+MEMBERS_ROUTE = "/validation-members"
 _HEALTH_ROUTE = "/health"
 _SAMPLE = "point-mass-reaching/documents/delayed-reaches-task.json"
 
@@ -43,12 +46,30 @@ def draw_structure(body: StudioTrialStructureRequest) -> StudioTrialStructureDra
     return StudioTrialStructureDraw(StudioTrialStructureDrawn(kind="drawn", task=shown_task(after, start.scoped)))
 
 
-async def _structure(request: Request) -> Response:
+def validation_members(body: StudioValidationMembersRequest) -> StudioValidationMembers:
+    """The members of a validation trial family, in order, each with its index values bound in the values it gives."""
     try:
-        body = StudioTrialStructureRequest.model_validate_json(await request.body())
-    except ValidationError as error:
-        return JSONResponse({"detail": diagnostic_detail(error)}, status_code=422)
-    return Response(draw_structure(body).model_dump_json(by_alias=True), media_type="application/json")
+        members = [
+            StudioValidationMember.model_validate({
+                "label": member.value.label, **member.value.model_dump(mode="json", include={"variables", "epoch_steps"}),
+            })
+            for member in expand_family(body.key, body.trial, unique_labels=True)
+        ]
+    except FamilyProblem as error:
+        return StudioValidationMembers(StudioValidationMembersRefused(
+            kind="refused", reason=family_reason(str(error), error.coordinates),
+        ))
+    return StudioValidationMembers(StudioValidationMembersListed(kind="listed", members=members))
+
+
+def _answer(contract, answer):
+    async def respond(request: Request) -> Response:
+        try:
+            body = contract.model_validate_json(await request.body())
+        except ValidationError as error:
+            return JSONResponse({"detail": diagnostic_detail(error)}, status_code=422)
+        return Response(answer(body).model_dump_json(by_alias=True), media_type="application/json")
+    return respond
 
 
 async def _health(_: Request) -> Response:
@@ -73,7 +94,8 @@ def warm() -> None:
 def create_rules_app(origins: frozenset[str]) -> ASGIApp:
     """The rules application, answering pages of ``origins`` across ports and refusing every other site."""
     app = Starlette(routes=[
-        Route(STRUCTURE_ROUTE, _structure, methods=["POST"]),
+        Route(STRUCTURE_ROUTE, _answer(StudioTrialStructureRequest, draw_structure), methods=["POST"]),
+        Route(MEMBERS_ROUTE, _answer(StudioValidationMembersRequest, validation_members), methods=["POST"]),
         Route(_HEALTH_ROUTE, _health, methods=["GET"]),
     ])
     cors = CORSMiddleware(app, allow_origins=sorted(origins), allow_methods=["POST"], allow_headers=["content-type"])
