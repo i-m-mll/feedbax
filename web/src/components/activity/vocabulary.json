@@ -960,7 +960,7 @@
     "library": "Components and operations you can add.",
     "outline": "Everything in the view, as a list.",
     "axes": "Shows the Scene's axes.",
-    "over": "The fields the family ranges over, and how they combine.",
+    "over": "The family indices the family ranges over, and how they combine.",
     "flip": "Mirrors the card, putting its inputs on the right.",
     "arrange": "Lays out the graph's cards from inputs to outputs.",
     "addWaypoint": "Adds a bend to the wire.",
