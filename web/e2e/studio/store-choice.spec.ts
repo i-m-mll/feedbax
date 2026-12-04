@@ -6,13 +6,8 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 test('renaming a term two Trains read asks at its cell where the name applies, and Escape leaves the cell as it was', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('history-files'));
-  /** The first term's name in the Objective each Train reads, read again when the project changes during the read. */
+  /** The first term's name in the Objective each Train reads. */
   const names = async () => {
-    let read: (string | null)[] = [];
-    await expect(async () => { read = await namesAt(); }).toPass();
-    return read;
-  };
-  const namesAt = async () => {
     const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
     return Promise.all(['train', 'sibling'].map(async (step) => {
       const response = await request.post(projectPath + '/authoring/trials', {
@@ -55,7 +50,12 @@ test('renaming a term two Trains read asks at its cell where the name applies, a
   await name.click();
   await name.fill('Effort');
   await name.press('Enter');
-  await menu.getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click();
-  await expect.poll(names).toEqual(['Effort', 'Effort']);
+  // The names are read at the revision the rename writes, once it is written.
+  const [written] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath),
+    menu.getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click(),
+  ]);
+  expect(written.ok(), await written.text()).toBe(true);
+  expect(await names()).toEqual(['Effort', 'Effort']);
   await expect(name).toHaveValue('Effort');
 });

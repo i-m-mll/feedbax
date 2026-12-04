@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { appTip } from '@window-shell/browser/tooltip';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
-import { Fragment, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { newestRead } from '@/api/queryClient';
 import { readSetView, useAuthoringCatalog } from '@/api/studioAuthoring';
@@ -103,7 +103,6 @@ function expressionField(id: string, label: string, value: AuthoredExpressionVal
 }
 
 const changeLetters: Readonly<Record<StudioSetChange['mark'], ChangeLetter>> = { added: 'A', changed: 'M', removed: 'D' };
-const shownChanges = 3;
 
 /** The edits of the shown Set, on the step, with their refusals as reasons. */
 function setEdits(model: SetViewModel) {
@@ -354,29 +353,79 @@ function EntryRow({ entry, index, count, labels, adding, open, toggle, chosen, r
   </TableRow>;
 }
 
-/** One change of an entry: its mark, its name as the Model view names it, `between runs` where it applies only there. */
-function AlterItem({ change, open }: { change: StudioSetChange; open?: (change: StudioSetChange) => void }) {
-  const name = <>
+/**
+ * A change's mark, its name as the Model view names it, and `between runs` where it applies only there. Measured, its
+ * Problem takes the room of its mark without stating it.
+ */
+function AlterName({ change, measured = false }: { change: StudioSetChange; measured?: boolean }) {
+  return <>
     <ChangeMark letter={changeLetters[change.mark]} tip={studioName(change.mark)} />
     <span className="truncate">{change.name}</span>
     {change.between_runs && <span className="shrink-0 text-shell-muted"><StudioName id="betweenRuns" /></span>}
-    {change.problem && <FieldProblem reason={change.problem} />}
+    {change.problem && (measured ? <span className="inline-flex size-[1.5em] shrink-0" /> : <FieldProblem reason={change.problem} />)}
   </>;
-  return <li className="flex min-w-0 shrink-0 items-center gap-1">
-    {open ? <Button variant="bare" size="content" className="flex min-w-0 items-center gap-1" onClick={() => open(change)}>{name}</Button> : name}
+}
+
+/** One change of an entry, which opens the Model view on the part it changes. */
+function AlterItem({ change, open }: { change: StudioSetChange; open?: (change: StudioSetChange) => void }) {
+  return <li className="flex min-w-0 items-center gap-1">
+    {open ? <Button variant="bare" size="content" className="flex min-w-0 items-center gap-1" onClick={() => open(change)}>
+      <AlterName change={change} />
+    </Button> : <AlterName change={change} />}
   </li>;
 }
 
-/** Every change the entry makes to the Model: the first few, and a count of the rest whose tip lists them. */
+/** How many items of `widths` fit in `available` beside a count of the rest `count` wide; the first always shows. */
+function fittingItems(available: number, gap: number, widths: readonly number[], count: number) {
+  let used = 0;
+  for (let index = 0; index < widths.length; index++) {
+    used += (index ? gap : 0) + widths[index]!;
+    const rest = index < widths.length - 1 ? gap + count : 0;
+    if (used + rest > available) return Math.max(1, index);
+  }
+  return widths.length;
+}
+
+/**
+ * Every change the entry makes to the Model, on one line: the changes that fit, and a count of the rest whose tip
+ * lists them. The first change always shows, cut short where it alone does not fit.
+ */
 function Alters({ entry, open }: { entry: StudioSetViewEntry; open?: (change: StudioSetChange) => void }) {
   const changes = entry.changes ?? [];
-  const rest = changes.slice(shownChanges);
-  return <ul aria-label={studioAccessibleName('alters', entry.label)} className="flex h-full min-w-0 items-center gap-x-3 overflow-hidden">
-    {changes.slice(0, shownChanges).map((change, index) => <AlterItem key={index} change={change} open={open} />)}
-    {rest.length > 0 && <li className="shrink-0 text-shell-muted" {...appTip(studioAccessibleName('alters', rest.map(({ name }) => name).join(', ')))}>
-      {studioFormat('moreItems', { count: rest.length })}
-    </li>}
-  </ul>;
+  const line = useRef<HTMLUListElement>(null);
+  const ruler = useRef<HTMLDivElement>(null);
+  const [fitting, setFitting] = useState(changes.length);
+  const signature = changes.map(({ name, mark, between_runs, problem }) => [name, mark, between_runs, problem].join('\u0000')).join('\u0001');
+  useLayoutEffect(() => {
+    const node = line.current;
+    const measure = ruler.current;
+    if (!node || !measure) return;
+    const update = () => {
+      const widths = [...measure.querySelectorAll<HTMLElement>(':scope > [data-measure="change"]')].map((item) => item.offsetWidth);
+      const count = measure.querySelector<HTMLElement>(':scope > [data-measure="count"]')?.offsetWidth ?? 0;
+      setFitting(fittingItems(node.clientWidth, parseFloat(getComputedStyle(measure).columnGap) || 0, widths, count));
+    };
+    const sizes = new ResizeObserver(update);
+    sizes.observe(node);
+    sizes.observe(measure);
+    update();
+    return () => sizes.disconnect();
+  }, [signature]);
+  const rest = changes.slice(fitting);
+  return <div className="relative h-full min-w-0">
+    <div ref={ruler} aria-hidden="true" className="pointer-events-none invisible absolute start-0 top-0 flex w-max items-center gap-x-3">
+      {changes.map((change, index) => <span key={index} data-measure="change" className="flex items-center gap-1">
+        <AlterName change={change} measured />
+      </span>)}
+      <span data-measure="count">{studioFormat('moreItems', { count: changes.length })}</span>
+    </div>
+    <ul ref={line} aria-label={studioAccessibleName('alters', entry.label)} className="flex h-full min-w-0 items-center gap-x-3 overflow-hidden">
+      {changes.slice(0, fitting).map((change, index) => <AlterItem key={index} change={change} open={open} />)}
+      {rest.length > 0 && <li className="shrink-0 text-shell-muted" {...appTip(studioAccessibleName('alters', changes.map(({ name }) => name).join(', ')))}>
+        {studioFormat('moreItems', { count: rest.length })}
+      </li>}
+    </ul>
+  </div>;
 }
 
 /** An entry being added: its name, which writes a plain entry when it is given. */
