@@ -79,6 +79,24 @@ class SetToSweep(StrictModel):
     axis: ProjectName
 
 
+class SetFieldSampling(StrictModel):
+    """Set how a step's trials get entries of a Set it uses in trials. Each entry's chance is kept where the new
+    sampling can hold it."""
+
+    kind: Literal["set_field_sampling"]
+    step: ProjectName
+    axis: ProjectName
+    sampling: Literal["listed", "weighted", "cooccurring"]
+
+
+class RemoveSetField(StrictModel):
+    """Stop using a Set in a step's trials, with its sampling, weights and condition."""
+
+    kind: Literal["remove_set_field"]
+    step: ProjectName
+    axis: ProjectName
+
+
 class SetFieldWeight(StrictModel):
     """Set one weight in a trial Set. Use a null entry for None and a part for a co-occurring entry."""
 
@@ -262,6 +280,7 @@ class StudioSetEditRequest(StrictModel):
     store_choice: Sha256 | None = None
     command: Annotated[
         DuplicateRun | SaveSet | InlineSet | ApplySet | NewSet | SetToField | SetToSweep | SetFieldWeight
+        | SetFieldSampling | RemoveSetField
         | RemoveAxisValue | AddSetEntry | SetEntryTask
         | RenameSetEntry | DuplicateSetEntry | MoveSetEntry | RemoveSetEntry
         | SetEntryVariable | RemoveSetEntryVariable | RenameSetVariable

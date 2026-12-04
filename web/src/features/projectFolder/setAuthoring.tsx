@@ -10,8 +10,7 @@ import { selectSweepValue, selectedRuns, type PipelineSelectionState } from '@/f
 import type { DocumentPickerModel } from '@/features/projectWindow/DocumentPicker';
 import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
-  setDocumentSchemaId, type Project, type SetDocument, type SetVariableOrigin, type StudioProjectFilePatch, type StudioSetEditRequest,
-  type StudioSetEdit,
+  setDocumentSchemaId, type Project, type SetDocument, type SetVariableOrigin, type StudioSetEditRequest, type StudioSetEdit,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
 import { documentPayload } from './documentPayload';
@@ -150,29 +149,28 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     }).catch((error: unknown) => ({ kind: 'refused', reason: shownError(error) }));
   }
 
-  /** Edits the step's file at its use `axis` of a Set in trials; resolves to a refusal's reason. */
-  function editField(step: string, name: string, patch: StudioProjectFilePatch['patches'][number]) {
+  /** Stores the Service's edit `command` of a step's use of a Set in trials; resolves to a refusal's reason. */
+  function fieldEdit(name: string, command: SetCommand) {
     return editor.command(async () => {
-      const stored = await editor.editFiles(name, [{ address: { kind: 'step', id: step }, patches: [patch] }],
-        { reviewedRevision: editor.getSnapshot().saved.revision });
-      if (stored.status === 'refused') throw stored.error;
-      await editor.flush();
+      await store(name, command);
       return undefined;
     }).catch((error: unknown) => shownError(error));
   }
 
-  /** Sets the Sampling of the Set the step uses in trials at `axis`, for every run of the step; weights start afresh. */
+  /** Sets the Sampling of the Set the step uses in trials at `axis`, for every run of the step. */
   function fieldSampling(step: string, axis: string): TaskSet['sample'] {
     if (!applies) return undefined;
-    return (sampling: SetSampling) => editField(step, studioAccessibleName('set', studioName('sampling')),
-      { op: 'replace', path: authoredPointer(['set_fields', axis, 'sampling']), value: { kind: sampling } });
+    return (sampling: SetSampling) => fieldEdit(studioAccessibleName('set', studioName('sampling')),
+      { kind: 'set_field_sampling', step, axis, sampling });
   }
 
   /** Stops using a Set in the step's trials: the use `axis` of the Set named `label`. */
   function removeField(step: string) {
     if (!applies) return undefined;
     return (axis: string, label: string) => {
-      void editField(step, studioAccessibleName('remove', label), { op: 'remove', path: authoredPointer(['set_fields', axis]) });
+      void perform(async () => {
+        await store(studioAccessibleName('remove', label), { kind: 'remove_set_field', step, axis });
+      }, refuseStep(step));
     };
   }
 
@@ -294,7 +292,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /** Uses `set` across runs on the step: an axis that reads it, one run per entry. */
   function applySet(step: string, set: string, done: () => void) {
     void perform(async () => {
-      await store(studioAccessibleName('useSet', set), { kind: 'apply_set', step, set });
+      await store(studioAccessibleName('useSet', labelOf(project.documents, set)), { kind: 'apply_set', step, set });
       done();
     }, refuseStep(step));
   }

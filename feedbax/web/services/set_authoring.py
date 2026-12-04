@@ -27,7 +27,7 @@ from feedbax.contracts.studio_project import (
 from feedbax.contracts.studio_scope import StudioSetEntryRef
 from feedbax.contracts.studio_sets import (
     AddSetEntry, ApplySet, DuplicateRun, InlineSet, NewSet, RemoveAxisValue, RemoveSetEntry, RenameSetVariable,
-    SaveSet, SetEntryTask, SetFieldWeight, SetToField, SetToSweep,
+    SaveSet, SetEntryTask, SetFieldWeight, SetToField, SetToSweep, SetFieldSampling, RemoveSetField,
     StudioAxisValue, StudioSetEdit, StudioSetEditRequest,
     StudioSetsOffered, StudioSetsOfferedRequest,
 )
@@ -146,6 +146,10 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
         stored = _move_set(project, command, folders.components)
     elif isinstance(command, SetFieldWeight):
         stored = _set_field_weight(project, command)
+    elif isinstance(command, SetFieldSampling):
+        stored = _set_field_sampling(project, command)
+    elif isinstance(command, RemoveSetField):
+        stored = _remove_set_field(project, command)
     elif isinstance(command, AddSetEntry) and command.set is not None:
         stored, key = add_named_entry(project, command)
         added = StudioSetEntryRef(set=command.set, entry=key)
@@ -240,7 +244,7 @@ def _set_store(folders, project_id: str, project: Project, step: str, body: Stud
         (kind, label, ",".join(sorted(names)) or step, stored), alternatives,
         reader_steps=frozenset().union(*(set_readers(project, name) for name in names)),
         copies_selection=isinstance(command, DuplicateRun),
-        retain_equivalent=isinstance(command, SetFieldWeight) or bool(names),
+        retain_equivalent=isinstance(command, SetFieldWeight | SetFieldSampling) or bool(names),
     )
 
 
@@ -628,6 +632,75 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
     fields = file_value(address, raw, ("set_fields",), field_sets)
     sweep_file = _with_axes(address, raw, axes)
     return StoredEdit([fields.model_copy(update={"patches": [*fields.patches, *sweep_file.patches]})])
+
+
+def _authored_set_field(project: Project, step: str, axis: str) -> tuple[TrialSetField, AuthoredFileAddress, dict[str, Any]]:
+    """The use ``axis`` of a Set in the step's trials, as the step's own file writes it."""
+    authored = project.steps[step]
+    field = authored.set_fields.get(axis)
+    if authored.kind not in {"train", "evaluate"} or field is None:
+        raise ProjectFolderInvalid(f"{member_name(project.steps, step)} does not use this Set in its trials.")
+    address, raw = _step_raw(project, step)
+    if axis not in raw.get("set_fields", {}):
+        raise ProjectFolderInvalid(
+            f"{member_name(project.steps, step)} uses this Set in its trials through the step it is based on; "
+            "change it there.",
+        )
+    return field, address, raw
+
+
+def _set_entries(project: Project, field: TrialSetField):
+    try:
+        return read_set(project.documents.get, field.axis.set).entries
+    except ValueError as error:
+        raise ProjectFolderInvalid(str(error)) from error
+
+
+def _set_field_sampling(project: Project, command: SetFieldSampling) -> StoredEdit:
+    """Set a use's sampling, keeping each entry's chance where the new sampling can hold it.
+
+    Weighted to Co-occurring writes each entry's chance as On over On and Off. Co-occurring to Weighted writes each
+    chance as the entry's part and the rest as None's; where the chances sum past one, None gets no part and the
+    entries keep their proportions. Listed has no weights or Condition, and leaving it starts from equal parts.
+    """
+    field, address, raw = _authored_set_field(project, command.step, command.axis)
+    old = field.sampling
+    if old.kind == command.sampling:
+        return StoredEdit([])
+    if command.sampling == "listed" and field.condition is not None:
+        raise ProjectFolderInvalid("Listed gives every trial an entry, so it takes no Condition. Clear the Condition first.")
+    sampling: dict[str, Any] = {"kind": command.sampling}
+    if command.sampling == "cooccurring" and isinstance(old, WeightedSetTrials):
+        entries = _set_entries(project, field)
+        counts = {id: set_entry_member_count(id, entry) or 1 for id, entry in entries.items()}
+        total = old.weight_for(None) + sum(old.weight_for(id) * counts[id] for id in entries)
+        weights = {}
+        for id in entries:
+            chance = old.weight_for(id) / total if total else 0.0
+            if chance != 0.5:
+                weights[id] = {"on": chance, "off": 1 - chance}
+        if weights:
+            sampling["weights"] = weights
+    elif command.sampling == "weighted" and isinstance(old, CooccurringSetTrials):
+        entries = _set_entries(project, field)
+        counts = {id: set_entry_member_count(id, entry) or 1 for id, entry in entries.items()}
+        chances = {}
+        for id in entries:
+            parts = old.weight_for(id)
+            chances[id] = parts.on / (parts.on + parts.off) if parts.on + parts.off else 0.0
+        none = max(0.0, 1 - sum(chance * counts[id] for id, chance in chances.items()))
+        weights = {id: chance for id, chance in chances.items() if chance != 1.0}
+        if weights:
+            sampling["weights"] = weights
+        if none != 1.0:
+            sampling["none"] = none
+    return StoredEdit([file_value(address, raw, ("set_fields", command.axis, "sampling"), sampling)])
+
+
+def _remove_set_field(project: Project, command: RemoveSetField) -> StoredEdit:
+    _, address, raw = _authored_set_field(project, command.step, command.axis)
+    fields = {axis: field for axis, field in raw["set_fields"].items() if axis != command.axis}
+    return StoredEdit([file_value(address, raw, ("set_fields",), fields)])
 
 
 def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
