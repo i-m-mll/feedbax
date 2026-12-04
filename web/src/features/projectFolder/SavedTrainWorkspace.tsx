@@ -2242,6 +2242,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               show: setShown.choose,
               goToUse: (use) => setWindowState((current) => showProjectWindowView(current, use.use === 'across_runs' ? 'runs' : 'task', slot)),
               goToStep: (id) => selection.select(selectStep(latestState.current, id)),
+              resets: trialStep ? trial.view?.resets : undefined,
             }, drawerSections);
           }
           if ((view === 'task' || view === 'objective') && trialStep) {

@@ -4,10 +4,10 @@ import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
 import { Fragment, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { newestRead } from '@/api/queryClient';
-import { readSetView } from '@/api/studioAuthoring';
+import { readSetView, useAuthoringCatalog } from '@/api/studioAuthoring';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioFormat, studioName, studioReason, studioValueType, type StudioNameId,
+  studioAccessibleName, studioFormat, studioName, studioReason, type StudioNameId,
 } from '@/components/activity/studioVocabulary';
 import { Button, IconButton } from '@/components/ui/Button';
 import { ChangeMark, type ChangeLetter } from '@/components/ui/ChangeMark';
@@ -30,7 +30,8 @@ import type { PlanStepView } from '@/features/pipeline/planView';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ProjectWindowViewRegion } from '@/features/projectWindow/ProjectWindow';
 import type {
-  AuthoredExpressionValue, Project, StudioSetChange, StudioSetMember, StudioSetView, StudioSetViewEntry,
+  AuthoredExpressionValue, Project, StoredVariable, StudioSetChange, StudioSetMember, StudioSetVariable, StudioSetView,
+  StudioSetViewEntry, StudioTrialReset,
 } from '@/generated/studioContracts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import { FamilyCount } from '../FamilyOver';
@@ -38,6 +39,8 @@ import { labelOf } from '../memberLabels';
 import type { ProjectEditController } from '../projectEditController';
 import type { SetAuthoring, SetCommand, SetEdited } from '../setAuthoring';
 import { stepRead } from '../stepReads';
+import { Initializes } from '../task/TaskVariables';
+import { fits, sameType, startOf, typeName } from '../task/trialTask';
 import type { EntryScope, SetShown } from './setShown';
 import { projectSets, setSteps, stepSetUses, type SetUse } from './setUses';
 
@@ -64,6 +67,8 @@ export interface SetViewModel {
   readonly goToStep: (step: string) => void;
   /** Opens the Model view on a part an entry changes, scoped to that entry. */
   readonly openChange?: (entry: string, change: StudioSetChange) => void;
+  /** The Model values a trial of the step starts from, which an entry's variables can initialize; none off a trial step. */
+  readonly resets?: readonly StudioTrialReset[];
 }
 
 const setViewKey = (project: string, revision: string, step: string, set: string) => ['set-view', project, revision, step, set] as const;
@@ -577,14 +582,55 @@ function EntryInspector({ model, entry }: { model: SetViewModel; entry: StudioSe
         <IndexName name={variable.label}
           items={applies && <MenuItem onClick={() => settle(write(studioAccessibleName('remove', variable.label), 'remove_set_entry_variable',
             { label: variable.label }))}><StudioName id="remove" /></MenuItem>} />
-        <FieldRow {...studioLabel('type')}><span className="flex h-control items-center text-shell-muted">{studioValueType(variable.type)}</span></FieldRow>
         <ValueField model={expressionField(`${entry.key}:variable:${key}`, studioName('value'), variable.value,
           applies ? (value) => edits.variable(entry.key, variable.label, value) : undefined, problem)} />
+        <VariableTask model={model} entry={entry} variable={key} />
       </div>)}
       <AddName name="addVariable"
         add={applies ? (label) => edits.variable(entry.key, label, placeholder) : undefined} />
     </Section>
   </Inspector>;
+}
+
+/** A variable's Type, a choice of the catalogue's types, and on a trial step the Model values it initializes. */
+function VariableTask({ model, entry, variable: key }: { model: SetViewModel; entry: StudioSetViewEntry; variable: string }) {
+  const types = useAuthoringCatalog().data?.tasks.value_types ?? [];
+  const variables: readonly StudioSetVariable[] = entry.variables ?? [];
+  const { variable, initializes = [] } = variables.find((item) => item.key === key)!;
+  const applies = model.sets.applies;
+  /** Stores the entry's variables or links through the step, as the Task view does for an entry's variable. */
+  const write = (name: string, change: { task_variables?: Record<string, StoredVariable>; task_links?: Record<string, string> }) =>
+    model.sets.editSet(name, { kind: 'set_entry_task', step: model.step.id, set: model.shown.set, entry: entry.key, ...change })
+      .then((result) => result.kind === 'refused' ? result.reason : undefined);
+  const name = typeName(variable.type, types);
+  const named = types.some(({ type }) => sameType(type, variable.type));
+  const options = [...named ? [] : [{ value: name, label: name }], ...types.map(({ name }) => ({ value: name, label: name }))];
+  const type = rawField({
+    id: `${entry.key}:type:${key}`, ...studioLabel('type'), value: name, type: { kind: 'choice', options },
+    change: applies ? (chosen) => {
+      const next = types.find((item) => item.name === chosen)?.type;
+      return next && write(studioAccessibleName('set', studioName('type')), {
+        task_variables: Object.fromEntries(variables.map((item) => [item.key, item.key === key ? { ...item.variable, type: next } : item.variable])),
+      });
+    } : undefined,
+  });
+  const resets = model.resets;
+  const starts = new Map(resets?.map((reset) => [reset.address_text, startOf(reset)]));
+  const links = variables.flatMap((item) => (item.initializes ?? []).map((field) => [field, item.key] as const));
+  return <>
+    <ValueField model={type} />
+    {resets && <FieldRow {...studioLabel('initializes')}><Initializes variable={variable.label} initializes={{
+      anchor: `${entry.key}:initializes:${key}`,
+      chosen: initializes.map((field) => starts.get(field) ?? { id: field, name: field, path: [field] }),
+      options: resets.filter((reset) => fits(reset.type, variable.type)).map(startOf),
+      toggle: applies ? (field) => write(studioAccessibleName('set', studioName('initializes')), {
+        task_links: Object.fromEntries([
+          ...links.filter(([linked]) => linked !== field),
+          ...initializes.includes(field) ? [] : [[field, key] as const],
+        ]),
+      }) : undefined,
+    }} /></FieldRow>}
+  </>;
 }
 
 /** The Inspector: the selected entry's, or, with none selected, the Set's. */

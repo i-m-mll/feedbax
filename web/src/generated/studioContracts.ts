@@ -4551,7 +4551,8 @@ export type SetEntryRef = {
 export type SetEntryTask = {
   "kind": "set_entry_task";
   "step": string;
-  "axis": string;
+  "axis"?: string | null;
+  "set"?: string | null;
   "entry": string;
   "task_variables"?: StoredMembers_StoredVariable_ | null;
   "task_links"?: StoredAddressedMembers_StoredMemberKey_ | null;
@@ -6415,6 +6416,7 @@ export type StudioSetPlace = {
 export type StudioSetVariable = {
   "key": string;
   "variable": StoredVariable;
+  "initializes"?: Array<string>;
   "problem"?: string | null;
 };
 
@@ -14946,11 +14948,12 @@ export const SetEntryTaskSchema: z.ZodType<SetEntryTask> = z.lazy(() =>
   z.object({
     "kind": z.literal("set_entry_task"),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "axis": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "set": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "task_variables": z.union([StoredMembers_StoredVariable_Schema, z.null()]).optional(),
     "task_links": z.union([StoredAddressedMembers_StoredMemberKey_Schema, z.null()]).optional(),
-  }).strict()
+  }).strict().superRefine((value, ctx) => { if ((value.axis == null) === (value.set == null)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "An entry's Task variables are written to the Set of an axis or to a named Set" }); })
 ) as unknown as z.ZodType<SetEntryTask>;
 
 export const SetEntryVariableSchema: z.ZodType<SetEntryVariable> = z.lazy(() =>
@@ -17408,6 +17411,7 @@ export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "variable": StoredVariableSchema,
+    "initializes": z.array(z.string()).optional(),
     "problem": z.union([z.string(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSetVariable>;

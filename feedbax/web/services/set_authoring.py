@@ -440,6 +440,9 @@ def _add_set_entry(project: Project, command: AddSetEntry) -> tuple[StoredEdit, 
 
 
 def _set_entry_task(project: Project, command: SetEntryTask) -> StoredEdit:
+    if command.set is not None:
+        return prepare_set_entry_task(project, command.set, command)
+    assert command.axis is not None
     field = project.steps[command.step].set_fields.get(command.axis)
     axis = field.axis if field is not None else _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):

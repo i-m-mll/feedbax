@@ -264,14 +264,20 @@ class SetEntryMemberNames(_EntryEdit):
 
 
 class SetEntryTask(StrictModel):
-    """Write the Task variables or links held by one Set entry."""
+    """Write the Task variables or links held by one entry of the Set ``axis`` of the step reads, or of ``set``."""
 
     kind: Literal["set_entry_task"]
     step: ProjectName
-    axis: ProjectName
+    axis: ProjectName | None = None
+    set: ProjectName | None = None
     entry: ProjectName
     task_variables: StoredMembers[StoredVariable] | None = None
     task_links: StoredAddressedMembers[StoredMemberKey] | None = None
+
+    @model_validator(mode="after")
+    def _one_set(self) -> "SetEntryTask":
+        validate_cross_field_refinements("SetEntryTask", self)
+        return self
 
 
 class StudioSetEditRequest(StrictModel):
@@ -348,6 +354,8 @@ class StudioSetChange(StrictModel):
 class StudioSetVariable(StrictModel):
     key: ProjectName
     variable: StoredVariable
+    initializes: list[str] = Field(default_factory=list)
+    """The address texts of the Model fields the entry links to the variable."""
     problem: str | None = None
 
 

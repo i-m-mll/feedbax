@@ -29,13 +29,13 @@ import {
 } from './taskModel';
 import { studioLabel } from '@/help/StudioName';
 
-const sameType = (a: ValueType, b: ValueType) => studioValueType(a) === studioValueType(b);
+export const sameType = (a: ValueType, b: ValueType) => studioValueType(a) === studioValueType(b);
 
 /** A type's nonzero dimension exponents: an authored type omits the dimensions it does not carry. */
 const exponents = ({ dimensions = {} }: ValueType) => Object.fromEntries(Object.entries(dimensions).filter(([, exponent]) => exponent));
 
 /** Whether a Model field of type `field` takes a variable of type `variable`, as the service checks a link. */
-const fits = (field: ValueType, variable: ValueType) => {
+export const fits = (field: ValueType, variable: ValueType) => {
   const target = field.shape ?? [];
   const source = variable.shape ?? [];
   const offset = target.length - source.length;
@@ -45,7 +45,7 @@ const fits = (field: ValueType, variable: ValueType) => {
     && (field.base === variable.base || field.base === 'real' && variable.base === 'integer');
 };
 
-const typeName = (type: ValueType, types: readonly StudioNamedValueType[]) =>
+export const typeName = (type: ValueType, types: readonly StudioNamedValueType[]) =>
   types.find((named) => sameType(named.type, type))?.name ?? studioValueType(type);
 
 /** The Set entry that adds a variable, with the variable's key there. */
@@ -72,7 +72,7 @@ const updated = (entry: EntryTask, key: string, update: (variable: StoredVariabl
     return next ? [[own, next]] : [];
   }));
 
-function startOf(reset: StudioTrialReset): ModelStart {
+export function startOf(reset: StudioTrialReset): ModelStart {
   const components = (reset.address.composites?.length ?? 0) + 1;
   const name = [...reset.path.slice(0, components), reset.path.slice(components).join(' ')].join(' · ');
   return { id: reset.address_text, name, path: reset.path };

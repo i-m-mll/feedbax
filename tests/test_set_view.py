@@ -225,6 +225,21 @@ def test_removing_a_variable_a_change_reads_is_refused(studio):
     assert "push" in _entries(folders, "variants")["kicked"]["task_variables"]
 
 
+def test_an_entry_variable_retyped_and_linked_from_the_set_view_shows_its_type_and_model_field(studio):
+    folders, client = studio
+    field = 'component.plant.state."effector/force"'
+    force = {"base": "real", "shape": [2], "dimensions": {"length": 1, "mass": 1, "time": -2}}
+    _edit(folders, client, {
+        "kind": "set_entry_variable", "step": "varied", "set": "variants", "entry": "kicked", "label": "Push",
+        "value": "[0.1, 0]", "type": force,
+    })
+    _edit(folders, client, {
+        "kind": "set_entry_task", "step": "varied", "set": "variants", "entry": "kicked", "task_links": {field: "push"},
+    })
+    (push,) = _rows(_view(folders, client, "varied", "variants"))["kicked"]["variables"]
+    assert push["initializes"] == [field] and push["variable"]["type"]["dimensions"] == force["dimensions"]
+
+
 def test_one_sets_view_reads_no_other_set_and_compiles_no_step(studio, monkeypatch):
     folders, client = studio
     read = []

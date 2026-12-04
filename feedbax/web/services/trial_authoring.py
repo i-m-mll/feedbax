@@ -1545,12 +1545,12 @@ def _prepare_edits(
             elif scope is None and item.source.over is not None and not item.scoped:
                 selected = {
                     row.key for row in plan.rows if (row.key.variant, row.key.step) == (owner.variant, owner.step)
-                    and row.set_entries.get(command.axis) == command.entry
+                    and row.set_entries.get(item.origin.axis) == command.entry
                 }
             else:
                 selection = scope or (
                     StudioTrialStepScope(kind="step") if item.scoped
-                    else AxisValueRuns(kind="axis_value", axis=command.axis, value=item.generated)
+                    else AxisValueRuns(kind="axis_value", axis=item.origin.axis, value=item.generated)
                 )
                 selected = selected_runs(plan, owner, selection)
             if owner != key and scope is None:
