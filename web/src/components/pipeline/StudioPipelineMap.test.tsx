@@ -69,7 +69,7 @@ const train: PlanStepView = {
 
 function mapWithState(
   plan: PlanView,
-  props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'newSweepCommand'> = {},
+  props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands'> = {},
 ) {
   const selectionChanged = vi.fn();
   const presentationChanged = vi.fn();
@@ -104,7 +104,7 @@ it('keeps the step, sweep-value, and individual-run handles distinct', () => {
   const onNewSweep = vi.fn();
   const { selectionChanged } = mapWithState({ steps: [train], edges: [] }, {
     newStepCommand: (source, subject) => bindStudioCommand('newStep', () => onNewStep(source), { subject }),
-    newSweepCommand: (id, subject) => bindStudioCommand('newSweep', () => onNewSweep(id), { subject }),
+    cardMenuCommands: (id, subject) => [bindStudioCommand('newSweep', () => onNewSweep(id), { subject })],
   });
   const card = within(screen.getByRole('article'));
   const header = card.getByRole('button', { name: 'Select reach Train' });

@@ -1,4 +1,4 @@
-"""Set documents: named, shared sweep axes whose entries are differences of the Model a row reads."""
+"""Set documents: named lists of entries, each a difference of the Model a step reads, used across runs or in trials."""
 
 from __future__ import annotations
 
@@ -256,7 +256,7 @@ def trial_model_path(payload: Payload) -> tuple[str, ...]:
 
 
 def sets_offered(project: Project, step: str) -> tuple[str, ...]:
-    """The existing Sets an addressable Train or Evaluate sweep may reference."""
+    """The existing Sets a Train, Evaluate or Synthesize step may use."""
     if project.steps[step].kind not in ("train", "evaluate", "synthesize"):
         return ()
     return tuple(sorted(name for name, document in project.documents.items() if document.schema_id == SET_DOCUMENT_SCHEMA_ID))

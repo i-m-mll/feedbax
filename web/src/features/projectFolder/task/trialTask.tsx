@@ -303,7 +303,7 @@ export function TrialTaskDocument({ view, commit, runs, entries, selected, selec
   entries?: TaskEntries;
   /** The displayed name of a Set document read by these trials. */
   setName(set: string): string;
-  /** To Sweep on a Set the trials apply, by its axis. */
+  /** Use Across Runs on a Set the trials apply, by its axis. */
   toSweep?(axis: string): StudioCommand;
   /** The edit of a weight of a Set the trials apply, by its axis. */
   weigh?(axis: string): TaskSetVariable['weigh'];

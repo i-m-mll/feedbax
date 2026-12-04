@@ -7,10 +7,10 @@ import { trialField } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-// Catches a To Field that leaves the axis's runs on the card or shows no variable for the Set in the Task view, a
-// Value that drops an entry or None or cuts one off, a weight typed at its entry that is not stored at that entry, and a To Sweep that
+// Catches a Use in Trials that leaves the axis's runs on the card or shows no variable for the Set in the Task view, a
+// Value that drops an entry or None or cuts one off, a weight typed at its entry that is not stored at that entry, and a Use Across Runs that
 // does not restore the axis's runs.
-test('To Field moves a Set into the run as a variable of the Task, its weights are edited there, and To Sweep moves it back', { tag: '@slow' }, async ({ page, request }) => {
+test('Use in Trials moves a Set into the run as a variable of the Task, its weights are edited there, and Use Across Runs moves it back', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await setFieldLoads());
   const card = page.locator('[data-map-step="train"]');
   const marks = card.locator('.studio-map-run-mark');
@@ -21,7 +21,7 @@ test('To Field moves a Set into the run as a variable of the Task, its weights a
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(marks).toHaveCount(3);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'To Field', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
   await expect(marks).toHaveCount(1);
 
   await mapStep(page, 'train').click();
@@ -57,7 +57,7 @@ test('To Field moves a Set into the run as a variable of the Task, its weights a
 
   await row.hover();
   await row.getByRole('button', { name: 'Variable Loads', exact: true }).click();
-  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'To Sweep', exact: true }).click());
+  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'Use Across Runs', exact: true }).click());
   await expect(marks).toHaveCount(3);
   await expect(row).toHaveCount(0);
   const { revision } = await readSaved(request, projectPath);
@@ -79,7 +79,7 @@ test('a Set in the trials takes a condition on Task variables, refuses an unknow
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'To Field', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
   await expect(condition).toHaveValue('');

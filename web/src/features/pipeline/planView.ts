@@ -28,6 +28,8 @@ export interface PlanSweepView {
   readonly id: string;
   readonly label: string;
   readonly values: readonly PlanSweepValueView[];
+  /** The Set the axis reads, when the step uses one across runs. */
+  readonly set?: string;
 }
 
 /** A retained result of a run whose validity the backend reports. */

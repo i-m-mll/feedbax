@@ -14,7 +14,8 @@ import {
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
-  StudioPipelineMap, StudioPipelineMapDrawer, type MapStepRename, type PipelineMapStepSource,
+  StudioPipelineMap, StudioPipelineMapDrawer, type CardMenu, type CardMenuCommand, type CardMenuId, type MapStepRename,
+  type PipelineMapStepSource,
 } from '@/components/pipeline/StudioPipelineMap';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/StepInsertMenu';
@@ -126,7 +127,7 @@ import { useStepTrials } from './useStepTrials';
 import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
-import { OfferedSets, setAuthoring } from './setAuthoring';
+import { UseSetItems, setAuthoring } from './setAuthoring';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
@@ -312,7 +313,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   latestRevision.current = saved.revision;
   const [resultAttempt, setResultAttempt] = useState<{ runId: string; jobId: string }>();
   const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportViewSource[] }>();
-  const [sweepStep, setSweepStep] = useState<string>();
+  const [openCardMenu, setOpenCardMenu] = useState<{ step: string; id: CardMenuId }>();
   const submission = useRef<{ intent: string; token: string }>(undefined);
   const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
@@ -1813,20 +1814,30 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       { enabled: insertion.enabled, subject, instance: JSON.stringify(source ?? null) });
   }
 
-  function newSweepCommand(stepId: string, subject?: string) {
-    if (!canAuthorSweep(stepId)) return undefined;
-    return bindStudioCommand('newSweep', () => setSweepStep(stepId), { enabled: applies, subject, instance: stepId });
+  function cardMenuCommands(stepId: string, subject?: string): CardMenuCommand[] {
+    if (!canAuthorSweep(stepId)) return [];
+    return [
+      bindStudioCommand('newSweep', () => setOpenCardMenu({ step: stepId, id: 'newSweep' }), { enabled: applies, subject, instance: stepId }),
+      sets.useSet(stepId, () => setOpenCardMenu({ step: stepId, id: 'useSet' }), subject),
+    ].filter((command) => !!command);
   }
-  const sweepMenu = sweepStep ? {
-    stepId: sweepStep,
-    close: () => setSweepStep(undefined),
+  const sweepStep = openCardMenu?.step;
+  const cardMenu: CardMenu | undefined = sweepStep && openCardMenu.id === 'useSet' ? {
+    stepId: sweepStep, id: 'useSet',
+    close: () => setOpenCardMenu(undefined),
+    items: <UseSetItems editor={editor} step={sweepStep} choose={(set) => sets.applySet(sweepStep, set, () => {
+      selection.select(selectStep(latestState.current, sweepStep));
+    })} />,
+  } : sweepStep ? {
+    stepId: sweepStep, id: 'newSweep',
+    close: () => setOpenCardMenu(undefined),
     items: <>
       <SweepFieldItems editor={editor} stepId={sweepStep} onChoose={(anchor) => {
         const current = latestState.current;
         if (current.selection?.kind !== 'values' || current.selection.stepId !== sweepStep) {
           selection.select(selectStep(current, sweepStep));
         }
-        setSweepStep(undefined);
+        setOpenCardMenu(undefined);
         setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
         setFieldFocus({ key: crypto.randomUUID(), step: sweepStep, target: anchor, kind: 'sweep' });
       }} />
@@ -1834,13 +1845,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         run={plans.current ? shown?.window_map?.rows.find(({ key }) => key.step === sweepStep && key.variant === variant)?.key : undefined}
         onChoose={(anchor, view) => {
           selection.select(selectStep(latestState.current, sweepStep));
-          setSweepStep(undefined);
+          setOpenCardMenu(undefined);
           setWindowState((window) => showProjectWindowView(window, view, focusSlot));
           setFieldFocus({ key: crypto.randomUUID(), step: sweepStep, target: anchor, kind: 'sweep' });
         }} />
-      <OfferedSets editor={editor} step={sweepStep} choose={(set) => sets.applySet(sweepStep, set, () => {
-        selection.select(selectStep(latestState.current, sweepStep));
-      })} />
     </>,
   } : undefined;
 
@@ -1964,7 +1972,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }
     },
     onProblems: (step: string, opener: HTMLButtonElement) => setPanel({ kind: 'problems', scope: { step, variant }, opener }),
-    newStepCommand, newSweepCommand, onChooseStep: chooseMapStep, runMenu, axisMenu,
+    newStepCommand, cardMenuCommands, onChooseStep: chooseMapStep, runMenu, axisMenu,
     documentScope: activeDocumentScope && activeDocumentScope.users.size > 1 ? activeDocumentScope : undefined,
     reached: activeDocumentScope ? undefined
       : reachedSteps && new Set([...reachedSteps].filter((id) => id !== step?.id)),
@@ -2041,7 +2049,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
     ...report.commands,
-    step && newSweepCommand(step.id),
+    ...step ? cardMenuCommands(step.id) : [],
     windowState.mode !== 'map' && focusView === 'runs' && pivotCommand(focusSlot),
     bindStudioCommand('undo', () => { void moveHistory('undo'); }, {
       enabled: !!snapshot.undoName && !outside,
@@ -2073,7 +2081,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         focusRequest={focusRequest}
         onBack={selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
-          activeStepId={selection.stepId} viewportRef={mapViewport} sweepMenu={sweepMenu} pick={mapPick} choosing={choosing}
+          activeStepId={selection.stepId} viewportRef={mapViewport} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}

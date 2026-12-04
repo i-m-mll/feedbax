@@ -3,7 +3,7 @@ import { shownError } from '@/api/shownErrors';
 import { prepareSetEdit, readSetsOffered } from '@/api/studioAuthoring';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import type { BarControl } from '@/components/ui/CommandBar';
-import { MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem, MenuSeparator } from '@/components/ui/Menu';
+import { MenuGroup, MenuGroupLabel, MenuItem, MenuRadioGroup, MenuRadioItem } from '@/components/ui/Menu';
 import { Select } from '@/components/ui/Select';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { selectSweepValue, selectedRuns, type PipelineSelectionState } from '@/features/pipeline/selection';
@@ -104,7 +104,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /**
    * Save Set and Inline Set on a step's authored axis, which convert between its values and the Model differences of a
    * Set and so apply only while the step reads a Model document (`model`); Add Entry on an axis whose Set has no
-   * entries (`empty`), which Duplicate Run cannot copy one of; and To Field on a Train or Evaluate Set axis, which moves the Set
+   * entries (`empty`), which Duplicate Run cannot copy one of; and Use in Trials on a Train or Evaluate Set axis, which moves the Set
    * into the run's trials.
    */
   function axisCommands(step: string, axis: string, { model, empty }: { model: boolean; empty: boolean }): StudioCommand[] {
@@ -126,7 +126,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     ];
   }
 
-  /** Moves a Set the step's trials apply back to the sweep axis `axis`, whose runs it was moved out of. */
+  /** Use Across Runs: moves a Set the step's trials apply back to the axis `axis`, one run per entry. */
   function toSweep(step: string, axis: string): StudioCommand {
     return bindStudioCommand('toSweep', () => {
       void perform(async () => {
@@ -241,10 +241,17 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     };
   }
 
-  /** Adds a sweep reading `set` to the step. */
+  /** Use Set on a step that can use a Set across runs; `open` shows its menu of the Sets the step can use. */
+  function useSet(step: string, open: () => void, subject?: string) {
+    const kind = project.steps?.[step]?.kind;
+    if (kind !== 'train' && kind !== 'evaluate' && kind !== 'synthesize') return undefined;
+    return bindStudioCommand('useSet', open, { enabled: applies, subject, instance: step });
+  }
+
+  /** Uses `set` across runs on the step: an axis that reads it, one run per entry. */
   function applySet(step: string, set: string, done: () => void) {
     void perform(async () => {
-      await store(studioAccessibleName('newSweep', set), { kind: 'apply_set', step, set });
+      await store(studioAccessibleName('useSet', set), { kind: 'apply_set', step, set });
       done();
     }, refuseStep(step));
   }
@@ -278,13 +285,13 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     };
   }
 
-  return { duplicateRun, axisCommands, toSweep, fieldWeight, entryTask, selectedEntry, removeValue, axisPicker, applySet, combination };
+  return { duplicateRun, axisCommands, toSweep, fieldWeight, entryTask, selectedEntry, removeValue, axisPicker, useSet, applySet, combination };
 }
 
 export type SetAuthoring = ReturnType<typeof setAuthoring>;
 
-/** The sets offered to a step, below the fields of its Add Sweep menu. */
-export function OfferedSets({ editor, step, choose }: {
+/** The items of a step's Use Set menu: the Sets the step can use. */
+export function UseSetItems({ editor, step, choose }: {
   editor: ProjectEditController; step: string; choose: (set: string) => void;
 }) {
   const { saved } = editor.getSnapshot();
@@ -292,9 +299,7 @@ export function OfferedSets({ editor, step, choose }: {
     queryKey: ['sets-offered', saved.project_id, saved.revision, step],
     queryFn: ({ signal }) => readSetsOffered(saved.project_id, { revision: saved.revision, step }, signal),
   });
-  if (!offered.data?.length) return null;
-  return <>
-    <MenuSeparator />
-    {offered.data.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>)}
-  </>;
+  if (!offered.data) return null;
+  if (!offered.data.length) return <MenuItem disabled><StudioName id="none" /></MenuItem>;
+  return offered.data.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>);
 }

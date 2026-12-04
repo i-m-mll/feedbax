@@ -524,7 +524,7 @@
   transform: translateY(-50%);
 }
 
-/* A card's own controls (its output handle, New Step, Add Sweep) show while the card is hovered, has the keyboard or is selected, and while one of them holds an open menu. */
+/* A card's own controls (its output handle, New Step, Add Sweep, Use Set) show while the card is hovered, has the keyboard or is selected, and while one of them holds an open menu. */
 .studio-map-attention {
   opacity: 0;
 }

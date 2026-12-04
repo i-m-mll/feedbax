@@ -78,7 +78,7 @@ function Initializes({ variable, initializes }: { variable: string; initializes?
  */
 export function TaskVariables({ variables, sets = [], unstarted = [], selected, select, edits, drawn }: {
   variables: readonly TaskVariable[];
-  /** The Sets the step's trials apply, each a row after the variables with To Sweep in its menu. */
+  /** The Sets the step's trials apply, each a row after the variables with Use Across Runs in its menu. */
   sets?: readonly (TaskSetVariable & { readonly toSweep?: StudioCommand })[];
   /** The paired Model's values no variable initializes that the Task has a problem with, each a row after the Sets. */
   unstarted?: readonly UnstartedValue[];
