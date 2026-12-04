@@ -1878,6 +1878,7 @@ def _evaluate_set_problem(key: RunKey, error: SetFieldProblem) -> ProjectDiagnos
         path = (*path, "entries", error.entry, *error.member_path)
     return ProjectDiagnostic(
         ResolutionCode.INVALID_PAYLOAD, pointer(path), str(error), key.step, row=key.row, variant=key.variant,
+        document=error.set_name,
     )
 
 

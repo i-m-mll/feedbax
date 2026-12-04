@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { appTip } from '@window-shell/browser/tooltip';
 import { ChevronDown, ChevronRight, MoreHorizontal, Plus } from 'lucide-react';
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useRef, useState, type ReactNode } from 'react';
+import clsx from 'clsx';
 import { newestRead } from '@/api/queryClient';
 import { readSetView } from '@/api/studioAuthoring';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
@@ -29,7 +30,7 @@ import type { PlanStepView } from '@/features/pipeline/planView';
 import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import type { ProjectWindowViewRegion } from '@/features/projectWindow/ProjectWindow';
 import type {
-  AuthoredExpressionValue, Project, StudioSetChange, StudioSetView, StudioSetViewEntry,
+  AuthoredExpressionValue, Project, StudioSetChange, StudioSetMember, StudioSetView, StudioSetViewEntry,
 } from '@/generated/studioContracts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import { FamilyCount } from '../FamilyOver';
@@ -238,22 +239,52 @@ function SetTable({ model, view }: { model: SetViewModel; view: StudioSetView })
             related={!chosen && marks.entries.has(entry.key)} model={model} edits={edits}
             renaming={renaming === entry.key} setRenaming={(editing) => setRenaming(editing ? entry.key : undefined)}
             refusal={refusals[entry.key]} refuse={refuse(entry.key)} />
-          {open && entry.members?.map((member) => <TableRow key={member.key} className="text-shell-muted"
-            related={chosen && marks.scope?.member === member.key}
-            onPointerDown={() => model.choose(entry.key, member.key)}>
-            <TableRowHeader><span className="block truncate pl-5">{member.label}</span></TableRowHeader>
-            <TableCell>{Object.values(member.indices).join(', ')}</TableCell>
-            {labels.map((label) => <TableCell key={label} className="font-mono">
-              {valueText(member.variables.find((variable) => variable.label === label)?.value)}
-            </TableCell>)}
-            {addingColumn && <TableCell />}
-            <TableCell />
-          </TableRow>)}
+          {open && !!entry.members?.length && <MemberRows entry={entry} labels={labels} adding={addingColumn}
+            marked={chosen ? marks.scope?.member : undefined} choose={(member) => model.choose(entry.key, member)} />}
         </Fragment>;
       })}
       {adding && <NewEntry add={edits.addEntry} done={() => setAdding(false)} cells={labels.length + (addingColumn ? 1 : 0) + 2} />}
     </tbody>
   </Table>;
+}
+
+/** How many of a family's members show before the rest scroll. */
+const shownMembers = 8;
+const memberCell = '!h-auto !py-0 align-top';
+
+/**
+ * A family's members, beneath it, muted and read only: each column's lines scroll together inside a fixed height, so a
+ * family of hundreds takes the room of a few. Choosing a member selects the family, with the member marked.
+ */
+function MemberRows({ entry, labels, adding, marked, choose }: {
+  entry: StudioSetViewEntry; labels: readonly string[]; adding: boolean; marked?: string; choose(member: string): void;
+}) {
+  const row = useRef<HTMLTableRowElement>(null);
+  const members = entry.members ?? [];
+  const follow = (from: HTMLElement) => {
+    for (const box of row.current?.querySelectorAll<HTMLElement>('[data-member-scroll]') ?? []) {
+      if (box !== from && box.scrollTop !== from.scrollTop) box.scrollTop = from.scrollTop;
+    }
+  };
+  const lines = (line: (member: StudioSetMember) => ReactNode, { bar = false, className }: { bar?: boolean; className?: string } = {}) =>
+    <div data-member-scroll="" onScroll={(event) => follow(event.currentTarget)}
+      style={{ maxHeight: `calc(var(--row-height) * ${shownMembers})` }}
+      className={clsx('overflow-y-auto', !bar && '[scrollbar-width:none]')}>
+      {members.map((member) => <div key={member.key} aria-current={member.key === marked || undefined}
+        className={clsx('flex h-row min-w-0 items-center truncate aria-[current]:bg-shell-row-selected', className)}
+        onPointerDown={() => choose(member.key)}>{line(member)}</div>)}
+    </div>;
+  return <TableRow ref={row} className="text-shell-muted">
+    <TableRowHeader className={memberCell} aria-label={studioAccessibleName('members', entry.label)}>
+      {lines((member) => <span className="truncate">{member.label}</span>, { className: 'pl-5' })}
+    </TableRowHeader>
+    <TableCell className={memberCell}>{lines((member) => Object.values(member.indices).join(', '))}</TableCell>
+    {labels.map((label) => <TableCell key={label} className={clsx(memberCell, 'font-mono')}>
+      {lines((member) => valueText(member.variables.find((variable) => variable.label === label)?.value))}
+    </TableCell>)}
+    {adding && <TableCell className={memberCell} />}
+    <TableCell className={memberCell}>{lines(() => null, { bar: true })}</TableCell>
+  </TableRow>;
 }
 
 /** An entry's row: its name with a family's count and disclosure, its indices, its variables' cells and its changes. */

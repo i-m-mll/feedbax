@@ -106,6 +106,14 @@ class StudioInputPlace(StrictModel):
     role: str
 
 
+class StudioSetPlace(StrictModel):
+    """A Set the step uses, and the entry of it the place names, when it names one."""
+
+    part: Literal["set"]
+    set: str
+    entry: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class StudioStepPlace(StrictModel):
     part: Literal["step"]
     field: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -113,7 +121,7 @@ class StudioStepPlace(StrictModel):
 
 StudioPlace = Annotated[
     StudioModelPlace | StudioTaskPlace | StudioObjectivePlace | StudioTrainingPlace | StudioMethodPlace
-    | StudioAnalysisPlace | StudioInputPlace | StudioStepPlace,
+    | StudioAnalysisPlace | StudioInputPlace | StudioSetPlace | StudioStepPlace,
     Field(discriminator="part"),
 ]
 
@@ -155,6 +163,7 @@ def definition_place(
     variable: str | None = None,
     start: StudioTaskStart | None = None,
     variation: Callable[[str], str | None] = lambda _name: None,
+    held_path: str | None = None,
 ) -> StudioPlace:
     """Name the part of a step's definition at ``parts``, a path from the step's root or its payload.
 
@@ -163,7 +172,8 @@ def definition_place(
     ``variable`` names the Task variable a link at ``parts`` belongs to, so the link is placed in its Initializes;
     ``start`` names the Model value a link at ``parts`` is missing for, so it is placed at that value's row.
     ``variation`` answers the dotted path a named variation entry patches, so the entry is placed
-    where its field lives.
+    where its field lives. A Set's slot is ``set_fields.<axis>`` or ``sweep.axes.<axis>``; ``held_path`` is the
+    pointer, inside the document ``document`` answers there, of the member a Problem of a Set used across runs is about.
     """
     parts = tuple(parts)
     if element is not None:
@@ -200,6 +210,11 @@ def definition_place(
             return StudioMethodPlace(
                 part="method", document=document(f"payload.{field}"), setting=".".join(rest) or None,
             )
+        case "set_fields" if len(rest) > 2 and rest[1] == "entries" and (name := document(f"set_fields.{rest[0]}")):
+            return StudioSetPlace(part="set", set=name, entry=rest[2])
+        case "sweep" if len(rest) == 3 and rest[::2] == ("axes", "set") and (name := document(f"sweep.axes.{rest[1]}")):
+            held = path_parts(held_path)
+            return StudioSetPlace(part="set", set=name, entry=held[1] if len(held) > 1 and held[0] == "entries" else None)
         case "params" if rest[:1] == ("variation",):
             target = path_parts(variation(rest[1])) if len(rest) > 1 else ()
             if target[:1] == ("task",):

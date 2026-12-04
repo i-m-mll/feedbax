@@ -831,10 +831,19 @@ def row_problems(plan: ProjectPlan, variants: tuple[str, ...] | None = None) -> 
     for row in plan.rows:
         if variants is not None and row.key.variant not in variants:
             continue
+        fields = plan.variant_projects[row.key.variant].steps[row.key.step].set_fields
+        documents = row.document_ids.get
+
+        def document(slot: str, fields=fields, documents=documents) -> str | None:
+            if slot.startswith("set_fields."):
+                field = fields.get(slot.removeprefix("set_fields."))
+                return field.axis.set if field is not None else None
+            return documents(slot)
+
         for problem in row.problems:
             parts = path_parts(problem.path)
             place = definition_place(
-                parts, row.document_ids.get, member=problem.model_address, variable=problem.variable, start=problem.start,
+                parts, document, member=problem.model_address, variable=problem.variable, start=problem.start,
                 variation=lambda _name, target=problem.variation_target: target,
             )
             source = problem.sweep_source
