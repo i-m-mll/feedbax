@@ -6,6 +6,7 @@ from pydantic import Field, JsonValue, RootModel, field_serializer, model_valida
 
 from feedbax.contracts.project_sweep import SetTrialSampling
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.expression_storage import AuthoredExpressionValue
 from feedbax.contracts.expression_values import (
     Expression, Level, NodePath, Problem, ScopedValue, ScopedValueBase, SetVariableOrigin, ValueType, WeightPart,
 )
@@ -23,7 +24,9 @@ from feedbax.contracts.studio_refinements import validate_cross_field_refinement
 from feedbax.contracts.studio_scene import ScenePoint
 from feedbax.contracts.studio_scope import StudioStoreChoice
 from feedbax.contracts.member_family import IndexName, StoredFamilyMember
-from feedbax.contracts.task_document import EpochSteps, PythonTaskSelection, StoredTaskDocument, StoredVariable, TaskDocument
+from feedbax.contracts.task_document import (
+    EpochSteps, PythonTaskSelection, StoredTaskDocument, StoredValidationTrial, StoredVariable, TaskDocument,
+)
 from feedbax.contracts.task_structure import TaskStructureChange
 from feedbax.contracts.trial_record import TrialAnchorPlace, TrialSignalPlace, TrialVariablePlace
 
@@ -237,6 +240,37 @@ class StudioTrialStructureDraw(RootModel[Annotated[
     pass
 
 
+class StudioValidationMembersRequest(StrictModel):
+    """The members of the validation trial family stored at ``key``."""
+
+    key: str
+    trial: StoredValidationTrial
+
+
+class StudioValidationMember(StrictModel):
+    """One member of a validation trial family: its name, and the values it gives with its index values bound."""
+
+    label: str
+    variables: dict[str, AuthoredExpressionValue]
+    epoch_steps: dict[str, AuthoredExpressionValue]
+
+
+class StudioValidationMembersListed(StrictModel):
+    kind: Literal["listed"]
+    members: list[StudioValidationMember]
+
+
+class StudioValidationMembersRefused(StrictModel):
+    kind: Literal["refused"]
+    reason: str
+
+
+class StudioValidationMembers(RootModel[Annotated[
+    StudioValidationMembersListed | StudioValidationMembersRefused, Field(discriminator="kind"),
+]]):
+    pass
+
+
 class StudioTrialEpoch(StrictModel):
     """An epoch of the paired task; ``steps`` once the Task pairs with the Model."""
 
@@ -276,6 +310,10 @@ class StudioSetFieldEntry(StoredFamilyMember):
     label: str | None
     weight: WeightPart | StudioSetEntryParts | None
     member_count: int | None = None
+    chance: float | None = None
+    """The chance a trial gets the entry, or one member of a family, worked out from the parts: a part over the sum of
+    the parts, each member of a family counting its family's part; On over On and Off for a co-occurring entry.
+    None under Listed sampling."""
 
     @model_validator(mode="after")
     def _entry_label(self):

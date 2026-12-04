@@ -17,6 +17,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_edit import SelectedRuns, ModelEditCommand
 from feedbax.contracts.project import Sha256
 from feedbax.contracts.project_inputs import ProjectName
+from feedbax.contracts.studio_scope import StudioSetEntryRef
 from feedbax.contracts.project_sweep import RangeValues, SampleValues
 from feedbax.contracts.studio_authoring import StudioRunSelection
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
@@ -54,6 +55,9 @@ class ModelFieldRequest(StudioRunSelection):
     document: ProjectName
     owner: ModelAddress
     evaluate_scope: SelectedRuns | None = None
+    entry: StudioSetEntryRef | None = None
+    """The Set entry in scope on ``run``'s step: fields read the Model with the entry applied, its variables are named
+    first, and an edit is refused while it has a Problem."""
     address: ModelAddress | None = None
     edit: Annotated[
         FieldTextEdit | FieldKindEdit | FieldNameEdit | FieldResetEdit, Field(discriminator="kind"),

@@ -321,6 +321,7 @@ export function studioPlaceName(place: StudioPlace | null) {
     case 'method': return place.setting ? humanizeLabel(place.setting.split('.').at(-1)!) : studioName('trainingMethod');
     case 'analysis': return place.name;
     case 'input': return humanizeLabel(place.role);
+    case 'set': return studioName(place.entry ? 'entry' : 'set');
     case 'step': return place.field ? humanizeLabel(place.field) : studioName('step');
     case undefined: return studioName('step');
   }

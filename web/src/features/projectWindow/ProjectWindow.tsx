@@ -1,6 +1,6 @@
 import {
   BarChart3, Columns2, Crosshair, FileText, GitBranch, Image, List,
-  Map as SceneIcon, PanelBottom, PanelTop, Pin, Rows2, Settings, Settings2, Target, Workflow, X,
+  Map as SceneIcon, PanelBottom, PanelTop, Pin, Rows2, Rows3, Settings, Settings2, Target, Workflow, X,
   type LucideIcon,
 } from 'lucide-react';
 import { StudioLogo } from '../../components/StudioLogo';
@@ -99,6 +99,7 @@ export const viewGlyphs = {
   model: GitBranch,
   task: Crosshair,
   objective: Target,
+  set: Rows3,
   scene: SceneIcon,
   results: BarChart3,
   analysis: Workflow,

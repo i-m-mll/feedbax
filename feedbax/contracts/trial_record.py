@@ -72,6 +72,16 @@ class TrialStateTrack(BaseModel):
     frame: str
 
 
+class TrialSetEntry(BaseModel):
+    """A Set entry one trial got, or a member of a family: the step's use of the Set by its axis, and the entry's label."""
+
+    axis: str
+    set: str
+    entry: str
+    member: str | None = None
+    label: str
+
+
 class TrialRecord(BaseModel):
     id: str
     inits: dict[str, JsonValue]
@@ -87,6 +97,8 @@ class TrialRecord(BaseModel):
     """Recorded world-frame state tracks, keyed by state Model address."""
     configurations: dict[str, JsonValue] = Field(default_factory=dict)
     """Recorded configuration state histories, keyed by state Model address."""
+    set_entries: list[TrialSetEntry] | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The entries the trial got of each Set its step uses in trials, when the record was drawn for that step."""
 
 
 class TrialRecords(BaseModel):

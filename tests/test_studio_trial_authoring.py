@@ -911,7 +911,8 @@ def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
 
 
 def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
-    """Entries that act at the same Model address are named apart, so the shelf can show each entry's window."""
+    """Entries that act at the same Model address are named apart, so the shelf can show each entry's window, and each
+    trial's record names the entry it got."""
     from feedbax.contracts.task_document import SetInterventionKey
     from feedbax.desktop.release import AppPaths
     from tests.support.managed_train_fixture import managed_train_project
@@ -952,8 +953,9 @@ def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
     onsets = {}
     for trial in trial_rows(sample.json()["drawn"]):
         (active,) = [key for key, window in trial["intervention_windows"].items() if any(window)]
-        onsets.setdefault(SetInterventionKey.model_validate_json(active).entry, set()).add(
-            trial["intervention_windows"][active].index(True))
+        entry = SetInterventionKey.model_validate_json(active).entry
+        onsets.setdefault(entry, set()).add(trial["intervention_windows"][active].index(True))
+        assert [(got["axis"], got["entry"]) for got in trial["set_entries"]] == [("pulse", entry)]
     assert onsets == {"early": {10}, "late": {20}}
 
 

@@ -253,11 +253,16 @@ class ProjectFolderService(ProjectFolder):
         )
 
         from feedbax.web.services.model_scope import model_edit_store
-        from feedbax.web.services.trial_scope import row_model
+        from feedbax.web.services.trial_scope import entry_row_model, row_model
 
         project_id = self.project_id(project_id)
         row = None
-        if body.rows:
+        if body.entry is not None:
+            row = entry_row_model(
+                self.read(project_id, revision=body.revision).project, body.step, body.document,
+                body.entry.set, body.entry.entry,
+            )
+        elif body.rows:
             if body.files:
                 raise ProjectFolderInvalid("A Model edit for selected runs writes no step files alongside it.")
             row = row_model(self, project_id, self.read(project_id, revision=body.revision).project, body)

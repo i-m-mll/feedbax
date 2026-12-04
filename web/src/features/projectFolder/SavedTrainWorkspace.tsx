@@ -14,7 +14,8 @@ import {
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
-  StudioPipelineMap, StudioPipelineMapDrawer, type MapStepRename, type PipelineMapStepSource,
+  StudioPipelineMap, StudioPipelineMapDrawer, type CardMenu, type CardMenuCommand, type CardMenuId, type MapStepRename,
+  type PipelineMapStepSource,
 } from '@/components/pipeline/StudioPipelineMap';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/StepInsertMenu';
@@ -41,14 +42,14 @@ import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
 import { Shown, type TextPart } from '@/components/ui/ShownText';
 import {
-  coversStep, emptyPipelineSelection, selectRun, selectStep, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
+  coversStep, emptyPipelineSelection, selectRun, selectStep, selectSweepGroup, selectSweepValue, selectedRuns, type MapWire, type PipelineSelection, type PipelineSelectionState,
 } from '@/features/pipeline/selection';
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
 import { useHeldGestures } from '@/features/projectWindow/heldGestures';
 import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
 import { ProblemRow, StudioProblems, problemEntries, scopedProblems, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
-import { holds } from './model/modelGraph';
+import { at, holds } from './model/modelGraph';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   noViews, pinProjectWindowSlot, projectWindowSlotView, showProjectWindowView, useProjectWindowState, type ProjectWindowSlot,
@@ -126,7 +127,11 @@ import { useStepTrials } from './useStepTrials';
 import { viewName, stepReport, useManagedReport } from './useManagedReport';
 import { ScrollFade } from '@/components/ui/ScrollFade';
 import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
-import { OfferedSets, setAuthoring } from './setAuthoring';
+import { UseSetItems, setAuthoring } from './setAuthoring';
+import { setEntries, setSelection, shownSet, useSetShown } from './set/setShown';
+import { setViewRegion } from './set/SetView';
+import { entryValues, stepSetUses } from './set/setUses';
+import { taskSetUses } from './task/taskSetUses';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { StudioName, studioLabel, studioTip } from '@/help/StudioName';
@@ -244,6 +249,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const actions = useStudioJobActions();
   const [windowState, setWindowState] = useProjectWindowState(saved.project_id);
   const drawerSections = useDrawerSections(windowState, setWindowState);
+  const setShown = useSetShown(windowState, setWindowState);
   const elements = useElementSelectionStore();
   const playhead = usePlayheadStore();
   const armedPick = usePick(elements);
@@ -312,7 +318,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   latestRevision.current = saved.revision;
   const [resultAttempt, setResultAttempt] = useState<{ runId: string; jobId: string }>();
   const [reportChoices, setReportChoices] = useState<{ revision: string; figures: ReportViewSource[] }>();
-  const [sweepStep, setSweepStep] = useState<string>();
+  const [openCardMenu, setOpenCardMenu] = useState<{ step: string; id: CardMenuId }>();
   const submission = useRef<{ intent: string; token: string }>(undefined);
   const [runSending, setRunSending] = useState(false);
   const { shown } = plans;
@@ -383,12 +389,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const axisMenu: AxisMenu = (stepId, axis) => {
     const planned = plan.steps.find(({ id }) => id === stepId);
     const values = planned?.sweeps.find(({ id }) => id === axis)?.values ?? [];
+    const reads = planned?.sweeps.find(({ id }) => id === axis)?.reads;
     const subject = planned?.kind === 'evaluate' ? planned.inputs.find(({ id }) => id === 'subject')?.sourceStepId : undefined;
     const model = modelDocumentId(planned?.documentIds) ??
       (subject ? modelDocumentId(plan.steps.find(({ id }) => id === subject)?.documentIds) : undefined);
     const [problem] = axisProblems(shown?.window_map, stepId, axis, variant);
     return {
       picker: sets.axisPicker(stepId, axis),
+      open: reads?.kind === 'set' ? () => {
+        if (selection.stepId !== stepId) selection.select(selectStep(latestState.current, stepId));
+        setShown.open({ set: reads.set }, focusSlot);
+      } : undefined,
       commands: sets.axisCommands(stepId, axis, { model: !!model, empty: !values.some(({ id }) => id !== unvalued) }),
       removeValue: (value, label) => sets.removeValue(stepId, axis, value, label),
       refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem?.detail,
@@ -498,7 +509,36 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     results: !!plans.error || shownResult.unread || operationsUnread || !!shownResult.row || !!shownResult.evaluation?.checkpoint_series ||
       !!shownResult.evaluation?.result?.origin || operationProducts,
     report: !!stepReport(snapshot, step?.id).report,
+    sets: stepSetUses(saved.project, step.id).length > 0,
   });
+  /** The Set the Set view shows on the step, and the rows and entry in scope the selection gives it. */
+  const setOnStep = step && shownSet(saved.project, step.id, setShown.shown);
+  const setMarks = setSelection({ project: saved.project, composed: saved.composed, step, selection: state.selection, shown: setOnStep });
+  /**
+   * The entry in scope as every Model view of the step reads it; `[×]` in their headers leaves it. Where the step uses
+   * the Set across runs and the selection is one run, the view edits that run; a family's runs are edited as the entry.
+   */
+  const scopeRuns = setMarks.scope && setMarks.axis !== undefined && step
+    ? entryValues(step, setMarks.axis, setEntries(saved.project, saved.composed, setMarks.scope.set), setMarks.scope.entry) : [];
+  const entryInScope = setMarks.scope && {
+    ref: { set: setMarks.scope.set, entry: setMarks.scope.entry },
+    runs: setMarks.scope.member !== undefined || scopeRuns.length === 1,
+    set: labelOf(saved.project.documents, setMarks.scope.set),
+    label: labelOf(setEntries(saved.project, saved.composed, setMarks.scope.set), setMarks.scope.entry),
+    leave: () => chooseSetEntry(setMarks.scope!.set, null),
+  };
+  /** Selects `entry` of the shown Set: its runs, where the step uses the Set across runs, else the entry itself. */
+  function chooseSetEntry(set: string, entry: string | null, member?: string) {
+    if (!step) return;
+    if (!setMarks.axis) {
+      setShown.choose(entry === null ? { set } : { set, entry, ...member !== undefined && { member } });
+      return;
+    }
+    const values = entry === null ? [] : entryValues(step, setMarks.axis, setEntries(saved.project, saved.composed, set), entry);
+    selection.select(values.length ? selectSweepGroup(step.id, [{ sweepId: setMarks.axis, valueIds: values }])
+      : selectStep(latestState.current, step.id));
+    setShown.choose({ set });
+  }
   const pins = windowState.secondaryView ? windowState.pins ?? {} : {};
   const preferredView = (slot: ProjectWindowSlot) => slot === 'primary' ? windowState.primaryView : windowState.secondaryView;
   /** The slot pinned to a step other than the selected one whose Scene is shown, which the clock reads. */
@@ -808,6 +848,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     run: clockSubject ? clockSubject.namedRun : figureRun ?? namedRun,
     stored: clockSubject ? clockSubject.stored : stored, evaluation: clockEvaluation, trials: clockTrials,
     sceneVisible: windowState.mode !== 'map' && [primaryView, secondaryView].includes('scene'), elements, playhead,
+    openEntry: (entry) => setShown.open(entry, focusSlot),
     shelfView: windowState.mode === 'map' ? undefined : primaryView ?? undefined,
   });
   const evaluationReplay = trialClock.replay;
@@ -889,6 +930,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     fieldRows: state.selection && !singleStep && state.selection.kind !== 'steps' ? selectedDefinitionRows.map(({ key }) => key.row) : undefined,
     fieldAxes: valueTerms && Object.fromEntries(valueTerms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
     sourceNaming: { exceptions: exceptionMention },
+    entry: entryInScope,
   };
   function setModelPath(slot: ProjectWindowSlot, document: string, path: string[]) {
     setWindowState((current) => ({
@@ -902,7 +944,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       return {
         ...detailInputs, focus: null, selection: null, wholeStep: false, namedRun: undefined, documentScopes: { graph: undefined, task: undefined },
         valueEditing: false, evaluateScope: undefined, stored: loaded.model, modelProblems: [],
-        selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined, fieldAxes: undefined,
+        selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined, fieldAxes: undefined, entry: undefined,
       };
     }
     if (!subject.step) {
@@ -914,7 +956,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       sceneTrial: clocked ? trialClock.scene : restTrial, checkpoints: clocked ? evaluationReplay.checkpoints : undefined,
       namedRun: undefined, documentScopes: { graph: undefined, task: undefined }, valueEditing: false, evaluateScope: undefined,
       stored: subject.stored, modelProblems: [], selectedSweepValues: new Map<string, Set<string>>(), fieldRows: undefined,
-      fieldAxes: undefined, trial: subject.trial,
+      fieldAxes: undefined, trial: subject.trial, entry: undefined,
     };
   }
   const primary = useManagedProjectDetails({ ...slotDetailInputs('primary'), activeView: windowState.mode === 'map' ? 'hidden' : primaryView ?? 'hidden',
@@ -1116,6 +1158,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ? selectRun(state, { stepId, runId })
       : selectStep(state, stepId), scope);
     setExcludedUsers({});
+    if (place?.part === 'set') setShown.choose({ set: place.set, ...place.entry && { entry: place.entry } });
     setProblemReveal({ revision: saved.revision, variant: scope, runId, reveal: { step: stepId, name, place, view, reason, problem } });
     setWindowState((current) => showProjectWindowView(field && view === 'runs' ? { ...current, inspectorOpen: true } : current, view, focusSlot));
     if (field) setFieldFocus({ key: crypto.randomUUID(), step: stepId, target: field.target });
@@ -1813,20 +1856,33 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       { enabled: insertion.enabled, subject, instance: JSON.stringify(source ?? null) });
   }
 
-  function newSweepCommand(stepId: string, subject?: string) {
-    if (!canAuthorSweep(stepId)) return undefined;
-    return bindStudioCommand('newSweep', () => setSweepStep(stepId), { enabled: applies, subject, instance: stepId });
+  function cardMenuCommands(stepId: string, subject?: string): CardMenuCommand[] {
+    if (!canAuthorSweep(stepId)) return [];
+    return [
+      bindStudioCommand('newSweep', () => setOpenCardMenu({ step: stepId, id: 'newSweep' }), { enabled: applies, subject, instance: stepId }),
+      sets.useSet(stepId, () => setOpenCardMenu({ step: stepId, id: 'useSet' }), subject),
+    ].filter((command) => !!command);
   }
-  const sweepMenu = sweepStep ? {
-    stepId: sweepStep,
-    close: () => setSweepStep(undefined),
+  const sweepStep = openCardMenu?.step;
+  const cardMenu: CardMenu | undefined = sweepStep && openCardMenu.id === 'useSet' ? {
+    stepId: sweepStep, id: 'useSet',
+    close: () => setOpenCardMenu(undefined),
+    items: <UseSetItems editor={editor} step={sweepStep} choose={(set) => sets.applySet(sweepStep, set, () => {
+      selection.select(selectStep(latestState.current, sweepStep));
+    })} create={() => sets.newSet(sweepStep, 'across_runs', (set) => {
+      selection.select(selectStep(latestState.current, sweepStep));
+      setShown.open({ set }, focusSlot);
+    })} />,
+  } : sweepStep ? {
+    stepId: sweepStep, id: 'newSweep',
+    close: () => setOpenCardMenu(undefined),
     items: <>
       <SweepFieldItems editor={editor} stepId={sweepStep} onChoose={(anchor) => {
         const current = latestState.current;
         if (current.selection?.kind !== 'values' || current.selection.stepId !== sweepStep) {
           selection.select(selectStep(current, sweepStep));
         }
-        setSweepStep(undefined);
+        setOpenCardMenu(undefined);
         setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
         setFieldFocus({ key: crypto.randomUUID(), step: sweepStep, target: anchor, kind: 'sweep' });
       }} />
@@ -1834,13 +1890,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         run={plans.current ? shown?.window_map?.rows.find(({ key }) => key.step === sweepStep && key.variant === variant)?.key : undefined}
         onChoose={(anchor, view) => {
           selection.select(selectStep(latestState.current, sweepStep));
-          setSweepStep(undefined);
+          setOpenCardMenu(undefined);
           setWindowState((window) => showProjectWindowView(window, view, focusSlot));
           setFieldFocus({ key: crypto.randomUUID(), step: sweepStep, target: anchor, kind: 'sweep' });
         }} />
-      <OfferedSets editor={editor} step={sweepStep} choose={(set) => sets.applySet(sweepStep, set, () => {
-        selection.select(selectStep(latestState.current, sweepStep));
-      })} />
     </>,
   } : undefined;
 
@@ -1964,7 +2017,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }
     },
     onProblems: (step: string, opener: HTMLButtonElement) => setPanel({ kind: 'problems', scope: { step, variant }, opener }),
-    newStepCommand, newSweepCommand, onChooseStep: chooseMapStep, runMenu, axisMenu,
+    newStepCommand, cardMenuCommands, onChooseStep: chooseMapStep, runMenu, axisMenu,
     documentScope: activeDocumentScope && activeDocumentScope.users.size > 1 ? activeDocumentScope : undefined,
     reached: activeDocumentScope ? undefined
       : reachedSteps && new Set([...reachedSteps].filter((id) => id !== step?.id)),
@@ -2041,7 +2094,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
     ...report.commands,
-    step && newSweepCommand(step.id),
+    ...step ? cardMenuCommands(step.id) : [],
     windowState.mode !== 'map' && focusView === 'runs' && pivotCommand(focusSlot),
     bindStudioCommand('undo', () => { void moveHistory('undo'); }, {
       enabled: !!snapshot.undoName && !outside,
@@ -2071,9 +2124,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         pins={{ primary: slotPinning('primary'), secondary: slotPinning('secondary') }}
         commands={commands} mapCommands={canvasViewportCommands(() => mapViewport.current, plan.steps.length > 0)}
         focusRequest={focusRequest}
-        onBack={selection.back} onForward={selection.forward}
+        onBack={setShown.back ?? selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
-          activeStepId={selection.stepId} viewportRef={mapViewport} sweepMenu={sweepMenu} pick={mapPick} choosing={choosing}
+          activeStepId={selection.stepId} viewportRef={mapViewport} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
@@ -2195,6 +2248,29 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 ? pickDocument('analysis', documentBase, documentScopes.analysis) : undefined,
             };
           }
+          if (view === 'set') {
+            if (!step || !setOnStep) return { body: null };
+            return setViewRegion({
+              editor, project: saved.project, step, shown: setOnStep, marks: setMarks, sets,
+              choose: (entry, member) => chooseSetEntry(setOnStep.set, entry, member),
+              show: setShown.choose,
+              goToUse: (use) => setWindowState((current) => showProjectWindowView(current, use.use === 'across_runs' ? 'runs' : 'task', slot)),
+              goToStep: (id) => selection.select(selectStep(latestState.current, id)),
+              openChange: stored && ((entry, change) => {
+                chooseSetEntry(setOnStep.set, entry);
+                const beside = slot === 'primary' ? 'secondary' : 'primary';
+                const { element } = change.address;
+                setWindowState((current) => ({
+                  ...showProjectWindowView(current, 'model', beside),
+                  modelPaths: { ...current.modelPaths, [beside]: { document: stored.id, path: [...change.address.composites] } },
+                }));
+                selectElement(elements, {
+                  document: stored.id, address: element.kind === 'field' ? at(change.address, element.parent) : change.address,
+                });
+              }),
+              resets: trialStep ? trial.view?.resets : undefined,
+            }, drawerSections);
+          }
           if ((view === 'task' || view === 'objective') && trialStep) {
             if (!namedRun) return { body: <StudioRegion state={{ kind: 'loading' }} /> };
             // A slot that names no document is chosen in its picker, which carries the plan's problem with it.
@@ -2235,6 +2311,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const picker = pickDocument('task', value.task_document ?? undefined, documentScopes.task);
               const unfed = unfedTasks(value);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
+              const setUses = taskSetUses({
+                sets, editor, step, someRuns: !wholeTrialStep, open: (set) => setShown.open({ set }, slot),
+                setName: (key) => nameIn(variantNames(plans.names, value.run.variant).documents, key),
+              });
               return {
                 padded: true,
                 picker: picker && { ...picker, documents: picker.documents.map((entry) => ({ ...entry, problem: unfed.get(entry.key) })) },
@@ -2242,15 +2322,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   ? <FocusedFields className="contents" request={fieldFocus?.step === step?.id && fieldFocus?.target?.startsWith('task:') ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     <TrialTaskDocument view={value} commit={commit} runs={runs} entries={entries} selected={selected} select={choose(document)}
-                      setName={(key) => nameIn(variantNames(plans.names, value.run.variant).documents, key)}
-                      toSweep={step && ((axis) => sets.toSweep(step.id, axis))}
-                      weigh={step && ((axis) => sets.fieldWeight(step.id, axis))}
+                      sets={setUses.edits} uses={setUses.uses}
                       drawn={drawnVariables(trialClock.trial)} />
                   </FocusedFields>
                   : <TrialTaskForm view={value} commit={commit} />),
                 drawer: <TrialTaskOutline sections={drawerSections} view={value} selected={selected} select={choose(document)} />,
                 inspector: termInspector
-                  || trialTaskInspector({ view: value, commit, runs, entries, selected, shown: trialClock.trial }),
+                  || trialTaskInspector({
+                    view: value, commit, runs, entries, sets: setUses.edits, uses: setUses.uses, selected, shown: trialClock.trial,
+                  }),
               };
             }
             const picker = train ? undefined : pickDocument('objective', value.objective_document ?? undefined, documentScopes.objective);

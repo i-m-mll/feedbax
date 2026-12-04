@@ -7,45 +7,42 @@ import { trialField } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-// Catches a To Field that leaves the axis's runs on the card or shows no variable for the Set in the Task view, a
-// Value that drops an entry or None or cuts one off, a weight typed at its entry that is not stored at that entry, and a To Sweep that
-// does not restore the axis's runs.
-test('To Field moves a Set into the run as a variable of the Task, its weights are edited there, and To Sweep moves it back', { tag: '@slow' }, async ({ page, request }) => {
+// Catches a Use in Trials that leaves the axis's runs on the card or shows no row for the Set in the Task's Sets, a
+// weights list that drops an entry or None, a weight typed at its entry that is not stored at that entry, a chance not
+// worked out from the parts, and a Use Across Runs that does not restore the axis's runs.
+test('Use in Trials moves a Set into the run\'s Sets, its weights are edited in the Inspector, and Use Across Runs moves it back', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await setFieldLoads());
   const card = page.locator('[data-map-step="train"]');
   const marks = card.locator('.studio-map-run-mark');
   const primary = page.locator('[data-slot="primary"]');
-  const row = primary.getByRole('table', { name: 'Variables', exact: true }).getByRole('row')
-    .filter({ has: page.getByRole('list', { name: 'Values Loads', exact: true }) });
+  const row = primary.locator('[data-set-use="load"]');
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const entries = inspector.locator('tr[data-entry]');
+  const weights = () => entries.getByRole('textbox').evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value));
+  const chances = () => entries.locator('[data-chance]').allTextContents();
+  const choose = () => row.getByRole('cell').last().click();
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(marks).toHaveCount(3);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'To Field', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
   await expect(marks).toHaveCount(1);
 
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
-  await expect(row.getByRole('listitem')).toHaveText(['Light', 'Mid', 'Heavy', 'None']);
-  const weights = () => row.getByRole('textbox', { name: /^Weight / }).evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value));
+  await choose();
+  await expect(entries).toHaveCount(4);
+  await expect(entries.last()).toHaveAttribute('data-entry', '');
   await expect.poll(weights).toEqual(['1', '1', '1', '1']);
-  // Each entry is whole within its cell, on the row's one line, once the list alone is scrolled to it.
-  expect(await row.getByRole('list', { name: 'Values Loads', exact: true }).evaluate((list) => {
-    const cell = list.closest('td')!;
-    return [...list.children].map((item) => {
-      list.scrollLeft += item.getBoundingClientRect().left - list.getBoundingClientRect().left;
-      cell.scrollTop = 0;
-      cell.scrollLeft = 0;
-      const [entry, box] = [item.getBoundingClientRect(), cell.getBoundingClientRect()];
-      return entry.top >= box.top && entry.bottom <= box.bottom && entry.left >= box.left && entry.right <= box.right;
-    });
-  })).toEqual([true, true, true, true]);
+  await expect.poll(chances).toEqual(['25%', '25%', '25%', '25%']);
 
-  await row.getByRole('textbox', { name: 'Weight Heavy', exact: true }).fill('3');
-  await row.getByRole('textbox', { name: 'Weight Heavy', exact: true }).press('Enter');
-  await row.getByRole('textbox', { name: 'Weight None', exact: true }).fill('0');
-  await row.getByRole('textbox', { name: 'Weight None', exact: true }).press('Enter');
+  const weight = (entry: string) => inspector.locator(`tr[data-entry="${entry}"]`).getByRole('textbox');
+  await weight('heavy').fill('3');
+  await weight('heavy').press('Enter');
+  await weight('').fill('0');
+  await weight('').press('Enter');
   await expect.poll(weights).toEqual(['1', '1', '3', '0']);
+  await expect.poll(chances).toEqual(['20%', '20%', '60%', '0%']);
   await expect(page.getByText('Edited', { exact: true })).toBeHidden();
   // Studio draws the weights before it saves them; a reload before the save lands would abort it.
   await expect.poll(async () => storedStep(await readSaved(request, projectPath), 'train')?.set_fields?.load?.sampling)
@@ -53,11 +50,12 @@ test('To Field moves a Set into the run as a variable of the Task, its weights a
   await page.reload();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await choose();
   await expect.poll(weights).toEqual(['1', '1', '3', '0']);
 
   await row.hover();
-  await row.getByRole('button', { name: 'Variable Loads', exact: true }).click();
-  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'To Sweep', exact: true }).click());
+  await row.getByRole('button', { name: /^Set / }).click();
+  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'Use Across Runs', exact: true }).click());
   await expect(marks).toHaveCount(3);
   await expect(row).toHaveCount(0);
   const { revision } = await readSaved(request, projectPath);
@@ -70,8 +68,7 @@ test('To Field moves a Set into the run as a variable of the Task, its weights a
 test('a Set in the trials takes a condition on Task variables, refuses an unknown name on its field, and clears', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await setFieldLoads());
   const card = page.locator('[data-map-step="train"]');
-  const condition = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Variables', exact: true })
-    .getByLabel('Condition', { exact: true });
+  const condition = page.locator('[data-slot="primary"] [data-set-use="load"]').getByLabel('Condition', { exact: true });
   const write = async (text: string) => {
     await condition.fill(text);
     await condition.press('Enter');
@@ -79,7 +76,7 @@ test('a Set in the trials takes a condition on Task variables, refuses an unknow
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'To Field', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
   await expect(condition).toHaveValue('');

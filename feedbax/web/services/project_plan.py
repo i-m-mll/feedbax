@@ -124,7 +124,7 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
-    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_coordinates, model_field_target, sweep_value_name,
+    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -176,6 +176,7 @@ from feedbax.contracts.rollout import CannotRun
 from feedbax.project_model_selection import trial_document_slots
 from feedbax.tasks.registry import PythonTaskRegistry
 from feedbax.web.services.axis_values import gather_axes
+from feedbax.web.services.set_authoring import trial_set_choices
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService, SettledProjectPlan
 from feedbax.project_members import figure_role_names
 
@@ -658,6 +659,7 @@ def plan_map(
                     )
                 elif axis.label is not None:
                     projected[key] = projected[key].model_copy(update={"name": axis.label})
+                projected[key] = projected[key].model_copy(update={"kind": axis_kind(axis)})
         return list(projected.values())
 
     def view_reference(
@@ -830,10 +832,19 @@ def row_problems(plan: ProjectPlan, variants: tuple[str, ...] | None = None) -> 
     for row in plan.rows:
         if variants is not None and row.key.variant not in variants:
             continue
+        fields = plan.variant_projects[row.key.variant].steps[row.key.step].set_fields
+        documents = row.document_ids.get
+
+        def document(slot: str, fields=fields, documents=documents) -> str | None:
+            if slot.startswith("set_fields."):
+                field = fields.get(slot.removeprefix("set_fields."))
+                return field.axis.set if field is not None else None
+            return documents(slot)
+
         for problem in row.problems:
             parts = path_parts(problem.path)
             place = definition_place(
-                parts, row.document_ids.get, member=problem.model_address, variable=problem.variable, start=problem.start,
+                parts, document, member=problem.model_address, variable=problem.variable, start=problem.start,
                 variation=lambda _name, target=problem.variation_target: target,
             )
             source = problem.sweep_source
@@ -1558,11 +1569,13 @@ class ProjectPlanService:
     def evaluation_replay(
         self, project_id: str, body: StudioSavedEvaluationReplayRequest,
     ) -> StudioTrialReplayResponse:
-        _, result = self._evaluation_result(project_id, body)
+        settled, result = self._evaluation_result(project_id, body)
+        key = RunKey(body.key.variant, body.key.step, body.key.row)
+        choices = trial_set_choices(settled.plan.variant_projects[key.variant], key.step)
         try:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
-                components=self.folders.components,
+                components=self.folders.components, set_choices=choices or None,
             )
         except CannotRun as error:
             raise ProjectFolderInvalid(str(error)) from error

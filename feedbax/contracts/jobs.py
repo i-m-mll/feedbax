@@ -443,6 +443,9 @@ class StudioProjectWindowMapAxis(StrictModel):
     id: str
     name: str
     values: list[StudioProjectWindowMapAxisValue]
+    kind: Literal["sweep", "set", "copies"] | None = None
+    """What the step's runs vary along on an axis the step authors: a sweep, a Set used across runs, or copies of a
+    run. None for an axis it does not author, such as an input's members."""
 
 
 StudioStepEditor = Literal["trials", "subject_runs", "objective"]
@@ -515,7 +518,7 @@ class StudioProjectWindowMapProblem(StrictModel):
             place=definition_place(
                 path_parts(diagnostic.path), lambda _slot: held,
                 element=diagnostic.element, element_name=diagnostic.element_name, member=diagnostic.model_address,
-                variation=lambda _name: diagnostic.variation_target,
+                variation=lambda _name: diagnostic.variation_target, held_path=diagnostic.document_path,
             ) if diagnostic.step else None,
             missing_subject=diagnostic.missing_subject,
             document_path=diagnostic.document_path, address=diagnostic.authored_file or source,

@@ -54,7 +54,9 @@ from feedbax.contracts.studio_project import (
     StudioProjectRevision,
     StudioProjectSnapshot,
 )
-from feedbax.contracts.studio_sets import StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest
+from feedbax.contracts.studio_sets import (
+    StudioSetEdit, StudioSetEditRequest, StudioSetsOffered, StudioSetsOfferedRequest, StudioSetView, StudioSetViewRequest,
+)
 from feedbax.contracts.studio_trials import (
     StudioDocumentChoice, StudioDocumentChoiceRequest, StudioTrialAuthoring, StudioTrialAuthoringRequest, StudioTrialExpressionMenuRequest,
 )
@@ -264,6 +266,18 @@ def prepare_set_edit(
     from feedbax.web.services.set_authoring import set_edit
 
     return _project_response(response, lambda: set_edit(request.app.state.project_folders, project_id, body))
+
+
+@router.post("/{project_id}/authoring/set-view", response_model_exclude_unset=True)
+def read_set_view(
+    project_id: ProjectName, body: StudioSetViewRequest, request: Request, response: Response,
+) -> StudioSetView:
+    from feedbax.web.services.set_view import set_view
+
+    components = request.app.state.bootstrap_state.bundle.components
+    return _project_response(
+        response, lambda: set_view(request.app.state.project_folders, project_id, body, components),
+    )
 
 
 @router.post("/{project_id}/authoring/sets-offered")

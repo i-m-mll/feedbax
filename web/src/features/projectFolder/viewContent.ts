@@ -5,9 +5,9 @@ import type { ProjectWindowView, ViewOffer } from '@/features/projectWindow/proj
 import type { StoredModelDocument, StudioProjectWindowMapProblem } from '@/generated/studioContracts';
 
 export const viewsByKind = {
-  train: ['runs', 'model', 'task', 'objective', 'training', 'scene', 'results'],
-  synthesize: ['runs', 'model', 'task', 'objective', 'results'],
-  evaluate: ['runs', 'model', 'task', 'objective', 'scene', 'results'],
+  train: ['runs', 'model', 'task', 'objective', 'set', 'training', 'scene', 'results'],
+  synthesize: ['runs', 'model', 'task', 'objective', 'set', 'results'],
+  evaluate: ['runs', 'model', 'task', 'objective', 'set', 'scene', 'results'],
   analyze: ['runs', 'analysis', 'figures', 'results'],
   report: ['runs', 'document'],
 } as const satisfies Record<PlanStepView['kind'], readonly ProjectWindowView[]>;
@@ -35,6 +35,8 @@ export interface ViewSubject {
   readonly results: boolean;
   /** Whether the step holds a report document. */
   readonly report: boolean;
+  /** Whether the step uses a Set, across runs or in trials. */
+  readonly sets: boolean;
 }
 
 /** Whether `shown` holds step `stepId`: a step authored after the revision it was read at is not in it yet. */
@@ -64,6 +66,8 @@ export function viewAbsence(view: ProjectWindowView, subject: ViewSubject): stri
       return subject.scenePlaces === false ? studioReason('planarSceneUnavailable', studioName('model')) : undefined;
     case 'results':
       return subject.results ? undefined : studioReason('emptySelection', studioName('run'));
+    case 'set':
+      return subject.sets ? undefined : studioReason('usesNoSet', step.label);
     case 'document':
       return subject.report ? undefined : studioReason('definitionUnavailable', studioName('document'));
     default:

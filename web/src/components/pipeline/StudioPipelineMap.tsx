@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { ChevronRight, Plus } from 'lucide-react';
+import { ChevronRight, Layers, Plus } from 'lucide-react';
 import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
   memo,
@@ -119,9 +119,10 @@ export interface StudioPipelineMapProps {
   presentation?: Readonly<Record<string, PipelineCardPresentation>>;
   onPresentationChange?: (stepId: string, presentation: PipelineCardPresentation) => void | Promise<unknown>;
   newStepCommand?: (source?: PipelineMapStepSource, subject?: string) => StudioCommand | undefined;
-  newSweepCommand?: (stepId: string, subject?: string) => StudioCommand | undefined;
-  /** The open menu of a step's sweepable fields, anchored at Add Sweep in its card's head. */
-  sweepMenu?: SweepMenu;
+  /** The commands in a card's head that each open a menu there: Add Sweep and Use Set. */
+  cardMenuCommands?: (stepId: string, subject?: string) => readonly CardMenuCommand[];
+  /** The open menu of one of a card's menu commands, anchored at its control in the card's head. */
+  cardMenu?: CardMenu;
   problemSteps?: ReadonlySet<string>;
   onProblems?: (stepId: string, opener: HTMLButtonElement) => void;
   activeStepId?: string | null;
@@ -206,8 +207,12 @@ function stepGestures(
   };
 }
 
-export interface SweepMenu {
+export type CardMenuId = 'newSweep' | 'useSet';
+export type CardMenuCommand = StudioCommand & { readonly id: CardMenuId };
+
+export interface CardMenu {
   readonly stepId: string;
+  readonly id: CardMenuId;
   readonly items: ReactNode;
   close(): void;
 }
@@ -282,16 +287,19 @@ function cardStatus(counts: PlanStepView['statusCounts'] = {}): CardStatus | und
   return states.length && states.every((state) => state === 'succeeded') ? 'success' : undefined;
 }
 
-function NewSweep({ command, menu }: { command: StudioCommand; menu?: SweepMenu }) {
+const cardMenuGlyphs: Record<CardMenuId, typeof Plus> = { newSweep: Plus, useSet: Layers };
+
+function CardMenuControl({ command, menu }: { command: CardMenuCommand; menu?: CardMenu }) {
+  const Glyph = cardMenuGlyphs[command.id];
   // The items stay while the menu closes: removing the chosen one would send focus back to the trigger, away from
   // where the choice put it.
   const items = useRef<ReactNode>(undefined);
   if (menu) items.current = menu.items;
   return (
     <Menu open={!!menu} onOpenChange={(open) => { if (open) command.run(); else menu?.close(); }}>
-      <MenuTrigger render={<IconButton variant="default" size="mark" label={command.label} icon={<Plus aria-hidden="true" />}
+      <MenuTrigger render={<IconButton variant="default" size="mark" label={command.label} icon={<Glyph aria-hidden="true" />}
         className="studio-map-attention" {...commandAttributes(command)} disabled={!command.enabled} />} />
-      <MenuContent aria-label={studioName('newSweep')}>{items.current}</MenuContent>
+      <MenuContent aria-label={studioName(command.id)}>{items.current}</MenuContent>
     </Menu>
   );
 }
@@ -309,8 +317,8 @@ export const StepCard = memo(function StepCard({
   reached,
   onPresentationChange,
   newStep,
-  newSweep,
-  sweepMenu,
+  menuCommands,
+  cardMenu,
   onProblems,
   compact,
   dimmed,
@@ -335,8 +343,8 @@ export const StepCard = memo(function StepCard({
   reached?: boolean;
   onPresentationChange?: StudioPipelineMapProps['onPresentationChange'];
   newStep?: StudioCommand;
-  newSweep?: StudioCommand;
-  sweepMenu?: SweepMenu;
+  menuCommands?: readonly CardMenuCommand[];
+  cardMenu?: CardMenu;
   onProblems?: StudioPipelineMapProps['onProblems'];
   compact: boolean;
   dimmed: boolean;
@@ -423,8 +431,9 @@ export const StepCard = memo(function StepCard({
         >
           <StepName step={step} />
         </Button>} />}
-        {!compact && newSweep && !renamingStep(rename, step.id, 'card') && (
-          <span className="flex shrink-0 pr-2"><NewSweep command={newSweep} menu={sweepMenu} /></span>
+        {!compact && !!menuCommands?.length && !renamingStep(rename, step.id, 'card') && (
+          <span className="flex shrink-0 gap-1 pr-2">{menuCommands.map((command) =>
+            <CardMenuControl key={command.id} command={command} menu={cardMenu?.id === command.id ? cardMenu : undefined} />)}</span>
         )}
       </CardHead>
       {related > 0 && <span id={`${id}-related`} className="sr-only">{studioCountOf(related, step.runs.length)}</span>}
@@ -876,8 +885,8 @@ export function StudioPipelineMap({
   presentation,
   onPresentationChange,
   newStepCommand,
-  newSweepCommand,
-  sweepMenu,
+  cardMenuCommands,
+  cardMenu,
   problemSteps,
   onProblems,
   activeStepId,
@@ -1019,8 +1028,8 @@ export function StudioPipelineMap({
                 pickRuns={choosing?.step === step.id ? choosing.toggle : undefined}
                 onPresentationChange={onPresentationChange}
                 newStep={newStepCommand?.({ stepId: step.id, selection: stepRunSelection(state.selection, step.id) }, step.label)}
-                newSweep={newSweepCommand?.(step.id, step.label)}
-                sweepMenu={sweepMenu?.stepId === step.id ? sweepMenu : undefined}
+                menuCommands={cardMenuCommands?.(step.id, step.label)}
+                cardMenu={cardMenu?.stepId === step.id ? cardMenu : undefined}
                 onProblems={problemSteps?.has(step.id) ? onProblems : undefined}
                 runMenu={runMenu}
                 axisMenu={axisMenu}

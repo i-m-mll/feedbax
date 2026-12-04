@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from math import prod
 from typing import TYPE_CHECKING
 
@@ -13,7 +14,7 @@ from feedbax.contracts._request_codec import same_typed_value
 
 from feedbax.contracts.trial_record import (
     TaskEpochShare, TaskSignalAggregate, TaskTimelineCue, TaskVariableRange, TrialAggregate, TrialRecord,
-    TrialRecords, TrialTerm, TrialTermAggregate,
+    TrialRecords, TrialSetEntry, TrialTerm, TrialTermAggregate,
 )
 from feedbax.contracts.rollout_dataset import intervention_key
 if TYPE_CHECKING:
@@ -24,10 +25,36 @@ if TYPE_CHECKING:
 _PERCENTILES = (5, 25, 50, 75, 95)
 
 
+@dataclass(frozen=True)
+class SetChoice:
+    """An entry a trial can get of a Set used in trials, by its expanded ``key``. A trial got it where its value of
+    ``variable`` is ``value``, or where a recorded Listed choice holds ``key`` itself."""
+
+    variable: str
+    value: int | bool
+    key: str
+    entry: TrialSetEntry
+
+
+def trial_set_entries(variables: Mapping[str, object], choices: Sequence[SetChoice] | None) -> list[TrialSetEntry] | None:
+    """The entries one trial got, read from its variables; none where the step uses no Set in trials."""
+    if choices is None:
+        return None
+    got = []
+    for choice in choices:
+        if choice.variable not in variables:
+            continue
+        value = np.asarray(variables[choice.variable]).item()
+        if value == choice.key if isinstance(value, str) else value == choice.value and type(value) is type(choice.value):
+            got.append(choice.entry)
+    return got
+
+
 def trial_record(
     trial: Trial, *, id: str, epoch_ids: Sequence[str],
     terms: dict[str, TrialTerm],
     document: TaskDocument | None = None,
+    set_choices: Sequence[SetChoice] | None = None,
 ) -> TrialRecord:
     timeline = [
         TaskTimelineCue(epoch=epoch, start=int(start), end=int(end), outcome=int(outcome))
@@ -43,6 +70,7 @@ def trial_record(
         timeline=timeline,
         terms=terms,
         intervention_windows={address: mask.tolist() for address, mask in intervention_windows(trial.inputs, document).items()},
+        set_entries=trial_set_entries(trial.variables, set_choices),
     )
 
 

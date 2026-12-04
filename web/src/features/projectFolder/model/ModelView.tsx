@@ -10,13 +10,16 @@ import {
 import { ApiRequestError, isRefusal } from '@/api/request';
 import { shownError } from '@/api/shownErrors';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
-import { evaluateOrigin, studioAccessibleName, studioFormat, studioFormatParts, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import {
+  evaluateOrigin, studioAccessibleName, studioFormat, studioFormatParts, studioName, studioReason, type StudioNameId,
+} from '@/components/activity/studioVocabulary';
+import { FieldProblem } from '@/components/ui/FieldProblem';
 import { HelpText } from '@/help/HelpText';
 import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
-import { Box, House, Search, TriangleAlert } from 'lucide-react';
+import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
 import clsx from 'clsx';
 import { Button, IconButton } from '@/components/ui/Button';
 import { carryKind } from '@/components/ui/carry';
@@ -41,6 +44,7 @@ import type {
   RemoveModelAttachment, SetField,
   ModelAddress, ModelClipboard, ModelConnectionReview, ModelConnectionVerdict, ModelEditCommand, ModelFieldRequest, ModelPosition, ModelProjection,
   ModelRemovedElement, StoredModelDocument, StudioProjectRevision, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrialAuthoring,
+  StudioSetEntryRef, StudioSetViewEntry,
 } from '@/generated/studioContracts';
 import { ModelEditProblemSchema, StoredModelDocumentSchema } from '@/generated/studioContracts';
 import { projectRead, type ProjectEditController } from '../projectEditController';
@@ -67,7 +71,7 @@ import { choosePick, clearSelection, selectElement, useModelSelection, type Elem
 import { Drawer, DrawerSection, focusInspectorField, type DrawerSections } from '@/features/projectWindow/DrawerForms';
 import { LibraryList, type LibraryItem } from '@/features/projectWindow/LibraryList';
 import { awaitedValue, commandQueue } from '../commandQueue';
-import { modelOutline, type OutlineGroup } from './modelOutline';
+import { changeRow, modelOutline, type OutlineChange, type OutlineGroup } from './modelOutline';
 import { modelMemberKey } from '../memberKeys';
 import { sweepValueRuns, type ConfirmRunRemoval } from '../runRemoval';
 import { StudioName, studioLabel } from '@/help/StudioName';
@@ -77,6 +81,7 @@ type Structural = NonNullable<ModelProjection['base_differences']>[number];
 /** A structural difference drawn on the canvas, and whether it is the selected value's or the shown document's. */
 type MarkedDifference = { difference: Structural; value: boolean };
 const changeLetters = { added: 'A', removed: 'D', rewired: 'M' } as const;
+const entryLetters = { added: 'A', changed: 'M', removed: 'D' } as const;
 const noNames: ReadonlySet<string> = new Set();
 const noVariables: StudioTrialAuthoring['variables'] = [];
 type Difference = AddModelAttachment | ChangeModelAttachment | RemoveModelAttachment | SetField;
@@ -122,7 +127,23 @@ type Props = {
   sourceNaming: SourceNaming;
   /** The step's trial: the epochs an intervention's Window names and the Task variables a source can read. */
   trial?: StudioTrialAuthoring;
+  /** The Set entry in scope: the view shows the Model with it applied, and an edit is stored on it. */
+  entry?: ModelEntryScope;
 };
+
+/**
+ * A Set entry in scope on the step. `runs` is set when the selection is the one run of the entry, used across runs: the
+ * view then reads and edits that run, which names the entry and keeps the run's other changes. Otherwise it names the entry.
+ */
+export interface ModelEntryScope {
+  readonly ref: StudioSetEntryRef;
+  readonly runs: boolean;
+  readonly set: string;
+  readonly label: string;
+  /** The entry's changes and variables as the Set's projection on the step gives them, once read. */
+  readonly projected?: StudioSetViewEntry;
+  leave(): void;
+}
 const sourceAttachment = '@source';
 const componentCarry = carryKind<LibraryItem>('component');
 
@@ -270,9 +291,16 @@ export type ModelReadOnly =
   | { readonly kind: 'editedIn'; readonly step?: { readonly label: string; select(): void } }
   | { readonly kind: 'leavesOut'; readonly left: readonly string[]; restore(): void };
 
-export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial }: Props) {
+export function useStoredModelView({ model, saved, editor, elements: state, active, readOnly, topologyApplies, fieldEditable, fieldChosenSteps, planCurrent, fieldRows, fieldAxes, selectedSweepValues, confirmRunRemoval, askStore, evaluate: evaluateRuns, problem, problems, projectionRun, relate, path, setPath, sections, openProblems, sourceNaming, trial, entry }: Props) {
+  /** The entry in scope when the request names it rather than the selected runs. */
+  const entryRef = entry && !entry.runs ? entry.ref : undefined;
+  const evaluate = entryRef ? undefined : evaluateRuns;
   const selected = useModelSelection(state, model?.id);
-  const variables = trial?.variables ?? noVariables;
+  const variables = useMemo(() => {
+    const task = trial?.variables ?? noVariables;
+    const own = entry?.projected?.variables?.map(({ key, variable }) => ({ id: key, name: variable.label })) ?? [];
+    return own.length ? [...own, ...task.filter(({ id }) => !own.some((item) => item.id === id))] : task;
+  }, [trial, entry?.projected]);
   const epochs = useMemo(() => trial ? windowEpochs(trial) : [], [trial]);
   const variableRef = (id: string) => referentName(variables.find((variable) => variable.id === id), id);
   const pick = useStore(state, (current) => current.pick);
@@ -339,7 +367,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const registry = useMemo(() => modelRegistry(registryQuery.data ?? []), [registryQuery.data]);
   const readBody = evaluate && { ...evaluate, revision: saved.revision };
   /** The runs of the selected sweep values: a Model edit is stored on them, and their differences are drawn. */
-  const valueRuns = !evaluate && fieldRows?.length && fieldAxes ? { rows: [...fieldRows], axes: fieldAxes } : undefined;
+  const valueRuns = entryRef ? { entry: entryRef }
+    : !evaluate && fieldRows?.length && fieldAxes ? { rows: [...fieldRows], axes: fieldAxes } : undefined;
   const projectionBody = model && {
     ...(evaluate ? { run: evaluate.run, evaluate_scope: evaluate.scope } : projectionRun ? { run: projectionRun } : {}),
     document: model.id, revision: saved.revision, ...valueRuns,
@@ -471,8 +500,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const fieldRun = evaluate?.run ?? projectionRun;
   const fieldBodies = model && shownModel && !libraryItem ? fieldOwners.map((owner) => ({
     document: model.id, owner, revision: saved.revision, run: fieldRun, evaluate_scope: evaluate?.scope,
-    rows: evaluate ? undefined : [...fieldRows ?? []],
-    axes: evaluate ? undefined : fieldAxes,
+    rows: evaluate || entryRef ? undefined : [...fieldRows ?? []],
+    axes: evaluate || entryRef ? undefined : fieldAxes,
+    entry: entryRef,
   })) : [];
   type FieldBody = typeof fieldBodies[number];
   const fieldQueries = useQueries({ queries: fieldBodies.map((fieldBody) => ({
@@ -486,8 +516,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    * They are kept here, not as each query's placeholder: `useQueries` gives a query of a new key no previous data.
    * Their origins name steps, axes and values of their own revision's plan, so they are shown only while that plan is.
    */
-  const fieldsSubject = JSON.stringify(fieldBodies.map(({ document, owner, evaluate_scope, rows }) =>
-    [document, addressKey(owner), evaluate_scope, rows]));
+  const fieldsSubject = JSON.stringify(fieldBodies.map(({ document, owner, evaluate_scope, rows, entry: scoped }) =>
+    [document, addressKey(owner), evaluate_scope, rows, scoped]));
   const readFields = fieldQueries.every((query) => query.data) ? fieldQueries.map((query) => query.data!) : undefined;
   const lastFields = useRef<{ subject: string; revision: string; fields: NonNullable<typeof readFields> }>(undefined);
   if (readFields) lastFields.current = { subject: fieldsSubject, revision: saved.revision, fields: readFields };
@@ -516,7 +546,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           const applied = await editModel(from, 'Set Value', fieldBody.document, result.command, current, fieldBody.run && {
             step: fieldBody.run.step, chosen_steps: [...chosenSteps], files: result.files ?? [],
             ...(fieldBody.evaluate_scope ? evaluateEditRuns(fieldBody.evaluate_scope, fieldBody.run, fieldRows)
-              : fieldBody.rows?.length && fieldBody.axes ? { rows: fieldBody.rows, axes: fieldBody.axes } : {}),
+              : fieldBody.entry ? { entry: fieldBody.entry }
+                : fieldBody.rows?.length && fieldBody.axes ? { rows: fieldBody.rows, axes: fieldBody.axes } : {}),
           });
           if (!applied) return undefined;
           follow(applied);
@@ -1811,7 +1842,19 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
 
   const outlineTrees = useRef(new Map<OutlineGroup, TreeHandle>());
   const problemCount = (address: ModelAddress) => modelProblems.filter((item) => holds(address, item.address)).length;
+  const entryChanges = useMemo(() => (entry?.projected?.changes ?? []).map((change): OutlineChange => {
+    const { element } = change.address;
+    const address = element.kind === 'field' ? at(change.address, element.parent) : change.address;
+    const parts = [...change.attachment ? [studioName(change.attachment as StudioNameId)] : [], change.name,
+      ...change.field?.length ? [change.field.join('.')] : []];
+    return { address, name: parts.join(' · '), trailing: <span className="flex shrink-0 items-center gap-1">
+      {change.between_runs && <span className="text-shell-muted"><StudioName id="betweenRuns" /></span>}
+      {change.problem && <FieldProblem reason={change.problem} />}
+      <ChangeMark letter={entryLetters[change.mark]} tip={studioName(change.mark)} />
+    </span> };
+  }), [entry?.projected]);
   const outline = drawnModel && model && modelOutline({
+    changes: entryChanges,
     model: drawnModel, effective: drawnEffective ?? undefined, registry, removed: (address) => isGhostAnywhere(address),
     attachmentName: (item, address) => attachmentName(item) + (isAuthored(address) ? ' ◇' : ''),
     trailing: (address) => {
@@ -1854,13 +1897,17 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   return {
     documentId: model?.id,
     refusal: refused,
-    path: model && (!!resolved?.entries.length || readOnly && !editTopology) && <>
+    path: model && (!!entry || !!resolved?.entries.length || readOnly && !editTopology) && <>
+      {entry && <span className="flex min-w-0 items-center gap-1" data-entry-scope>
+        <span className="min-w-0 truncate">{entry.set} › {entry.label}</span>
+        <IconButton {...studioLabel('leaveEntry')} icon={<X />} onClick={entry.leave} />
+      </span>}
       {!!resolved?.entries.length && <nav className="flex min-w-0 items-center gap-1" aria-label={studioName('modelPath')}>
         <IconButton {...studioLabel('modelRoot')} icon={<House />} onClick={() => go([])} />
         {resolved.entries.map(({ id, name }, index) => <Button key={id} variant="ghost"
           onClick={() => go(currentPath.slice(0, index + 1))}>› {name}</Button>)}
       </nav>}
-      {readOnly && !editTopology && <span className="min-w-0 truncate text-sm text-shell-muted" data-model-read-only>
+      {!entry && readOnly && !editTopology && <span className="min-w-0 truncate text-sm text-shell-muted" data-model-read-only>
         {readOnly.kind === 'leavesOut'
           ? studioFormatParts('structureReadOnlyLeavesOut', {
             step: <Button variant="bare" size="content" className="hover:underline" onClick={readOnly.restore}>
@@ -1962,7 +2009,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           level="group" name={studioName(group)} help={group}>
           <Tree ref={(handle) => { if (handle) outlineTrees.current.set(group, handle); else outlineTrees.current.delete(group); }}
           aria-label={studioName(group)} nodes={rows}
-          selected={selected.flatMap((address) => { const row = outlineRow(address); return row && outline.groupOf.get(row) === group ? [row] : []; })}
+          selected={selected.flatMap((address) => {
+            const row = group === 'changes' ? changeRow(address) : outlineRow(address);
+            return row && outline.groupOf.get(row) === group ? [row] : [];
+          })}
           onSelectedChange={(ids) => {
             const chosen = ids.flatMap((id) => outline.addresses.get(id) ?? []);
             const last = chosen.at(-1);

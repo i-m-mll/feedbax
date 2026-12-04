@@ -10,12 +10,15 @@ from typing import assert_never
 
 from feedbax.contracts.expression_storage import EXPRESSION_MEMBER_RESERVED_KEYS
 from feedbax.contracts.expression_values import LiteralValue, Problem, ProblemCode, UnresolvedValue, ValueBase, ValueType
+from feedbax.contracts.member_family import FamilyProblem, expand_family
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.task_document import (
-    Cell, Epoch, Length, Link, Repeat, Signal, StoredTaskDocument, StoredVariable, TaskDocument, Variable,
+    Cell, Epoch, Length, Link, Repeat, Signal, StoredTaskDocument, StoredValidationTrial, StoredVariable,
+    TaskDocument, Variable,
 )
+from feedbax.contracts.expression_storage import store_expression
 from feedbax.contracts.task_structure import (
-    AddMember, MakeAbsent, MakePresent, MoveMember, RemoveMember, RenameMember, SetLink, SetSpan, SetType,
+    AddValidationColumn, AddValidationIndexValue, AddValidationTrial, AddMember, SetValidationIndex, MakeAbsent, MakePresent, MoveMember, RemoveMember, RenameMember, SetLink, SetSpan, SetType,
     RemoveRepeat, RepeatEpochs, SetRepeatCount, SetVariableCount, SetVariableMarker, TaskStructureChange,
 )
 from feedbax.tasks.document import zero
@@ -89,6 +92,8 @@ def restructure(document: TaskDocument, change: TaskStructureChange) -> TaskDocu
                 item.model_copy(update=update) if item.id == change.id else item
                 for item in document.variables
             )})
+        case AddValidationTrial() | AddValidationColumn() | SetValidationIndex() | AddValidationIndexValue():
+            return document
         case _:
             assert_never(change)
 
@@ -99,10 +104,18 @@ def restructured_stored(
     """``stored``, the stored form of ``task``, once ``changes`` are made in order, or the Problem of the first that is
     refused; ``spellings`` are how its Set entries' variables are written."""
     changed = task
+    trials = dict(stored.validation_trials)
     for each in changes:
+        if isinstance(each, _TrialChange):
+            edited = _trials_edit(trials, changed, each)
+            if isinstance(edited, Problem):
+                return (edited,)
+            trials = edited
+            continue
         changed = restructure(changed, each)
         if isinstance(changed, Problem):
             return (changed,)
+    stored = stored.model_copy(update={"validation_trials": trials})
     removed_variables = stored.variables.keys() - {member.id for member in changed.variables}
     removed_epochs = stored.epochs.keys() - {member.id for member in changed.epochs}
     trials = {}
@@ -114,6 +127,81 @@ def restructured_stored(
             update["epoch_steps"] = {name: value for name, value in trial.epoch_steps.items() if name not in removed_epochs}
         trials[key] = trial.model_copy(update=update) if update else trial
     return StoredTaskDocument.from_lowered(changed, validation_trials=trials, scopes=spellings)
+
+
+_TrialChange = AddValidationTrial | AddValidationColumn | SetValidationIndex | AddValidationIndexValue
+
+
+def _trials_edit(
+    trials: dict[str, StoredValidationTrial], task: TaskDocument, change: _TrialChange,
+) -> dict[str, StoredValidationTrial] | Problem:
+    items = list(trials.items())
+    if isinstance(change, SetValidationIndex | AddValidationIndexValue):
+        trial = trials.get(change.trial)
+        if trial is None:
+            return _missing("validation trial", change.trial)
+        return trials | {change.trial: _with_index(trial, change)}
+    if isinstance(change, AddValidationTrial):
+        key = re.sub(r"[^A-Za-z0-9_-]+", "-", change.name).strip("-")
+        if not key or not (key[0].isalpha() or key[0] == "_"):
+            key = f"trial-{key}" if key else "trial"
+        key = _fresh(key, set(trials) | EXPRESSION_MEMBER_RESERVED_KEYS)
+        index = len(items) if change.index is None else min(change.index, len(items))
+        trial = StoredValidationTrial(label=change.name)
+        if index:
+            above_key, above = items[index - 1]
+            if above.over:
+                try:
+                    above = next(expand_family(above_key, above, first=True)).value
+                except FamilyProblem:
+                    pass
+            trial = trial.model_copy(update={"variables": dict(above.variables), "epoch_steps": dict(above.epoch_steps)})
+        return dict([*items[:index], (key, trial), *items[index:]])
+    if change.member == "variable":
+        variable = next((item for item in task.variables if item.id == change.id), None)
+        if variable is None:
+            return _missing("variable", change.id)
+        value = store_expression(variable.value)
+        field = "variables"
+    else:
+        epoch = next((item for item in task.epochs if item.id == change.id), None)
+        if epoch is None:
+            return _missing("epoch", change.id)
+        if not isinstance(epoch.end, Length):
+            return Problem(
+                code=ProblemCode.STRUCTURE, reason=f"{epoch.name} ends by a condition, so a trial cannot give its steps.",
+            )
+        value = store_expression(epoch.end.length)
+        field = "epoch_steps"
+    if not items:
+        return Problem(code=ProblemCode.STRUCTURE, reason="Add a validation trial first.")
+    return {
+        key: trial if change.id in getattr(trial, field)
+        else trial.model_copy(update={field: getattr(trial, field) | {change.id: value}})
+        for key, trial in items
+    }
+
+
+def _with_index(trial: StoredValidationTrial, change: SetValidationIndex | AddValidationIndexValue) -> StoredValidationTrial:
+    """``trial`` with its family index ``change.index`` given a text rule, or a named value whose key is made from its
+    label; a named value replaces a text rule of that name."""
+    stored = trial.model_dump(mode="json", exclude_defaults=True)
+    over = dict(stored.get("over") or {})
+    if isinstance(change, SetValidationIndex):
+        over[change.index] = change.rule
+    else:
+        values = over.get(change.index)
+        values = dict(values) if isinstance(values, dict) else {}
+        key = re.sub(r"[^A-Za-z0-9_]+", "_", change.label).strip("_")
+        if not key or not (key[0].isalpha() or key[0] == "_"):
+            key = f"value_{key}" if key else "value"
+        name, number, taken = key, 2, set(values) | EXPRESSION_MEMBER_RESERVED_KEYS
+        while name in taken:
+            name, number = f"{key}_{number}", number + 1
+        key = name
+        values[key] = change.value if key == change.label else {"value": change.value, "label": change.label}
+        over[change.index] = values
+    return StoredValidationTrial.model_validate(stored | {"over": over})
 
 
 def shown_task(stored: StoredTaskDocument, scoped: Mapping[str, StoredVariable]) -> StoredTaskDocument:

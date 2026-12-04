@@ -5,7 +5,9 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.expression_storage import AuthoredExpressionText
 from feedbax.contracts.expression_values import Expression, LiteralValue, ValueType
+from feedbax.contracts.member_family import IndexName
 from feedbax.contracts.task_document import Marker
 
 type Member = Literal["variable", "epoch", "signal"]
@@ -117,8 +119,49 @@ class SetVariableMarker(StrictModel):
     marker: Marker | None
 
 
+class AddValidationTrial(StrictModel):
+    """A validation trial named ``name`` at ``index`` (the end when None). Its key is made from the name and never
+    changes; it starts with the variables and epoch steps of the trial before it, or, when that trial is a family, of
+    its first member, whose index values are bound. A family whose members cannot be listed gives its cells as written."""
+
+    op: Literal["add_validation_trial"]
+    name: str = Field(min_length=1)
+    index: int | None = Field(default=None, ge=0)
+
+
+class AddValidationColumn(StrictModel):
+    """Every validation trial gives the Task's variable or epoch ``id``: the variable's value, or the epoch's length
+    in steps."""
+
+    op: Literal["add_validation_column"]
+    member: Literal["variable", "epoch"]
+    id: str
+
+
+class SetValidationIndex(StrictModel):
+    """The validation trial ``trial`` ranges over the family index ``index`` by the text rule ``rule``; the trial
+    becomes a family when it was not one."""
+
+    op: Literal["set_validation_index"]
+    trial: str
+    index: IndexName
+    rule: AuthoredExpressionText
+
+
+class AddValidationIndexValue(StrictModel):
+    """The family index ``index`` of the validation trial ``trial`` gains a value named ``label``; its key is made from
+    the label and never changes. The index is added when the trial has none of that name."""
+
+    op: Literal["add_validation_index_value"]
+    trial: str
+    index: IndexName
+    label: str = Field(min_length=1)
+    value: AuthoredExpressionText
+
+
 type TaskStructureChange = Annotated[
     AddMember | RemoveMember | RenameMember | MoveMember | SetType | SetSpan | MakeAbsent | MakePresent | SetLink
-    | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker,
+    | RepeatEpochs | SetRepeatCount | RemoveRepeat | SetVariableCount | SetVariableMarker
+    | AddValidationTrial | AddValidationColumn | SetValidationIndex | AddValidationIndexValue,
     Field(discriminator="op"),
 ]

@@ -7,8 +7,11 @@ import pytest
 
 from feedbax.contracts.expression_values import CallValue, LiteralValue, ValueType
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.studio_trials import StudioTrialAuthoring, StudioTrialStructureDraw, StudioTrialStructureRequest
-from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTaskDocument
+from feedbax.contracts.studio_trials import (
+    StudioTrialAuthoring, StudioTrialStructureDraw, StudioTrialStructureRequest, StudioValidationMembers,
+    StudioValidationMembersRequest,
+)
+from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTaskDocument, StoredValidationTrial
 from feedbax.web.app import create_app
 from feedbax.web.rules import create_rules_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
@@ -475,3 +478,51 @@ def test_the_rules_process_refuses_a_page_of_another_site():
         "Origin": "http://example.com", "Access-Control-Request-Method": "POST",
     })
     assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_members(tmp_path):
+    """Catches a family built in the trial's Inspector that the grid draws differently from what is stored, or whose
+    members are not named from their index values with those values bound in what they give."""
+    project = _project(tmp_path)
+    with project.client:
+        for changes in (
+            [{"op": "add_validation_trial", "name": "Hold"}],
+            [{"op": "add_validation_index_value", "trial": "Hold", "index": "axis", "label": "x", "value": "[1, 0]"},
+             {"op": "add_validation_index_value", "trial": "Hold", "index": "axis", "label": "y", "value": "[0, 1]"}],
+            [{"op": "add_validation_index_value", "trial": "Hold", "index": "sign", "label": "−", "value": "-1"},
+             {"op": "add_validation_index_value", "trial": "Hold", "index": "sign", "label": "+", "value": "1"}],
+            [{"op": "set_validation_index", "trial": "Hold", "index": "repeat", "rule": "0..1"}],
+        ):
+            drawn = _drawn(_change(project, None), changes)
+            assert drawn.kind == "drawn", (changes, drawn)
+            stored = _change(project, changes)
+            assert stored.files, (changes, stored.problems)
+            _save(project, stored)
+            assert drawn.task == _change(project, None).task, changes
+        view = _change(project, None)
+        assert view.families["/task/validation_trials/Hold"].member_count == 8
+        stored = view.task.validation_trials["Hold"].model_dump(mode="json")
+        trial = StoredValidationTrial.model_validate(stored | {"variables": stored["variables"] | {"start": "0.1 m * sign * repeat * axis"}})
+        response = _RULES.post("/validation-members", headers={"Origin": _STUDIO}, content=StudioValidationMembersRequest(
+            key="Hold", trial=trial,
+        ).model_dump_json(by_alias=True))
+    assert response.status_code == 200, response.text
+    listed = StudioValidationMembers.model_validate(response.json()).root
+    assert listed.kind == "listed"
+    labels = [member.label for member in listed.members]
+    assert len(set(labels)) == 8 and all(label.startswith("Hold") for label in labels)
+    assert any("−" in label for label in labels) and any("x" in label for label in labels)
+    for member in listed.members:
+        assert not {"sign", "axis", "repeat"} & set(str(member.variables["start"]).replace("*", " ").split())
+
+
+def test_a_trial_added_below_a_family_starts_from_its_first_member_without_problems(tmp_path):
+    """Catches a new plain trial that copies its family neighbour's cells, which read indices it does not declare."""
+    project = _project(tmp_path)
+    with project.client:
+        view = _change(project, [{"op": "add_validation_trial", "name": "Hold"}])
+        _save(project, view)
+        view = _change(project, None)
+    assert not [problem for problem in view.problems if tuple(map(str, problem.path))[:2] == ("validation_trials", "Hold")]
+    assert view.task.validation_trials["reach"].over
+    assert not view.task.validation_trials["Hold"].over

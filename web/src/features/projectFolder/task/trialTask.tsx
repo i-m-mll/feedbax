@@ -20,22 +20,23 @@ import { TrialGridInspector, TrialTaskGrid } from './trialGrid';
 import type { TrialShown } from './trialSample';
 import { TaskVariables, type VariableEdits } from './TaskVariables';
 import { TaskDocumentBody } from './TaskView';
-import type { StudioCommand } from '@/features/projectWindow/studioCommands';
+import { TaskSetInspector, TaskSets, type TaskSetUses } from './TaskSets';
+import { ValidationTrialInspector, ValidationTrials } from './ValidationTrials';
 import type { StudioSetEntryParts, WeightPart } from '@/generated/studioContracts';
 import type { ReactNode } from 'react';
 import {
-  selectionOf, type EntryTask, type ModelStart, type SetEntryWeight, type TaskSelection, type TaskSetVariable, type TaskVariable,
+  selectionOf, type EntryTask, type ModelStart, type SetEntryWeight, type TaskSelection, type TaskSet, type TaskVariable,
   type UnstartedValue, type VariableInitializes,
 } from './taskModel';
 import { studioLabel } from '@/help/StudioName';
 
-const sameType = (a: ValueType, b: ValueType) => studioValueType(a) === studioValueType(b);
+export const sameType = (a: ValueType, b: ValueType) => studioValueType(a) === studioValueType(b);
 
 /** A type's nonzero dimension exponents: an authored type omits the dimensions it does not carry. */
 const exponents = ({ dimensions = {} }: ValueType) => Object.fromEntries(Object.entries(dimensions).filter(([, exponent]) => exponent));
 
 /** Whether a Model field of type `field` takes a variable of type `variable`, as the service checks a link. */
-const fits = (field: ValueType, variable: ValueType) => {
+export const fits = (field: ValueType, variable: ValueType) => {
   const target = field.shape ?? [];
   const source = variable.shape ?? [];
   const offset = target.length - source.length;
@@ -45,7 +46,7 @@ const fits = (field: ValueType, variable: ValueType) => {
     && (field.base === variable.base || field.base === 'real' && variable.base === 'integer');
 };
 
-const typeName = (type: ValueType, types: readonly StudioNamedValueType[]) =>
+export const typeName = (type: ValueType, types: readonly StudioNamedValueType[]) =>
   types.find((named) => sameType(named.type, type))?.name ?? studioValueType(type);
 
 /** The Set entry that adds a variable, with the variable's key there. */
@@ -72,7 +73,7 @@ const updated = (entry: EntryTask, key: string, update: (variable: StoredVariabl
     return next ? [[own, next]] : [];
   }));
 
-function startOf(reset: StudioTrialReset): ModelStart {
+export function startOf(reset: StudioTrialReset): ModelStart {
   const components = (reset.address.composites?.length ?? 0) + 1;
   const name = [...reset.path.slice(0, components), reset.path.slice(components).join(' ')].join(' · ');
   return { id: reset.address_text, name, path: reset.path };
@@ -237,34 +238,38 @@ function useVariables(view: TrialView, commit?: Commit, runs?: TrialRuns, entrie
 
 const entryWeight = (weight: WeightPart | StudioSetEntryParts | null): SetEntryWeight | undefined => weight ?? undefined;
 
-/**
- * The Sets the step's trials apply, as the service lists them, each weighed by `weigh` with its axis and limited by
- * the condition the service projects at its field.
- */
-function setVariables(view: TrialView, setName: (set: string) => string, weigh?: (axis: string) => TaskSetVariable['weigh'], commit?: Commit,
-  runs?: TrialRuns): TaskSetVariable[] {
-  return (view.set_fields ?? []).map(({ axis, set, entries, condition }) => {
+/** How the Task view names and edits each Set a step uses in trials, by the use's axis. */
+export interface TrialSetEdits {
+  /** The displayed name of a Set document. */
+  readonly setName: (set: string) => string;
+  readonly weigh?: (axis: string) => TaskSet['weigh'];
+  readonly sample?: (axis: string) => TaskSet['sample'];
+}
+
+/** The Sets the step uses in trials, as the service lists them, each with the Condition the service projects at its field. */
+function trialSets(view: TrialView, { setName, weigh, sample }: TrialSetEdits, commit?: Commit, runs?: TrialRuns): TaskSet[] {
+  return (view.set_fields ?? []).map(({ axis, set, sampling, entries }) => {
     const path = authoredPointer(['set_fields', axis, 'condition']);
     const projection = view.fields.find((field) => field.path === path);
     return {
-      axis, name: setName(set), weigh: weigh?.(axis),
+      axis, set, name: setName(set), sampling: sampling.kind, weigh: weigh?.(axis), sample: sample?.(axis),
       condition: projection && trialField(view, projection, studioName('setCondition'), runs, {
         id: `condition:${axis}`, help: 'setCondition',
         commit: commit && ((edit) => commit(studioAccessibleName('set', studioName('setCondition')), { kind: 'expression', path, edit })),
       }),
       entries: [...entries.filter(({ entry }) => entry !== null), ...entries.filter(({ entry }) => entry === null)]
-        .map(({ entry, label, weight, member_count }) => ({
+        .map(({ entry, label, weight, member_count, chance }) => ({
           id: entry, label: label ?? studioName('none'), weight: entryWeight(weight),
-          ...member_count != null && { members: member_count },
+          ...chance != null && { chance }, ...member_count != null && { members: member_count },
         })),
     };
   });
 }
 
-/** The selected row of Variables: a variable, or a Set entry (`entry:<key>`). */
+/** The selected row of Variables or Sets: a variable, a Set entry (`entry:<key>`), or a use of a Set (`set:<axis>`). */
 const selectedRow = (selected: string | undefined): TaskSelection | undefined => {
   const selection = selectionOf(selected);
-  return selection?.kind === 'variable' || selection?.kind === 'entry' ? selection : undefined;
+  return selection?.kind === 'variable' || selection?.kind === 'entry' || selection?.kind === 'set' ? selection : undefined;
 };
 
 /** What the window selects in a trial step's Task view: an element of its document, or what its drawer's outline lists. */
@@ -279,44 +284,52 @@ function trialTaskSelection(selected: string | undefined): TaskSelection | Outli
  * The Inspector of what is selected in a trial step's Task view. A selection without an Inspector of its own, a Set
  * entry, has none, as with nothing selected.
  */
-export function trialTaskInspector({ view, commit, runs, entries, selected, shown }: {
-  view: TrialView; commit?: Commit; runs?: TrialRuns; entries?: TaskEntries; selected: string | undefined; shown?: TrialShown;
+export function trialTaskInspector({ view, commit, runs, entries, sets, uses, selected, shown }: {
+  view: TrialView; commit?: Commit; runs?: TrialRuns; entries?: TaskEntries; sets: TrialSetEdits; uses: TaskSetUses;
+  selected: string | undefined; shown?: TrialShown;
 }): ReactNode {
   const selection = trialTaskSelection(selected);
   if (!selection) return undefined;
   switch (selection.kind) {
     case 'variable': return <TrialVariableInspector view={view} commit={commit} runs={runs} entries={entries} id={selection.id} />;
     case 'entry': return undefined;
+    case 'set': {
+      const set = trialSets(view, sets, commit, runs).find(({ axis }) => axis === selection.id);
+      return set && <TaskSetInspector set={set} uses={uses} />;
+    }
     case 'epoch': case 'end': case 'signal': case 'repeat': case 'cell':
       if ('variables' in view.task) return <TrialGridInspector view={view} commit={commit} runs={runs} selected={selected!} shown={shown} />;
       return selection.kind === 'epoch' || selection.kind === 'signal'
         ? <TrialTaskInspector view={view} commit={commit} selected={{ kind: selection.kind, id: selection.id }} shown={shown} /> : undefined;
-    case 'trial': case 'input': return <TrialTaskInspector view={view} commit={commit} selected={selection} shown={shown} />;
+    case 'trial': return <ValidationTrialInspector view={view} commit={commit} id={selection.id} />;
+    case 'input': return <TrialTaskInspector view={view} commit={commit} selected={{ kind: 'input', id: selection.id }} shown={shown} />;
     default: return selection satisfies never;
   }
 }
 
 /** The Task view of a task document: Variables, and the grid of epochs and signals. */
-export function TrialTaskDocument({ view, commit, runs, entries, selected, select, drawn, setName, toSweep, weigh }: {
+export function TrialTaskDocument({ view, commit, runs, entries, selected, select, drawn, sets, uses }: {
   view: TrialView; commit?: Commit; runs?: TrialRuns; selected?: string; select(id: string): void;
   /** The Set entries the trials read, whose variables the table marks and whose edits they store. */
   entries?: TaskEntries;
-  /** The displayed name of a Set document read by these trials. */
-  setName(set: string): string;
-  /** To Sweep on a Set the trials apply, by its axis. */
-  toSweep?(axis: string): StudioCommand;
-  /** The edit of a weight of a Set the trials apply, by its axis. */
-  weigh?(axis: string): TaskSetVariable['weigh'];
+  /** How the Sets the trials use are named and edited. */
+  sets: TrialSetEdits;
+  uses: TaskSetUses;
   /** Each variable's value in the trial the clock shows, by variable id, when that trial was drawn. */
   drawn?: Readonly<Record<string, string>>;
 }) {
   const shown = useVariables(view, commit, runs, entries);
   if (!shown) return null;
+  const row = selectedRow(selected);
+  const used = trialSets(view, sets, commit, runs);
+  const choose = (selection: TaskSelection) => select(`${selection.kind}:${selection.id}`);
   return <TaskDocumentBody variables={<TaskVariables variables={shown.variables}
-    sets={setVariables(view, setName, weigh, commit, runs).map((set) => ({ ...set, toSweep: toSweep?.(set.axis) }))} unstarted={shown.unstarted} selected={selectedRow(selected)}
-    select={(selection) => select(`${selection.kind}:${selection.id}`)} edits={variableEdits(shown.task, commit, shown.owned, entries?.selected)}
+    unstarted={shown.unstarted} selected={row}
+    select={choose} edits={variableEdits(shown.task, commit, shown.owned, entries?.selected)}
     drawn={drawn} />}
-    grid={<TrialTaskGrid view={view} commit={commit} runs={runs} selected={selected} select={select} />} />;
+    sets={(used.length > 0 || !!uses.add) && <TaskSets sets={used} uses={uses} selected={row} select={choose} />}
+    grid={<TrialTaskGrid view={view} commit={commit} runs={runs} selected={selected} select={select} />}
+    trials={<ValidationTrials view={view} commit={commit} selected={selected} select={select} />} />;
 }
 
 /** The Inspector of a task document's variable: its value with the value's parts, and its type. */

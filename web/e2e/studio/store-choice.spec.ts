@@ -50,7 +50,12 @@ test('renaming a term two Trains read asks at its cell where the name applies, a
   await name.click();
   await name.fill('Effort');
   await name.press('Enter');
-  await menu.getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click();
-  await expect.poll(names).toEqual(['Effort', 'Effort']);
+  // The names are read at the revision the rename writes, once it is written.
+  const [written] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === 'PATCH' && new URL(response.url()).pathname === projectPath),
+    menu.getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click(),
+  ]);
+  expect(written.ok(), await written.text()).toBe(true);
+  expect(await names()).toEqual(['Effort', 'Effort']);
   await expect(name).toHaveValue('Effort');
 });

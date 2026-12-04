@@ -20,13 +20,19 @@ import type { Refusal } from './refusals';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
-import type { EntryTask, TaskSetVariable, WeightEdit } from './task/taskModel';
+import type { EntryTask, SetSampling, TaskSet, WeightEdit } from './task/taskModel';
 import { labelOf } from './memberLabels';
 import { documentTreeOf } from './useProjectDocuments';
 import { StudioName, studioLabel } from '@/help/StudioName';
 
 
-type SetCommand = StudioSetEditRequest['command'];
+export type SetCommand = StudioSetEditRequest['command'];
+
+/** What became of a Set edit: stored, kept unstored when its storage question was dismissed, or refused. */
+export type SetEdited =
+  | { readonly kind: 'stored'; readonly edit: StudioSetEdit }
+  | { readonly kind: 'kept' }
+  | { readonly kind: 'refused'; readonly reason: string };
 type Perform = (work: () => Promise<void>, refuse?: (reason: string) => Refusal | undefined) => Promise<void> | void;
 
 export interface SetAuthoringInputs {
@@ -104,7 +110,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /**
    * Save Set and Inline Set on a step's authored axis, which convert between its values and the Model differences of a
    * Set and so apply only while the step reads a Model document (`model`); Add Entry on an axis whose Set has no
-   * entries (`empty`), which Duplicate Run cannot copy one of; and To Field on a Train or Evaluate Set axis, which moves the Set
+   * entries (`empty`), which Duplicate Run cannot copy one of; and Use in Trials on a Train or Evaluate Set axis, which moves the Set
    * into the run's trials.
    */
   function axisCommands(step: string, axis: string, { model, empty }: { model: boolean; empty: boolean }): StudioCommand[] {
@@ -126,7 +132,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     ];
   }
 
-  /** Moves a Set the step's trials apply back to the sweep axis `axis`, whose runs it was moved out of. */
+  /** Use Across Runs: moves a Set the step's trials apply back to the axis `axis`, one run per entry. */
   function toSweep(step: string, axis: string): StudioCommand {
     return bindStudioCommand('toSweep', () => {
       void perform(async () => {
@@ -139,7 +145,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
    * Sets one weight of the Set the step's trials apply from the sweep axis `axis`: of an entry, or of None with a null
    * entry, and of its `side` where entries co-occur. Its refusal lands on the weight.
    */
-  function fieldWeight(step: string, axis: string): TaskSetVariable['weigh'] {
+  function fieldWeight(step: string, axis: string): TaskSet['weigh'] {
     if (!applies) return undefined;
     return (entry, side, weight) => editor.command(async (): Promise<WeightEdit> => {
       const stored = await store(studioAccessibleName('weight', axis), {
@@ -147,6 +153,47 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
       });
       return { kind: stored ? 'stored' : 'kept' };
     }).catch((error: unknown) => ({ kind: 'refused', reason: shownError(error) }));
+  }
+
+  /** Stores the Service's edit `command` of a step's use of a Set in trials; resolves to a refusal's reason. */
+  function fieldEdit(name: string, command: SetCommand) {
+    return editor.command(async () => {
+      await store(name, command);
+      return undefined;
+    }).catch((error: unknown) => shownError(error));
+  }
+
+  /** Sets the Sampling of the Set the step uses in trials at `axis`, for every run of the step. */
+  function fieldSampling(step: string, axis: string): TaskSet['sample'] {
+    if (!applies) return undefined;
+    return (sampling: SetSampling) => fieldEdit(studioAccessibleName('set', studioName('sampling')),
+      { kind: 'set_field_sampling', step, axis, sampling });
+  }
+
+  /** Stops using a Set in the step's trials: the use `axis` of the Set named `label`. */
+  function removeField(step: string) {
+    if (!applies) return undefined;
+    return (axis: string, label: string) => {
+      void perform(async () => {
+        await store(studioAccessibleName('remove', label), { kind: 'remove_set_field', step, axis });
+      }, refuseStep(step));
+    };
+  }
+
+  /** Uses `set` in the step's trials. */
+  function useInTrials(step: string, set: string) {
+    void perform(async () => {
+      await store(studioAccessibleName('toField', labelOf(project.documents, set)), { kind: 'apply_set', step, set, use: 'in_trials' });
+    }, refuseStep(step));
+  }
+
+  /** Makes an empty Set, uses it in the step's trials, and hands its document to `made`. */
+  function newTrialSet(step: string, made: (set: string) => void) {
+    void perform(async () => {
+      const edit = await store(studioName('newSet'), { kind: 'new_set', step, use: 'in_trials' });
+      const created = edit?.created?.[0]?.id;
+      if (created) made(created);
+    }, refuseStep(step));
   }
 
   /** The entry `entry` of the Set `set` that the step's axis `axis` reads, with its own Task variables and links. */
@@ -241,11 +288,39 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     };
   }
 
-  /** Adds a sweep reading `set` to the step. */
+  /** Use Set on a step that can use a Set across runs; `open` shows its menu of the Sets the step can use. */
+  function useSet(step: string, open: () => void, subject?: string) {
+    const kind = project.steps?.[step]?.kind;
+    if (kind !== 'train' && kind !== 'evaluate' && kind !== 'synthesize') return undefined;
+    return bindStudioCommand('useSet', open, { enabled: applies, subject, instance: step });
+  }
+
+  /** Uses `set` across runs on the step: an axis that reads it, one run per entry. */
   function applySet(step: string, set: string, done: () => void) {
     void perform(async () => {
-      await store(studioAccessibleName('newSweep', set), { kind: 'apply_set', step, set });
+      await store(studioAccessibleName('useSet', labelOf(project.documents, set)), { kind: 'apply_set', step, set });
       done();
+    }, refuseStep(step));
+  }
+
+  /**
+   * Stores an edit of a Set or of its use: the edit, none when the storage question was dismissed, or the reason it
+   * was refused, for the field or row it came from to show.
+   */
+  function editSet(name: string, command: SetCommand): Promise<SetEdited> {
+    if (!applies) return Promise.resolve({ kind: 'kept' });
+    return editor.command(async (): Promise<SetEdited> => {
+      const edit = await store(name, command);
+      return edit ? { kind: 'stored', edit } : { kind: 'kept' };
+    }).catch((error: unknown): SetEdited => ({ kind: 'refused', reason: shownError(error) }));
+  }
+
+  /** New Set: an empty Set, used by the step in `use` when given; `done` receives it. */
+  function newSet(step: string, use: 'across_runs' | 'in_trials' | undefined, done: (set: string) => void) {
+    void perform(async () => {
+      const edit = await store(studioName('newSet'), { kind: 'new_set', step, ...use && { use } });
+      const created = edit?.created?.[0];
+      if (created) done(created.id);
     }, refuseStep(step));
   }
 
@@ -278,23 +353,26 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     };
   }
 
-  return { duplicateRun, axisCommands, toSweep, fieldWeight, entryTask, selectedEntry, removeValue, axisPicker, applySet, combination };
+  return {
+    duplicateRun, axisCommands, toSweep, fieldWeight, fieldSampling, removeField, useInTrials, newTrialSet, entryTask, selectedEntry,
+    removeValue, axisPicker, useSet, applySet, combination, editSet, newSet, applies,
+  };
 }
 
 export type SetAuthoring = ReturnType<typeof setAuthoring>;
 
-/** The sets offered to a step, below the fields of its Add Sweep menu. */
-export function OfferedSets({ editor, step, choose }: {
-  editor: ProjectEditController; step: string; choose: (set: string) => void;
+/** The items of a step's Use Set menu: the Sets the step can use, then New Set. */
+export function UseSetItems({ editor, step, choose, create }: {
+  editor: ProjectEditController; step: string; choose: (set: string) => void; create: () => void;
 }) {
   const { saved } = editor.getSnapshot();
   const offered = useQuery({
     queryKey: ['sets-offered', saved.project_id, saved.revision, step],
     queryFn: ({ signal }) => readSetsOffered(saved.project_id, { revision: saved.revision, step }, signal),
   });
-  if (!offered.data?.length) return null;
   return <>
-    <MenuSeparator />
-    {offered.data.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>)}
+    {offered.data?.map((set) => <MenuItem key={set} onClick={() => choose(set)}>{labelOf(saved.project.documents, set)}</MenuItem>)}
+    {!!offered.data?.length && <MenuSeparator />}
+    <MenuItem onClick={create}><StudioName id="newSet" /></MenuItem>
   </>;
 }

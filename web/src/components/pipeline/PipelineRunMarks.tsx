@@ -48,6 +48,8 @@ export type ApplyMapSelection = (change: (state: PipelineSelectionState) => Pipe
 /** What a step's authored axis offers: the set it reads, as a document picker, and the commands that take the axis. */
 export type AxisMenu = (stepId: string, axis: string) => {
   readonly picker?: DocumentPickerModel;
+  /** Shows the Set the axis reads in the Set view, for an axis that reads one. */
+  readonly open?: () => void;
   readonly commands: readonly StudioCommand[];
   /** The command that removes one of the axis's values, for an axis whose values are authored. */
   readonly removeValue?: (value: string, label: string) => StudioCommand | undefined;
@@ -98,6 +100,7 @@ function MapAxisLabel({
   const authored = axisMenu?.(step.id, sweep.id);
   useCommandSource(axisMenu && (() => axisMenu(step.id, sweep.id)));
   const picker = authored?.picker;
+  const kind = sweep.reads?.kind ?? 'sweep';
   const removals = authored?.removeValue ? sweep.values.flatMap((value) => {
     const command = authored.removeValue!(value.id, value.label);
     return command ? [{ value, command }] : [];
@@ -115,10 +118,10 @@ function MapAxisLabel({
           data-place={place}
           data-sweep={sweep.id}
           data-dragging={dragging || undefined}
-          aria-label={studioAccessibleName('sweep', `${sweep.label} ${count}`)}
+          aria-label={studioAccessibleName(kind, `${sweep.label} ${count}`)}
           aria-description={authored?.refusal}
           {...appTip(authored?.refusal ? studioRunReason({ reason: authored.refusal })
-            : studioAccessibleName('sweep', `${sweep.label} ${count}`))}
+            : studioAccessibleName(kind, `${sweep.label} ${count}`))}
           onPointerDown={grab && ((event) => grab(event, sweep.id, () => setOpen(false)))}
         >
           <span className="grid grid-cols-[auto_minmax(1.5em,max-content)_auto] whitespace-pre">
@@ -129,7 +132,7 @@ function MapAxisLabel({
           {authored?.refusal && <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />}
         </Button>
       } />
-      <MenuContent aria-label={studioAccessibleName('sweep', sweep.label)}>
+      <MenuContent aria-label={studioAccessibleName(kind, sweep.label)}>
         <ScrollFade axis="y" className="nowheel max-h-60">
           {sweep.values.map((value) => (
             <MenuItem key={value.id} data-value={value.id}

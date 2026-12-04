@@ -5,7 +5,9 @@ import type { ShelfBar, ShelfRow, ShelfSegment } from '@/components/timeline/She
 import type { ElementAddress, NamedElementAddress } from '@/features/projectWindow/elementSelection';
 import { viewGlyphs } from '@/features/projectWindow/ProjectWindow';
 import { entryKey, type EpochBounds } from './taskModel';
-import { ModelAddressSchema, SetInterventionKeySchema, type Problem, type TrialAggregate, type TrialMean, type TrialRecord } from '@/generated/studioContracts';
+import {
+  ModelAddressSchema, SetInterventionKeySchema, type Problem, type TrialAggregate, type TrialMean, type TrialRecord,
+} from '@/generated/studioContracts';
 import { endedBy, signalSteps } from './trialSample';
 import { addressKey, type ModelIntervention } from '../model/modelGraph';
 
@@ -32,6 +34,8 @@ export interface ShelfTask {
   };
   /** The name of each Set entry the trials read, by `entryKey`: a row of an entry's intervention reads it. */
   readonly entries?: ReadonlyMap<string, { readonly name: string }>;
+  /** The Sets the trials use: each use's axis and its Set document. */
+  readonly sets?: readonly { readonly axis: string; readonly set: string }[];
   /** The Model's interventions, and the Model document whose elements their rows select. */
   readonly interventions?: {
     readonly document: string;

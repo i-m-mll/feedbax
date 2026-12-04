@@ -1220,6 +1220,8 @@ class RowModel:
     scope: RunScope
     follows: bool
     """The run reads the Model through its subject, so the step is given a reference of its own to it."""
+    named: SelectedValue | None
+    """The one value of a named axis, or Set entry, the edit is stored on."""
 
 
 def row_model(folders, project_id: str, project: Project, body) -> RowModel:
@@ -1233,15 +1235,26 @@ def row_model(folders, project_id: str, project: Project, body) -> RowModel:
     from feedbax.project_model_selection import selected_model
 
     content = selected_model(definition, body.document) if definition is not None else None
+    named = selected_value(project, body.step, scope)
     if isinstance(content, dict):
-        return RowModel(content, scope, False)
+        return RowModel(content, scope, False, named)
     if row is not None and body.document in row.followed_documents:
-        named = selected_value(project, body.step, scope)
         content = _composed(project, body.document)
         if named is not None:
             content = value_model(project, body.step, named, body.document)
-        return RowModel(content, scope, True)
+        return RowModel(content, scope, True, named)
     raise ProjectFolderInvalid(f"The selected runs do not read {member_name(project.documents, body.document)}.")
+
+
+def entry_row_model(project: Project, step: str, document: str, set_name: str, entry: str) -> RowModel:
+    """The Model a Model edit under a Set entry's scope on ``step`` is applied to: ``document`` with the entry applied.
+
+    The step need not use the Set; the step's own reference to ``document`` is kept as it is.
+    """
+    if step not in project.steps:
+        raise ProjectFolderInvalid("The step no longer exists.")
+    named = SelectedValue("", entry, set_name)
+    return RowModel(value_model(project, step, named, document), StepRuns(kind="step"), False, named)
 
 
 def _value_differences(project: Project, step: str, named: SelectedValue, document: str) -> Differences:
@@ -1271,7 +1284,10 @@ def _value_differences(project: Project, step: str, named: SelectedValue, docume
 
 def value_model(project: Project, step: str, named: SelectedValue, document: str) -> Payload:
     try:
-        return apply_differences(_composed(project, document), _value_differences(project, step, named, document))
+        return apply_document_differences(
+            project.documents[document].schema_id, _composed(project, document),
+            _value_differences(project, step, named, document),
+        )
     except DifferenceNotApplied as error:
         name = member_name(project.documents, document)
         raise ProjectFolderInvalid(f"The selected value does not apply to {name}: {error}") from error
@@ -1314,7 +1330,7 @@ def scoped_model_store(project: Project, body, row: RowModel, after: Payload) ->
     authored = project.steps[step]
     raw = authored.model_dump(mode="json", by_alias=True, exclude_unset=True)
     stored = StoredEdit([], reached=frozenset({step}))
-    named = selected_value(project, step, row.scope)
+    named = row.named
     if named is None:
         if any(isinstance(record, OrderDocumentMembers) for record in delta.values()):
             raise ProjectFolderInvalid("Reorder members in the Model document. A run-scoped patch cannot store their order.")
@@ -1333,7 +1349,8 @@ def scoped_model_store(project: Project, body, row: RowModel, after: Payload) ->
         previous = _value_differences(project, step, named, document)
         try:
             edited = apply_differences(
-                apply_differences(base, previous), delta, keyed_collection=model_keyed_collection,
+                apply_document_differences(project.documents[document].schema_id, base, previous), delta,
+                keyed_collection=model_keyed_collection,
             )
             restored = {
                 path for path, record in delta.items()
@@ -1386,9 +1403,11 @@ def set_entry_write(
 
 def set_document_write(project: Project, name: str, edits: Sequence[DocumentEdit], chosen: Collection[str]) -> StoredEdit:
     """Store ``edits`` of the Set document ``name`` for the ``chosen`` steps by the document rule; a step pointed at a
-    new set has its axis read it."""
-    chosen = frozenset(chosen)
-    stores = _document_stores(project, name, edits, chosen, lambda document: set_readers(project, document), set())
+    new set has its axis read it. Chosen steps that do not read the Set are not asked about; when none does, the Set
+    holds the edit."""
+    readers = lambda document: set_readers(project, document)  # noqa: E731
+    chosen = frozenset(chosen) & lit_steps(project.documents, readers, name)
+    stores = _document_stores(project, name, edits, chosen or None, readers, set())
     files = list(stores.files)
     view = preview_stored(project, StoredEdit(files, tuple(stores.created)))
     for step, mapping in stores.pointing.items():

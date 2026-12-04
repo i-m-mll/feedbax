@@ -96,7 +96,8 @@ from feedbax.web.services.evaluate_sources import (
 )
 from feedbax.web.services.pinned_model_labels import pinned_model_labels
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
-from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_fields
+from feedbax.execution.trial_record import SetChoice
+from feedbax.web.services.set_authoring import prepare_set_entry_task, set_entry_member_count, trial_set_choices, trial_set_fields
 from feedbax.web.services.trial_views import PreparedTrialView, TrialExpressionField
 from feedbax.web.services.store_choice import EditStore, all_readers_store, choose_store
 from feedbax.studio.selection import StoredEdit
@@ -1350,6 +1351,12 @@ def read_run_trial_sample(
     return documents, graph
 
 
+def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoice]:
+    """Each entry a trial of the selected run can get of each Set its step uses in trials."""
+    plan = folders.read_plan(project, revision=revision, source_runs=(key,)).plan
+    return trial_set_choices(plan.variant_projects[key.variant], key.step)
+
+
 def _set_variables(
     project: Project, key: RunKey, row: PlannedRow | None, *, include_placements: bool = True,
 ) -> Iterator[tuple[str, _SetVariableView]]:
@@ -1545,12 +1552,12 @@ def _prepare_edits(
             elif scope is None and item.source.over is not None and not item.scoped:
                 selected = {
                     row.key for row in plan.rows if (row.key.variant, row.key.step) == (owner.variant, owner.step)
-                    and row.set_entries.get(command.axis) == command.entry
+                    and row.set_entries.get(item.origin.axis) == command.entry
                 }
             else:
                 selection = scope or (
                     StudioTrialStepScope(kind="step") if item.scoped
-                    else AxisValueRuns(kind="axis_value", axis=command.axis, value=item.generated)
+                    else AxisValueRuns(kind="axis_value", axis=item.origin.axis, value=item.generated)
                 )
                 selected = selected_runs(plan, owner, selection)
             if owner != key and scope is None:
@@ -1709,12 +1716,28 @@ def _structure_edit(change, task, stored_task, scopes) -> StudioTrialDocumentEdi
     if isinstance(after, tuple):
         return after
     raw = stored_project_value(stored_task, keep_explicit=True)
-    edits = content_edits(
-        raw, stored_project_value(after, keep_explicit=True), schema_id=STORED_TASK_DOCUMENT_SCHEMA_ID,
-    )
+    changed = stored_project_value(after, keep_explicit=True)
+    edits = content_edits(raw, changed, schema_id=STORED_TASK_DOCUMENT_SCHEMA_ID)
     if not edits:
         raise ProjectFolderInvalid("The change leaves the task as it is.")
-    return _present_ops(raw, StudioTrialDocumentEdit(kind="task", edits=edits))
+    return _present_ops(raw, StudioTrialDocumentEdit(kind="task", edits=_whole_trial_rules(raw, changed, edits)))
+
+
+def _whole_trial_rules(raw, changed, edits):
+    """``edits`` with those inside a validation trial's ``over`` written as one write of the whole ``over``, which is
+    how a family's rules are stored and read back."""
+    rules = {
+        parts[:3] for parts in map(json_pointer_parts, (edit.path for edit in edits))
+        if len(parts) >= 3 and parts[0] == "validation_trials" and parts[2] == "over"
+    }
+    if not rules:
+        return edits
+    kept = [edit for edit in edits if json_pointer_parts(edit.path)[:3] not in rules]
+    return [*kept, *(
+        RemoveProjectValue(op="remove", path=pointer(path)) if at(changed, path) is None
+        else SetProjectValue(op="replace" if at(raw, path) is not None else "add", path=pointer(path), value=at(changed, path))
+        for path in sorted(rules)
+    )]
 
 
 def _task_structure_edits(shown, target, change):
