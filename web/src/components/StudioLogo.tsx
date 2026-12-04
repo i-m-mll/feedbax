@@ -1,23 +1,13 @@
-// The rich-gradient mark of web/public/icon.svg, one stop per 6.25% of each gradient, for each theme.
-const GRADIENTS = {
-  light: {
-    ink: ['#494949', '#474747', '#414141', '#383838', '#2E2E2E', '#252525', '#1C1C1C', '#161616', '#141414', '#131313', '#111111', '#0E0E0E', '#0A0A0A', '#060606', '#030303', '#010101', '#000000'],
-    accent: ['#38569F', '#37559E', '#36539D', '#344F9A', '#314A96', '#2D4492', '#293E8D', '#253787', '#213082', '#212C7D', '#212778', '#202373', '#20206F', '#201C6B', '#201A68', '#201967', '#201866'],
-  },
-  dark: {
-    ink: ['#FFFFFF', '#FEFEFE', '#FBFCFD', '#F7F9FB', '#F2F6F9', '#EEF3F7', '#EAF0F5', '#E7EEF4', '#E6EDF3', '#E4EBF1', '#DDE5EC', '#D4DDE5', '#C9D3DE', '#BEC9D6', '#B5C1CF', '#AEBBCA', '#ACB9C8'],
-    accent: ['#84AEFF', '#83ADFE', '#82ABFD', '#80A7FA', '#7DA2F6', '#799CF2', '#7596ED', '#718FE7', '#6D88E2', '#6D84DD', '#6D7FD8', '#6C7BD3', '#6C78CF', '#6C74CB', '#6C72C8', '#6C71C7', '#6C70C6'],
-  },
-};
-const SPANS = { ink: [32, 706], accent: [251.66, 521.66] };
+import logo from '@/assets/studioLogo.json';
 
+/** The rich-gradient mark of web/public/icon.svg, its gradients for each theme drawn from `logo`. */
 export function StudioLogo() {
   return (
     <svg viewBox="0 0 741 741" aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
       <defs>
-        {Object.entries(GRADIENTS).flatMap(([theme, parts]) =>
+        {Object.entries(logo.gradients).flatMap(([theme, parts]) =>
           Object.entries(parts).map(([part, colors]) => {
-            const [y1, y2] = SPANS[part as keyof typeof SPANS];
+            const [y1, y2] = logo.spans[part as keyof typeof logo.spans];
             return (
               <linearGradient key={`${theme}-${part}`} id={`studio-logo-${part}-${theme}`} gradientUnits="userSpaceOnUse" x1={0} x2={0} y1={y1} y2={y2}>
                 {colors.map((color, i) => <stop key={i} offset={i / (colors.length - 1)} stopColor={color} />)}
