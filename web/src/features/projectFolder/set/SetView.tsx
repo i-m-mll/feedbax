@@ -67,16 +67,22 @@ export interface SetViewModel {
 
 const setViewKey = (project: string, revision: string, step: string, set: string) => ['set-view', project, revision, step, set] as const;
 
-/** The read of the shown Set's projection on the step's Model, made while the view is shown. */
-function useSetProjection({ editor, step, shown }: Pick<SetViewModel, 'editor' | 'step' | 'shown'>) {
+/** The read of Set `set`'s projection on step `step`'s Model, made while `set` is given. */
+export function useSetProjectionOn(editor: ProjectEditController, step: string, set: string | undefined) {
   const queries = useQueryClient();
   const { project_id: project, revision } = editor.getSnapshot().saved;
   return useQuery({
-    queryKey: setViewKey(project, revision, step.id, shown.set),
-    ...stepRead(editor, revision, (signal) => readSetView(project, { revision, step: step.id, set: shown.set }, signal)),
+    queryKey: setViewKey(project, revision, step, set ?? ''),
+    ...stepRead(editor, revision, (signal) => readSetView(project, { revision, step, set: set! }, signal)),
     placeholderData: () => newestRead<StudioSetView>(queries, ['set-view', project],
-      (key) => key[3] === step.id && key[4] === shown.set),
+      (key) => key[3] === step && key[4] === set),
+    enabled: set !== undefined,
   });
+}
+
+/** The read of the shown Set's projection on the step's Model, made while the view is shown. */
+function useSetProjection({ editor, step, shown }: Pick<SetViewModel, 'editor' | 'step' | 'shown'>) {
+  return useSetProjectionOn(editor, step.id, shown.set);
 }
 
 const valueText = (value: AuthoredExpressionValue | null | undefined) => value == null ? '' : String(value);
