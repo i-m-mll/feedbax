@@ -514,3 +514,15 @@ def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_
     assert any("−" in label for label in labels) and any("x" in label for label in labels)
     for member in listed.members:
         assert not {"sign", "axis", "repeat"} & set(str(member.variables["start"]).replace("*", " ").split())
+
+
+def test_a_trial_added_below_a_family_starts_from_its_first_member_without_problems(tmp_path):
+    """Catches a new plain trial that copies its family neighbour's cells, which read indices it does not declare."""
+    project = _project(tmp_path)
+    with project.client:
+        view = _change(project, [{"op": "add_validation_trial", "name": "Hold"}])
+        _save(project, view)
+        view = _change(project, None)
+    assert not [problem for problem in view.problems if tuple(map(str, problem.path))[:2] == ("validation_trials", "Hold")]
+    assert view.task.validation_trials["reach"].over
+    assert not view.task.validation_trials["Hold"].over

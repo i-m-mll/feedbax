@@ -10,6 +10,7 @@ from typing import assert_never
 
 from feedbax.contracts.expression_storage import EXPRESSION_MEMBER_RESERVED_KEYS
 from feedbax.contracts.expression_values import LiteralValue, Problem, ProblemCode, UnresolvedValue, ValueBase, ValueType
+from feedbax.contracts.member_family import FamilyProblem, expand_family
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.task_document import (
     Cell, Epoch, Length, Link, Repeat, Signal, StoredTaskDocument, StoredValidationTrial, StoredVariable,
@@ -146,9 +147,14 @@ def _trials_edit(
             key = f"trial-{key}" if key else "trial"
         key = _fresh(key, set(trials) | EXPRESSION_MEMBER_RESERVED_KEYS)
         index = len(items) if change.index is None else min(change.index, len(items))
-        above = items[index - 1][1] if index else None
         trial = StoredValidationTrial(label=change.name)
-        if above is not None:
+        if index:
+            above_key, above = items[index - 1]
+            if above.over:
+                try:
+                    above = next(expand_family(above_key, above, first=True)).value
+                except FamilyProblem:
+                    pass
             trial = trial.model_copy(update={"variables": dict(above.variables), "epoch_steps": dict(above.epoch_steps)})
         return dict([*items[:index], (key, trial), *items[index:]])
     if change.member == "variable":
