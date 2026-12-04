@@ -330,24 +330,12 @@ class StudioTrialVariable(ScopedValueBase):
     set_entry: StudioSetVariableOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioSetChoice(StrictModel):
-    """One entry, or one member of a family, a trial can get, and how its record shows it got it: the trial's value
-    of ``variable`` equals ``value``."""
-
-    variable: str
-    value: int | bool
-    entry: ProjectName
-    member: str | None = None
-    label: str
-
-
 class StudioSetField(StrictModel):
     axis: ProjectName
     set: ProjectName
     sampling: SetTrialSampling
     condition: Expression | None = None
     entries: list[StudioSetFieldEntry]
-    choices: list[StudioSetChoice] = Field(default_factory=list)
 
 
 class StudioFamilyValue(StrictModel):

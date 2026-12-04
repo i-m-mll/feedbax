@@ -911,8 +911,8 @@ def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
 
 
 def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
-    """Entries that act at the same Model address are named apart, so the shelf can show each entry's window, and the
-    trial view's choices name the entry each trial got."""
+    """Entries that act at the same Model address are named apart, so the shelf can show each entry's window, and each
+    trial's record names the entry it got."""
     from feedbax.contracts.task_document import SetInterventionKey
     from feedbax.desktop.release import AppPaths
     from tests.support.managed_train_fixture import managed_train_project
@@ -949,19 +949,13 @@ def test_two_set_entries_at_one_intervention_are_recorded_apart(tmp_path):
     }
     with TestClient(create_app(projects_dir=folders.root)) as client:
         sample = client.post("/api/execution/task-trials/sample", json=body)
-        view = client.post(f"/api/projects/{project}/authoring/trials", json={
-            "revision": snapshot.revision, "run": body["run"],
-        })
     assert sample.status_code == 200, sample.text
-    assert view.status_code == 200, view.text
-    (field,) = view.json()["set_fields"]
     onsets = {}
     for trial in trial_rows(sample.json()["drawn"]):
         (active,) = [key for key, window in trial["intervention_windows"].items() if any(window)]
         entry = SetInterventionKey.model_validate_json(active).entry
         onsets.setdefault(entry, set()).add(trial["intervention_windows"][active].index(True))
-        got = [choice["entry"] for choice in field["choices"] if trial["variables"].get(choice["variable"]) == choice["value"]]
-        assert got == [entry]
+        assert [(got["axis"], got["entry"]) for got in trial["set_entries"]] == [("pulse", entry)]
     assert onsets == {"early": {10}, "late": {20}}
 
 

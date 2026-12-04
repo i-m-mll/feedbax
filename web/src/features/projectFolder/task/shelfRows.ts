@@ -6,7 +6,7 @@ import type { ElementAddress, NamedElementAddress } from '@/features/projectWind
 import { viewGlyphs } from '@/features/projectWindow/ProjectWindow';
 import { entryKey, type EpochBounds } from './taskModel';
 import {
-  ModelAddressSchema, SetInterventionKeySchema, type Problem, type StudioSetChoice, type TrialAggregate, type TrialMean, type TrialRecord,
+  ModelAddressSchema, SetInterventionKeySchema, type Problem, type TrialAggregate, type TrialMean, type TrialRecord,
 } from '@/generated/studioContracts';
 import { endedBy, signalSteps } from './trialSample';
 import { addressKey, type ModelIntervention } from '../model/modelGraph';
@@ -34,8 +34,8 @@ export interface ShelfTask {
   };
   /** The name of each Set entry the trials read, by `entryKey`: a row of an entry's intervention reads it. */
   readonly entries?: ReadonlyMap<string, { readonly name: string }>;
-  /** The Sets the trials use, by the use's axis: the Set document, and each entry or member a trial can get. */
-  readonly sets?: readonly { readonly axis: string; readonly set: string; readonly choices: readonly StudioSetChoice[] }[];
+  /** The Sets the trials use: each use's axis and its Set document. */
+  readonly sets?: readonly { readonly axis: string; readonly set: string }[];
   /** The Model's interventions, and the Model document whose elements their rows select. */
   readonly interventions?: {
     readonly document: string;
@@ -240,16 +240,3 @@ export function meanRows(task: ShelfTask, { shelf }: TrialMean): ShelfRow[] {
     ...interventionRows(task, Object.keys(shelf.interventions ?? {}), (key) => shareBars(shelf.interventions?.[key] ?? [], shelf.times)),
   ];
 }
-
-/** A Set entry, or a member of a family, that one trial got: the Set's use and document, and the choice. */
-export interface TrialEntry {
-  readonly axis: string;
-  readonly set: string;
-  readonly choice: StudioSetChoice;
-}
-
-/** The entries `record` got of each Set its trials use, in the order of the Sets and their entries. */
-export const trialEntries = (task: ShelfTask, record: TrialRecord): TrialEntry[] =>
-  (task.sets ?? []).flatMap(({ axis, set, choices }) => choices
-    .filter(({ variable, value }) => record.variables[variable] === value)
-    .map((choice) => ({ axis, set, choice })));
