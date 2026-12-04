@@ -1709,12 +1709,28 @@ def _structure_edit(change, task, stored_task, scopes) -> StudioTrialDocumentEdi
     if isinstance(after, tuple):
         return after
     raw = stored_project_value(stored_task, keep_explicit=True)
-    edits = content_edits(
-        raw, stored_project_value(after, keep_explicit=True), schema_id=STORED_TASK_DOCUMENT_SCHEMA_ID,
-    )
+    changed = stored_project_value(after, keep_explicit=True)
+    edits = content_edits(raw, changed, schema_id=STORED_TASK_DOCUMENT_SCHEMA_ID)
     if not edits:
         raise ProjectFolderInvalid("The change leaves the task as it is.")
-    return _present_ops(raw, StudioTrialDocumentEdit(kind="task", edits=edits))
+    return _present_ops(raw, StudioTrialDocumentEdit(kind="task", edits=_whole_trial_rules(raw, changed, edits)))
+
+
+def _whole_trial_rules(raw, changed, edits):
+    """``edits`` with those inside a validation trial's ``over`` written as one write of the whole ``over``, which is
+    how a family's rules are stored and read back."""
+    rules = {
+        parts[:3] for parts in map(json_pointer_parts, (edit.path for edit in edits))
+        if len(parts) >= 3 and parts[0] == "validation_trials" and parts[2] == "over"
+    }
+    if not rules:
+        return edits
+    kept = [edit for edit in edits if json_pointer_parts(edit.path)[:3] not in rules]
+    return [*kept, *(
+        RemoveProjectValue(op="remove", path=pointer(path)) if at(changed, path) is None
+        else SetProjectValue(op="replace" if at(raw, path) is not None else "add", path=pointer(path), value=at(changed, path))
+        for path in sorted(rules)
+    )]
 
 
 def _task_structure_edits(shown, target, change):
