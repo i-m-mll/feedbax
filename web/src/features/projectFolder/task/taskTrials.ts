@@ -51,6 +51,7 @@ export function shelfTask(view: StudioTrialAuthoring, document: string, objectiv
       ...(view.set_fields ?? []).flatMap(({ axis, entries }) => entries.flatMap(({ entry, label }) =>
         entry !== null && label !== null ? [[entryKey(axis, entry), { name: label }] as const] : [])),
     ]),
+    sets: (view.set_fields ?? []).map(({ axis, set, choices }) => ({ axis, set, choices: choices ?? [] })),
     signals: Object.entries(task.signals).map(([id, { label, cells }]) => ({
       id, name: label, covers: Object.values(cells).flatMap(({ first_epoch, last_epoch }) => order.slice(order.indexOf(first_epoch), order.indexOf(last_epoch) + 1)),
     })),

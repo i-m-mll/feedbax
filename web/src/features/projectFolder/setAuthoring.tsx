@@ -20,7 +20,7 @@ import type { Refusal } from './refusals';
 import { sendWithStore, type AskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { filesRemoval, type ConfirmRunRemoval } from './runRemoval';
-import type { EntryTask, TaskSetVariable, WeightEdit } from './task/taskModel';
+import type { EntryTask, SetSampling, TaskSet, WeightEdit } from './task/taskModel';
 import { labelOf } from './memberLabels';
 import { documentTreeOf } from './useProjectDocuments';
 import { StudioName, studioLabel } from '@/help/StudioName';
@@ -145,7 +145,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
    * Sets one weight of the Set the step's trials apply from the sweep axis `axis`: of an entry, or of None with a null
    * entry, and of its `side` where entries co-occur. Its refusal lands on the weight.
    */
-  function fieldWeight(step: string, axis: string): TaskSetVariable['weigh'] {
+  function fieldWeight(step: string, axis: string): TaskSet['weigh'] {
     if (!applies) return undefined;
     return (entry, side, weight) => editor.command(async (): Promise<WeightEdit> => {
       const stored = await store(studioAccessibleName('weight', axis), {
@@ -153,6 +153,47 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
       });
       return { kind: stored ? 'stored' : 'kept' };
     }).catch((error: unknown) => ({ kind: 'refused', reason: shownError(error) }));
+  }
+
+  /** Stores the Service's edit `command` of a step's use of a Set in trials; resolves to a refusal's reason. */
+  function fieldEdit(name: string, command: SetCommand) {
+    return editor.command(async () => {
+      await store(name, command);
+      return undefined;
+    }).catch((error: unknown) => shownError(error));
+  }
+
+  /** Sets the Sampling of the Set the step uses in trials at `axis`, for every run of the step. */
+  function fieldSampling(step: string, axis: string): TaskSet['sample'] {
+    if (!applies) return undefined;
+    return (sampling: SetSampling) => fieldEdit(studioAccessibleName('set', studioName('sampling')),
+      { kind: 'set_field_sampling', step, axis, sampling });
+  }
+
+  /** Stops using a Set in the step's trials: the use `axis` of the Set named `label`. */
+  function removeField(step: string) {
+    if (!applies) return undefined;
+    return (axis: string, label: string) => {
+      void perform(async () => {
+        await store(studioAccessibleName('remove', label), { kind: 'remove_set_field', step, axis });
+      }, refuseStep(step));
+    };
+  }
+
+  /** Uses `set` in the step's trials. */
+  function useInTrials(step: string, set: string) {
+    void perform(async () => {
+      await store(studioAccessibleName('toField', labelOf(project.documents, set)), { kind: 'apply_set', step, set, use: 'in_trials' });
+    }, refuseStep(step));
+  }
+
+  /** Makes an empty Set, uses it in the step's trials, and hands its document to `made`. */
+  function newTrialSet(step: string, made: (set: string) => void) {
+    void perform(async () => {
+      const edit = await store(studioName('newSet'), { kind: 'new_set', step, use: 'in_trials' });
+      const created = edit?.created?.[0]?.id;
+      if (created) made(created);
+    }, refuseStep(step));
   }
 
   /** The entry `entry` of the Set `set` that the step's axis `axis` reads, with its own Task variables and links. */
@@ -257,7 +298,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /** Uses `set` across runs on the step: an axis that reads it, one run per entry. */
   function applySet(step: string, set: string, done: () => void) {
     void perform(async () => {
-      await store(studioAccessibleName('useSet', set), { kind: 'apply_set', step, set });
+      await store(studioAccessibleName('useSet', labelOf(project.documents, set)), { kind: 'apply_set', step, set });
       done();
     }, refuseStep(step));
   }
@@ -313,8 +354,8 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   }
 
   return {
-    duplicateRun, axisCommands, toSweep, fieldWeight, entryTask, selectedEntry, removeValue, axisPicker, useSet, applySet, combination,
-    editSet, newSet, applies,
+    duplicateRun, axisCommands, toSweep, fieldWeight, fieldSampling, removeField, useInTrials, newTrialSet, entryTask, selectedEntry,
+    removeValue, axisPicker, useSet, applySet, combination, editSet, newSet, applies,
   };
 }
 

@@ -4286,6 +4286,12 @@ export type RemoveSetEntryVariable = {
   "label": string;
 };
 
+export type RemoveSetField = {
+  "kind": "remove_set_field";
+  "step": string;
+  "axis": string;
+};
+
 export type RemoveValue = {
   "op": "remove";
 };
@@ -4559,6 +4565,13 @@ export type SetEntryVariable = {
   "label": string;
   "value": AuthoredExpressionText;
   "type"?: ValueType | null;
+};
+
+export type SetFieldSampling = {
+  "kind": "set_field_sampling";
+  "step": string;
+  "axis": string;
+  "sampling": "listed" | "weighted" | "cooccurring";
 };
 
 export type SetFieldWeight = {
@@ -6314,6 +6327,14 @@ export type StudioSetChange = {
   "problem"?: string | null;
 };
 
+export type StudioSetChoice = {
+  "variable": string;
+  "value": number | boolean;
+  "entry": string;
+  "member"?: string | null;
+  "label": string;
+};
+
 export type StudioSetEdit = {
   "revision": string;
   "files": Array<StudioProjectFilePatch>;
@@ -6328,7 +6349,7 @@ export type StudioSetEditRequest = {
   "revision": string;
   "selection"?: StudioRunSelection | null;
   "store_choice"?: string | null;
-  "command": DuplicateRun | SaveSet | InlineSet | ApplySet | NewSet | SetToField | SetToSweep | SetFieldWeight | RemoveAxisValue | AddSetEntry | SetEntryTask | RenameSetEntry | DuplicateSetEntry | MoveSetEntry | RemoveSetEntry | SetEntryVariable | RemoveSetEntryVariable | RenameSetVariable | SetEntryIndex | RenameSetEntryIndex | RemoveSetEntryIndex | AddIndexValue | RenameIndexValue | SetIndexValue | RemoveIndexValue | SetEntryCombination | SetEntryMemberNames;
+  "command": DuplicateRun | SaveSet | InlineSet | ApplySet | NewSet | SetToField | SetToSweep | SetFieldWeight | SetFieldSampling | RemoveSetField | RemoveAxisValue | AddSetEntry | SetEntryTask | RenameSetEntry | DuplicateSetEntry | MoveSetEntry | RemoveSetEntry | SetEntryVariable | RemoveSetEntryVariable | RenameSetVariable | SetEntryIndex | RenameSetEntryIndex | RemoveSetEntryIndex | AddIndexValue | RenameIndexValue | SetIndexValue | RemoveIndexValue | SetEntryCombination | SetEntryMemberNames;
 };
 
 export type StudioSetEntryParts = {
@@ -6347,6 +6368,7 @@ export type StudioSetField = {
   "sampling": SetTrialSampling;
   "condition"?: Expression | null;
   "entries": Array<StudioSetFieldEntry>;
+  "choices"?: Array<StudioSetChoice>;
 };
 
 export type StudioSetFieldEntry = {
@@ -14570,6 +14592,14 @@ export const RemoveSetEntryVariableSchema: z.ZodType<RemoveSetEntryVariable> = z
   }).strict()
 ) as unknown as z.ZodType<RemoveSetEntryVariable>;
 
+export const RemoveSetFieldSchema: z.ZodType<RemoveSetField> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("remove_set_field"),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+  }).strict()
+) as unknown as z.ZodType<RemoveSetField>;
+
 export const RemoveValueSchema: z.ZodType<RemoveValue> = z.lazy(() =>
   z.object({
     "op": z.literal("remove"),
@@ -14934,6 +14964,15 @@ export const SetEntryVariableSchema: z.ZodType<SetEntryVariable> = z.lazy(() =>
     "type": z.union([ValueTypeSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<SetEntryVariable>;
+
+export const SetFieldSamplingSchema: z.ZodType<SetFieldSampling> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("set_field_sampling"),
+    "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "sampling": z.union([z.literal("listed"), z.literal("weighted"), z.literal("cooccurring")]),
+  }).strict()
+) as unknown as z.ZodType<SetFieldSampling>;
 
 export const SetFieldWeightSchema: z.ZodType<SetFieldWeight> = z.lazy(() =>
   z.object({
@@ -17256,6 +17295,16 @@ export const StudioSetChangeSchema: z.ZodType<StudioSetChange> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioSetChange>;
 
+export const StudioSetChoiceSchema: z.ZodType<StudioSetChoice> = z.lazy(() =>
+  z.object({
+    "variable": z.string(),
+    "value": z.union([z.number().int().safe(), z.boolean()]),
+    "entry": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "member": z.union([z.string(), z.null()]).optional(),
+    "label": z.string(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetChoice>;
+
 export const StudioSetEditSchema: z.ZodType<StudioSetEdit> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
@@ -17273,7 +17322,7 @@ export const StudioSetEditRequestSchema: z.ZodType<StudioSetEditRequest> = z.laz
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "selection": z.union([StudioRunSelectionSchema, z.null()]).optional(),
     "store_choice": z.union([z.string().regex(new RegExp("^[0-9a-f]{64}$")), z.null()]).optional(),
-    "command": z.union([DuplicateRunSchema, SaveSetSchema, InlineSetSchema, ApplySetSchema, NewSetSchema, SetToFieldSchema, SetToSweepSchema, SetFieldWeightSchema, RemoveAxisValueSchema, AddSetEntrySchema, SetEntryTaskSchema, RenameSetEntrySchema, DuplicateSetEntrySchema, MoveSetEntrySchema, RemoveSetEntrySchema, SetEntryVariableSchema, RemoveSetEntryVariableSchema, RenameSetVariableSchema, SetEntryIndexSchema, RenameSetEntryIndexSchema, RemoveSetEntryIndexSchema, AddIndexValueSchema, RenameIndexValueSchema, SetIndexValueSchema, RemoveIndexValueSchema, SetEntryCombinationSchema, SetEntryMemberNamesSchema]),
+    "command": z.union([DuplicateRunSchema, SaveSetSchema, InlineSetSchema, ApplySetSchema, NewSetSchema, SetToFieldSchema, SetToSweepSchema, SetFieldWeightSchema, SetFieldSamplingSchema, RemoveSetFieldSchema, RemoveAxisValueSchema, AddSetEntrySchema, SetEntryTaskSchema, RenameSetEntrySchema, DuplicateSetEntrySchema, MoveSetEntrySchema, RemoveSetEntrySchema, SetEntryVariableSchema, RemoveSetEntryVariableSchema, RenameSetVariableSchema, SetEntryIndexSchema, RenameSetEntryIndexSchema, RemoveSetEntryIndexSchema, AddIndexValueSchema, RenameIndexValueSchema, SetIndexValueSchema, RemoveIndexValueSchema, SetEntryCombinationSchema, SetEntryMemberNamesSchema]),
   }).strict()
 ) as unknown as z.ZodType<StudioSetEditRequest>;
 
@@ -17298,6 +17347,7 @@ export const StudioSetFieldSchema: z.ZodType<StudioSetField> = z.lazy(() =>
     "sampling": SetTrialSamplingSchema,
     "condition": z.union([ExpressionSchema, z.null()]).optional(),
     "entries": z.array(StudioSetFieldEntrySchema),
+    "choices": z.array(StudioSetChoiceSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSetField>;
 
