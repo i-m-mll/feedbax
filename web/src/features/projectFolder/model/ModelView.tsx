@@ -132,8 +132,8 @@ type Props = {
 };
 
 /**
- * A Set entry in scope on the step. `runs` is set when the selected runs are the entry's, used across runs: the view
- * then reads and edits those runs, which name the entry and keep the runs' other changes. Otherwise it names the entry.
+ * A Set entry in scope on the step. `runs` is set when the selection is the one run of the entry, used across runs: the
+ * view then reads and edits that run, which names the entry and keeps the run's other changes. Otherwise it names the entry.
  */
 export interface ModelEntryScope {
   readonly ref: StudioSetEntryRef;

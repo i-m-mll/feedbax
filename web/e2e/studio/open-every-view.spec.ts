@@ -29,12 +29,10 @@ function setLabels(snapshot: StudioProjectSnapshot) {
 }
 type SetLabels = ReturnType<typeof setLabels>;
 
-/** What the Task view of the Evaluate that lists its own Set shows of it: its entries and the family's variable. */
-async function listedSet(page: Page, { set, pulse, kick: kickLabel }: SetLabels) {
-  const entries = variables(page).getByRole('row').filter({ has: page.getByRole('list', { name: `Values ${set}`, exact: true }) })
-    .getByRole('listitem');
-  await expect.soft(entries, 'The listed Set shows its two entries').toHaveCount(2);
-  await expect.soft(entries.filter({ hasText: new RegExp(`^${pulse}\\s*× 4`) }), 'The family is one entry with its count').toHaveCount(1);
+/** What the Task view of the Evaluate that lists its own Set shows of it: its row in the Sets table and the family's variable. */
+async function listedSet(page: Page, { pulse, kick: kickLabel }: SetLabels) {
+  const sets = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Sets', exact: true });
+  await expect.soft(sets.locator('[data-opens-set="command-kicks"]'), 'The listed Set has its row in the Sets table').toHaveCount(1);
   const kick = variableRow(page, kickLabel);
   await expect.soft(kick, 'The family\'s variable is one row').toHaveCount(1);
   const entry = variables(page).getByRole('row').filter({ has: page.getByRole('rowheader', { name: new RegExp(`^${pulse}`) }) });

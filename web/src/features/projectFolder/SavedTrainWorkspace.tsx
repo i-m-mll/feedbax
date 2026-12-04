@@ -514,10 +514,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The Set the Set view shows on the step, and the rows and entry in scope the selection gives it. */
   const setOnStep = step && shownSet(saved.project, step.id, setShown.shown);
   const setMarks = setSelection({ project: saved.project, composed: saved.composed, step, selection: state.selection, shown: setOnStep });
-  /** The entry in scope as every Model view of the step reads it; `[×]` in their headers leaves it. */
+  /**
+   * The entry in scope as every Model view of the step reads it; `[×]` in their headers leaves it. Where the step uses
+   * the Set across runs and the selection is one run, the view edits that run; a family's runs are edited as the entry.
+   */
+  const scopeRuns = setMarks.scope && setMarks.axis !== undefined && step
+    ? entryValues(step, setMarks.axis, setEntries(saved.project, saved.composed, setMarks.scope.set), setMarks.scope.entry) : [];
   const entryInScope = setMarks.scope && {
     ref: { set: setMarks.scope.set, entry: setMarks.scope.entry },
-    runs: setMarks.axis !== undefined,
+    runs: setMarks.scope.member !== undefined || scopeRuns.length === 1,
     set: labelOf(saved.project.documents, setMarks.scope.set),
     label: labelOf(setEntries(saved.project, saved.composed, setMarks.scope.set), setMarks.scope.entry),
     leave: () => chooseSetEntry(setMarks.scope!.set, null),
