@@ -197,7 +197,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair, TrialPairs
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
-    from feedbax.compiler.set_fields import SetFieldProblem
+    from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
     from feedbax.tasks.document import TrialSource
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
@@ -1863,10 +1863,10 @@ def _trial_problems(
     return tuple(placed)
 
 
-def _set_condition_placement(problem: Problem, origins: Mapping[str, str] | None) -> str | None:
+def _set_placement(problem: Problem, origins: SetOrigins | None) -> str | None:
     role, path = _trial_place(problem)
-    if role == "task" and origins and len(path) > 1 and path[0] == "variables" and (axis := origins.get(path[1])):
-        return pointer(("set_fields", axis, "condition"))
+    if role == "task" and origins and len(path) > 1 and (place := origins.get((path[0], path[1]))):
+        return pointer(place)
     return None
 
 
@@ -1882,20 +1882,24 @@ def _evaluate_set_problem(key: RunKey, error: SetFieldProblem) -> ProjectDiagnos
     )
 
 
-def _set_condition_problems(problems: Iterable[RunProblem], origins: Mapping[str, str]) -> tuple[RunProblem, ...]:
-    """Report generated Task selection Problems on the authored Set condition."""
+def _set_problems(problems: Iterable[RunProblem], origins: SetOrigins) -> tuple[RunProblem, ...]:
+    """Report Problems of the Task members Sets in trials generate where they were authored: a selection on the Set's
+    condition, an entry's link on that entry."""
     if not origins:
         return tuple(problems)
     placed = []
     reported = set()
     for problem in problems:
         parts = json_pointer_parts(problem.path) if problem.path.startswith("/") else ()
-        if len(parts) > 3 and parts[:3] == ("trial_documents", "task", "variables") and (axis := origins.get(parts[3])):
-            if axis not in reported:
-                placed.append(replace(problem, path=pointer(("set_fields", axis, "condition"))))
-                reported.add(axis)
-        else:
+        place = None
+        if len(parts) > 3 and parts[:2] == ("trial_documents", "task"):
+            member = ModelAddress.from_authored_text(parts[3]).to_text() if parts[2] == "links" else parts[3]
+            place = origins.get((parts[2], member))
+        if place is None:
             placed.append(problem)
+        elif place not in reported:
+            placed.append(replace(problem, path=pointer(place)))
+            reported.add(place)
     return tuple(placed)
 
 
@@ -3503,7 +3507,7 @@ class _Compiler:
                     None, (replace(source_problem, step=key.step, row=key.row, variant=key.variant),),
                     lowering_stamp, document_ids=document_ids, document_uses=document_uses,
                 )
-            condition_origins = {}
+            set_origins = {}
             read = reader or self.variants[key.variant].documents.get
             trial_names = train.trial_names if train is not None else None
             if kind in {"train", "synthesize"}:
@@ -3526,7 +3530,7 @@ class _Compiler:
                     trial = payload if flat else payload["trial_documents"]
                     try:
                         stored_task = StoredTaskDocument.model_validate(trial.get("task"))
-                        model, task, condition_origins = lower_trial_sets(
+                        model, task, set_origins = lower_trial_sets(
                             authored_model.model, stored_task.lower(), fields,
                             read, self.components or _builtin_model_registry(),
                             functions=self.functions or _builtin_expression_registry(),
@@ -3620,7 +3624,7 @@ class _Compiler:
                 model_source=lowered.model_source or authored_model,
                 train=train,
                 problems=self.locate_sweep_run_problems(
-                    (*refusals, *_set_condition_problems(lowered.problems, condition_origins)), composition, key, row,
+                    (*refusals, *_set_problems(lowered.problems, set_origins)), composition, key, row,
                 ),
                 dataset_port=dataset_port, trial_names=trial_names, task_variable_labels=task_variable_labels,
                 document_inputs=document_inputs, input_objects=input_objects, evaluation_trials=evaluation_trials,
@@ -3890,9 +3894,9 @@ class _Compiler:
         lowered = self.lower_evaluate_model(key, payload, model_source, reference, model, read, task_labels=task_labels)
         if isinstance(lowered, (ProjectDiagnostic, _EvaluatePayload)):
             return lowered
-        varied, condition_origins = lowered
+        varied, set_origins = lowered
         result = self.lower_evaluate_trials(
-            key, varied, reference, model_source, condition_origins=condition_origins,
+            key, varied, reference, model_source, set_origins=set_origins,
             task_origins=task_origins, authored_task=authored_task, read=read, objective=objective, task_labels=task_labels,
         )
         # Derived Model patches append to an ordered copy. Report a Task
@@ -3962,7 +3966,7 @@ class _Compiler:
         documents: _ReadDocuments, objects: dict[str, bytes],
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
         from feedbax.compiler.model_document import ModelCompilationProblem, complete_model_fields
-        from feedbax.compiler.set_fields import SetFieldProblem
+        from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
         from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems
         from feedbax.contracts.rollout import CannotRun
         from feedbax.tasks.registry import resolve_python_task_instance
@@ -4084,13 +4088,13 @@ class _Compiler:
                 task_labels=(task_labels := _task_field_labels(authored_task, row.set_variable_labels)),
             )
             source_graph = None if isinstance(paired, tuple) else paired.lowered.graph
-            condition_origins = {}
+            set_origins = {}
             if fields or differences or effective_model != model:
                 payload, attached = self.evaluate_model_variation(
                     key, payload, model, effective_model, differences, task, documents.get, source_graph=source_graph,
                     task_labels=task_labels,
                 )
-                condition_origins = attached.condition_origins
+                set_origins = attached.set_origins
                 raw = payload["params"]
                 settings = authored_rollout_settings(raw)
             unpaired = paired if isinstance(paired, tuple) else paired.problems
@@ -4119,7 +4123,7 @@ class _Compiler:
                         )
                         refusals = tuple(
                             RunProblem(
-                                _set_condition_placement(problem, condition_origins)
+                                _set_placement(problem, set_origins)
                                 or (pointer(("inputs", *authored.path)) if authored is not problem
                                     else variant.task_refusal(problem).path),
                                 authored.reason, problem.model_address,
@@ -4296,7 +4300,7 @@ class _Compiler:
 
     def lower_evaluate_trials(
         self, key: RunKey, payload: Payload, reference: object, model_source: _ModelSource | None,
-        *, condition_origins: Mapping[str, str] | None = None, task_origins: Mapping[tuple[str, ...], str],
+        *, set_origins: SetOrigins | None = None, task_origins: Mapping[tuple[str, ...], str],
         authored_task: StoredTaskDocument | None, read: Callable[[str], Document | None],
         objective: _EvaluationObjective | None, task_labels: TaskFieldLabels,
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
@@ -4348,7 +4352,7 @@ class _Compiler:
                 refusals = tuple(
                     ProjectDiagnostic(
                         ResolutionCode.INVALID_PAYLOAD,
-                        _set_condition_placement(problem, condition_origins)
+                        _set_placement(problem, set_origins)
                         or (pointer(authored.path) if authored is not problem else variant.task_refusal(problem).path),
                         authored.reason, key.step, row=key.row, variant=key.variant, model_address=problem.model_address,
                     )
@@ -4461,7 +4465,7 @@ class _Compiler:
     ) -> tuple[Payload, LoweredEvaluateAttachments]:
         """Lower an Evaluate's authored Model and Set fields to qualified rollout edits."""
         from feedbax.compiler.model_attachment import lower_evaluate_attachments, lower_model_difference_values
-        from feedbax.compiler.set_fields import SetFieldProblem
+        from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
         from feedbax.training.evaluation_variant import resolve_evaluation_task
 
         params = payload.get("params")
@@ -4498,7 +4502,7 @@ class _Compiler:
         self, key: RunKey, payload: Payload, model_source: _ModelSource | None, reference: object,
         model: _EvaluationModel | None, read: Callable[[str], Document | None], *, task_labels: TaskFieldLabels,
     ) -> tuple[Payload, dict[str, str]] | ProjectDiagnostic | _EvaluatePayload:
-        from feedbax.compiler.set_fields import SetFieldProblem
+        from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
         from feedbax.compiler.model_document import ModelCompilationProblem, model_input_prototypes
         from feedbax.compiler.resolution import resolve_graph_parameters
         from feedbax.application.task_signals import matched_task_inputs, model_task_signals
@@ -4550,7 +4554,7 @@ class _Compiler:
                 raise
             variation = authored_rollout_settings(stripped.get("params")).variation
             if not attached.edits and variation == params.variation:
-                return stripped, attached.condition_origins
+                return stripped, attached.set_origins
             effective = resolve_evaluation_variant(
                 attached.before.graph, source_task, variation, components=components,
             )
@@ -4567,7 +4571,7 @@ class _Compiler:
                 issue_path = (issue.location or {}).get("path", "/graph")
                 address = attached.after.source_address(issue_path) or address
                 raise ValueError(issue.message)
-            return stripped, attached.condition_origins
+            return stripped, attached.set_origins
         except SetFieldProblem as error:
             return _EvaluatePayload(None, (_evaluate_set_problem(key, error),))
         except ModelCompilationProblem as error:

@@ -187,6 +187,10 @@ def _attachment_links(
     return resolve_effective_model(model, components, tuple(writes)), tuple(remaining)
 
 
+type SetOrigins = dict[tuple[str, str], tuple[str, ...]]
+"""Where a Task member the Sets in trials generate was authored: a ``("variables", id)`` or ``("links", field)`` of the
+lowered Task, to its path from the step's root."""
+
 type _Owner = str | InputBoundaryEnd | ComponentPortEnd
 """What carries an attachment chain: a wire by its id, or a source port (a Model input or a component output)."""
 
@@ -234,7 +238,7 @@ class _Union:
         self.children: dict[str, _Union] = {}
         self.alternatives: dict[_Owner, list[_Alternative]] = defaultdict(list)
         self.conditions: dict[str, tuple[str, ...]] = {}
-        self.condition_origins: dict[str, str] = {}
+        self.origins: SetOrigins = {}
         self.curl_activation: dict[str, tuple[bool, list[Expression]]] = {}
 
     def refuse(self, at: ModelElement, problem: SetFieldProblem) -> None:
@@ -345,6 +349,11 @@ class _Union:
                     apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, self._authored_model, differences),
                 ).lower(self.registry)
             variant, links = _attachment_links(variant, additions.task_links, self.registry)
+            for link in links:
+                self.origins["links", link.model_field] = (
+                    "set_fields", axis, "entries", source or entry, "task_links",
+                    ModelAddress.from_text(link.model_field).to_authored_text(),
+                )
             task = add_to_task(
                 self.task.model_copy(update={"variables": tuple(self.variables), "links": tuple(self.links)}),
                 (additions.model_copy(update={"task_links": links}),),
@@ -495,7 +504,7 @@ class _Union:
             eligible = self.variable(id, _BOOL, parsed.value, label=f"{label} · Eligible" if label is not None else None)
         except ValueError as error:
             raise refused(str(error)) from error
-        self.condition_origins[id] = axis
+        self.origins["variables", id] = ("set_fields", axis, "condition")
         return eligible
 
     def placement(
@@ -512,7 +521,7 @@ class _Union:
             value: Expression = draw
             if eligible is not None:
                 value = _call("where", eligible, draw, LiteralValue(value=none))
-                self.condition_origins[id] = axis
+                self.origins["variables", id] = ("set_fields", axis, "condition")
             return self.variable(id, kind, value, choices=SetVariableChoices(
                 set=placement.axis.set, entries=entries, members=members,
             ), label=label)
@@ -843,7 +852,7 @@ def lower_trial_sets(
     model: ModelDocument, task: TaskDocument, fields: Mapping[str, TrialSetField],
     read: Callable[[str], Document | None], components: ComponentRegistry, *, functions: FunctionRegistry,
     pair_listed_trials: bool = False, labels: TaskFieldLabels | None = None,
-) -> tuple[ModelDocument, TaskDocument, dict[str, str]]:
+) -> tuple[ModelDocument, TaskDocument, SetOrigins]:
     model, links = _attachment_links(model, task.links, components)
     task = task.model_copy(update={"links": links}) if links != task.links else task
     placements = []
@@ -895,7 +904,7 @@ def lower_trial_sets(
     if pair_listed_trials and union.conditions:
         keys = ValidationTrialKeys(identity="base_id", entry_variables=tuple(union.listed_entry_variables))
         compiled_task = compiled_task.model_copy(update={"validation_trial_keys": keys})
-    return compiled_model, compiled_task, union.condition_origins
+    return compiled_model, compiled_task, union.origins
 
 
 

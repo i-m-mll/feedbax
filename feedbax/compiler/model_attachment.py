@@ -276,7 +276,7 @@ def _graph_edits(before: GraphSpec, after: GraphSpec, path=("graph",)):
 
 
 if TYPE_CHECKING:
-    from feedbax.compiler.set_fields import TaskFieldLabels
+    from feedbax.compiler.set_fields import SetOrigins, TaskFieldLabels
 
 
 @dataclass(frozen=True)
@@ -286,7 +286,7 @@ class LoweredEvaluateAttachments:
     edits: tuple[OverridePatch, ...]
     model: ModelDocument
     task: TaskDocument | None
-    condition_origins: dict[str, str]
+    set_origins: SetOrigins
 
 
 def lower_evaluate_attachments(
@@ -313,11 +313,11 @@ def lower_evaluate_attachments(
     resolved = resolved.model_copy(update={"ports": resolved.ports.model_copy(update={"inputs": inputs})})
     if trained_task is not None:
         trained, _ = lower_trial_interventions(trained, trained_task, components)
-    condition_origins = {}
+    set_origins: SetOrigins = {}
     if sets is not None:
         fields, read_document = sets
         assert evaluated_task is not None and functions is not None
-        resolved, evaluated_task, condition_origins = lower_trial_sets(
+        resolved, evaluated_task, set_origins = lower_trial_sets(
             resolved, evaluated_task, fields, read_document, components, functions=functions,
             pair_listed_trials=True, labels=labels,
         )
@@ -335,4 +335,4 @@ def lower_evaluate_attachments(
         if not differences:
             raise
         raise ModelCompilationProblem(differences[-1].address, str(error)) from error
-    return LoweredEvaluateAttachments(before, after, derived, resolved, evaluated_task, condition_origins)
+    return LoweredEvaluateAttachments(before, after, derived, resolved, evaluated_task, set_origins)
