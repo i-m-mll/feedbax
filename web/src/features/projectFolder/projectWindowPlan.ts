@@ -261,7 +261,7 @@ export function drawnAxes(axes: readonly StepAxis[], runs: readonly PlanRunView[
   for (const step of steps) if (!drawn.has(step.id) && !determined(step.id, [...drawn], runs)) draw(step);
   return axes.flatMap((axis): PlanSweepView[] => {
     if (!drawn.has(axis.id)) return [];
-    const view = { id: axis.id, label: axis.label, values: axis.values, ...axis.set !== undefined && { set: axis.set } };
+    const view = { id: axis.id, label: axis.label, values: axis.values, ...axis.reads && { reads: axis.reads } };
     const rest = joined.get(axis.id);
     if (!rest) return [view];
     return [{
@@ -482,8 +482,9 @@ export function projectWindowPlan(
         ...sweepsByStep.get(id) ?? [],
       ].map(([axis, { label, values }]): StepAxis => {
         const read = project.steps?.[id]?.sweep?.axes?.[axis];
-        const view = read && 'set' in read ? { id: axis, label: documentName(read.set), values: [...values.values()], set: read.set }
-          : { id: axis, label, values: [...values.values()] };
+        const view = read && 'set' in read
+          ? { id: axis, label: documentName(read.set), values: [...values.values()], reads: { kind: 'set', set: read.set } as const }
+          : { id: axis, label, values: [...values.values()], ...read && 'values' in read && { reads: { kind: 'copies' } as const } };
         const carried = carries?.get(axis);
         return carried ? { ...view, kind: 'input', carries: carried }
           : axis === gatheredModelAxis && modelAxis ? { ...view, kind: 'step' } : { ...view, kind: 'coordinate' };

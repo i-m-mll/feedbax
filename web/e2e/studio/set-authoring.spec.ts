@@ -76,7 +76,7 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
   /** The runs an optional axis keeps beside their copies: its first mark, named by no value. */
   async function chooseOriginals(step: string, axis: string) {
     await sweepLabel(card(step), axis).click();
-    await page.getByRole('menu', { name: `Sweep ${axis}` }).getByRole('menuitem').first().click();
+    await page.getByRole('menu', { name: `Copies ${axis}` }).getByRole('menuitem').first().click();
   }
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });

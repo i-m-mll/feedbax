@@ -98,7 +98,7 @@ function MapAxisLabel({
   const authored = axisMenu?.(step.id, sweep.id);
   useCommandSource(axisMenu && (() => axisMenu(step.id, sweep.id)));
   const picker = authored?.picker;
-  const kind = sweep.set === undefined ? 'sweep' : 'set';
+  const kind = sweep.reads?.kind ?? 'sweep';
   const removals = authored?.removeValue ? sweep.values.flatMap((value) => {
     const command = authored.removeValue!(value.id, value.label);
     return command ? [{ value, command }] : [];

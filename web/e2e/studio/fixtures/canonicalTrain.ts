@@ -101,9 +101,9 @@ export function mapStep(page: Page, stepId: string) {
   return page.locator(`[data-map-step="${stepId}"] button[data-canvas-focus]`);
 }
 
-/** The label of a sweep or a Set used across runs on a map card, which opens the list of its values. */
+/** The label of an axis on a map card (a sweep, a Set used across runs, or copies of a run), which opens the list of its values. */
 export function sweepLabel(card: Locator, sweep: string) {
-  return card.getByRole('button', { name: new RegExp(`^(?:Sweep|Set) ${sweep} \\d+$`) });
+  return card.getByRole('button', { name: new RegExp(`^(?:Sweep|Set|Copies) ${sweep} \\d+$`) });
 }
 
 /** Chooses a value from a sweep's label on a map card; with Shift, adds it to the chosen values. */
