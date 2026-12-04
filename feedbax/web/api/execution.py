@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 
 import jax
 import jax.numpy as jnp
@@ -25,7 +26,7 @@ from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_record import TrialDisplay, TrialTerm, TrialUnavailable
 from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial
 from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places, project_term_places
-from feedbax.execution.trial_record import aggregate_trials, shared_trial_records, trial_record, trial_weight_values
+from feedbax.execution.trial_record import SetChoice, aggregate_trials, shared_trial_records, trial_record, trial_weight_values
 from feedbax.execution.trial_resolution import preview_trial_source, resolve_trial_execution
 from feedbax.objectives.document import ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime._graph_key_schedule import map_trial_samples, model_initialization_key, sample_training_trials
@@ -100,7 +101,7 @@ def sample_task_trials(
 
     from feedbax.planner.project_plan import RunKey
     from feedbax.web.api.projects import _project_response
-    from feedbax.web.services.trial_authoring import read_run_trial_sample
+    from feedbax.web.services.trial_authoring import read_run_set_choices, read_run_trial_sample
 
     def sample_selected() -> TaskTrialSampleResponse:
         key = RunKey(payload.run.variant, payload.run.step, payload.run.row)
@@ -116,13 +117,15 @@ def sample_task_trials(
             evaluation_trials=payload.evaluation_trials, nominal=payload.nominal,
             seed=payload.seed, count=payload.count, aggregate=payload.aggregate,
         )
-        return _sample_trials(standalone, bundle, graph_override=graph)
+        choices = read_run_set_choices(request.app.state.project_folders, payload.project_id, payload.revision, key)
+        return _sample_trials(standalone, bundle, graph_override=graph, set_choices=choices or None)
 
     return _project_response(response, sample_selected)
 
 
 def _sample_trials(
     payload: TaskTrialSampleRequest, bundle: ApplicationRegistryBundle, *, graph_override: GraphSpec | None = None,
+    set_choices: Sequence[SetChoice] | None = None,
 ) -> TaskTrialSampleResponse:
     selected = payload.task if payload.task is not None else payload.python_task
     assert selected is not None
@@ -246,7 +249,7 @@ def _sample_trials(
             jax.tree.map(lambda values: values[index], samples),
             id=id, epoch_ids=task.epochs,
             terms={name: term_record(name, trace, index) for name, trace in term_traces.items()},
-            document=preview.document,
+            document=preview.document, set_choices=set_choices,
         )
         for index, id in enumerate(ids)
     ]

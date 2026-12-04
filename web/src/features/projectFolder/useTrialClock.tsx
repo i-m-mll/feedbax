@@ -16,7 +16,7 @@ import { studioRegionIssue, StudioRegion } from '@/components/activity/StudioReg
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { frameAt } from '@/components/timeline/trialClock';
 import type {
-  Problem, StudioSavedEvaluationRow, StudioSavedTrainKey, StoredTaskDocument, TrialMean, TrialRecord,
+  Problem, StudioSavedEvaluationRow, StudioSavedTrainKey, StoredTaskDocument, TrialMean, TrialRecord, TrialSetEntry,
 } from '@/generated/studioContracts';
 import { isModelAddress, selectElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { showProjectWindowView, type ProjectWindowState, type ProjectWindowView } from '@/features/projectWindow/projectWindowState';
@@ -25,7 +25,7 @@ import type { StepTrials } from './useStepTrials';
 import { drawnEvaluation, recordedTrials, useSavedEvaluationScene, type StoredModel } from './managedProjectDetails';
 import type { TrialView } from './StudioTrialAuthoring';
 import { modelRegistry } from './model/modelGraph';
-import { batchRows, meanRows, nominalRows, trialEntries, trialRows, trialTermRows, type ShelfTask, type TrialEntry } from './task/shelfRows';
+import { batchRows, meanRows, nominalRows, trialRows, trialTermRows, type ShelfTask } from './task/shelfRows';
 import type { SetShown } from './set/setShown';
 import { shelfTask, taskDocumentOf, useNominalTrial, useTaskBatch, useTaskSamples, type SampledRun } from './task/taskTrials';
 import type { TrialShown, TrialsUnavailable } from './task/trialSample';
@@ -70,8 +70,8 @@ function shelfEntry(task: ShelfTask, address: ElementAddress, record: TrialRecor
   const [axis, entry] = JSON.parse(address.element.id.slice('entry:'.length)) as [string, string];
   const set = task.sets?.find((item) => item.axis === axis)?.set;
   if (!set) return undefined;
-  const got = record && trialEntries(task, record).find((item) => item.axis === axis && item.choice.entry === entry);
-  return { set, entry, ...got?.choice.member && { member: got.choice.member } };
+  const got = record?.set_entries?.find((item) => item.axis === axis && item.entry === entry);
+  return { set, entry, ...got?.member && { member: got.member } };
 }
 
 /** The element of the task document a Problem is about, as the Task view names it: `variable:<id>`, `epoch:<id>`, `signal:<id>`. */
@@ -141,9 +141,9 @@ function useShown(pick: TrialPick | undefined, clock: TrialClock, offer: TrialOf
 const noRecords: readonly TrialRecord[] = [];
 
 /** The shelf's first line: the entries the shown trial got, or None. */
-function TrialEntries({ entries }: { entries: readonly TrialEntry[] }) {
+function TrialEntries({ entries }: { entries: readonly TrialSetEntry[] }) {
   return <span data-trial-entries="" className="truncate">
-    {entries.length ? entries.map(({ choice }) => choice.label).join(', ') : studioName('none')}
+    {entries.length ? entries.map(({ label }) => label).join(', ') : studioName('none')}
   </span>;
 }
 
@@ -301,7 +301,7 @@ export function useTrialClock({
           if (entry) openEntry!(entry);
           else selectElement(elements, address);
         }}
-        heading={drawn?.sets?.length && shown?.kind === 'one' ? <TrialEntries entries={trialEntries(drawn, shown.record)} /> : undefined}
+        heading={shown?.kind === 'one' && shown.record.set_entries ? <TrialEntries entries={shown.record.set_entries} /> : undefined}
         unavailable={unavailable || undefined}
         trailing={trails || undefined} />
       : <StudioRegion state={query?.error
