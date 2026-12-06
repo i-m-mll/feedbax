@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import tomllib
 
 import pytest
@@ -546,6 +547,32 @@ def test_main_returns_temporary_failure_when_lock_is_held(
     stderr = capsys.readouterr().err
     assert "Full suite already running; active holder:" in stderr
     assert "repository=rlrmp" in stderr
+
+
+def test_waiting_lock_acquires_once_the_holder_releases(tmp_path: Path) -> None:
+    full_suite = load_full_suite_module()
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
+    lock_path = tmp_path / "shared-lock" / "full-suite.lock"
+    release = tmp_path / "release-holder"
+    holder = start_lock_helper(
+        script_path, lock_path, Path("/worktrees/holder"), release, repository="rlrmp"
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline().startswith("acquired ")
+    acquired = threading.Event()
+
+    def wait_for_lock() -> None:
+        with full_suite.FullSuiteLock(lock_path, repo_root=Path("/worktrees/waiter"), wait=True):
+            acquired.set()
+
+    waiter = threading.Thread(target=wait_for_lock)
+    waiter.start()
+    release.touch()
+    waiter.join(timeout=HANG_SECONDS)
+    holder.communicate(timeout=HANG_SECONDS)
+
+    assert acquired.is_set()
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["worktree"] == "/worktrees/waiter"
 
 
 def test_full_suite_lock_recovers_after_abnormal_holder_exit(tmp_path: Path) -> None:
