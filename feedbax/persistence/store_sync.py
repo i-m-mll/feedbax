@@ -86,6 +86,7 @@ class _RefUpdate(StrictModel):
 class _PublishRequest(StrictModel):
     inventory: _Inventory
     ref: _RefUpdate
+    admit: _SuccessSource | None = None
 
 
 def _directory_identity(path: Path | str) -> tuple[int, int]:
@@ -333,20 +334,7 @@ def sync_store(
     if isinstance(destination, RemoteStore):
         if isinstance(source, RemoteStore):
             raise ValueError("Store transfer requires one local endpoint")
-        with _locked_store(source, create=False):
-            inventory = _inventory(source, selected)
-            _verify_source(source, inventory)
-        request = _PublishRequest(inventory=inventory, ref=update)
-        missing = TypeAdapter(tuple[ContentObjectRef, ...]).validate_json(destination.call("missing", request))
-        object_refs = {ref.sha256: ref for ref in inventory.objects}
-        if len({ref.sha256 for ref in missing}) != len(missing) or any(
-            object_refs.get(ref.sha256) != ref for ref in missing
-        ):
-            raise ValueError("Destination asked for objects outside the exact Store closure")
-        with _locked_store(source, create=False):
-            destination.connection.copy_objects(Path(source.root), destination.root / _INCOMING, missing, pull=False)
-        destination.call("publish", request)
-        transferred = len(missing)
+        inventory, transferred = _push(source, destination, selected, update)
     else:
         with _transfer_inventory(source, destination, selected) as inventory:
             current = _ref_before(destination, inventory.closure, update)
@@ -354,6 +342,38 @@ def sync_store(
             if isinstance(source, RemoteStore):
                 _verify_closure(destination, inventory)
             _publish(destination, inventory, update, current)
+    return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
+
+
+def _push(
+    source: ImmutableArtifactBlobProvider, destination: RemoteStore, selection: _ClosureSource | _SuccessSource,
+    update: _RefUpdate,
+) -> tuple[_Inventory, int]:
+    with _locked_store(source, create=False):
+        inventory = _inventory(source, selection)
+        _verify_source(source, inventory)
+    request = _PublishRequest(
+        inventory=inventory, ref=update, admit=selection if isinstance(selection, _SuccessSource) else None,
+    )
+    missing = TypeAdapter(tuple[ContentObjectRef, ...]).validate_json(destination.call("missing", request))
+    object_refs = {ref.sha256: ref for ref in inventory.objects}
+    if len({ref.sha256 for ref in missing}) != len(missing) or any(
+        object_refs.get(ref.sha256) != ref for ref in missing
+    ):
+        raise ValueError("Destination asked for objects outside the exact Store closure")
+    with _locked_store(source, create=False):
+        destination.connection.copy_objects(Path(source.root), destination.root / _INCOMING, missing, pull=False)
+    destination.call("publish", request)
+    return inventory, len(missing)
+
+
+def deliver_success(
+    source: ImmutableArtifactBlobProvider, destination: RemoteStore, receipt: ContentObjectRef,
+    *, attempt: str, request_id: RequestId,
+) -> StoreSyncResult:
+    """Push a committed result with its ancestry and admit it at ``destination`` with its original receipt identity."""
+    selection = _SuccessSource(receipt=receipt, attempt=attempt, request_id=request_id)
+    inventory, transferred = _push(source, destination, selection, _RefUpdate(name=f"packets/{receipt.sha256}"))
     return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
 
 
@@ -475,14 +495,20 @@ def _serve(operation: str, root: Path, raw: bytes) -> bytes:
     if operation not in {"missing", "publish"}:
         raise ValueError(f"Unknown Store transfer operation: {operation!r}")
     request = _PublishRequest.model_validate_json(raw)
-    close_directory_chain(_open_directory(store.root, create=True))
+    close_directory_chain(_open_directory(store.root, create=True, mode=0o700))
     with store._exclusive_lock():
         current = _ref_before(store, request.inventory.closure, request.ref)
         if operation == "missing":
             missing = _receive(request.inventory, store, prepare=True)
             return TypeAdapter(tuple[ContentObjectRef, ...]).dump_json(missing)
         _receive(request.inventory, store, prepare=False)
-        _verify_closure(store, request.inventory)
+        if (admitted := request.admit) is None:
+            _verify_closure(store, request.inventory)
+        else:
+            SuccessView(store).admit_collected(
+                admitted.receipt, attempt=admitted.attempt, request_id=admitted.request_id,
+                supersession_times=request.inventory.supersession_times, promote=True,
+            )
         _publish(store, request.inventory, request.ref, current)
         return b""
 

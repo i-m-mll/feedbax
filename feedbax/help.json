@@ -687,6 +687,28 @@
       "tau": "Time constant, in s; the cutoff is 1 / (2 pi tau)."
     }
   },
+  "feedbax.HistoryController": {
+    "help": "Linear controller acting on every measurement of the trial so far.",
+    "inputs": {
+      "measurement": "Measurement, compared with the one the reference predicts.",
+      "reference": "Reference the state is regulated toward."
+    },
+    "outputs": {
+      "command": "Initial-offset gain times the initial offset plus the history gain times the measurement deviations so far."
+    }
+  },
+  "feedbax.HistoryGain": {
+    "help": "Multiply the inputs of every step so far by that step's gain.",
+    "inputs": {
+      "input": "Vector recorded at each step."
+    },
+    "outputs": {
+      "output": "Sum over earlier and current steps of the gain times that step's input."
+    },
+    "params": {
+      "gain": "One matrix per step and earlier step; entries for later steps never act."
+    }
+  },
   "feedbax.Identity": {
     "help": "Identity layer (passes input through unchanged)."
   },
@@ -1860,7 +1882,7 @@
   },
   "feedbax.rollout": {
     "params": {
-      "retention": "Choose whether a rollout saves Model state or only its declared outputs."
+      "retention": "Choose what a rollout saves on each step: all Model state, its declared outputs, or chosen fields. Values that describe a whole trial are always saved."
     }
   },
   "feedbax.select": {

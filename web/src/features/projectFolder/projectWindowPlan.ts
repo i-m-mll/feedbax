@@ -10,6 +10,7 @@ import type {
 } from '@/generated/studioContracts';
 import { authoredSelections, type AuthoredSelection } from './authoredInputs';
 import { documentPayload } from './documentPayload';
+import { dependencyOrder } from '@/features/pipeline/stepOrder';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import type { ShownMapRow, ShownPlan } from './shownPlan';
 
@@ -130,8 +131,17 @@ export function pinnedSelectionLabels(terms: SubsetTerms): string[] | undefined 
   return clauses.length ? clauses : terms.bound_ranks?.map(({ key }) => key);
 }
 
+/** A clause as the plan's views name it: the labels of the values it wants. */
+function clauseLabel(clause: AxisSelectionClause) {
+  return Object.values(clause).map((values) => values.map(({ label }) => label).join(', ')).join(' · ');
+}
+
+/** A selection's terms as the plan's views name them: its rule as written, and its clauses. Bound ranks are its members. */
 function subsetTerms(terms: SubsetTerms): string[] {
-  return [...terms.rule ? [terms.rule] : [], ...(pinnedSelectionLabels(terms) ?? [])];
+  return [
+    ...terms.rule ? [terms.rule] : [],
+    ...(terms.clauses ?? []).flatMap((clause) => Object.keys(clause).length ? [clauseLabel(clause)] : []),
+  ];
 }
 
 function savedResult(result: { request_id: string; job_id: string; validity?: PlanResultView['validity'] | null } | null | undefined) {
@@ -443,12 +453,13 @@ export function projectWindowPlan(
       progress: training?.attempts?.at(-1)?.progress ?? undefined,
       collectionProgress: row.collection_progress ?? undefined,
       record: evaluationRecord(evaluation?.result ?? evaluation?.previous),
+      keptBytes: evaluation?.kept_bytes ?? undefined,
     });
   }
   const steps = (map?.steps ?? []).filter((step) => step.variant === scope).map((projected): PlanStepView => {
     const { step_id: id, kind, group } = projected;
     const inputs = projected.inputs.map((input): PlanStepView['inputs'][number] => ({
-      id: input.id, label: input.id, sourceStepId: input.source_step_id,
+      id: input.id, sourceStepId: input.source_step_id, sourceLabel: stepName(input.source_step_id),
       subset: input.subset ? {
         ...input.subset,
         count: input.subset.count == null ? undefined : { chosen: input.subset.count, total: input.subset.total },
@@ -497,20 +508,13 @@ export function projectWindowPlan(
         [id, Object.fromEntries(values.map((value) => [value.id, value.rule]))])),
     };
   });
-  return {
-    steps: steps.sort(byLabel),
-    edges: (map?.edges ?? []).filter(({ from_key, to_key }) => from_key.variant === scope && to_key.variant === scope)
-      .map(({ from_key, to_key, settled }) => ({
-        from: { stepId: from_key.step, runId: savedRunId(from_key) },
-        to: { stepId: to_key.step, runId: savedRunId(to_key) },
-        ...settled ? { settled: true as const } : {},
-      })),
-  };
-}
-
-/** One order whichever source the steps come from, so the drawer and map do not reorder as the plan is read. */
-function byLabel(a: PlanStepView, b: PlanStepView) {
-  return a.label.localeCompare(b.label, undefined, { numeric: true });
+  const edges = (map?.edges ?? []).filter(({ from_key, to_key }) => from_key.variant === scope && to_key.variant === scope)
+    .map(({ from_key, to_key, settled }) => ({
+      from: { stepId: from_key.step, runId: savedRunId(from_key) },
+      to: { stepId: to_key.step, runId: savedRunId(to_key) },
+      ...settled ? { settled: true as const } : {},
+    }));
+  return { steps: dependencyOrder(steps, edges), edges };
 }
 
 /** The step's runs by state, of those that count; none while any run's results are unread. */
@@ -530,7 +534,9 @@ function authoredInput(
   const { step, where } = reference;
   const terms = where && 'subset' in where
     ? documentPayload(project.documents, composed, where.subset) as SubsetTerms | undefined : where;
-  return { id, label: id, sourceStepId: step, subset: terms ? { terms: subsetTerms(terms) } : undefined };
+  return {
+    id, sourceStepId: step, sourceLabel: labelOf(project.steps, step), subset: terms ? { terms: subsetTerms(terms) } : undefined,
+  };
 }
 
 /**
@@ -567,9 +573,7 @@ export function withAuthoredSteps(
     id, label: labelOf(authored, id), kind: step.kind, group: step.group, sweeps: [], runs: [], statusCounts: {},
     inputs: authoredSelections(project, id).map((selection) => authoredInput(saved, selection)),
   }));
-  return {
-    steps: [...kept, ...added].sort(byLabel),
-    edges: plan.edges.filter(({ from, to }) =>
-      from.stepId in authored && to.stepId in authored && !disconnected.has(pair(from.stepId, to.stepId))),
-  };
+  const edges = plan.edges.filter(({ from, to }) =>
+    from.stepId in authored && to.stepId in authored && !disconnected.has(pair(from.stepId, to.stepId)));
+  return { steps: dependencyOrder([...kept, ...added], edges), edges };
 }

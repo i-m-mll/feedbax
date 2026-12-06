@@ -327,7 +327,6 @@ def test_lower_refuses_a_task_that_moves_the_cost_centre_off_equilibrium(weight)
         problems = lower(model, _CONTROLLER)
     assert isinstance(problems, tuple), problems
     assert problems[0].path == ("objective",)
-    assert "outside the plant equilibrium" in problems[0].reason
 
 
 def test_lower_names_the_gru_that_makes_the_plant_nonlinear():

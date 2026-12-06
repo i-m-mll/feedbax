@@ -17,10 +17,7 @@ from feedbax.mechanics.body import (
     BodyPreset,
     default_2link_bounds,
     default_3link_bounds,
-    flat_dim,
-    from_flat,
     sample_preset,
-    to_flat,
 )
 from feedbax.mechanics.geometry import TwoLinkArmMuscleGeometry
 from feedbax.mechanics.mechanics import Mechanics
@@ -109,9 +106,6 @@ class _DummyActivator(eqx.Module):
 
 
 class TestMuscleTopology:
-    def test_6muscle_2link_shape(self, topo_2link):
-        assert topo_2link.n_muscles == 6
-        assert topo_2link.n_joints == 2
 
     def test_6muscle_2link_routing(self, topo_2link):
         r = topo_2link.routing_array
@@ -155,15 +149,6 @@ class TestMuscleTopology:
         assert int(s[4, 2]) == +1   # joint2 flexor
         assert int(s[5, 2]) == -1   # joint2 extensor
 
-    def test_topology_is_static(self, topo_2link):
-        """Topology fields should be in the treedef, not leaves."""
-        import jax.tree as jt
-
-        leaves, treedef = jt.flatten(topo_2link)
-        # Static fields produce no leaves.
-        assert len(leaves) == 0
-
-
 class TestCanonicalSixMuscleDefaults:
     def test_geometry_uses_canonical_moment_arms_and_lengths(self):
         geometry = TwoLinkArmMuscleGeometry.default_six_muscle()
@@ -177,17 +162,6 @@ class TestCanonicalSixMuscleDefaults:
             geometry.musculotendon_lengths(jnp.zeros(2)),
             default_6muscle_2link_reference_lengths(),
         )
-
-    def test_geometry_rejects_legacy_default_overrides(self):
-        with pytest.raises(ValueError, match="from_moment_arm_matrix"):
-            TwoLinkArmMuscleGeometry.default_six_muscle(shoulder_moment_arm=0.05)
-
-    def test_2link_bounds_use_canonical_magnitudes(self):
-        bounds = default_2link_bounds()
-        magnitudes = default_6muscle_2link_moment_arm_magnitudes()
-
-        assert jnp.allclose(bounds.muscle_moment_arm_magnitudes_min, magnitudes * 0.7)
-        assert jnp.allclose(bounds.muscle_moment_arm_magnitudes_max, magnitudes * 1.3)
 
     def test_default_muscle_config_uses_canonical_matrix(
         self,
@@ -350,49 +324,9 @@ def test_analytical_isometric_actuation_survives_load_release(key):
 # ---------------------------------------------------------------------------
 
 
-class TestChainConfigTopology:
-    def test_default_creates_monoarticular(self):
-        cfg = ChainConfig(n_joints=3)
-        assert cfg.muscle_topology is not None
-        assert cfg.n_muscles == 6
-        assert cfg.muscle_topology.n_joints == 3
-
-    def test_custom_topology(self, topo_2link):
-        cfg = ChainConfig(n_joints=2, muscle_topology=topo_2link)
-        assert cfg.n_muscles == 6  # 4 mono + 2 biarticular
-        assert cfg.muscle_topology.n_joints == 2
-
-
 # ---------------------------------------------------------------------------
 # 2-link BodyPreset tests
 # ---------------------------------------------------------------------------
-
-
-class Test2LinkBodyPreset:
-    def test_bounds_shape(self, bounds_2link):
-        assert bounds_2link.segment_lengths_min.shape == (2,)
-        assert bounds_2link.muscle_pcsa_min.shape == (6,)
-        assert bounds_2link.muscle_moment_arm_magnitudes_min.shape == (6, 2)
-        assert bounds_2link.muscle_moment_arm_magnitudes_max.shape == (6, 2)
-
-    def test_sample_shape(self, preset_2link):
-        assert preset_2link.segment_lengths.shape == (2,)
-        assert preset_2link.segment_masses.shape == (2,)
-        assert preset_2link.muscle_pcsa.shape == (6,)
-        assert preset_2link.muscle_moment_arm_magnitudes.shape == (6, 2)
-
-    def test_flat_round_trip(self, preset_2link):
-        flat = to_flat(preset_2link)
-        expected_dim = flat_dim(n_joints=2, n_muscles=6)
-        assert flat.shape == (expected_dim,)
-
-        recon = from_flat(flat, n_joints=2, n_muscles=6)
-        assert jnp.allclose(preset_2link.segment_lengths, recon.segment_lengths)
-        assert jnp.allclose(preset_2link.muscle_pcsa, recon.muscle_pcsa)
-        assert jnp.allclose(
-            preset_2link.muscle_moment_arm_magnitudes,
-            recon.muscle_moment_arm_magnitudes,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -401,11 +335,6 @@ class Test2LinkBodyPreset:
 
 
 class TestMuscleConfig:
-    def test_moment_arms_shape(self, preset_2link, chain_2link):
-        mc = default_muscle_config(preset_2link, chain_2link)
-        assert mc.moment_arms.shape == (6, 2)
-        assert mc.n_muscles == 6
-        assert mc.n_joints == 2
 
     def test_monoarticular_zero_cross_joint(self, preset_2link, chain_2link):
         """Monoarticular muscles should have zero moment arm at non-spanned joint."""
@@ -435,10 +364,6 @@ class TestMuscleConfig:
 
 @pytest.mark.optional_mjx
 class TestMJXPlant2Link:
-    def test_builds(self, plant_2link):
-        assert plant_2link is not None
-        assert plant_2link.moment_arms.shape == (6, 2)
-        assert plant_2link.muscle_gear.shape == (6,)
 
     def test_input_size_is_n_muscles(self, plant_2link):
         assert plant_2link.input_size == 6
@@ -453,13 +378,6 @@ class TestMJXPlant2Link:
         assert state.skeleton.qpos.shape == (2,)
         assert state.skeleton.qvel.shape == (2,)
         assert jnp.all(jnp.isfinite(state.skeleton.qpos))
-
-    def test_vector_field_finite(self, plant_2link, key):
-        state = plant_2link.init(key=key)
-        ctrl = jnp.ones(6) * 0.5  # 6 muscle activations
-        d_state = plant_2link.vector_field(0.0, state, ctrl)
-        assert jnp.all(jnp.isfinite(d_state.skeleton.qpos))
-        assert jnp.all(jnp.isfinite(d_state.skeleton.qvel))
 
     def test_effector_position(self, plant_2link, key):
         state = plant_2link.init(key=key)

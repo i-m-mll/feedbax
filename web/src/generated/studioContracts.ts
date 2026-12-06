@@ -399,6 +399,7 @@ export interface StudioSavedEvaluationRow {
   key: StudioSavedTrainKey;
   request_id: string;
   trials: number;
+  kept_bytes?: number | null;
   subject_rank_key?: string | null;
   checkpoint_series?: StudioEvaluationCheckpointSeries | null;
   checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | Array<UpdateCheckpoint | UpdateCadence> | UnresolvedValue | null;
@@ -3719,6 +3720,12 @@ export type GroupCombination = {
   "groups": Record<string, AxisGroup>;
 };
 
+export type GroupPresentation = {
+  "name": string;
+  "collapsed"?: true | null;
+  "hidden"?: true | null;
+};
+
 export type ImportedModelProvenance = {
   "kind": "imported";
   "model_revision": string;
@@ -4156,7 +4163,7 @@ export type PresentationCamera = {
 export type PresentationDocument = {
   "documents"?: Record<string, DocumentPresentation>;
   "steps"?: Record<string, StepPresentation>;
-  "visible_groups"?: Array<string>;
+  "groups"?: Array<GroupPresentation>;
 };
 
 export type PresentationPosition = {
@@ -4402,7 +4409,7 @@ export type Rest = {
 export type RolloutSettings = {
   "seed": number;
   "trial_policy"?: "paired";
-  "retention"?: "raw_states" | "observations";
+  "retention"?: "raw_states" | "observations" | Array<string>;
   "variation"?: VariationEdits;
   "input_bindings"?: Record<string, string | null>;
 };
@@ -5372,8 +5379,17 @@ export type StudioAuthoringChange = {
   "value": JsonValue;
 };
 
+export type StudioAuthoringCheckpointRule = {
+  "kind": "checkpoint_rule";
+};
+
 export type StudioAuthoringChoice = {
   "kind": "choice";
+  "options": Array<StudioAuthoringOption>;
+};
+
+export type StudioAuthoringChoices = {
+  "kind": "choices";
   "options": Array<StudioAuthoringOption>;
 };
 
@@ -5390,7 +5406,7 @@ export type StudioAuthoringField = {
   "label": string;
   "value": JsonValue;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
+  "control": StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -5403,6 +5419,7 @@ export type StudioAuthoringNumber = {
 export type StudioAuthoringOption = {
   "value": string;
   "label": string;
+  "size_bytes"?: number | null;
 };
 
 export type StudioAuthoringOrigin = {
@@ -5892,6 +5909,7 @@ export type StudioPlanEvaluationRow = {
   "key": StudioSavedTrainKey;
   "request_id": string;
   "trials": number;
+  "kept_bytes"?: number | null;
   "subject_rank_key"?: string | null;
   "checkpoint_series"?: StudioEvaluationCheckpointSeries | null;
   "checkpoint_rule"?: CheckpointRule | null;
@@ -8315,6 +8333,7 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
       "key": StudioSavedTrainKeySchema,
       "request_id": z.string(),
       "trials": z.number().int().safe().gte(0),
+      "kept_bytes": z.number().int().safe().gte(0).nullable().optional(),
       "subject_rank_key": z.string().nullable().optional(),
       "checkpoint_series": StudioEvaluationCheckpointSeriesSchema.nullable().optional(),
       "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)]), UnresolvedValueSchema]).nullable().optional(),
@@ -13857,6 +13876,14 @@ export const GroupCombinationSchema: z.ZodType<GroupCombination> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<GroupCombination>;
 
+export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =>
+  z.object({
+    "name": z.string().min(1),
+    "collapsed": z.union([z.literal(true), z.null()]).optional(),
+    "hidden": z.union([z.literal(true), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<GroupPresentation>;
+
 export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance> = z.lazy(() =>
   z.object({
     "kind": z.literal("imported"),
@@ -14459,7 +14486,7 @@ export const PresentationDocumentSchema: z.ZodType<PresentationDocument> = z.laz
   z.object({
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DocumentPresentationSchema).optional(),
     "steps": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StepPresentationSchema).optional(),
-    "visible_groups": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "groups": z.array(GroupPresentationSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<PresentationDocument>;
 
@@ -14789,7 +14816,7 @@ export const RolloutSettingsSchema: z.ZodType<RolloutSettings> = z.lazy(() =>
   z.object({
     "seed": z.number().int().safe().min(0).lt(4294967296),
     "trial_policy": z.literal("paired").optional(),
-    "retention": z.union([z.literal("raw_states"), z.literal("observations")]).optional(),
+    "retention": z.union([z.union([z.literal("raw_states"), z.literal("observations")]), z.array(z.string().min(1))]).optional(),
     "variation": VariationEditsSchema.optional(),
     "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
   }).strict()
@@ -15330,7 +15357,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 ) as unknown as z.ZodType<Step>;
 
@@ -16015,7 +16042,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
@@ -16106,12 +16133,25 @@ export const StudioAuthoringChangeSchema: z.ZodType<StudioAuthoringChange> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringChange>;
 
+export const StudioAuthoringCheckpointRuleSchema: z.ZodType<StudioAuthoringCheckpointRule> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("checkpoint_rule"),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringCheckpointRule>;
+
 export const StudioAuthoringChoiceSchema: z.ZodType<StudioAuthoringChoice> = z.lazy(() =>
   z.object({
     "kind": z.literal("choice"),
     "options": z.array(StudioAuthoringOptionSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringChoice>;
+
+export const StudioAuthoringChoicesSchema: z.ZodType<StudioAuthoringChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("choices"),
+    "options": z.array(StudioAuthoringOptionSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringChoices>;
 
 export const StudioAuthoringDeclarationSchema: z.ZodType<StudioAuthoringDeclaration> = z.lazy(() =>
   z.object({
@@ -16129,7 +16169,7 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
     "label": z.string(),
     "value": jsonValueSchema,
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringChoicesSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema, StudioAuthoringCheckpointRuleSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 
@@ -16146,6 +16186,7 @@ export const StudioAuthoringOptionSchema: z.ZodType<StudioAuthoringOption> = z.l
   z.object({
     "value": z.string(),
     "label": z.string(),
+    "size_bytes": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringOption>;
 
@@ -16376,7 +16417,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluateStep>;
 
@@ -16795,6 +16836,7 @@ export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> =
     "key": StudioSavedTrainKeySchema,
     "request_id": z.string(),
     "trials": z.number().int().safe().min(0),
+    "kept_bytes": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "subject_rank_key": z.union([z.string(), z.null()]).optional(),
     "checkpoint_series": z.union([StudioEvaluationCheckpointSeriesSchema, z.null()]).optional(),
     "checkpoint_rule": z.union([CheckpointRuleSchema, z.null()]).optional(),
@@ -17276,7 +17318,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioReportStep>;
 
@@ -17606,7 +17648,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSynthesizeStep>;
 
@@ -17709,7 +17751,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrainStep>;
 

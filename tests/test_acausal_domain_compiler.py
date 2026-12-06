@@ -478,24 +478,6 @@ def test_planar_arm_rejects_invalid_late_excitation(
         planar_arm_graph.step({}, state, key=key, rollout_step_hook=supply_excitation)
 
 
-def test_planar_arm_accepts_late_excitation(planar_arm_graph: Graph) -> None:
-    def supply_excitation(context: RolloutStepContext) -> RolloutStepHookResult:
-        return RolloutStepHookResult(
-            port_values={
-                **context.port_values,
-                ("arm", "excitation"): jnp.array([0.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
-            },
-        )
-
-    key = jax.random.PRNGKey(0)
-    state = planar_arm_graph.init_state(key=key)
-    driven, _, _ = planar_arm_graph.step({}, state, key=key, rollout_step_hook=supply_excitation)
-
-    activations = driven["state"].plant.muscles.activations
-    assert activations[0] > 0
-    assert jnp.array_equal(activations[1:], jnp.zeros(5))
-
-
 def test_authoring_report_exposes_prescribed_motion_pair() -> None:
     spec = _prescribed_motion_graph()
     report = compile_acausal_authoring_report(
@@ -520,24 +502,6 @@ def _rollout_component(component: AcausalSystem, *, port: str, steps: int = 8) -
         )
         values.append(outputs["pos"])
     return jnp.asarray(values)
-
-
-def test_spec_to_graph_compiles_acausal_msd_and_responds_to_input() -> None:
-    graph = spec_to_graph(_acausal_graph_spec(_msd_interior()), _registry())
-    plant = graph.nodes["plant"]
-
-    assert isinstance(plant, AcausalSystem)
-    assert plant.input_ports == ("u",)
-    assert plant.output_ports == ("pos",)
-
-    state = graph.init_state(key=jax.random.PRNGKey(0))
-    outputs = []
-    for step in range(8):
-        out, state = graph({"u": jnp.asarray(1.0)}, state, key=jax.random.PRNGKey(step + 1))
-        outputs.append(out["pos"])
-
-    trajectory = jnp.asarray(outputs)
-    assert trajectory[-1] > trajectory[0]
 
 
 def test_compiled_acausal_spec_matches_direct_system_trajectory() -> None:

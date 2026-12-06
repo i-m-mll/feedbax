@@ -5,7 +5,6 @@ from dataclasses import dataclass
 import jax
 import jax.numpy as jnp
 import numpy as np
-from scipy.linalg import eigvals, svd
 
 
 # On a 60-step controller witness (216 states, 720 lifted outputs), a
@@ -71,6 +70,8 @@ def _power(A, B, C, D, tolerance, max_iterations):
 
 def _dense_trajectory_gain(A, B, C, D):
     """Propagate only the disturbance columns that can have entered each step."""
+    from scipy.linalg import svd
+
     steps, state_width, input_width = B.shape
     output_width = C.shape[1]
     n_columns = steps * input_width
@@ -124,6 +125,8 @@ def trajectory_gain(
 
 def _crossings(A, B, C, D, gamma):
     """Unit-circle eigenangles of the discrete Hamiltonian pencil at a singular-value level."""
+    from scipy.linalg import eigvals
+
     n, m = B.shape
     identity = np.eye(n)
     zero = np.zeros((n, n))
@@ -150,6 +153,8 @@ def stationary_gain(
     rtol: float, max_iterations: int,
 ) -> StationaryGain:
     """Bracket the peak gain of a stable LTI system by discrete Hamiltonian bisection."""
+    from scipy.linalg import eigvals
+
     radius = float(np.max(np.abs(eigvals(A)))) if A.size else 0.
     if radius >= 1:
         return StationaryGain(

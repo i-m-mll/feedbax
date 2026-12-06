@@ -857,6 +857,41 @@ def test_figure_binding_fails_closed():
     assert "unknown_upper" not in problem.detail
     assert len(refused.elements) == 2
 
+@pytest.mark.parametrize("held", ["document", "inline"])
+def test_a_range_sweep_sets_a_parameter_left_at_its_default(held):
+    """Caught: a sweep replacing a parameter its document leaves at the default was refused as a missing key."""
+    data = _project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    analyze = data["steps"]["analyze"]
+    assert "bounds_scale" not in data["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]
+    if held == "inline":
+        analyze["base"] = {"inline": data["documents"]["velocity-analysis"]["payload"]}
+    analyze["sweep"] = {"axes": {"scale": {
+        "label": "Scale", "path": "operations.summarize.params.bounds_scale", "range": {"start": 1, "stop": 3, "count": 3},
+    }}}
+    plan = compile_project(Project.model_validate(data), operations=_operations())
+    assert not plan.diagnostics
+    scales = sorted(
+        decode_request(plan.requests[element.request_id], plan.documents.__getitem__).spec.params["bounds_scale"]
+        for key, element in plan.elements.items() if key.name == "summarize"
+    )
+    assert scales == pytest.approx([1, 2, 3])
+
+
+def test_a_label_that_names_an_ungrouped_field_is_refused_on_the_figure():
+    """Caught: Plan accepted a label naming a field the layer does not group by, and the run failed with a KeyError."""
+    project = _project()
+    operations = _operations()
+    bounds = project.documents["velocity-figure"].payload["layers"]["bounds"]
+    bounds["style"] = {"label": "{condition:>4} at {source}"}
+    refused = compile_project(project, operations=operations)
+    (problem,) = refused.diagnostics
+    assert (problem.document, problem.element, problem.path) == (
+        "velocity-figure", "profile", "payload.views.profile.figure.layers.bounds.style.label",
+    )
+    bounds["style"] = {"label": "{condition:>4}"}
+    assert not compile_project(project, operations=operations).diagnostics
+
+
 def test_analyze_collects_static_rows_in_each_named_variant():
     project = _project()
     project.steps["conditions"] = _conditions()
@@ -1044,3 +1079,14 @@ def test_operation_cycle_keeps_independent_elements_plannable():
     cycle = [item for item in plan.diagnostics if "dependency cycle" in item.detail]
     assert {item.element for item in cycle} == {"align", "summarize"}
     assert all(item.document == "velocity-analysis" for item in cycle)
+
+
+def test_plan_refuses_a_set_in_trials_on_an_analyze_step_rather_than_dropping_it():
+    from tests.test_evaluate_condition_coordinates import _project as _set_project
+
+    raw = _set_project()
+    raw["steps"]["analyze"]["set_fields"] = raw["steps"]["rollout"]["set_fields"]
+    plan = compile_project(Project.model_validate(raw), operations=_operations())
+    (problem,) = [problem for problem in plan.diagnostics if problem.step == "analyze"]
+    assert problem.path == "/set_fields/load"
+    assert not [run for run in plan.runs if run.key.step == "analyze"]

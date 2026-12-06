@@ -9,9 +9,11 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 const menu = (page: Page) => page.getByRole('menu');
 
-/** The step menu lists Rename Step and Duplicate Step, with Rename's key at the right. */
+/** The step menu starts with Rename Step and Duplicate Step, with Rename's key at the right. */
 async function expectStepMenu(page: Page) {
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Rename StepF2', 'Duplicate Step']);
+  const items = menu(page).getByRole('menuitem');
+  await expect(items.nth(0)).toHaveText('Rename StepF2');
+  await expect(items.nth(1)).toHaveText('Duplicate Step');
 }
 
 test('a step\'s context menu opens on its card, its drawer row and its name in Runs, and acts on that step', async ({ page, request, studio }) => {

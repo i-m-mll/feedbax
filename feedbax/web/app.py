@@ -45,7 +45,7 @@ from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from feedbax.web.services.remote_runs import StudioRemoteRuns
+from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner
 
 service_log = logging.getLogger("uvicorn.error")
 
@@ -65,7 +65,7 @@ def create_app(
     projects_dir: Path | None = None,
     targets: TargetRegistry | None = None,
     submit_session: SessionSubmission | None = None,
-    remote_runs: StudioRemoteRuns | None = None,
+    remote_runs: RemoteRunsOwner | None = None,
     automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
     quick_duration: timedelta = QUICK_RECEIPT_DURATION,
     launcher: StudioLauncher | None = None,
@@ -108,22 +108,23 @@ def create_app(
             automatic_run=automatic_run, quick_duration=quick_duration,
         )
         app.state.job_activity = JobActivity(app.state.job_service)
-        app.state.remote_runs = remote_runs
+        remote = ProjectRemoteRuns(remote_runs) if remote_runs is not None else None
+        app.state.remote_runs = remote
         app.state.project_plan = ProjectPlanService(
             app.state.project_folders, app.state.job_service,
-            remote_runs.project_attempts if remote_runs is not None else None,
-            remote_runs.opening_rows if remote_runs is not None else None,
+            remote.project_attempts if remote is not None else None,
+            remote.opening_rows if remote is not None else None,
         )
         if desktop_release is not None:
             app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release)
-        maintenance = () if remote_runs is None else (
+        maintenance = () if remote is None else (
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote_runs.advance_openings, app.state.project_folders), "Could not advance approved machines.",
-                remote_runs.refresh_seconds,
+                partial(remote.advance_openings, app.state.project_folders), "Could not advance approved machines.",
+                remote.refresh_seconds,
             )),
             asyncio.create_task(_maintain_remote_runs(
-                partial(remote_runs.observe, app.state.project_folders, app.state.job_service),
-                "Could not refresh the machine activity.", remote_runs.refresh_seconds,
+                partial(remote.observe, app.state.project_folders, app.state.job_service),
+                "Could not refresh the machine activity.", remote.refresh_seconds,
             )),
         )
         # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and a compile
@@ -141,8 +142,8 @@ def create_app(
             for task in maintenance:
                 with suppress(asyncio.CancelledError):
                     await task
-            if remote_runs is not None:
-                await asyncio.to_thread(remote_runs.stop_collection)
+            if remote is not None:
+                await asyncio.to_thread(remote.stop_collection)
             app.state.job_service.host.close()
             await asyncio.to_thread(app.state.job_activity.close)
 
@@ -194,7 +195,7 @@ def create_app(
 def create_studio_app(
     *,
     desktop_release: Path | None = None,
-    remote_runs: StudioRemoteRuns | None = None,
+    remote_runs: RemoteRunsOwner | None = None,
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
@@ -207,6 +208,3 @@ def create_studio_app(
         desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
         rules=rules, host=host, opened_folders=opened_folders, opened_location=opened_location,
     )
-
-
-app = create_app()

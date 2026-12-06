@@ -16,7 +16,10 @@ class StoreCheckFinding(StrictModel):
 
 
 class UnrolledFamilyAdvice(StrictModel):
-    code: Literal["unrolled_member_family"]
+    """Siblings written one by one that one rule could state: members of a document collection that share a
+    shape (``unrolled_member_family``), or steps that differ in one place (``sibling_steps``)."""
+
+    code: Literal["unrolled_member_family", "sibling_steps"]
     address: str
     path: str
     members: tuple[str, ...] = Field(min_length=2)

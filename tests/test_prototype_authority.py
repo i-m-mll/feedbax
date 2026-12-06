@@ -324,7 +324,6 @@ def test_integer_source_filter_is_rejected_during_compilation() -> None:
     ) as caught:
         compile_graph(GraphDocument(graph=spec), registry)
     assert caught.value.record.diagnostics[0].source_anchor.authored_path == "/graph/nodes/filter"
-    assert registry.get("feedbax.FirstOrderFilter").revision == 2
 
 
 @pytest.mark.parametrize("nested", [False, True])

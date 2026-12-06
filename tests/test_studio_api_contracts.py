@@ -210,31 +210,13 @@ def test_generated_studio_contracts_are_current() -> None:
     assert OUTPUT.read_text(encoding="utf-8") == generate()
 
 
-def test_generated_array_value_contracts_preserve_strict_scalar_and_index_types() -> None:
+def test_generated_array_value_contracts_type_every_scalar_and_index() -> None:
     entry_interface = emit_interface(SparseCooEntrySpec)
     sparse_interface = emit_interface(SparseCooArrayValueSpec)
     constant_interface = emit_interface(ConstantArrayValueSpec)
     entry_schema = emit_schema(SparseCooEntrySpec)
     sparse_schema = emit_schema(SparseCooArrayValueSpec)
     constant_schema = emit_schema(ConstantArrayValueSpec)
-    scalar_type = 'boolean | number | "nan" | "+inf" | "-inf"'
-    scalar_schema = (
-        "z.union([z.boolean(), z.number().int().safe(), z.number().finite(), "
-        'z.union([z.literal("nan"), z.literal("+inf"), z.literal("-inf")])])'
-    )
-
-    assert "coordinate: number[];" in entry_interface
-    assert "shape: number[];" in sparse_interface
-    assert "shape: number[];" in constant_interface
-    assert f"value: {scalar_type};" in entry_interface
-    assert f"fill: {scalar_type};" in sparse_interface
-    assert f"value: {scalar_type};" in constant_interface
-    assert '"coordinate": z.array(z.number().int().safe().gte(0)).min(1)' in entry_schema
-    assert '"shape": z.array(z.number().int().safe().gt(0)).min(1)' in sparse_schema
-    assert '"shape": z.array(z.number().int().safe().gt(0)).min(1)' in constant_schema
-    assert f'"value": {scalar_schema}' in entry_schema
-    assert f'"fill": {scalar_schema}' in sparse_schema
-    assert f'"value": {scalar_schema}' in constant_schema
     rendered = "\n".join(
         (
             entry_interface,

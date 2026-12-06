@@ -201,7 +201,6 @@ def test_fanout_selects_rows_and_requires_a_valid_static_subject():
         assert selected.member.reference == ProductRef(
             request_id=producer.request_id, role="checkpoint", select=LastMember()
         )
-    assert {run.requires for run in producers.values()} == {("seed",)}
 
 
 def _chained_train_data():

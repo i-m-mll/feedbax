@@ -1,5 +1,7 @@
 """Saved Evaluate samples its declared outputs at the right boundary."""
 
+import json
+
 import numpy as np
 
 from feedbax.application.bundle import new_application_registry_bundle
@@ -7,6 +9,8 @@ from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.objective_document import StoredObjectiveDocument
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.operation import chosen_axis, chosen_field, stacking_dimensions
 from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.semantic_values import semantic_key
@@ -70,6 +74,24 @@ def _model():
     }
 
 
+_HIDDEN = semantic_key("model", "carry", (), "hidden-register", wire="recur")
+
+
+def _recurrent_model():
+    """The fixture Model with a recurrent network whose hidden state reaches the next step only through its carry."""
+    model = _model()
+    model["interior"]["components"]["cell"] = {
+        "kind": "leaf", "label": "Network", "type": "feedbax.GRU", "fields": {"hidden_size": 3},
+    }
+    model["interior"]["wires"] |= {
+        "encode": _wire("inputs.drive", "cell.input"),
+        "recur": _wire("cell.hidden", "cell.hidden") | {"attachments": {"hidden-register": {
+            "kind": "delay", "delay": "1 st", "initial_source": {"kind": "value", "value": 0},
+        }}},
+    }
+    return model
+
+
 def _task():
     return {
         "id": "drive",
@@ -87,10 +109,10 @@ def _output(name):
     return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
 
 
-def _evaluate(tmp_path):
+def _evaluate(tmp_path, *selections, model=None):
     registry = new_application_registry_bundle()
     store = ImmutableArtifactBlobProvider(tmp_path)
-    model = StoredModelDocument.model_validate(_model()).lower(registry.components)
+    model = StoredModelDocument.model_validate(model or _model()).lower(registry.components)
     task = StoredTaskDocument.model_validate(_task()).lower()
     objective = StoredObjectiveDocument.model_validate({
         "id": "last-speed",
@@ -106,7 +128,7 @@ def _evaluate(tmp_path):
     for role, value in (("subject", InitialModelSource(document=model)), ("task", task), ("objective", objective)):
         refs[role], encoded = encode_document_input(value)
         store.store_object(encoded)
-    for retention in ("raw_states", "observations"):
+    for retention in ("raw_states", "observations", *selections):
         params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
         prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
         evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
@@ -292,3 +314,237 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         assert {item.name: item.diagnostic.kind for item in replay.elements} == {
             "Plant": "state_not_retained", "Companion": "state_not_retained",
         }
+
+
+def test_a_listed_retention_keeps_those_fields_and_every_per_trial_field(tmp_path):
+    """The test bank reads one state, one output and one Task signal; everything else per step is dropped."""
+    registry = new_application_registry_bundle()
+    registry.seal()
+    raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    params = raw["steps"]["rollout"]["base"]["inline"]["params"]
+    params["trial_set"] = {"kind": "sample", "count": 1}
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
+    signal = semantic_key("task", "output", (), "drive")
+
+    def plan(retention):
+        params["retention"] = retention
+        return compile_project(Project.model_validate(raw), operations=registry.operations)
+
+    full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
+    kept = [_STATE, _output("velocity"), signal]
+    narrowed = plan(kept)
+    assert not narrowed.diagnostics
+    variables = next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables
+    per_trial = {key for key, field in full.items() if not {"transition", "state_time"} & set(field.dims)}
+    assert variables.keys() == per_trial | set(kept) | {"/v1/task/presence/drive"}
+    assert {key.name for key in narrowed.elements} == {"speed"}
+    for refused in ("objective/trial_loss", _output("absent")):
+        diagnostics = plan([_STATE, refused]).diagnostics
+        assert [d.path for d in diagnostics if d.step == "rollout"] == ["/params/retention/1"]
+
+    (_, _, raw_states), (_, _, observed), (_, _, selected) = _evaluate(tmp_path, kept)
+    recorded = {
+        key for key, field in observed.descriptor.variables.items() if not {"transition", "state_time"} & set(field.dims)
+    }
+    assert selected.descriptor.variables.keys() == recorded | set(kept) | {"/v1/task/presence/drive"}
+    np.testing.assert_array_equal(selected.data(_STATE), raw_states.data(_STATE))
+    for key in selected.descriptor.variables.keys() - {_STATE}:
+        np.testing.assert_array_equal(selected.data(key), observed.data(key), err_msg=key)
+    speed = trial_speed(selected, TrialSpeedParameters(velocity=_output("velocity")))
+    np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))
+
+
+def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):
+    """Catches a kept-field control that shows keys, offers nothing, or cannot return to keeping every state."""
+    from fastapi.testclient import TestClient
+
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+
+    raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    raw["steps"]["rollout"]["base"]["inline"]["params"].update(
+        trial_set={"kind": "sample", "count": 1}, retention=[_output("velocity")],
+    )
+    write_project(tmp_path / "kept", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get("/api/projects/kept").json()["revision"]
+        url = "/api/projects/kept/authoring/train/rollout"
+        shown = client.post(url, json={"revision": revision})
+        assert shown.is_success, shown.text
+        fields = {field["id"]: field for field in shown.json()["fields"]}
+        listed = fields["/params/retention/fields"]
+        assert listed["value"] == [_output("velocity")]
+        options = {option["value"]: option["label"] for option in listed["control"]["options"]}
+        assert {_STATE, _output("velocity"), semantic_key("task", "output", (), "drive")} <= options.keys()
+        assert options[_output("velocity")] == "Observed velocity"
+        assert not any(label.startswith("/") for label in options.values())
+        assert fields["/params/retention"]["value"] not in ("raw_states", "observations")
+
+        added = client.post(url, json={"revision": revision, "change": {
+            "field": "/params/retention/fields", "value": [_output("velocity"), _STATE],
+        }})
+        assert added.is_success, added.text
+        restored = client.post(url, json={"revision": revision, "change": {"field": "/params/retention", "value": "raw_states"}})
+        assert restored.is_success, restored.text
+        for reply, expected in ((added, [_output("velocity"), _STATE]), (restored, None)):
+            saved = client.patch("/api/projects/kept", json={"revision": revision, "files": reply.json()["files"]})
+            assert saved.is_success, saved.text
+            step = json.loads((tmp_path / "kept" / "steps" / "rollout.json").read_text())
+            assert step["base"]["inline"]["params"].get("retention") == expected
+            revision = saved.json()["revision"]
+
+
+def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
+    """Catches a carry that a retention list cannot name, that Studio cannot offer by label, that is kept with
+    values other than those a raw-states Evaluate records, whose elements an operation cannot select, or an
+    Analyze that Plan accepts although its chosen field cannot match the kept carry."""
+    from fastapi.testclient import TestClient
+
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+
+    registry = new_application_registry_bundle()
+    registry.seal()
+    raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _recurrent_model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    params = raw["steps"]["rollout"]["base"]["inline"]["params"]
+    params["trial_set"] = {"kind": "sample", "count": 1}
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
+    kept = [_HIDDEN, _output("velocity")]
+
+    def plan(retention):
+        params["retention"] = retention
+        return compile_project(Project.model_validate(raw), operations=registry.operations)
+
+    full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
+    narrowed = plan(kept)
+    assert not narrowed.diagnostics
+    per_trial = {key for key, field in full.items() if not {"transition", "state_time"} & set(field.dims)}
+    planned = next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables
+    assert planned.keys() == per_trial | set(kept)
+    elements = chosen_field(_HIDDEN, FieldDescriptor(dims=("trial", "state_time", chosen_axis(0))))
+    assert stacking_dimensions(_HIDDEN, planned[_HIDDEN], elements) is not None
+
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _HIDDEN
+    refused = plan(kept)
+    assert [(diagnostic.step, diagnostic.path.split(".")[-2:]) for diagnostic in refused.diagnostics] == [
+        ("analysis-0", ["inputs", "states"]),
+    ]
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
+
+    write_project(tmp_path / "kept", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get("/api/projects/kept").json()["revision"]
+        shown = client.post("/api/projects/kept/authoring/train/rollout", json={"revision": revision})
+        assert shown.is_success, shown.text
+        listed = next(field for field in shown.json()["fields"] if field["id"] == "/params/retention/fields")
+        options = {option["value"]: option["label"] for option in listed["control"]["options"]}
+        assert options[_HIDDEN].startswith("Network · ")
+        assert not any(label.startswith("/") or "hidden-register" in label for label in options.values())
+
+    (_, _, raw_states), (_, _, observed), (_, _, selected) = _evaluate(tmp_path / "store", kept, model=_recurrent_model())
+    recorded = {
+        key for key, field in observed.descriptor.variables.items() if not {"transition", "state_time"} & set(field.dims)
+    }
+    assert selected.descriptor.variables.keys() == recorded | set(kept)
+    np.testing.assert_allclose(selected.data(_HIDDEN), raw_states.data(_HIDDEN), rtol=1e-6)
+    assert stacking_dimensions(_HIDDEN, selected.descriptor.variables[_HIDDEN], elements) is not None
+    assert np.abs(selected.data(_HIDDEN)).max() > 0
+
+
+def _stored_bytes(dataset) -> int:
+    descriptor = dataset.descriptor
+    return sum(np.asarray(dataset.data(key)).nbytes for key in (*descriptor.variables, *descriptor.coords))
+
+
+def test_plan_states_the_bytes_an_evaluate_will_keep(tmp_path):
+    """Catches a Plan size far from what the run stores, one that does not follow the trials or the kept list, and a
+    Kept fields list that does not say what each field costs."""
+    from fastapi.testclient import TestClient
+
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+
+    registry = new_application_registry_bundle()
+    registry.seal()
+    model, task = _recurrent_model(), _task() | {"fixed_steps": 40}
+    model["interior"]["components"]["cell"]["fields"]["hidden_size"] = 32
+    raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = model
+    raw["documents"]["simple-reaches-task"]["payload"] = task
+    params = raw["steps"]["rollout"]["base"]["inline"]["params"]
+
+    def planned(count, retention):
+        params.update(trial_set={"kind": "sample", "count": count}, retention=retention)
+        plan = compile_project(Project.model_validate(raw), operations=registry.operations)
+        assert not plan.diagnostics
+        return next(run for run in plan.runs if run.kind == "evaluate").kept_size
+
+    both = planned(64, [_HIDDEN, _output("velocity")])
+    hidden = planned(64, [_HIDDEN])
+    halved = planned(32, [_HIDDEN])
+    assert hidden.total < both.total
+    assert both.fields == hidden.fields
+    assert 0.45 < halved.total / hidden.total < 0.55
+    assert 0.45 < halved.fields[_HIDDEN] / hidden.fields[_HIDDEN] < 0.55
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    lowered = StoredModelDocument.model_validate(model).lower(registry.components)
+    refs = {}
+    for role, value in (
+        ("subject", InitialModelSource(document=lowered)), ("task", StoredTaskDocument.model_validate(task).lower()),
+    ):
+        refs[role], encoded = encode_document_input(value)
+        store.store_object(encoded)
+    rollout = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 64}, retention=[_HIDDEN, _output("velocity")])
+    prepared = _prepare_initial_rollout(refs, rollout, registry=registry, store=store)
+    evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
+    stored = _stored_bytes(rollout_dataset(prepared, evaluation, rollout, update_axis=None))
+    assert abs(both.total - stored) < 0.05 * stored
+
+    params["trial_set"]["count"] = 64
+    write_project(tmp_path / "kept", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get("/api/projects/kept").json()["revision"]
+        shown = client.post("/api/projects/kept/authoring/train/rollout", json={"revision": revision})
+        assert shown.is_success, shown.text
+        listed = next(field for field in shown.json()["fields"] if field["id"] == "/params/retention/fields")
+        sizes = {option["value"]: option.get("size_bytes") for option in listed["control"]["options"]}
+        assert sizes[_HIDDEN] == hidden.fields[_HIDDEN]
+        assert all(isinstance(size, int) and size > 0 for size in sizes.values())
+
+
+def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_path, host, monkeypatch):
+    """Catches an Evaluate admitted, and left to fill the disk, although Plan expects it to keep more than is free."""
+    from fastapi.testclient import TestClient
+
+    import feedbax.jobs
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+    from tests.support.host import token
+
+    raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _recurrent_model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    raw["steps"]["rollout"]["base"]["inline"]["params"].update(
+        trial_set={"kind": "sample", "count": 4}, retention=[_HIDDEN],
+    )
+    write_project(tmp_path / "full", Project.model_validate(raw))
+    monkeypatch.setattr(feedbax.jobs, "store_free_space", lambda store: 100)
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get("/api/projects/full").json()["revision"]
+        launched = client.post("/api/projects/full/train-runs", json={
+            "revision": revision, "token": token("full-store"),
+            "run_keys": [{"variant": "default", "step": "rollout", "row": "default"}],
+        })
+        assert launched.is_success, launched.text
+        (item,) = launched.json()["items"]
+        assert item["disposition"] == "rejected" and item["job_id"] is None, item
+        assert item["reason"].startswith("cannot_run /params/retention:"), item
+    assert not any((tmp_path / "full" / "results").rglob("*.safetensors"))

@@ -78,7 +78,7 @@ def reference(env: dict[str, str], profile_json: Path | None, python_junit: Path
         ["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"],
         env=env,
     )
-    python = ["scripts/full_suite.sh", "--no-memo"]
+    python = ["scripts/full_suite.sh", "--no-memo", "--wait"]
     if profile_json is not None:
         python.extend(["--profile-json", str(profile_json)])
     if python_junit is not None:
@@ -101,7 +101,7 @@ def affected(
     python_gate = report["python"]
     studio_gate = report["studio"]
     if python_gate["scope"] != "none":
-        python = ["scripts/full_suite.sh", "--no-memo"]
+        python = ["scripts/full_suite.sh", "--no-memo", "--wait"]
         if include_capabilities and report["capabilities"]:
             python.append("--include-optional")
         if python_gate["scope"] == "selected":
@@ -178,8 +178,8 @@ def main() -> int:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print(f"shared heavy-suite lock is busy: {HEAVY_LOCK}", file=sys.stderr)
-            return 75
+            print(f"Waiting for the heavy-suite lock: {HEAVY_LOCK}", file=sys.stderr, flush=True)
+            fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             if args.reference:
                 reference(env, args.profile_json, args.python_junit)

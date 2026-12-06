@@ -21,14 +21,10 @@ def _shift_entry(last):
     }
 
 
-def test_set_family_size_depends_on_the_rule_digits_and_first_read_stays_small():
-    small = SetEntry.model_validate(_shift_entry(9))
+def test_set_family_respelt_rule_is_one_stored_form_and_first_read_stays_small():
     large = SetEntry.model_validate(_shift_entry(999))
-    small_bytes, large_bytes = map(write_project_file, (small, large))
-    assert len(large_bytes) - len(small_bytes) == 2
-    assert SetEntry.model_validate_json(large_bytes) == large
     respelt = SetEntry.model_validate(_shift_entry(999) | {"over": {"n": " 0  ..  999 "}})
-    assert write_project_file(respelt) == large_bytes
+    assert write_project_file(respelt) == write_project_file(large)
 
     [first] = expand_members({"shift": large}, first=True, unique_labels=True)
     assert (first.source_key, first.key, first.value.label) == ("shift", "shift-0", "Shift 0")

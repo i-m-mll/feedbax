@@ -413,7 +413,8 @@ class Step(StrictModel):
     inputs: dict[ProjectName, InputBinding | None] = Field(default_factory=dict)
     requires: list[PatchPath] = Field(default_factory=list)
     note: StepNote | None = None
-    group: ProjectName | None = None
+    group: NonemptyText | None = None
+    """The label of the group the step is shown in; it enters no request, run key or reference."""
 
     @model_validator(mode="after")
     def _no_model_difference(self) -> Step:

@@ -1,4 +1,4 @@
-"""The probe operations of `tests.support.map_probe`, installed as a plugin for one test."""
+"""Test operation modules, each installed as a plugin of this process and the Hosts it starts, for one test."""
 
 import os
 from pathlib import Path
@@ -7,21 +7,40 @@ import sys
 import pytest
 
 from feedbax.application.composition import load_application
-from tests.support import map_probe
+from tests.support import budget_input, driven_probe, map_probe
+
+
+def _install(module, tmp_path, monkeypatch):
+    name = module.__name__.rpartition(".")[2]
+    plugins = tmp_path / "plugins"
+    package = plugins / name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(Path(module.__file__).read_text())
+    metadata = plugins / f"{name}-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(f"Name: {name.replace('_', '-')}\nVersion: 1.0\n")
+    (metadata / "entry_points.txt").write_text(f"[feedbax.plugins]\n{name} = {name}\n")
+    monkeypatch.syspath_prepend(str(plugins))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(plugins), os.environ.get("PYTHONPATH")))))
+    yield load_application().bundle
+    for loaded in [loaded for loaded in sys.modules if loaded == name or loaded.startswith(f"{name}.")]:
+        del sys.modules[loaded]
 
 
 @pytest.fixture
 def probe_operations(tmp_path, monkeypatch):
-    """The probe operations installed as a plugin of this process and the Hosts it starts, until the test ends."""
-    package = tmp_path / "plugins" / "map_probe"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(Path(map_probe.__file__).read_text())
-    metadata = tmp_path / "plugins" / "map_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: map-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nmap_probe = map_probe\n")
-    monkeypatch.syspath_prepend(str(tmp_path / "plugins"))
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(tmp_path / "plugins"), os.environ.get("PYTHONPATH")))))
-    yield load_application().bundle.operations
-    for name in [name for name in sys.modules if name == "map_probe" or name.startswith("map_probe.")]:
-        del sys.modules[name]
+    """The operations of `tests.support.map_probe`."""
+    for bundle in _install(map_probe, tmp_path, monkeypatch):
+        yield bundle.operations
+
+
+@pytest.fixture
+def driven_probe_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.driven_probe`'s training method and operations."""
+    yield from _install(driven_probe, tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def budget_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.budget_input`'s synthesis method, operation and training method."""
+    yield from _install(budget_input, tmp_path, monkeypatch)

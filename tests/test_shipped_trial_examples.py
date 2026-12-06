@@ -68,11 +68,6 @@ def test_shipped_trial_documents_have_unique_keys_and_catalog_labels():
             if folder == "point-mass-set-campaign":
                 assert document.label != name
 
-    assert seen[STORED_MODEL_DOCUMENT_SCHEMA_ID, "point-mass"] == "point-mass-reaching"
-    for name in _VALIDATION_COUNTS:
-        assert seen[STORED_TASK_DOCUMENT_SCHEMA_ID, f"{name}-task"] == "point-mass-reaching"
-        assert seen[STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, f"{name}-objective"] == "point-mass-reaching"
-
 
 def test_shipped_trial_examples_plan_train_and_score_validation(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]

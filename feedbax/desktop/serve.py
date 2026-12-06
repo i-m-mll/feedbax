@@ -31,9 +31,12 @@ def desktop_app() -> ASGIApp:
     from feedbax.host import HostClient
     from feedbax.web.app import create_studio_app
 
+    from feedbax.desktop.remote_control import RemoteRunsClient
+
     record = BackendRecord.read(Path(os.environ[RECORD_VARIABLE]))
     app = create_studio_app(
         rules=os.environ[RULES_VARIABLE], host=HostClient(interpreter=None),
+        remote_runs=RemoteRunsClient(record.remote_runs) if record.remote_runs is not None else None,
         opened_folders=tuple((folder.path, folder.identity) for folder in record.folders),
     )
     register_last_seen(app, record.last_seen)

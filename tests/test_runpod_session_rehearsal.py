@@ -41,7 +41,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_opening_rows
 from tests.support.runpod_native import ACCOUNT_KEY, NativeLoopbackRunPod
 from tests.support.runpod_session import runpod_resources
 from tests.support.session_venue import verify_authorization
@@ -369,7 +369,7 @@ def observe(state, ctx):
             assert approved.status_code == 202, approved.text
 
             def terminal():
-                opening = remote.opening_rows(reviewed).get(TRAIN)
+                opening = remote_opening_rows(remote.state(), reviewed).get(TRAIN)
                 assert opening is None or opening.status != "failed", opening.reason if opening else None
                 return _terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
 
@@ -498,11 +498,11 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
 
     gate.touch()
     local_jobs = _jobs(host)
-    copied = reconnected.collect_project(local_jobs, approved, observed_only=True)
+    copied = reconnected.collect_project(approved, observed_only=True)
     assert {item.attempt_id for item in copied} == {train_id, evaluate_id}
     gate.unlink()
     assert set(reconnected.host.session_status()["pending"]) == {train_id, evaluate_id}
-    assert reconnected.collect_project(local_jobs, approved) == copied
+    assert reconnected.collect_project(approved) == copied
     assert not reconnected.host.session_status()["pending"]
     assert "rsync" in trace.read_text().splitlines()
     assert snapshot_tree_identity(venue / "repo") == (seal.content_sha256, seal.file_count)

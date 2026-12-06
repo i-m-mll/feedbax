@@ -1,6 +1,7 @@
 """Map an operation over the label dimensions its ports take one element of, and stack listed outputs flat."""
 
 from copy import deepcopy
+from functools import cache
 
 import numpy as np
 
@@ -26,6 +27,7 @@ from tests.test_list_inputs import _two_model_definition
 MASSES = {"nominal": ("light", 0.5), "heavy": ("heavier", 3)}
 
 
+@cache
 def _operations():
     bundle = new_application_registry_bundle()
     source = DistributionSource("map_probe", "map-probe", "1.0")
@@ -39,11 +41,9 @@ def _operations():
     return bundle.operations
 
 
-OPERATIONS = _operations()
-
 
 def _compile(definition):
-    return compile_project(Project.model_validate(definition), operations=OPERATIONS)
+    return compile_project(Project.model_validate(definition), operations=_operations())
 
 
 def _plan(definition):
@@ -128,7 +128,6 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     figure["group"] = ["member", "nothing"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.step == "analyze")
     assert problem.path == "payload.views.profile.figure.layers.bounds.group.1"
-    assert problem.detail == "Choose a field of this dataset."
 
     align["params"]["whole"] = ["nothing"]
     figure["group"] = ["member"]

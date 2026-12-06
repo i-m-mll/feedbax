@@ -401,7 +401,7 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
         assert client.post(url + "/model/edit", json=body).status_code == 409
         later = client.put(url + "/presentation", json={
             "revision": reopened["presentation_revision"],
-            "presentation": reopened["presentation"] | {"visible_groups": ["group"]},
+            "presentation": reopened["presentation"] | {"groups": [{"name": "A group", "hidden": True}]},
         }).json()
 
         def replay(snapshot, token, target=url):
@@ -419,7 +419,7 @@ def test_addressed_route_settles_document_and_position_and_rejects_raw_patch(tmp
         inverse = undone.json()["result"]
         saved = inverse["snapshot"]
         assert saved["project"] == before["project"]
-        assert saved["presentation"]["visible_groups"] == ["group"]
+        assert saved["presentation"]["groups"] == [{"name": "A group", "hidden": True}]
         assert not saved["presentation"].get("documents")
         assert replay(saved, token).status_code == 409
         canonical = f"/api/projects/{saved['project_id']}"

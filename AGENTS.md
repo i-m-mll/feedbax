@@ -33,6 +33,10 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 - A failed count test or a missed speed budget blocks a merge. A budget changes only with the owner's approval, by name. If you are iterating repeatedly trying to reduce towards the budget with only minor progress, stop and ask the planner to reorient, and if its next best idea also only gives minor progress, finish your work and talk to the user about it.
 - The speed targets the owner approved on 1 December 2026 for rlrmp3's 38-step project, recorded on issue 79dd339, are revisited after 8 December 2026.
 
+## Tests
+
+Iterate with `make test`, which runs the tests Pants selects for your change. Run the whole fast tier at most once, before a merge request.
+
 ## Studio interface
 
 - The interface carries no explanatory prose and no banners.

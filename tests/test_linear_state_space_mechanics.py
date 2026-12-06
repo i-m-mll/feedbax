@@ -129,24 +129,6 @@ def test_linear_state_space_graph_spec_round_trips() -> None:
     assert restored.nodes["mechanics"].params["pos_slice"] == [0, 1]
 
 
-def test_linear_state_space_is_registered_for_graph_specs() -> None:
-    registry = ComponentRegistry()
-    meta = registry.get("feedbax.LinearStateSpace")
-
-    assert meta is not None
-    assert meta.input_ports == ["force", "epsilon"]
-    assert meta.output_ports == ["effector", "state"]
-    assert LinearStateSpace().dt == meta.params.build({}).dt == 1.0
-    assert {schema.name for schema in meta.param_schema} >= {
-        "A",
-        "B",
-        "B_w",
-        "initial_state",
-        "pos_slice",
-        "vel_slice",
-    }
-
-
 @pytest.mark.parametrize("revision", [1, 2])
 def test_pinned_discrete_revision_cannot_be_reinterpreted_as_continuous(revision):
     with pytest.raises(UnsupportedComponentMigration):

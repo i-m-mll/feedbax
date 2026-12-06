@@ -34,13 +34,12 @@ from feedbax.contracts.effective_success import (
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
 from feedbax.contracts.model_input import (
-    INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput,
+    OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
 )
-from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
 from feedbax.contracts.request_identity import DecodedRequest
-from feedbax.contracts.request_refs import BatchMember, ContentRef, LastMember, ProductRef, RequestId, is_synthesized_model_product
+from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     NumericalSettings,
@@ -136,27 +135,22 @@ def resolve_analysis_operation(
 
 def _typed_operation_input(port, members) -> bool:
     if isinstance(port, ModelPort):
-        if len(members) != 1:
-            return False
-        reference = members[0].reference
-        return (
-            isinstance(reference, ProductRef) and reference.request_id.startswith("train:")
-            and reference.role == "checkpoint" and isinstance(reference.select, (LastMember, BatchMember))
-        ) or is_synthesized_model_product(reference) or (isinstance(reference, ContentRef) and not reference.tree and reference.media_type in {
-            INITIAL_MODEL_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE,
-        })
+        return len(members) == 1 and model_port_reference(members[0].reference)
     if isinstance(port, TaskPort):
         if len(members) != 1:
             return False
         reference = members[0].reference
         return isinstance(reference, ContentRef) and not reference.tree and reference.media_type == TASK_INPUT_MEDIA_TYPE
-    return all(
-        isinstance(member.reference, ProductRef) and (
-            member.reference.request_id.startswith("analyze:")
-            or member.reference.request_id.startswith("evaluate:") and member.reference.role == "states"
-            or member.reference.request_id.startswith("synthesize:") and member.reference.role != "model"
-        )
-        for member in members
+    return all(_dataset_product(member.reference) for member in members)
+
+
+def _dataset_product(reference) -> bool:
+    """Saved Evaluate states, a Train's metrics, or an operation's dataset."""
+    return isinstance(reference, ProductRef) and (
+        reference.request_id.startswith("analyze:")
+        or reference.request_id.startswith("evaluate:") and reference.role == "states"
+        or reference.request_id.startswith("train:") and reference.role == "metrics"
+        or reference.request_id.startswith("synthesize:") and reference.role != "model"
     )
 
 
@@ -205,8 +199,8 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             floating_point_bits=64,
         ):
             raise ValueError("Managed Synthesize requires the declared 64-bit environment.")
-        if request.inputs:
-            raise ValueError("Synthesize reads its resolved trial documents.")
+        if request.inputs.keys() != definition.inputs.keys():
+            raise ValueError("Synthesize reads exactly its method's declared Dataset inputs.")
         return "model"
     if isinstance(definition, SynthesisMethodExecution) or definition is not None and not isinstance(spec, AnalysisRequestSpec):
         raise ValueError("Only managed Analyze accepts operation metadata.")
@@ -251,16 +245,9 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")
         if len(members) > 1 and (
-            isinstance(spec, ReportRequestSpec) or not all(
-                isinstance(member.reference, ProductRef) and (
-                    member.reference.request_id.startswith("analyze:")
-                    or member.reference.role == "states" and member.reference.request_id.startswith("evaluate:")
-                    or member.reference.request_id.startswith("synthesize:") and member.reference.role != "model"
-                )
-                for member in members
-            )
+            isinstance(spec, ReportRequestSpec) or not all(_dataset_product(member.reference) for member in members)
         ):
-            raise ValueError(f"Multiple members of {role!r} must supply saved Evaluate states or operation datasets")
+            raise ValueError(f"Multiple members of {role!r} must supply saved datasets")
         for member in members:
             reference = member.reference
             if isinstance(reference, ProductRef):

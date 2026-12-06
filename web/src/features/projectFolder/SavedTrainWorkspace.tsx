@@ -37,6 +37,9 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
+import { mapGroups, type MapGroup } from '@/components/pipeline/mapGroups';
+import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
+import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
@@ -61,11 +64,11 @@ import {
   type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioProjectWindowMapProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
-  type StudioClassField, type StudioProjectSnapshot,
+  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
-import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, trialDocumentId } from './authoredEdits';
+import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { stepDocument } from './documentPayload';
 import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
@@ -259,6 +262,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }, [armedPick, elements]);
   const selectedElements = useStore(elements, (current) => current.selection);
   const mapViewport = useRef<CanvasViewport>(null);
+  // Isolating a step selects it, so that the step a menu was opened on is the one isolated and shown.
+  const mapIsolation = useMapIsolation((stepId) => {
+    if (selection.stepId !== stepId) selection.select(selectStep(latestState.current, stepId));
+  });
   const plans = useSavedPlan(editor);
   useKeptStepReads(saved.revision, connected);
   const namedDocuments = shownDocuments(snapshot.draft, plans.project.documents);
@@ -1463,7 +1470,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return step && <section aria-label={studioName('wire')} className="grid min-w-0 content-start gap-3 text-sm">
       <h3 className="min-w-0 break-words font-semibold">{wireLabel({ source, reader: step.id, inputId })}</h3>
       {edits ? inputEditorOf(position === undefined ? 0 : Number(position))
-        : input && <FieldRow label={input.label}>{inputDetail(input)}</FieldRow>}
+        : input && <FieldRow label={input.id}>{inputDetail(input)}</FieldRow>}
     </section>;
   }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
@@ -1953,6 +1960,36 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (windowState.mode === 'map') setWindowState((current) => showProjectWindowView(current, 'runs', focusSlot));
     requestSlotFocus((count) => count + 1);
   };
+  const groups = useMemo(() => mapGroups(plan.steps, saved.presentation?.groups), [plan.steps, saved.presentation?.groups]);
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const groupEditing: GroupEditing = {
+    steps: plan.steps, groups, editable: documentEditable,
+    regroup: (name, members, list) => {
+      void perform(async (current) => {
+        const files: StudioProjectFilePatch[] = [...members].map(([id, group]) => ({
+          address: { kind: 'step', id }, patches: [group === null ? { op: 'remove', path: '/group' }
+            : { op: current.project.steps?.[id]?.group ? 'replace' : 'add', path: '/group', value: group }],
+        }));
+        const stored = !!current.presentation?.groups?.length;
+        if (list && (stored || list.length)) files.push({ address: presentationAddress, patches: [list.length
+          ? { op: stored ? 'replace' : 'add', path: '/groups', value: [...list] } : { op: 'remove', path: '/groups' }] });
+        editor.editFiles(name, files, {
+          reviewedRevision: current.revision, reviewedPresentationRevision: current.presentation_revision,
+        });
+        await editor.flush();
+      }, refuseStep(members.keys().next().value));
+    },
+    present: (list) => {
+      const current = editor.getSnapshot().saved.presentation ?? {};
+      const { groups: _, ...rest } = current;
+      settled();
+      session.savePresentation(list.length ? { ...rest, groups: [...list] } : rest).catch((cause: unknown) => failed(cause));
+    },
+    startRename: setRenamingGroup,
+  };
+  /** The steps a step's Group and Ungroup act on: the selected steps when it is one of them, else itself. */
+  const groupedWith = (target: PlanStepView) => state.selection?.kind === 'steps' && state.selection.stepIds.includes(target.id)
+    ? plan.steps.filter(({ id }) => (state.selection as { stepIds: readonly string[] }).stepIds.includes(id)) : [target];
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -1962,6 +1999,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }),
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
     ...mergeCommand(target),
+    ...stepGroupCommands(groupEditing, groupedWith(target)),
+    ...mapIsolation.commands(target),
   ];
   /** A wire dragged on the map from `source` to `target` adds a selection of `source` to an input of `target`. */
   function connectSteps(source: string, target: string) {
@@ -2022,6 +2061,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     reached: activeDocumentScope ? undefined
       : reachedSteps && new Set([...reachedSteps].filter((id) => id !== step?.id)),
     pending: planPending,
+    groups: {
+      groups, commands: (group: MapGroup) => groupCommands(groupEditing, group),
+      rename: (from: string, to: string) => renameGroup(groupEditing, from, to),
+      renaming: renamingGroup, renamed: () => setRenamingGroup(null),
+    },
   };
   const activity = bindStudioCommand('activity', () => setPanel((current) => current?.kind === 'activity' ? null : { kind: 'activity' }));
   const problemCommand = bindStudioCommand('problems', () => openProjectProblems());
@@ -2073,6 +2117,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...current, [slot]: current[slot] === step.id ? undefined : step.id,
     })), { instance: slot });
   }
+  const clearFocus = bindStudioCommand('clearFocus', () => selection.select({ ...state, focus: null }), { enabled: !!state.focus });
   const commands = [
     bindStudioCommand('rename', () => {
       void perform(async () => {
@@ -2104,7 +2149,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       enabled: !!snapshot.redoName && !outside,
       subject: snapshot.redoName ?? undefined,
     }),
-    bindStudioCommand('clearFocus', () => selection.select({ ...state, focus: null }), { enabled: !!state.focus }),
+    // Escape takes the focus off a run first, then leaves an isolated map.
+    ...(state.focus ? [clearFocus, mapIsolation.leave] : [mapIsolation.leave, clearFocus]),
     activity, problemCommand,
     (failure && !isStudioDefect(failureCause) || plans.resultsError && !isStudioDefect(plans.resultsError)) && retryCommand,
   ].filter((command): command is StudioCommand => !!command);
@@ -2126,7 +2172,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         focusRequest={focusRequest}
         onBack={setShown.back ?? selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
-          activeStepId={selection.stepId} viewportRef={mapViewport} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
+          activeStepId={selection.stepId} viewportRef={mapViewport} isolation={mapIsolation.shown} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
@@ -2467,7 +2513,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
                         {/* A space holds the row's line until the input's name is read. */
                         step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id) || '\u00a0') : <>
-                          <span className="text-shell-muted">{input.label}</span>
+                          <span className="text-shell-muted">{input.id}</span>
                           {source && <>{' · '}{source.label}</>}
                         </>}
                       </InspectorRow>

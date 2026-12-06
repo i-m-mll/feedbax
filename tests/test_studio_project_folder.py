@@ -2140,3 +2140,28 @@ def test_create_project_from_shipped_example_uses_the_requested_name(tmp_path):
         assert created.json()["configuration"]["project"] == "my-reaching"
         assert created.json()["snapshot"]["project"]["steps"]["simple-reaches"]["kind"] == "train"
     assert {path.name for path in projects.iterdir()} == {"my-reaching"}
+
+
+def test_a_train_checkpoint_rule_is_written_as_typed_and_omitted_at_its_default(tmp_path):
+    """Catches a rule edited in Studio stored reordered, expanded or with empty bounds, or the default written out."""
+    root, client = _shared_training(tmp_path, other=False)
+    stored = root / "documents" / "training.json"
+    field = "/training_config/checkpoints"
+    with client:
+        train = _Training(client, root)
+        typed = [{"at": 50}, {"at": 10}, {"every": 100, "from": 0}]
+        train.save(client.post(f"{_URL}/authoring/train/train", json={
+            "revision": train.revision, "change": {"field": field, "value": typed},
+        }))
+        assert json.loads(stored.read_bytes())["payload"]["training_config"]["checkpoints"] == typed
+        fields = client.post(f"{_URL}/authoring/train/train", json={"revision": train.revision}).json()["fields"]
+        assert next(item for item in fields if item["id"] == field)["value"] == typed
+
+        train.save(client.post(f"{_URL}/authoring/train/train", json={
+            "revision": train.revision, "change": {"field": field, "value": [{"every": 100}]},
+        }))
+        assert "checkpoints" not in json.loads(stored.read_bytes())["payload"]["training_config"]
+        refused = client.post(f"{_URL}/authoring/train/train", json={
+            "revision": train.revision, "change": {"field": field, "value": [{"every": 0}]},
+        })
+        assert refused.status_code == 422

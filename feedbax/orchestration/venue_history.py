@@ -2,13 +2,29 @@
 
 import json
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 
 from feedbax.contracts.strict_json import strict_json_loads
-from feedbax.host.protocol import Event
+from feedbax.host.protocol import Event, JsonObject
 from feedbax.host.records import JobsSnapshot
 from feedbax.orchestration.session import SessionDriver, SessionError
+
+
+@dataclass(frozen=True)
+class HeldAttempt:
+    """A terminal attempt observed on a machine whose content ``store`` holds."""
+
+    session: UUID
+    store: Path
+    attempt: JsonObject
+    environment: str | None
+    """The project's uv environment, or None for Studio's own runtime."""
+
+    @property
+    def project(self) -> str:
+        return str(self.attempt["project"])
 
 
 class VenueHistory:
@@ -24,6 +40,10 @@ class VenueHistory:
                     session TEXT NOT NULL, cursor INTEGER NOT NULL, event TEXT NOT NULL,
                     PRIMARY KEY(session, cursor)
                 );
+                CREATE TABLE IF NOT EXISTS session_custody(
+                    session TEXT NOT NULL, attempt TEXT NOT NULL, store TEXT NOT NULL, sha256 TEXT NOT NULL,
+                    observed TEXT NOT NULL, PRIMARY KEY(session, attempt)
+                );
                 """
             )
 
@@ -33,6 +53,35 @@ class VenueHistory:
                 "SELECT stream, cursor, snapshot FROM session_observations WHERE session=?", (str(session),)
             ).fetchone()
         return (row[0], row[1], strict_json_loads(row[2])) if row is not None else None
+
+    def record_custody(self, session: UUID | str, attempt: JsonObject, *, store: Path, sha256: str) -> None:
+        """Record that ``store`` holds this observed attempt's verified content, before the venue is acknowledged."""
+        row = (str(session), str(attempt["id"]), str(store), sha256, json.dumps(attempt, sort_keys=True))
+        with self.driver.connection() as db:
+            db.execute(
+                """INSERT INTO session_custody(session, attempt, store, sha256, observed) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(session, attempt) DO NOTHING""", row,
+            )
+            held = db.execute(
+                "SELECT store, sha256 FROM session_custody WHERE session=? AND attempt=?", row[:2],
+            ).fetchone()
+        if tuple(held) != row[2:4]:
+            raise SessionError("This attempt is already held with different evidence.")
+
+    def held(self) -> tuple[HeldAttempt, ...]:
+        """Every attempt whose content a destination Store holds, in the order custody was taken."""
+        with self.driver.connection() as db:
+            rows = db.execute(
+                """SELECT c.session, c.store, c.observed, (
+                       SELECT json_extract(d.request, '$.environment') FROM session_delegations d
+                       WHERE d.session=c.session AND json_extract(d.request, '$.project')=json_extract(c.observed, '$.project')
+                       LIMIT 1)
+                   FROM session_custody c ORDER BY c.rowid""",
+            ).fetchall()
+        return tuple(
+            HeldAttempt(UUID(session), Path(store), strict_json_loads(observed), environment)
+            for session, store, observed, environment in rows
+        )
 
     def cursors(self) -> dict[UUID, tuple[str, int]]:
         with self.driver.connection() as db:

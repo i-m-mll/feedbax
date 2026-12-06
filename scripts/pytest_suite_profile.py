@@ -1,14 +1,132 @@
-"""Opt-in, local pytest timing diagnostics; no public artifact contract."""
+"""Opt-in, local pytest timing diagnostics; no public artifact contract.
+
+CPU and resident memory are counted for each pytest process and for every process that inherits
+its `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree.
+"""
 
 from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path
+import resource
+import threading
 import time
+import uuid
 
+import psutil
 import pytest
 
 from scripts.full_suite import PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
+
+TAG_ENV = "FEEDBAX_SUITE_PROFILE_TAG"
+POLL_SECONDS = 0.1
+
+
+def _rusage_seconds(who: int) -> float:
+    usage = resource.getrusage(who)
+    return usage.ru_utime + usage.ru_stime
+
+
+class TaggedProcesses:
+    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it,
+    and the peak resident memory of this process and those together.
+
+    The environment read is the one a process was started with, so an xdist worker carries its
+    controller's tag, and a nested pytest session's tag lies under the tag of the test that ran it.
+    A process's CPU after its last sample, at most `POLL_SECONDS` per thread, is not counted, and
+    memory is a peak only over samples: a rise and fall within `POLL_SECONDS` is missed.
+    """
+
+    def __init__(self, tag: str):
+        self.tag = tag
+        self.me = os.getpid()
+        self.own = psutil.Process()
+        self.peak_rss = 0
+        self.untagged: set[int] = set()
+        self.tracked: dict[int, psutil.Process] = {}
+        self.cpu: dict[int, float] = {}
+        self.ended_cpu = 0.0
+        self.seen = 0
+        self.lock = threading.Lock()
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self._poll, name="feedbax-suite-profile", daemon=True)
+
+    def start(self) -> None:
+        self.sample()
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopped.set()
+        self.thread.join()
+        self.sample()
+
+    def _poll(self) -> None:
+        while not self.stopped.wait(POLL_SECONDS):
+            self.sample()
+
+    def _carries_tag(self, pid: int) -> psutil.Process | None:
+        try:
+            process = psutil.Process(pid)
+            tag = process.environ().get(TAG_ENV, "")
+        except (psutil.Error, OSError):
+            return None
+        if tag == self.tag or tag.startswith((f"{self.tag}:", f"{self.tag}/")):
+            return process
+        return None
+
+    def sample(self) -> None:
+        with self.lock:
+            live = set(psutil.pids())
+            live.discard(self.me)
+            self.untagged &= live
+            for pid in live - self.untagged - self.tracked.keys():
+                if (process := self._carries_tag(pid)) is None:
+                    self.untagged.add(pid)
+                else:
+                    self.tracked[pid] = process
+                    self.seen += 1
+            rss = self.own.memory_info().rss
+            for pid, process in list(self.tracked.items()):
+                try:
+                    with process.oneshot():
+                        times = process.cpu_times()
+                        rss += process.memory_info().rss
+                    self.cpu[pid] = times.user + times.system
+                except (psutil.Error, OSError):
+                    self.ended_cpu += self.cpu.pop(pid, 0.0)
+                    del self.tracked[pid]
+            self.peak_rss = max(self.peak_rss, rss)
+
+    def total(self) -> float:
+        with self.lock:
+            return self.ended_cpu + sum(self.cpu.values())
+
+
+class Meter:
+    """CPU of this process and its tagged processes, read at instants."""
+
+    def __init__(self, tagged: TaggedProcesses):
+        self.tagged = tagged
+
+    def read(self) -> tuple[float, float]:
+        self.tagged.sample()
+        return _rusage_seconds(resource.RUSAGE_SELF), self.tagged.total()
+
+    @staticmethod
+    def between(start, stop) -> dict[str, float]:
+        own, spawned = (b - a for a, b in zip(start, stop))
+        return {
+            "cpu_seconds": own + spawned,
+            "own_cpu_seconds": own,
+            "spawned_cpu_seconds": spawned,
+        }
+
+
+def _test_name(nodeid: str) -> str:
+    file = nodeid.split("::", 1)[0]
+    if not file.startswith("tests/") or Path(file).is_absolute():
+        return "external"
+    return nodeid.replace(str(Path.home()), "~")
 
 
 class SuiteProfiler:
@@ -16,14 +134,33 @@ class SuiteProfiler:
         self.config = config
         self.started = time.perf_counter()
         self.epoch = time.time()
-        self.load_started = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
+        self.load_started = list(os.getloadavg())
         self.worker_errors = 0
         self.phases = []
+        self.tests = {}
         self.fixtures = defaultdict(lambda: {"count": 0, "seconds": 0.0})
         self.workers = set()
         self.worker_ids = set()
+        self.worker_cpu = {}
+        self.worker_peak_rss = {}
         self.collected = 0
         self.collection_errors = 0
+        self.collection_cpu_seconds = None
+        self.test_start = None
+        inherited = os.environ.get(TAG_ENV)
+        if hasattr(config, "workerinput"):
+            self.name = config.workerinput["workerid"]
+            tag = f"{inherited}:{self.name}"
+        else:
+            self.name = "main"
+            tag = uuid.uuid4().hex if inherited is None else f"{inherited}/{uuid.uuid4().hex}"
+        os.environ[TAG_ENV] = tag
+        self.runs_tests = hasattr(config, "workerinput") or getattr(
+            config.option, "numprocesses", None
+        ) in (None, 0)
+        self.tagged = TaggedProcesses(tag)
+        self.meter = Meter(self.tagged)
+        self.tagged.start()
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_fixture_setup(self, fixturedef, request):
@@ -35,9 +172,21 @@ class SuiteProfiler:
 
     def pytest_collection_finish(self, session):
         self.collected = len(session.items)
+        self.collection_cpu_seconds = _rusage_seconds(resource.RUSAGE_SELF)
 
     def pytest_collectreport(self, report):
         self.collection_errors += int(report.failed)
+
+    def pytest_runtest_logstart(self, nodeid, location):
+        if self.runs_tests:
+            self.test_start = self.meter.read()
+
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        outcome = yield
+        if call.when == "teardown" and self.test_start is not None:
+            outcome.get_result().feedbax_cpu = Meter.between(self.test_start, self.meter.read())
+            self.test_start = None
 
     def pytest_runtest_logreport(self, report):
         if hasattr(self.config, "workerinput"):
@@ -59,6 +208,14 @@ class SuiteProfiler:
                 "stop": report.stop - self.epoch,
             }
         )
+        test = self.tests.setdefault(
+            _test_name(report.nodeid), {"seconds": 0.0, "outcome": "passed", "worker": worker}
+        )
+        test["seconds"] += report.duration
+        if report.outcome != "passed":
+            test["outcome"] = report.outcome
+        if cpu := getattr(report, "feedbax_cpu", None):
+            test.update(cpu)
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):
@@ -67,20 +224,46 @@ class SuiteProfiler:
         self.collected = max(self.collected, output.get("collected", 0))
         self.collection_errors = max(self.collection_errors, output.get("collection_errors", 0))
         self.worker_errors += int(error is not None)
+        if "cpu" in output:
+            self.worker_cpu[node.gateway.id] = output["cpu"]
+        if "peak_rss_bytes" in output:
+            self.worker_peak_rss[node.gateway.id] = output["peak_rss_bytes"]
         for key, value in output.get("fixtures", {}).items():
             self.fixtures[key]["count"] += value["count"]
             self.fixtures[key]["seconds"] += value["seconds"]
 
+    def _own_cpu(self) -> dict:
+        """CPU since this process started, with that of its workers, Hosts and job workers."""
+        self.tagged.stop()
+        return {
+            **Meter.between((0.0, 0.0), self.meter.read()),
+            "collection_cpu_seconds": self.collection_cpu_seconds,
+            "tagged_processes": self.tagged.seen,
+        }
+
+    @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session, exitstatus):
+        own = self._own_cpu()
         common = {
             "fixtures": dict(self.fixtures),
             "collected": self.collected,
             "collection_errors": self.collection_errors,
         }
         if hasattr(self.config, "workerinput"):
-            self.config.workeroutput["feedbax_profile"] = common
+            self.config.workeroutput["feedbax_profile"] = {
+                **common,
+                "cpu": own,
+                "peak_rss_bytes": self.tagged.peak_rss,
+            }
             return
-        files = defaultdict(lambda: {"phases": Counter(), "outcomes": Counter(), "workers": set()})
+        files = defaultdict(
+            lambda: {
+                "phases": Counter(),
+                "outcomes": Counter(),
+                "workers": set(),
+                "cpu_seconds": 0.0,
+            }
+        )
         workers = defaultdict(Counter)
         spans = defaultdict(list)
         for phase in self.phases:
@@ -91,16 +274,27 @@ class SuiteProfiler:
             spans[phase["worker"]].extend((phase["start"], phase["stop"]))
             if phase["phase"] == "call" or phase["outcome"] != "passed":
                 row["outcomes"][phase["outcome"]] += 1
+        for name, test in self.tests.items():
+            files[name.split("::", 1)[0]]["cpu_seconds"] += test.get("cpu_seconds", 0.0)
         payload = {
             "schema_id": PROFILE_SCHEMA_ID,
             "schema_version": PROFILE_SCHEMA_VERSION,
             "diagnostic_only": True,
             "complete": True,
             "host_load_started": self.load_started,
-            "host_load_finished": list(os.getloadavg()) if hasattr(os, "getloadavg") else None,
+            "host_load_finished": list(os.getloadavg()),
             "pytest_elapsed_seconds": time.perf_counter() - self.started,
             "exitstatus": int(exitstatus),
             **common,
+            "cpu": {**own, "workers": dict(sorted(self.worker_cpu.items()))},
+            "memory": {
+                "session_peak_rss_bytes": self.tagged.peak_rss,
+                "worker_peak_rss_bytes": (
+                    dict(sorted(self.worker_peak_rss.items()))
+                    if self.worker_ids
+                    else {"main": self.tagged.peak_rss}
+                ),
+            },
             "worker_count": len(self.worker_ids),
             "active_worker_count": len(self.workers),
             "worker_errors": self.worker_errors,
@@ -118,6 +312,7 @@ class SuiteProfiler:
                 name: {**row, "workers": sorted(row["workers"])}
                 for name, row in sorted(files.items())
             },
+            "tests": dict(sorted(self.tests.items())),
         }
         Path(os.environ["FEEDBAX_SUITE_PROFILE_RAW"]).write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"

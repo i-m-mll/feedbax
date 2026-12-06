@@ -8,7 +8,7 @@ from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from feedbax.contracts.objective_document import objective_term_labels
-from feedbax.contracts.trial_bindings import TrainingInputDriver
+from feedbax.contracts.trial_bindings import DrivenInputs, InputDriver, input_driver
 from feedbax.plugins.declarations import (
     CallableDeclaration,
     DeclarationRegistry,
@@ -19,6 +19,8 @@ from feedbax.plugins.declarations import (
 
 if TYPE_CHECKING:
     from jax import Array
+
+    from feedbax.contracts.operation import DatasetPort
     from jaxtyping import PyTree
     from pydantic import BaseModel
 
@@ -126,6 +128,48 @@ class MetricDescription:
         return description
 
 
+TRAIN_METRICS_SCHEMA = "feedbax.train_metrics.v1"
+"""The dataset a Train's metrics are read as: dimensions ``update``, ``replicate``, then each metric's own."""
+
+
+def metric_variable(path: MetricPath) -> str:
+    """The dataset variable that holds a metric path."""
+    return "/".join(path)
+
+
+def metric_dataset_port(descriptions: Iterable[MetricDescription], replicas: tuple[str, ...]) -> DatasetPort:
+    """The fields of the dataset a history with ``descriptions`` and ``replicas`` reads as.
+
+    A declared coordinate is text when any of its values is, and numeric otherwise; a text value is its own label. A
+    dimension without coordinates is indexed from 0. A variable's dtype is the stored one, so it is left open here.
+    """
+    from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
+    from feedbax.contracts.operation import DatasetPort
+    from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
+
+    variables, coordinates = {}, {UPDATE: UPDATE_COORDINATE, REPLICATE_DIM: replica_coordinate(replicas)}
+    for description in descriptions:
+        variables[metric_variable(description.path)] = FieldDescriptor(
+            dims=(UPDATE, REPLICATE_DIM, *description.dims), units=description.units, label=description.label,
+        )
+        for dim in description.dims:
+            values = description.coords.get(dim)
+            text = values is not None and any(isinstance(value, str) for value in values)
+            field = FieldDescriptor(
+                dims=(dim,), dtype="text" if text else "float" if values is not None else "int",
+                inline_values=tuple(str(value) for value in values) if text and values is not None else None,
+            )
+            if coordinates.setdefault(dim, field) != field:
+                raise ValueError(f"Two metrics give different coordinates along {dim}")
+    return DatasetPort(
+        schema_ids=(TRAIN_METRICS_SCHEMA,), variables=variables, coordinates=coordinates,
+        value_labels={
+            dim: {value: value for value in field.inline_values}
+            for dim, field in coordinates.items() if dim != REPLICATE_DIM and field.inline_values is not None
+        },
+    )
+
+
 def _coordinate(value: Any) -> bool:
     return isinstance(value, str) or (isinstance(value, (int, float)) and not isinstance(value, bool))
 
@@ -155,7 +199,6 @@ def undeclared_metrics(declared: Iterable[MetricPath], paths: Iterable[MetricPat
     return tuple(path for path in paths if path not in known)
 
 
-type MethodDrivenInputs[S: BaseModel] = Sequence[str] | Callable[[S], Sequence[str]]
 type MethodInit[S: BaseModel] = Callable[[S, Graph, Array], TrainingState]
 type MethodUpdate[S: BaseModel] = Callable[
     [TrainingState, TrainingContext[S]], tuple[TrainingState, TrainingMetrics]
@@ -166,26 +209,30 @@ type MethodUpdate[S: BaseModel] = Callable[
 class TrainingMethodDeclaration(CallableDeclaration):
     init: MethodInit[Any]
     metrics: tuple[MethodMetric, ...] = ()
-    driven_inputs: MethodDrivenInputs[Any] = ()
+    driven_inputs: DrivenInputs[Any] = ()
+    inputs: Mapping[str, DatasetPort] = field(default_factory=dict)
 
 
 def training_method[S: BaseModel](
     *, settings: type[S], init: MethodInit[S], key: str | None = None,
     label: str | None = None, renamed_from: tuple[str, ...] = (), metrics: Sequence[MethodMetric] = (),
-    driven_inputs: MethodDrivenInputs[S] = (),
+    driven_inputs: DrivenInputs[S] = (), inputs: Mapping[str, DatasetPort] | None = None,
 ) -> Callable[[MethodUpdate[S]], MethodUpdate[S]]:
     """Mark a scalar update for package discovery.
 
     Declare the top-level metrics the update reports, in the order Studio shows them; a metric the update reports and
     does not declare is not shown. Declare driven Model input keys directly, or derive them from the validated method
-    settings.
+    settings. Declare the Dataset roles the update reads from upstream steps, as a synthesis method does; the update
+    reads each bound Dataset as ``ctx.datasets[role]``.
     """
+    if inputs and "checkpoint" in inputs:
+        raise TypeError("Train reserves the checkpoint input role")
     keys = [metric.key for metric in metrics]
     if len(set(keys)) != len(keys):
         raise TypeError("Training metrics must declare distinct keys")
     declaration = TrainingMethodDeclaration(
         settings_model=settings, init=init, key=key, label=label,
-        renamed_from=renamed_from, metrics=tuple(metrics), driven_inputs=driven_inputs,
+        renamed_from=renamed_from, metrics=tuple(metrics), driven_inputs=driven_inputs, inputs=dict(inputs or {}),
     )
     arguments = signature(init).parameters.values()
     parameter = next(iter(arguments), None)
@@ -213,7 +260,8 @@ class RegisteredTrainingMethod:
     init: MethodInit[Any]
     update: MethodUpdate[Any]
     metrics: tuple[MethodMetric, ...]
-    driven_inputs: MethodDrivenInputs[Any] = ()
+    driven_inputs: DrivenInputs[Any] = ()
+    inputs: Mapping[str, DatasetPort] = field(default_factory=dict)
 
     @property
     def metric_names(self) -> frozenset[str]:
@@ -244,16 +292,8 @@ class RegisteredTrainingMethod:
             )
         )
 
-    def input_driver(self, settings: BaseModel) -> TrainingInputDriver | None:
-        keys = self.driven_inputs(settings) if callable(self.driven_inputs) else self.driven_inputs
-        label = self.label or self.key
-        if (
-            isinstance(keys, str) or not isinstance(keys, Sequence)
-            or any(not isinstance(key, str) or not key.strip() for key in keys)
-            or len(set(keys)) != len(keys)
-        ):
-            raise ValueError(f"{label} must declare a sequence of distinct Model input keys.")
-        return TrainingInputDriver(label, tuple(keys)) if keys else None
+    def input_driver(self, settings: BaseModel) -> InputDriver | None:
+        return input_driver(self.label or self.key, self.driven_inputs, settings)
 
 
 class TrainingMethodRegistry:
@@ -268,6 +308,7 @@ class TrainingMethodRegistry:
             key=key, source=source, update=function, init=declaration.init,
             settings_model=declaration.settings_model, label=declaration.label,
             renamed_from=declaration.renamed_from, metrics=declaration.metrics, driven_inputs=declaration.driven_inputs,
+            inputs=declaration.inputs,
         )
         self._declarations.add(key, source, function, entry, renamed_from=declaration.renamed_from)
 

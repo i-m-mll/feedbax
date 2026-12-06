@@ -412,8 +412,14 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert checked.verified_objects == 1 and problems == []
     project_errors = {}
     for name in cases.keys() - {"describe", "check"}:
-        model = cases[name][0] if name != "run" else None
-        result, problems = call([name, str(walkthrough), "--json"], 2, model)
+        if name == "run":
+            submission, problems = call([name, str(walkthrough), "--json"], 1, StudioJobSubmission)
+            refused = {item.run_key for item in submission.items if item.disposition == "rejected"}
+            assert refused == {'["default","analyze","default"]'}, submission.items
+            problems = [problem for problem in problems if problem.code != "admission_rejected"]
+            result = None
+        else:
+            result, problems = call([name, str(walkthrough), "--json"], 2, cases[name][0])
         project_errors[name] = problems
         assert any(
             problem.address == "steps/analyze.json"
@@ -431,3 +437,42 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         entry.state == "removed" and entry.key.step == "report" for entry in removed.review
     )
     release.touch()
+
+
+def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsys):
+    def evaluate(label, subject, *, seed=1, base=None, **inputs):
+        inline = {"evaluation_type": "feedbax.rollout", "params": {"seed": seed}}
+        return {
+            "kind": "evaluate", "label": label, "base": base or {"inline": inline},
+            "inputs": {"subject": {"kind": "loaded_model", "source": {"document": subject}}} | inputs,
+        }
+
+    def analyze(label, model, reads):
+        return {
+            "kind": "analyze", "label": label, "base": {"inline": {"elements": {}}},
+            "inputs": {"model": {"kind": "loaded_model", "source": {"document": model}}, "states": {"step": reads}},
+        }
+
+    project = Project.model_validate({"steps": {
+        "fast": evaluate("Fast", "fast-ensemble"),
+        "slow": evaluate("Slow", "slow-ensemble"),
+        "slow-copy": evaluate("Slow copy", "copy-ensemble", base={"step": "slow"}),
+        "noisy": evaluate("Noisy", "slow-ensemble", seed=2),
+        "other": evaluate("Other", "other-ensemble", seed=3),
+        "fast-states": analyze("Fast states", "fast-ensemble", "fast"),
+        "slow-states": analyze("Slow states", "slow-ensemble", "slow"),
+        "crossed-states": analyze("Crossed states", "other-ensemble", "noisy"),
+    }})
+    files = dump_text_project(project, ProjectConfiguration(project="study", store="results"))
+    for name, data in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+
+    assert main(["check", str(tmp_path), "--json"]) == 0
+    report = StoreCheckResult.model_validate_json(capsys.readouterr().out)
+    found = {(item.path, frozenset(item.members)) for item in report.advice if item.code == "sibling_steps"}
+    assert found == {
+        ("/inputs/subject", frozenset({"fast", "slow", "slow-copy"})),
+        ("/base/inline/params/seed", frozenset({"slow", "noisy"})),
+        ("/inputs/model", frozenset({"fast-states", "slow-states"})),
+    }

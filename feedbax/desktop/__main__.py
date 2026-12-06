@@ -100,6 +100,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     from feedbax.desktop.backends import Backends
     from feedbax.desktop.last_seen import register_last_seen
     from feedbax.desktop.preferences import register_preferences
+    from feedbax.desktop.remote_control import register_remote_runs_control
     from feedbax.desktop.remote_runs import load_remote_runs
     from feedbax.desktop.transport import DesktopTransport
     from feedbax.revision import assert_feedbax_revision_exact
@@ -137,11 +138,10 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
             "distributions": distributions,
         }
     endpoint = Endpoint.create(studio_socket.getsockname()[1])
-    app = create_studio_app(
-        desktop_release=release.contents,
-        remote_runs=load_remote_runs(paths, release),
-        rules=rules,
-    )
+    remote_runs = load_remote_runs(paths, release)
+    app = create_studio_app(desktop_release=release.contents, remote_runs=remote_runs, rules=rules)
+    if remote_runs is not None:
+        register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     transport = DesktopTransport(app, endpoint)
     class Server(uvicorn.Server):
         def capture_signals(self):
@@ -180,7 +180,10 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
 
         loop.call_soon_threadsafe(report)
 
-    backends = Backends(paths, release, report_exit)
+    backends = Backends(
+        paths, release, report_exit,
+        remote_runs=paths.control / "service.sock" if remote_runs is not None else None,
+    )
     transport.register_ticket_route(
         lambda: server.should_exit,
         rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),

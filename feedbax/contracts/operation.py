@@ -12,12 +12,32 @@ from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_
 from feedbax.contracts.graph import ParamSchema
 
 
+CHOSEN_FIELD_AXIS = ":axis"
+"""Prefix of a selected variable's dimension that the chosen field owns: ``":axis0"`` is its first element axis."""
+
+
+def chosen_axis(index: int) -> str:
+    """The ``index``-th element dimension of whichever field a setting chooses, as a selected variable declares it."""
+    return f"{CHOSEN_FIELD_AXIS}{index}"
+
+
+def chosen_field(name: str, required: FieldDescriptor) -> FieldDescriptor:
+    """A selected variable's requirement for the field ``name``, its own element dimensions named after it."""
+    if not any(dim.startswith(CHOSEN_FIELD_AXIS) for dim in required.dims):
+        return required
+    return required.model_copy(update={
+        "dims": tuple(name + dim if dim.startswith(CHOSEN_FIELD_AXIS) else dim for dim in required.dims),
+    })
+
+
 class DatasetPort(StrictModel):
     """Dataset schemas and fields accepted or produced by a port."""
 
     schema_ids: tuple[str, ...] = Field(min_length=1)
     variables: dict[str, FieldDescriptor] = Field(default_factory=dict)
     selected_variables: dict[str, FieldDescriptor] = Field(default_factory=dict)
+    """Fields chosen by a setting, by the setting's name. A dimension written ``chosen_axis(i)`` is the chosen
+    field's own element dimension ``{key}:axis{i}``."""
     coordinates: dict[str, FieldDescriptor] = Field(default_factory=dict)
     value_labels: dict[str, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current display labels by coordinate and stable member ID. Only planned ports supply them."""
@@ -25,6 +45,13 @@ class DatasetPort(StrictModel):
     """Declared scientific axes preserved when present in the bound dataset."""
     singleton_dimensions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Axes Plan knows contain exactly one member."""
+
+    def chosen_variables(self, parameters: BaseModel) -> dict[str, FieldDescriptor]:
+        """The selected variables' requirements, by the field each setting in ``parameters`` chooses."""
+        return {
+            (name := getattr(parameters, setting)): chosen_field(name, required)
+            for setting, required in self.selected_variables.items()
+        }
 
     @property
     def dimensions(self) -> frozenset[str]:
@@ -305,6 +332,23 @@ def require_dataset_port(actual: DatasetPort, expected: DatasetPort, *, fields: 
         require_dataset_fields(actual.variables, expected.variables)
         require_dataset_fields(actual.coordinates, expected.coordinates)
     return actual
+
+
+def stacking_dimensions(name: str, actual: FieldDescriptor | None, required: FieldDescriptor) -> tuple[str, ...]:
+    """The dimensions stacked in front of a field that ends in ``required``'s dimensions and metadata."""
+    count = len(actual.dims) - len(required.dims) if actual is not None else -1
+    if (
+        actual is None
+        or count < 0
+        or actual.dims[count:] != required.dims
+        or (required.units is not None and actual.units != required.units)
+        or (required.frame is not None and actual.frame != required.frame)
+    ):
+        raise ValueError(
+            f"Dataset field {name!r} requires {required.dims}, after any stacking dimensions, "
+            "with the declared units and frame."
+        )
+    return actual.dims[:count]
 
 
 def require_dataset_fields(

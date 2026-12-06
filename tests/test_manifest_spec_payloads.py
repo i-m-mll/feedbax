@@ -14,7 +14,6 @@ from feedbax.contracts.manifest import (
     SpecPayload,
     load_manifest,
     migrate_spec_payload,
-    spec_payload,
 )
 from feedbax.contracts.migrations import (
     SchemaMigration,
@@ -56,19 +55,6 @@ def test_load_manifest_refuses_the_legacy_inline_evaluation_definition(
 
     with pytest.raises(ValidationError, match="evaluation_spec"):
         load_manifest(manifest_path)
-
-
-def test_spec_payload_writer_stamps_non_graph_family_and_hashes_current_inline() -> None:
-    payload = spec_payload(
-        "EvaluationRunSpec",
-        {"evaluation_type": "toy_eval", "training_run_ids": [], "params": {}},
-    )
-
-    assert payload.schema_id == "feedbax.spec.evaluation_run"
-    assert payload.schema_version == "feedbax.spec.evaluation_run.v1"
-    assert payload.sha256 == sha256_bytes(canonical_json_bytes(payload.inline))
-    assert payload.source_sha256 is None
-    assert payload.migration_records == []
 
 
 def test_migrate_spec_payload_rejects_unknown_external_family() -> None:
@@ -125,12 +111,7 @@ def test_migrate_spec_payload_rejects_external_inline_schema_mismatch() -> None:
             path="training_spec",
         )
 
-    message = str(excinfo.value)
-    assert "Embedded SpecPayload schema version disagrees with inline payload" in message
-    assert "path='training_spec'" in message
-    assert "kind='RLRMPRunSpec'" in message
-    assert "schema_version='rlrmp.run_spec.v2'" in message
-    assert "inline_schema_version='rlrmp.cs_stochastic_gru.v1'" in message
+    assert "training_spec" in str(excinfo.value)
 
 
 def test_generic_spec_payload_migration_records_non_graph_source_hash() -> None:

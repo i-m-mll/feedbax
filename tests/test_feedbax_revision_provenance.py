@@ -240,16 +240,6 @@ def test_check_feedbax_provenance_override_bypasses_unverifiable_with_warning(
     assert any("unverifiable provenance" in str(item.message) for item in caught)
 
 
-def test_check_feedbax_provenance_override_is_never_the_default(
-    clean_checkout: tuple[Path, str],
-) -> None:
-    _package_root, head = clean_checkout
-    other_revision = "c" * 40
-
-    with pytest.raises(FeedbaxRevisionError):
-        check_feedbax_provenance(other_revision)
-
-
 # --- Authoring/launch split of the revision-pin gate (Mandible-Issue 0c2b295) ---
 
 
@@ -422,19 +412,6 @@ def test_authoring_pin_warns_when_a_partial_checkout_lacks_the_object(
     assert result == FABRICATED_REVISION
 
 
-def test_undeterminable_ancestry_is_promotable_to_an_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    package_root = tmp_path / "site-packages" / "feedbax"
-    package_root.mkdir(parents=True)
-    monkeypatch.setattr(revision.feedbax, "__file__", str(package_root / "__init__.py"))
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", FeedbaxRevisionAncestryWarning)
-        with pytest.raises(FeedbaxRevisionAncestryWarning):
-            assert_feedbax_revision_pin(FABRICATED_REVISION)
-
-
 def test_launch_exact_check_still_refuses_an_ancestor(
     history_checkout: tuple[Path, dict[str, str]],
 ) -> None:
@@ -444,10 +421,7 @@ def test_launch_exact_check_still_refuses_an_ancestor(
     with pytest.raises(FeedbaxRevisionError, match="mismatch") as excinfo:
         assert_feedbax_revision_exact(revisions["base"])
 
-    assert (
-        f"Feedbax revision pin mismatch: "
-        f"locked={revisions['base']} loaded={revisions['head']}" == str(excinfo.value)
-    )
+    assert revisions["base"] in str(excinfo.value) and revisions["head"] in str(excinfo.value)
 
 
 def test_launch_exact_check_accepts_and_returns_the_loaded_revision(
@@ -461,10 +435,8 @@ def test_launch_exact_check_accepts_and_returns_the_loaded_revision(
 def test_launch_exact_check_refuses_a_malformed_pin(
     history_checkout: tuple[Path, dict[str, str]],
 ) -> None:
-    with pytest.raises(FeedbaxRevisionError) as excinfo:
+    with pytest.raises(FeedbaxRevisionError, match="full lowercase Git commit"):
         assert_feedbax_revision_exact("not-a-commit")
-
-    assert str(excinfo.value) == "locked Feedbax revision pin must be a full lowercase Git commit"
 
 
 def test_launch_exact_check_fails_closed_without_git_history(

@@ -7,7 +7,9 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.graph import ExecutableGraph, GraphCompilationError, GraphDocument, GraphResolution, realize_graph, resolve_graph
-from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document, model_input_relay
+from feedbax.compiler.model_document import (
+    ModelCompilationProblem, graph_at_model_precision, lower_model_document, model_input_relay,
+)
 from feedbax.execution.trial_resolution import PreparedTrialExecution, declared_model_input_prototypes, resolve_trial_execution
 from feedbax.contracts.expression_values import Problem, ProblemCode
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, ModelSource, SynthesizedModelSource
@@ -15,7 +17,7 @@ from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import scalar_source_parameters
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.trial_bindings import TrainingInputDriver
+from feedbax.contracts.trial_bindings import InputDriver
 from feedbax.objectives.document import ObjectiveUse
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.host.model_archive import read_fitted_imported_replicas
@@ -132,8 +134,13 @@ def reconstruct_model(
                     variant = variant or template
                     template = None
                     break
+        stored = graph_at_model_precision(slot.graph) if template is None else slot.graph
+        if template is None and variant is not None and not isinstance(source, ImportedModelWeights):
+            paired = variant.resolved.graph if isinstance(variant, ExecutableGraph) else variant.graph
+            if paired == stored:
+                template, variant = variant, None
         if template is None:
-            graph = slot.graph
+            graph = stored
             if isinstance(source, ImportedModelWeights):
                 graph = lower_model_document(
                     definition.document, registry.components, supplied_inputs=frozenset(graph.input_bindings),
@@ -198,9 +205,13 @@ def prepare_model_task(
     objective_use: ObjectiveUse = ObjectiveUse.TRAIN,
     input_bindings: Mapping[str, str | None] | None = None,
     graph_override: GraphSpec | None = None,
-    input_driver: TrainingInputDriver | None = None,
+    input_driver: InputDriver | None = None,
 ) -> PreparedModelTask | tuple[Problem, ...]:
-    """Pair a source with task-derived prototypes and its optional objective."""
+    """Pair a source with task-derived prototypes and its optional objective.
+
+    Saved values restore onto the graph that produced them and carry to the paired one: an input that either pairing
+    drives may be a constant of the other.
+    """
     definition = source if isinstance(source, InitialModelSource) else source.initial
     resolved = resolve_trial_execution(
         definition.document, task, registry.components, registry.expression_functions,
@@ -209,7 +220,11 @@ def prepare_model_task(
     )
     if isinstance(resolved, tuple):
         return resolved
-    model = reconstruct_model(source, registry=registry, artifacts=artifacts, template=resolved.graph)
+    carried = not isinstance(source, InitialModelSource)
+    model = reconstruct_model(
+        source, registry=registry, artifacts=artifacts,
+        template=None if carried else resolved.graph, variant=resolved.graph if carried else None,
+    )
     if isinstance(model, tuple):
         return model
     return PreparedModelTask(model, PreparedTrialExecution(

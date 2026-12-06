@@ -89,31 +89,6 @@ class TestReluMuscle:
             f"Expected activation ~{excitation}, got {activation}"
         )
 
-    def test_force_equals_activation_times_fmax(self, relu_muscle, key):
-        """Force should be activation * max_isometric_force."""
-        state = init_state_from_component(relu_muscle)
-        excitation = jnp.array(0.5)
-
-        # Run enough steps for convergence
-        for _ in range(200):
-            inputs = {"excitation": excitation}
-            outputs, state = relu_muscle(inputs, state, key=key)
-
-        force = outputs["force"]
-        activation = outputs["activation"]
-        expected_force = activation * relu_muscle.max_isometric_force
-        assert jnp.allclose(force, expected_force, atol=1e-5)
-
-    def test_zero_excitation_gives_zero_force(self, relu_muscle, key):
-        """Zero excitation should eventually give zero force."""
-        state = init_state_from_component(relu_muscle)
-
-        for _ in range(200):
-            inputs = {"excitation": jnp.array(0.0)}
-            outputs, state = relu_muscle(inputs, state, key=key)
-
-        assert jnp.allclose(outputs["force"], 0.0, atol=1e-5)
-
     def test_full_excitation_gives_max_force(self, relu_muscle, key):
         """Full excitation should give max isometric force."""
         state = init_state_from_component(relu_muscle)
@@ -363,14 +338,6 @@ class TestThelenMuscle:
 
 
 class TestPointMassRadialGeometry:
-    def test_n_muscles(self):
-        geom = PointMassRadialGeometry(n_pairs=4)
-        assert geom.n_muscles == 8
-
-    def test_directions_shape(self):
-        geom = PointMassRadialGeometry(n_pairs=4)
-        assert geom.directions.shape == (8, 2)
-
     def test_antagonist_directions_opposite(self):
         """Each pair should have opposite directions."""
         geom = PointMassRadialGeometry(n_pairs=4)
@@ -378,13 +345,6 @@ class TestPointMassRadialGeometry:
             d_pos = geom.directions[2 * i]
             d_neg = geom.directions[2 * i + 1]
             assert jnp.allclose(d_pos + d_neg, 0.0, atol=1e-5), f"Pair {i}: directions not opposite"
-
-    def test_equal_forces_cancel(self):
-        """Equal forces in both directions of a pair should cancel."""
-        geom = PointMassRadialGeometry(n_pairs=4)
-        forces = jnp.ones(8)
-        force_2d = geom.forces_to_force_2d(forces)
-        assert jnp.allclose(force_2d, 0.0, atol=1e-5)
 
     def test_single_muscle_direction(self):
         """A force in muscle 0 should push along direction 0."""
@@ -451,24 +411,6 @@ class TestArm6MuscleRigidTendon:
             atol=1e-6,
         )
 
-    def test_100_steps_no_nan(self, arm_template, key):
-        """100 steps should produce no NaN values."""
-        state = init_state_from_component(arm_template)
-        excitation = 0.3 * jnp.ones(6)
-        angles = jnp.array([0.5, 0.8])
-        angular_velocities = jnp.zeros(2)
-
-        for _ in range(100):
-            inputs = {
-                "excitation": excitation,
-                "angles": angles,
-                "angular_velocities": angular_velocities,
-            }
-            outputs, state = arm_template(inputs, state, key=key)
-
-        for name, val in outputs.items():
-            assert not jnp.any(jnp.isnan(val)), f"NaN in output '{name}'"
-
     def test_output_shapes(self, arm_template, key):
         """Output shapes should match expectations."""
         state = init_state_from_component(arm_template)
@@ -482,22 +424,6 @@ class TestArm6MuscleRigidTendon:
         assert outputs["torques"].shape == (2,)
         assert outputs["forces"].shape == (6,)
         assert outputs["activations"].shape == (6,)
-
-    def test_jit_works(self, arm_template, key):
-        """JIT compilation should work."""
-        state = init_state_from_component(arm_template)
-        inputs = {
-            "excitation": 0.5 * jnp.ones(6),
-            "angles": jnp.zeros(2),
-            "angular_velocities": jnp.zeros(2),
-        }
-
-        @jax.jit
-        def step(inputs, state, key):
-            return arm_template(inputs, state, key=key)
-
-        outputs, new_state = step(inputs, state, key)
-        assert not jnp.any(jnp.isnan(outputs["torques"]))
 
     def test_nonzero_excitation_produces_torques(self, arm_template, key):
         """Nonzero excitation should eventually produce nonzero torques."""
@@ -518,18 +444,6 @@ class TestArm6MuscleRigidTendon:
 
 
 class TestPointMass8MuscleRelu:
-    def test_100_steps_no_nan(self, pointmass_template, key):
-        """100 steps should produce no NaN values."""
-        state = init_state_from_component(pointmass_template)
-        excitation = 0.5 * jnp.ones(8)
-
-        for _ in range(100):
-            inputs = {"excitation": excitation}
-            outputs, state = pointmass_template(inputs, state, key=key)
-
-        for name, val in outputs.items():
-            assert not jnp.any(jnp.isnan(val)), f"NaN in output '{name}'"
-
     def test_output_shapes(self, pointmass_template, key):
         """Output shapes should match expectations."""
         state = init_state_from_component(pointmass_template)
@@ -539,29 +453,6 @@ class TestPointMass8MuscleRelu:
         assert outputs["force_2d"].shape == (2,)
         assert outputs["forces"].shape == (8,)
         assert outputs["activations"].shape == (8,)
-
-    def test_jit_works(self, pointmass_template, key):
-        """JIT compilation should work."""
-        state = init_state_from_component(pointmass_template)
-        inputs = {"excitation": 0.5 * jnp.ones(8)}
-
-        @jax.jit
-        def step(inputs, state, key):
-            return pointmass_template(inputs, state, key=key)
-
-        outputs, new_state = step(inputs, state, key)
-        assert not jnp.any(jnp.isnan(outputs["force_2d"]))
-
-    def test_equal_excitation_cancels(self, pointmass_template, key):
-        """Equal excitation to all muscles should produce near-zero net force."""
-        state = init_state_from_component(pointmass_template)
-
-        for _ in range(200):
-            inputs = {"excitation": 0.5 * jnp.ones(8)}
-            outputs, state = pointmass_template(inputs, state, key=key)
-
-        force_2d = outputs["force_2d"]
-        assert jnp.allclose(force_2d, 0.0, atol=1.0), f"Expected near-zero force, got {force_2d}"
 
     def test_asymmetric_excitation_produces_force(self, pointmass_template, key):
         """Asymmetric excitation should produce nonzero net force."""

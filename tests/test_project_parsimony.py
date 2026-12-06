@@ -148,7 +148,7 @@ _STEP_FIXTURES = {
               "trial_documents": _TRIALS | {"input_bindings": {}}},
     "synthesize": _TRIALS | {"method": "feedbax.constant_parameters", "settings": {"value": 0.0}},
     "evaluate": {"evaluation_type": ROLLOUT_TYPE, "params": {
-        "seed": 7, "trial_policy": "paired", "variation": [], "retention": "raw_states",
+        "seed": 7, "trial_policy": "paired", "variation": [], "retention": ["/v1/model/state/cell/hidden"],
         "trial_set": {"kind": "every_condition"},
     }},
     "analyze": _ANALYSIS,
@@ -163,11 +163,22 @@ _PRESENTATION = {
         "camera": {"x": 0, "y": 0, "zoom": 0.5},
     }},
     "steps": {"train": {"sweep_order": ["length"], "model_positions": {"model": {"component.point": {"x": 2, "y": 0}}}}},
-    "visible_groups": ["trial"],
+    "groups": [{"name": "Imported ensembles", "collapsed": True}, {"name": "Trial", "hidden": True}],
 }
 
 type _Observe = Callable[[Project], object]
-_meaning = partial(project_file_meaning, registries=StoredRegionRegistries())
+_regions = StoredRegionRegistries()
+
+
+@pytest.fixture(autouse=True)
+def _installed_regions():
+    """Read each test with the application it installs: some install the reaching task or a training method."""
+    global _regions
+    _regions = StoredRegionRegistries()
+
+
+def _meaning(model):
+    return project_file_meaning(model, registries=_regions)
 
 
 def _read(files: Mapping[str, bytes], root: Path, observe: _Observe | None):
@@ -374,7 +385,9 @@ def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
 @pytest.mark.parametrize("kind", get_args(StepKind.__value__))
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
-    step = Step.model_validate({"kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]}})
+    step = Step.model_validate({
+        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]}, "group": "Imported ensembles",
+    })
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 

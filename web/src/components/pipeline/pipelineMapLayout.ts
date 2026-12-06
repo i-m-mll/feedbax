@@ -6,30 +6,28 @@ import type {
 } from '@/features/pipeline/planView';
 import type { PipelineSelection, RunSetsByStep } from '@/features/pipeline/selection';
 import type { RunAddress } from '@/features/pipeline/planView';
+import { mapInputRowId } from './mapInputRows';
 
 export interface PipelineCardPresentation {
   sweepOrder?: readonly string[];
 }
 
-interface MapEdge {
+export interface MapEdge {
   id: string;
   from: string;
   to: string;
   /** The input of `to` whose selection of `from` the edge draws, or null for a dependency only the plan draws. */
   inputId: string | null;
-  /** Whether the edge ends at its input's own row on the card, which an input with a subset has. */
-  atInput: boolean;
+  /** The row on the card the edge ends at, which an input with a subset has; none for the card's head. */
+  row: string | null;
 }
 
 export const mapCardWidth = 256;
 export const compactMapCardWidth = 176;
-export const mapColumnGap = 36;
-export const mapRowGap = 12;
-export const mapPadding = 16;
 
 /** Whether the cards, placed at full size, fit a region of this size at natural scale. */
-export function fullMapFits(placement: MapPlacement, width: number, height: number) {
-  return !width || !height || (placement.width <= width && placement.height <= height);
+export function fullMapFits(extent: { readonly width: number; readonly height: number }, width: number, height: number) {
+  return !width || !height || (extent.width <= width && extent.height <= height);
 }
 
 export function mapStepLineage(
@@ -80,100 +78,32 @@ export function layoutPipelineMap(plan: PlanView) {
   const downstream = new Map(plan.steps.map(({ id }) => [id, new Set<string>()]));
   const edges = new Map<string, MapEdge>();
 
-  function connect(from: string, to: string, inputId: string | null, atInput = false) {
+  function connect(from: string, to: string, inputId: string | null, row: string | null = null) {
     if (from === to || !upstream.has(from) || !upstream.has(to)) return;
     const id = JSON.stringify([from, to, inputId]);
-    edges.set(id, { id, from, to, inputId, atInput });
+    edges.set(id, { id, from, to, inputId, row });
     upstream.get(to)!.add(from);
     downstream.get(from)!.add(to);
   }
 
   for (const step of plan.steps) {
     for (const input of step.inputs) {
-      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, !!input.subset);
+      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, mapInputRowId(input));
     }
   }
   for (const { from, to } of plan.edges) {
     if (!upstream.get(to.stepId)?.has(from.stepId)) connect(from.stepId, to.stepId, null);
   }
 
-  const remaining = new Map(Array.from(upstream, ([id, sources]) => [id, sources.size]));
-  const depth = new Map(plan.steps.map(({ id }) => [id, 0]));
-  const ready = plan.steps.filter(({ id }) => remaining.get(id) === 0).map(({ id }) => id);
-  for (let index = 0; index < ready.length; index += 1) {
-    const id = ready[index];
-    for (const target of downstream.get(id)!) {
-      depth.set(target, Math.max(depth.get(target)!, depth.get(id)! + 1));
-      const count = remaining.get(target)! - 1;
-      remaining.set(target, count);
-      if (count === 0) ready.push(target);
-    }
-  }
-  const columns: PlanStepView[][] = [];
-  for (const step of plan.steps) (columns[depth.get(step.id)!] ??= []).push(step);
-  const order = new Map<string, number>();
-  for (const column of columns) {
-    const first = (step: PlanStepView) => Math.min(...[...upstream.get(step.id)!].map((id) => order.get(id) ?? Infinity));
-    column.sort((a, b) => first(a) - first(b) || byKey(a.id, b.id));
-    for (const step of column) order.set(step.id, order.size);
-  }
-  return { columns, edges: [...edges.values()], upstream, downstream };
+  return { steps: plan.steps, edges: [...edges.values()], upstream, downstream };
 }
 
-function byKey(a: string, b: string) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
+/** The map's graph: `steps` in the plan's order, each after the steps it reads, which the placement keeps where nothing else decides. */
 export type MapLayout = ReturnType<typeof layoutPipelineMap>;
 
 export interface MapPoint {
   readonly x: number;
   readonly y: number;
-}
-
-/** Where the cards sit: each column's left edge and width, each card's top-left corner, and the extent with padding. */
-export interface MapPlacement {
-  readonly columns: readonly { readonly x: number; readonly width: number }[];
-  readonly cards: ReadonlyMap<string, MapPoint>;
-  readonly width: number;
-  readonly height: number;
-}
-
-/**
- * A card's place is a function of the cards upstream of it, so that a changed connection moves the card that changed
- * and what is downstream of it, and nothing upstream. In each column, in order, a card's top is its first upstream
- * card's top, or just below the cards placed before it in its column when that place is taken.
- */
-export function placePipelineMap(
-  { columns, upstream }: Pick<MapLayout, 'columns' | 'upstream'>,
-  size: (step: PlanStepView) => { readonly width: number; readonly height: number },
-): MapPlacement {
-  const cards = new Map<string, MapPoint>();
-  const order = new Map(columns.flat().map(({ id }, index) => [id, index]));
-  const placed: { x: number; width: number }[] = [];
-  let x = mapPadding;
-  let bottom = mapPadding;
-  for (const column of columns) {
-    const width = Math.max(0, ...column.map((step) => size(step).width));
-    let next = mapPadding;
-    for (const step of column) {
-      const first = [...upstream.get(step.id) ?? []]
-        .sort((a, b) => order.get(a)! - order.get(b)!)
-        .find((id) => cards.has(id));
-      const y = Math.max(first ? cards.get(first)!.y : mapPadding, next);
-      cards.set(step.id, { x, y });
-      next = y + size(step).height + mapRowGap;
-      bottom = Math.max(bottom, next - mapRowGap);
-    }
-    placed.push({ x, width });
-    x += width + mapColumnGap;
-  }
-  return {
-    columns: placed,
-    cards,
-    width: (placed.length ? x - mapColumnGap : mapPadding) + mapPadding,
-    height: bottom + mapPadding,
-  };
 }
 
 /**

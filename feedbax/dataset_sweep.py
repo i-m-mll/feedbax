@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import cast
 
 import numpy as np
@@ -11,8 +11,11 @@ from pydantic import JsonValue
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor, FieldDescriptor
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, omitted_field_errors
-from feedbax.contracts.member_stack import MEMBER, MemberFields, StackLayout, shared_member_fields, stack_layout
+from feedbax.contracts.member_stack import (
+    MEMBER, MemberFields, OmittedField, StackLayout, shared_member_fields, stack_layout,
+)
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
+from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.dataset import Dataset, Variable
 
 
@@ -124,8 +127,40 @@ def stack_dataset_members(
         raise ValueError("A dataset stack needs at least one member")
     members, datasets = zip(*inputs, strict=True)
     layout = stack_layout(members)
-    dimensions = dict(layout.dimensions)
-    added = _label_coords(layout)
+    omitted = _keep_shared
+    if read is not None:
+        reader, role, names = read
+        keys = [member.key for member in members]
+
+        def omitted(kept: set[str], fields: Mapping[str, OmittedField]) -> None:
+            for error in omitted_field_errors(reader, role, kept, fields, keys, names):
+                raise error
+
+    return _stack(datasets, dict(layout.dimensions), _label_coords(layout), omitted)
+
+
+def _keep_shared(_: set[str], __: Mapping[str, OmittedField]) -> None:
+    pass
+
+
+def stack_updates(outputs: Sequence[tuple[int, Dataset]]) -> Dataset:
+    """Stack one dataset per update along a leading ``update`` dimension, as an Evaluate over a series of
+    checkpoints publishes its rollouts."""
+    if not outputs:
+        raise ValueError("A dataset stack needs at least one member")
+    updates, datasets = zip(*outputs, strict=True)
+    coordinate = Variable.from_field(np.asarray(updates, dtype=np.int64), UPDATE_COORDINATE, (UPDATE,))
+    return _stack(datasets, {UPDATE: len(datasets)}, {UPDATE: coordinate}, _differing_fields)
+
+
+def _differing_fields(_: set[str], omitted: Mapping[str, OmittedField]) -> None:
+    raise ValueError(f"The operation returned different fields for different updates: {sorted(omitted)}")
+
+
+def _stack(
+    datasets: Sequence[Dataset], dimensions: dict[str, int], added: dict[str, Variable],
+    omitted: Callable[[set[str], Mapping[str, OmittedField]], None],
+) -> Dataset:
     axes = tuple(dimensions)
     shape = tuple(dimensions.values())
     descriptors = [dataset.descriptor for dataset in datasets]
@@ -137,12 +172,8 @@ def stack_dataset_members(
     ])
     kept_dims = {dim for field in (*common.variables.values(), *common.coordinates.values()) for dim in field.dims}
     dataset_dims = {name: size for name, size in base.dimensions.items() if name in kept_dims}
-    if read is not None and common.omitted:
-        reader, role, names = read
-        for error in omitted_field_errors(
-            reader, role, kept_dims | dimensions.keys(), common.omitted, [member.key for member in members], names,
-        ):
-            raise error
+    if common.omitted:
+        omitted(kept_dims | dimensions.keys(), common.omitted)
 
     attrs = {}
     for name in dict.fromkeys(name for descriptor in descriptors for name in descriptor.attrs):

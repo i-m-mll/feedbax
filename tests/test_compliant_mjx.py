@@ -6,7 +6,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from scipy.optimize import brentq
 
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
@@ -171,6 +170,8 @@ def _reference_equilibrium(angle):
         strain = max((length - projection) / SLACK - 1.0, 0.0)
         tendon = math.expm1(35 * strain / 0.033) / math.expm1(35)
         return tendon - (active + passive) * projection / fiber
+
+    from scipy.optimize import brentq
 
     return brentq(residual, math.hypot(h, length - 1.07 * SLACK), math.hypot(h, length))
 

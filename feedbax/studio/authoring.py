@@ -39,7 +39,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_sweep import SweepCoordinate
 from feedbax.contracts.project_inputs import StepReference, SubsetTerms
-from feedbax.planner.project_plan import ProjectPlan, RunKey, analyze_input_roles, step_input_roles
+from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles, step_input_roles
 from feedbax.contracts.project_resolution import (
     BaseReaders, ProjectDiagnostic, ResolvedStep, StepTemplate, compose_step, document_write_target,
 )
@@ -48,7 +48,7 @@ from feedbax.contracts.project_storage import document_difference_basis
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import REQUEST_KINDS, decode_request
 from feedbax.contracts.request_specs import DocumentTrainingConfig, DocumentTrainingRequestSpec, TrainContinuation
-from feedbax.contracts.request_refs import LastMember, ProductRef
+from feedbax.contracts.request_refs import LastMember, ProductRef, UpdateRule
 from feedbax.contracts.studio_authoring import (
     AuthoringCatalog,
     AuthoringRegistry,
@@ -58,7 +58,9 @@ from feedbax.contracts.studio_authoring import (
     StudioTaskCatalog,
     StudioAuthoringCatalog,
     StudioAuthoringChange,
+    StudioAuthoringCheckpointRule,
     StudioAuthoringChoice,
+    StudioAuthoringChoices,
     StudioAuthoringDeclaration,
     StudioAuthoringField,
     StudioAuthoringNumber,
@@ -391,6 +393,10 @@ def _read[Model: BaseModel](model: type[Model], value: Any) -> Model | None:
         return None
 
 
+_CHOSEN_FIELDS = "fields"
+"""The retention choice that keeps a listed set of fields, and the anchor of the list's own field."""
+
+
 def _options(values: dict[str, str]) -> StudioAuthoringChoice:
     return StudioAuthoringChoice(
         kind="choice",
@@ -517,7 +523,7 @@ class _StepFields:
         path: _Path,
         label: str,
         value: JsonValue,
-        control: StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | None,
+        control: StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence | None,
         write: Callable[[_Scalar], _Edit],
         *,
         source: ValueSource | None = None,
@@ -632,11 +638,25 @@ class _StepFields:
     def own(self, read_plan: _ReadPlan | None) -> None:
         """Record the fields of the step's own definition."""
         if self.step.kind == "evaluate":
-            self.evaluation()
+            self.evaluation(read_plan)
         else:
             self.training(read_plan)
 
-    def evaluation(self) -> None:
+    def retainable(self, read_plan: _ReadPlan | None) -> list[StudioAuthoringOption]:
+        """The per-step fields the step's runs may keep, each with its label and the bytes keeping it stores across
+        those runs; none without a plan."""
+        if read_plan is None:
+            return []
+        labels: dict[str, str] = {}
+        sizes: dict[str, int] = {}
+        for run in read_plan(()).runs:
+            if run.key.step == self.step_id and isinstance(run, PlannedRun):
+                labels.update(run.retainable)
+                for key, size in (run.kept_size.fields.items() if run.kept_size is not None else ()):
+                    sizes[key] = sizes.get(key, 0) + size
+        return [StudioAuthoringOption(value=key, label=label, size_bytes=sizes.get(key)) for key, label in labels.items()]
+
+    def evaluation(self, read_plan: _ReadPlan | None) -> None:
         params = self.payload.get("params")
         if not isinstance(params, dict):
             return
@@ -655,10 +675,25 @@ class _StepFields:
             return [OverridePatch(op="remove", path=".".join(retention))] if isinstance(held, dict) and "retention" in held else []
 
         choices = declared["x-feedbax-choices"]
+        held = params.get("retention", declared["default"])
+        listed = isinstance(held, list)
+
+        def choose(value: _Scalar) -> _Edit:
+            if value != _CHOSEN_FIELDS:
+                return retain(value)
+            return [] if listed else [self.set(retention, [])]
+
         self.field(
-            retention, declared["title"], params.get("retention", declared["default"]),
-            _options({declared["default"]: choices[declared["default"]], **choices}), retain,
+            retention, declared["title"], _CHOSEN_FIELDS if listed else held,
+            _options({declared["default"]: choices[declared["default"]], **choices, _CHOSEN_FIELDS: "Chosen fields"}),
+            choose,
         )
+        if listed:
+            self.field(
+                (*retention, _CHOSEN_FIELDS), "Kept fields", held,
+                StudioAuthoringChoices(kind="choices", options=self.retainable(read_plan)),
+                lambda value: [self.set(retention, value)],
+            )
         rule = params.get("trial_set")
         if isinstance(rule, dict) and rule.get("kind") == "sample":
             count = ("params", "trial_set", "count")
@@ -696,18 +731,23 @@ class _StepFields:
             defaults = DocumentTrainingConfig(batch_size=_GRAPH_BATCH_SIZE).model_dump(mode="json")
             for name, schema in DocumentTrainingConfig.model_json_schema()["properties"].items():
                 path = ("training_config", name)
-                if name == "checkpoints":
-                    self.field(path, schema["title"], (raw or defaults).get(name, defaults[name]), None, lambda value: [])
-                    continue
 
                 def write(value: _Scalar, *, name=name, path=path) -> list[OverridePatch]:
+                    if name == "checkpoints" and value == defaults[name]:
+                        held = _get(self.current, path[:-1])
+                        return [OverridePatch(op="remove", path=".".join(path))] if isinstance(held, dict) and name in held else []
                     if raw is not None:
                         return [self.set(path, value)]
-                    return [self.set(("training_config",), defaults | {name: value})]
+                    return [self.set(("training_config",), {
+                        key: held for key, held in (defaults | {name: value}).items()
+                        if key != "checkpoints" or held != defaults[key]
+                    })]
 
                 self.field(
                     path, schema["title"], (raw or defaults).get(name, defaults[name]),
-                    StudioAuthoringNumber(kind="number", min=1, step=1), write,
+                    StudioAuthoringCheckpointRule(kind="checkpoint_rule") if name == "checkpoints"
+                    else StudioAuthoringNumber(kind="number", min=1, step=1),
+                    write,
                 )
         if registration is None:
             return
@@ -915,6 +955,17 @@ def project_train_fields(
             if isinstance(control, StudioAuthoringChoice):
                 if value not in {option.value for option in control.options}:
                     raise ValueError(f"{field.view.label} has no choice {value!r}")
+            elif isinstance(control, StudioAuthoringChoices):
+                offered = {option.value for option in control.options} | set(
+                    held if isinstance(held := field.view.value, list) else ()
+                )
+                if (
+                    not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+                    or len(set(value)) != len(value) or not set(value) <= offered
+                ):
+                    raise ValueError(f"{field.view.label} has no choice {value!r}")
+            elif isinstance(control, StudioAuthoringCheckpointRule):
+                value = _UPDATE_RULE.dump_python(_UPDATE_RULE.validate_python(value), mode="json", by_alias=True)
             else:
                 value = _number(field.view, value)
             held = _get(definition.current, tuple(json_pointer_parts(change.field))) if selection.scoped else field.view.value
@@ -1232,6 +1283,9 @@ def training_document_choice(
                       value={"document": document, "pointer": f"/{key}"})
         for key in TRAINING_DOCUMENT_KEYS
     ]
+
+
+_UPDATE_RULE: TypeAdapter[UpdateRule] = TypeAdapter(UpdateRule)
 
 
 def _number(field: StudioAuthoringField, value: _Scalar) -> int | float:

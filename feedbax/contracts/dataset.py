@@ -86,6 +86,11 @@ class FieldDescriptor(StrictModel):
         return dims
 
 
+def element_axes(key: str, shape: tuple[int, ...]) -> tuple[str, ...]:
+    """The element dimensions of the field ``key`` holding values of ``shape``: ``{key}:axis{i}`` for each axis."""
+    return tuple(f"{key}:axis{index}" for index in range(len(shape)))
+
+
 def replicate_axis_index(dims: tuple[str, ...], after: str | None) -> int:
     return dims.index(after) + 1 if after is not None and after in dims else 0
 

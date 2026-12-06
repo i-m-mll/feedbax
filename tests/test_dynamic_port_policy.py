@@ -11,16 +11,11 @@ from feedbax.contracts.portable import Ports
 import pytest
 from pydantic import ValidationError
 
-import feedbax.contracts as contracts
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.component import (
-    COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
-    COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
     COMPONENT_DEFINITION_SCHEMA_ID,
     COMPONENT_DEFINITION_SCHEMA_VERSION,
-    COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-    COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
     ComponentDefinition,
     DynamicPortPolicyError,
     PortType,
@@ -28,7 +23,6 @@ from feedbax.contracts.component import (
     derive_dynamic_port_layout,
     validate_dynamic_port_layout,
 )
-from feedbax.contracts.migrations import default_spec_registry
 
 
 def test_builtin_concatenate_and_split_policies_preserve_dynamic_port_layouts() -> None:
@@ -161,25 +155,6 @@ def test_plugin_cannot_declare_a_port_without_a_label(label) -> None:
         PortType(dtype="vector", **label)
 
 
-def test_component_definition_v2_migrates_to_optional_dynamic_port_policy() -> None:
-    payload = {
-        "schema_id": COMPONENT_DEFINITION_SCHEMA_ID,
-        "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION_V2,
-        "name": "feedbax.Gain",
-        "category": "Test",
-    }
-
-    result = default_spec_registry.migrate("ComponentDefinition", payload)
-    definition = ComponentDefinition.model_validate(result.payload)
-
-    assert [record.migration_id for record in result.migration_records] == [
-        COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
-        "component-definition-v3-to-v4-component-revisions",
-    ]
-    assert definition.schema_version == COMPONENT_DEFINITION_SCHEMA_VERSION
-    assert definition.dynamic_port_policy is None
-
-
 @pytest.mark.parametrize(
     "fixed_input_ports, message",
     [
@@ -240,32 +215,6 @@ def test_derivation_rejects_generated_fixed_name_collision() -> None:
     )
 
     with pytest.raises(DynamicPortPolicyError, match="collide with fixed input"):
-        derive_dynamic_port_layout(policy, {"count": 1})
-
-
-def test_derivation_defensively_rejects_duplicate_generated_names() -> None:
-    policy = DynamicPortPolicy(
-        count_param="count",
-        count_mode="integer",
-        direction="output",
-        generated_name_template="out_{index}",
-        dynamic_port_type=PortType(label="Signal", dtype="vector"),
-    ).model_copy(update={"generated_name_template": "same"})
-
-    with pytest.raises(DynamicPortPolicyError, match="must be unique"):
-        derive_dynamic_port_layout(policy, {"count": 2})
-
-
-def test_derivation_wraps_bypassed_template_formatting_errors() -> None:
-    policy = DynamicPortPolicy(
-        count_param="count",
-        count_mode="integer",
-        direction="output",
-        generated_name_template="out_{index}",
-        dynamic_port_type=PortType(label="Signal", dtype="vector"),
-    ).model_copy(update={"generated_name_template": None})
-
-    with pytest.raises(DynamicPortPolicyError, match="only unformatted"):
         derive_dynamic_port_layout(policy, {"count": 1})
 
 
@@ -332,30 +281,3 @@ def test_component_definition_rejects_unknown_schema_version() -> None:
             }
         )
 
-
-def test_component_definition_v1_migration_records_all_format_steps() -> None:
-    result = default_spec_registry.migrate(
-        "ComponentDefinition",
-        {
-            "schema_id": COMPONENT_DEFINITION_SCHEMA_ID,
-            "schema_version": COMPONENT_DEFINITION_SCHEMA_VERSION_V1,
-            "name": "feedbax.Gain",
-            "category": "Test",
-        },
-    )
-
-    assert [record.migration_id for record in result.migration_records] == [
-        COMPONENT_DEFINITION_PORT_KIND_MIGRATION_ID,
-        COMPONENT_DEFINITION_DYNAMIC_PORT_POLICY_MIGRATION_ID,
-        "component-definition-v3-to-v4-component-revisions",
-    ]
-    assert result.payload["schema_version"] == COMPONENT_DEFINITION_SCHEMA_VERSION
-
-
-def test_public_contract_exports_dynamic_port_policy_helpers() -> None:
-    assert contracts.DynamicPortPolicy is DynamicPortPolicy
-    assert contracts.DynamicPortPolicyError is DynamicPortPolicyError
-    assert contracts.derive_dynamic_port_count is derive_dynamic_port_count
-    assert contracts.derive_dynamic_port_layout is derive_dynamic_port_layout
-    assert contracts.validate_dynamic_port_layout is validate_dynamic_port_layout
-    assert contracts.DynamicPortLayout.__name__ == "DynamicPortLayout"

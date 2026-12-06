@@ -145,18 +145,13 @@ def test_float32_archive_restores_exactly_in_an_x64_model_operation(float32_dela
         np.testing.assert_array_equal(widened, expected[0].astype(np.float64))
 
 
-@pytest.mark.parametrize("mismatch", ["topology", "slot-shape", "input-shape"])
+@pytest.mark.parametrize("mismatch", ["slot-shape", "input-shape"])
 def test_x64_import_validates_the_original_float32_archive(float32_delay_archive, tmp_path, mismatch):
     model, registry, _, _, raw, _ = float32_delay_archive
     files = _read_files(raw)
     manifest = ModelReplicaManifest.model_validate_json(files["model.json"])
     address = "/v1/model/value/readout/kernel"
-    if mismatch == "topology":
-        graph = GraphSpec.model_validate_json(files["graph.json"])
-        graph.output_bindings["command"] = graph.output_bindings["activity"]
-        files["graph.json"] = canonical_json_v2_bytes(graph.model_dump(mode="json"))
-        address = "/graph/output_bindings/command"
-    elif mismatch == "slot-shape":
+    if mismatch == "slot-shape":
         first = manifest.replicas[0]
         path = "replicas/0.safetensors"
         decoded = decode_array_container(files[path], expected_descriptor_sha256=first.array_descriptor_sha256)

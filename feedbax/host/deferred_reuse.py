@@ -237,10 +237,13 @@ class DeferredAdmissions:
     ) -> tuple[LightOrigins, list[dict]]:
         from pydantic import TypeAdapter
 
-        origins = (
-            TypeAdapter(LightOrigins).validate_python(self.store.light_origins(row))
-            if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT else {}
-        )
+        if launch["warm_entrypoint"] == LIGHT_ENTRYPOINT:
+            raw = self.store.light_origins(row)
+        elif row["request"].startswith("train:"):
+            raw = self.store.train_dataset_origins(row, launch["payload"]) or {}
+        else:
+            raw = {}
+        origins = TypeAdapter(LightOrigins).validate_python(raw)
         bindings = self.store.completion_bindings(row["id"])
         self.store.verify_completion_bindings(row, launch, bindings)
         for binding in bindings:

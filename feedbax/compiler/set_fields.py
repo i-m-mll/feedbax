@@ -19,7 +19,7 @@ from feedbax.contracts.expression_values import (
     CallValue, DrawValue, Expression, Level, LiteralValue, NameValue, Problem, ProblemCode, ScopedValue, Site,
     ValueBase, ValueType, walk,
 )
-from feedbax.contracts.member_family import FamilyProblem, expand_members
+from feedbax.contracts.member_family import FamilyProblem, expand_members, named_index_literals
 from feedbax.contracts.model_address import (
     AttachmentElement, AttachmentOwner, ComponentElement, GraphElement, ModelElement, ComponentPortAddress, ComponentPortEnd, FieldElement,
     InputBoundaryEnd, ModelAddress, PortElement, SignalSource, WireElement,
@@ -882,10 +882,11 @@ def lower_trial_sets(
                 rules = authored[item.source_key].over or {}
                 family = {}
                 for name, key in item.coordinates.items():
-                    if isinstance(rules[name], dict):
+                    index = item.indices[name]
+                    rule = rules[name]
+                    if isinstance(rule, dict) and not named_index_literals(rule):
                         family[name] = key
                     else:
-                        index = item.indices[name]
                         assert isinstance(index, LiteralValue)
                         family[name] = index
                 members[item.key] = SetMemberCoordinates(entry=item.source_key, family=family)

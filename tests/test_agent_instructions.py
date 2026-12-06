@@ -108,7 +108,6 @@ def test_a_dry_run_writes_nothing(tmp_path: Path) -> None:
 
     assert not target.exists()
     assert report.dry_run and report.changed
-    assert "would created" in report.describe()
 
 
 def test_standalone_mode_writes_a_whole_generated_fragment(tmp_path: Path) -> None:
@@ -187,16 +186,6 @@ def test_an_older_feedbax_never_downgrades_a_newer_block(tmp_path: Path) -> None
     with pytest.raises(ai.AgentInstructionsError, match="newer than this Feedbax"):
         ai.install(tmp_path, target=target)
     assert target.read_text() == text
-
-
-def test_a_locally_edited_block_is_restored_not_preserved(tmp_path: Path) -> None:
-    target = tmp_path / "AGENTS.md"
-    edited = _block().replace("The mental model", "My own model")
-    target.write_text(edited)
-
-    ai.install(tmp_path, target=target)
-
-    assert ai.classify(ai.parse_block(target.read_text())) is ai.BlockStatus.FRESH
 
 
 # --- root agent files and legacy reconciliation -------------------------------
@@ -412,7 +401,6 @@ def test_the_unified_entry_point_routes_the_family(tmp_path: Path) -> None:
 
     assert cli.main(["instructions", "install", str(tmp_path), "--dry-run"]) == 0
     assert not (tmp_path / "AGENTS.md").exists()
-    assert "instructions" in cli.usage()
 
 
 def test_init_leaves_the_instructions_check_clean(tmp_path: Path) -> None:

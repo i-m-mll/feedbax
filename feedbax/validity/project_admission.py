@@ -228,7 +228,7 @@ def current_input_differences(
                 continue
             if isinstance(reference, ContentRef) and authenticate_origins:
                 view.resolve(decoded, member, None)
-            if not isinstance(reference, ProductRef) or bound.checkpoint_model is not None:
+            if not isinstance(reference, ProductRef) or bound.checkpoint_bound:
                 continue
             if bound.evaluation_subject is not None and not isinstance(reference.select, LastMember):
                 continue
