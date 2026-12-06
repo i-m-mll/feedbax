@@ -7,7 +7,7 @@ import sqlite3
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -21,7 +21,6 @@ from feedbax.contracts.effective_success import (
 from feedbax.contracts.execution_target import SessionTarget, attempt_target
 from feedbax.contracts.live_evaluate import LIVE_EVALUATE_POINT
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.request_refs import BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, is_synthesized_model_product
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import live_evaluate
@@ -39,6 +38,10 @@ from feedbax.host.plan_history import advance_plan, plan_ref_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
+
+if TYPE_CHECKING:
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry
 
 
 class StorePublicationPending(Exception):
@@ -127,7 +130,7 @@ TERMINAL = "('succeeded','reused','stopped','failed','interrupted','blocked','no
 
 JOB_ID = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 TRAIN_REQUEST_ID = re.compile(r"train:[0-9a-f]{64}")
-JSON_COLUMNS = ("data", "phase", "progress", "checkpoint", "outcome")
+JSON_COLUMNS = ("data", "phase", "progress", "checkpoint", "outcome", "train_entry", "train_entry_error")
 
 
 class _CompletionRejection(NamedTuple):
@@ -235,6 +238,7 @@ class Store:
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA + live_evaluate.SCHEMA + DEFERRED_REUSE_SCHEMA)
         self._upgrade_job_keys()
+        self._upgrade_train_entries()
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -248,6 +252,18 @@ class Store:
         self.event_head = self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[
             0
         ]
+
+    def _upgrade_train_entries(self) -> None:
+        if "train_entry" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
+            return
+        self.db.executescript("""
+            BEGIN;
+            ALTER TABLE jobs ADD COLUMN train_entry TEXT;
+            ALTER TABLE jobs ADD COLUMN train_entry_error TEXT;
+            UPDATE jobs SET train_entry=json_extract(outcome, '$.store_job_entry')
+            WHERE json_type(outcome, '$.store_job_entry') IS NOT NULL;
+            COMMIT;
+        """)
 
     def _upgrade_job_keys(self) -> None:
         if "store_id" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
@@ -384,6 +400,12 @@ class Store:
                 self.db.execute(
                     "UPDATE jobs SET checkpoint=? WHERE id=?", (dump(checkpoint), job_id)
                 )
+            if (custody := data.get("checkpoint_custody")) is not None:
+                if product is None or custody.get("pointer") != product["checkpoint"]:
+                    raise ValueError("Checkpoint custody differs from its published checkpoint")
+                self.append(row, kind, data)
+                self._advance_train_entry(row)
+                return
         elif kind == LIVE_EVALUATE_POINT:
             self._ingest_evaluation_point(row, data)
             return
@@ -399,7 +421,6 @@ class Store:
                 return
             outcome = dict(data)
             outcome.pop("store_success", None)
-            outcome.pop("store_job_entry", None)
             if row["event_error"] and outcome["outcome"] == "succeeded":
                 outcome = {
                     "outcome": "failed",
@@ -433,18 +454,8 @@ class Store:
             if json.loads(row["launch"])["warm_entrypoint"] == LIGHT_ENTRYPOINT:
                 outcome.pop("products", None)
             outcome.pop("execution_evidence", None)
-            if staged := outcome.pop("stopped_checkpoints", None):
-                if outcome["outcome"] != "stopped" or not self._is_managed_launch(row, TRAINING_ENTRYPOINT):
-                    raise ValueError("Only a managed Train checkpoint stop may publish a job entry")
-                try:
-                    ref = self._publish_stopped_train(row, outcome, staged)
-                    outcome["store_job_entry"] = ref.model_dump(mode="json")
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    if isinstance(error, OSError) and error.errno in {
-                        errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EBUSY, errno.EINTR,
-                    }:
-                        raise StorePublicationPending(str(error)) from error
-                    outcome["store_publication_error"] = {"code": "publication_failed", "message": str(error)}
+            if self.get(job_id)["train_entry_error"] is not None:
+                self._advance_train_entry(row)
             self.finished(row, outcome)
             return
         self.append(row, kind, data)
@@ -485,36 +496,61 @@ class Store:
             predecessor = pinned, prior
         return predecessor
 
-    def _publish_stopped_train(
-        self, row: sqlite3.Row, outcome: dict, staged: dict,
-    ) -> ContentObjectRef:
-        from pydantic import TypeAdapter
+    def _advance_train_entry(self, row: sqlite3.Row) -> None:
+        """Advance the attempt's Store entry to name every checkpoint it has published.
 
-        from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry, publish_train_job, read_train_job
+        A failed write is recorded on the row and retried at the next publication or at the end.
+        """
+        from feedbax.persistence.train_job import TrainJobCheckpoint, TrainJobEntry, advance_train_job
 
         payload = json.loads(row["launch"])["payload"]
-        binding = payload["canonical_request"]
         view = self._success_view(payload["manifest_root"])
+        held = self.get(row["id"])["train_entry"]
+        try:
+            base = (
+                TrainJobEntry.model_validate_json(view.store.get_object(ContentObjectRef.model_validate(json.loads(held))))
+                if held is not None else None
+            )
+            added = tuple(
+                TrainJobCheckpoint.model_validate_json(raw) for (raw,) in self.db.execute(
+                    """SELECT json_extract(data, '$.checkpoint_custody') FROM events
+                       WHERE job=? AND kind='publication' AND json_type(data, '$.checkpoint_custody') IS NOT NULL
+                       ORDER BY cursor LIMIT -1 OFFSET ?""",
+                    (row["id"], len(base.checkpoints) if base is not None else 0),
+                )
+            )
+            if not added:
+                return
+            entry = (
+                TrainJobEntry(
+                    attempt=base.attempt, request=base.request, inputs=base.inputs, binding=base.binding,
+                    checkpoints=(*base.checkpoints, *added),
+                ) if base is not None
+                else self._first_train_entry(row, payload, view, added)
+            )
+            ref = advance_train_job(view.store, entry)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.db.execute(
+                "UPDATE jobs SET train_entry_error=? WHERE id=?",
+                (dump({"code": "publication_failed", "message": str(error)}), row["id"]),
+            )
+            return
+        self.db.execute(
+            "UPDATE jobs SET train_entry=?, train_entry_error=NULL WHERE id=?",
+            (dump(ref.model_dump(mode="json")), row["id"]),
+        )
+
+    def _first_train_entry(
+        self, row: sqlite3.Row, payload: dict, view: "SuccessView", checkpoints: "tuple[TrainJobCheckpoint, ...]",
+    ) -> "TrainJobEntry":
+        from feedbax.host.job_completion import training_binding_path
+        from feedbax.host.train_success import bind_train_inputs
+        from feedbax.persistence.train_job import TrainJobEntry, read_train_job
+
+        binding = payload["canonical_request"]
         request = RequestObject.model_validate({
             "id": row["request"], "object": binding["request"], "documents": binding["documents"],
         })
-        stopped = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
-        ref = ContentObjectRef.model_validate(staged)
-        checkpoints = TypeAdapter(tuple[TrainJobCheckpoint, ...]).validate_json(view.store.get_object(ref))
-        if not checkpoints or checkpoints[-1].pointer != stopped.pointer or stopped.completed_updates != stopped.pointer.completed_updates:
-            raise ValueError("Train Stop differs from its staged recovery publication")
-        accepted = {
-            pointer["transaction_id"]: pointer
-            for (raw,) in self.db.execute("SELECT data FROM events WHERE job=? AND kind='publication'", (row["id"],))
-            if (product := json.loads(raw).get("checkpoint_product")) is not None
-            and (pointer := product["checkpoint"])
-        }
-        if {item.pointer.transaction_id for item in checkpoints} != accepted.keys() or any(
-            accepted[item.pointer.transaction_id] != item.pointer.model_dump(mode="json")
-            for item in checkpoints
-        ):
-            raise ValueError("Train staged progress differs from its Host publications")
         if source := payload.get("collected_resume"):
             original = read_train_job(view.store, source)
             if original.request != request:
@@ -525,32 +561,26 @@ class Store:
                 view, request, self._train_predecessor(row, payload), binding,
                 origins=self._train_origins(row, payload),
             )
-        from feedbax.contracts.manifest import TrainingRunManifest, canonical_manifest_path, load_manifest_bytes
-        from feedbax.host.job_completion import _read_exact
-        from feedbax.persistence.train_metrics import manifest_metric_history
-
-        receipt = outcome["receipt"]
-        root = Path(payload["manifest_root"])
-        receipt_path = canonical_manifest_path("TrainingRunManifest", receipt["manifest_id"], root=root)
-        manifest = load_manifest_bytes(_read_exact(root, receipt_path, receipt["manifest_sha256"]))
-        if (
-            not isinstance(manifest, TrainingRunManifest) or manifest.job_id != row["id"]
-            or manifest.status != "cancelled" or manifest.completed_batches != stopped.completed_updates
-        ):
-            raise ValueError("Stop receipt differs from its accepted Train boundary")
-        history = manifest_metric_history(manifest)
-        if (history[0] if history is not None else None) != checkpoints[-1].metrics_prefix:
-            raise ValueError("Stop receipt metrics differ from the accepted checkpoint prefix")
-        return publish_train_job(view.store, TrainJobEntry(
-            attempt=row["id"], request=request, inputs=inputs, checkpoints=checkpoints,
-        ))
-
+        (raw,) = self.db.execute(
+            """SELECT json_extract(data, '$.checkpoint_product') FROM events
+               WHERE job=? AND kind='publication' AND json_type(data, '$.checkpoint_custody') IS NOT NULL
+               ORDER BY cursor LIMIT 1""",
+            (row["id"],),
+        ).fetchone()
+        product = json.loads(raw)
+        path = training_binding_path(Path(payload["manifest_root"]), row["id"])
+        (size,) = (
+            file["size_bytes"] for file in product["files"]
+            if file["path"] == path.relative_to(payload["manifest_root"]).as_posix()
+        )
+        stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
+        return TrainJobEntry(attempt=row["id"], request=request, inputs=inputs, binding=stored, checkpoints=checkpoints)
 
     def mirror_collected_train(
-        self, job: dict, state: str, receipt: list[str | int] | None, progress: dict | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int,
+        self, job: dict, state: str, receipt: list[str | int], error: dict | None, progress: dict | None,
+        delivery: int, submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
-        """Acknowledge terminal Train custody only after it is committed to this Host."""
+        """Record an ended Train attempt only after its receipt or entry is committed to this Host's Store."""
         from feedbax.persistence.train_job import read_train_job
 
         self._validate_job(job)
@@ -558,7 +588,9 @@ class Store:
         data = job["data"]
         root = payload["manifest_root"]
         if (
-            state not in {"succeeded", "stopped"} or not TRAIN_REQUEST_ID.fullmatch(job["request"])
+            state not in {"succeeded", "stopped", "failed", "interrupted"}
+            or (error is not None) != (state in {"failed", "interrupted"})
+            or not TRAIN_REQUEST_ID.fullmatch(job["request"])
             or type(delivery) is not int or delivery < 1 or job["edges"] or job["slot"] != "compute"
             or job["launch"]["warm_entrypoint"] != TRAINING_ENTRYPOINT
             or job["launch"].get("project_root") is None
@@ -573,6 +605,7 @@ class Store:
         })
         view = self._success_view(root)
         checkpoint = None
+        train_entry = None
         outcome: dict = {"outcome": state}
         if state == "succeeded":
             ref = ContentObjectRef.model_validate(receipt)
@@ -583,15 +616,18 @@ class Store:
                 raise HostError("invalid_request", "Collected Train success differs from its admitted Store receipt.")
             outcome.update(store_success=receipt, receipt={"manifest_id": job["id"], "manifest_sha256": ref.sha256})
         else:
-            ref = ContentObjectRef.model_validate(receipt) if receipt is not None else None
+            ref = ContentObjectRef.model_validate(receipt)
             entry = read_train_job(view.store, job["id"], expected=ref)
             if entry.request != request:
-                raise HostError("invalid_request", "Collected Train Stop differs from its stored binding.")
-            if ref is not None:
-                outcome["store_job_entry"] = ref.model_dump(mode="json")
+                raise HostError("invalid_request", "Collected Train entry differs from its stored binding.")
+            train_entry = ref.model_dump(mode="json")
+            if error is not None:
+                outcome["error"] = {"code": require_text(error.get("code"), "error code"),
+                                    "message": require_text(error.get("message"), "error message")}
             checkpoint = {"completed_updates": entry.recovery.pointer.completed_updates}
         self._mirror_collected_terminal(
             job, state, outcome, progress, checkpoint, delivery, submitted_at_ms, ended_at_ms,
+            train_entry=train_entry,
         )
 
     def mirror_collected_evaluate(
@@ -641,7 +677,7 @@ class Store:
 
     def _mirror_collected_terminal(
         self, job: dict, state: str, outcome: dict, progress: dict | None, checkpoint: dict | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int,
+        submitted_at_ms: int, ended_at_ms: int, *, train_entry: list | None = None,
     ) -> None:
         if any(type(value) is not int or value < 0 for value in (submitted_at_ms, ended_at_ms)):
             raise HostError("invalid_request", "Collected attempt times must be Unix epoch milliseconds.")
@@ -654,10 +690,10 @@ class Store:
                     json.loads(previous["outcome"] or "null"),
                     json.loads(previous["data"]), json.loads(previous["launch"]),
                     json.loads(previous["progress"] or "null"), json.loads(previous["checkpoint"] or "null"),
-                    previous["delivery"],
+                    previous["delivery"], json.loads(previous["train_entry"] or "null"),
                 ) != (
                     job["project"], job["request"], job["continues"], state, outcome,
-                    data, job["launch"], progress, checkpoint, delivery,
+                    data, job["launch"], progress, checkpoint, delivery, train_entry,
                 ):
                     raise HostError("job_id_conflict", "Collected attempt conflicts with the existing job.")
                 return
@@ -667,10 +703,11 @@ class Store:
                     raise HostError("invalid_resume", "Collect the exact continued Train attempt first.")
             self.db.execute(
                 """INSERT INTO jobs(id, project, store_id, request, launch, slot, continues, data,
-                   state, progress, checkpoint, outcome, delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   state, progress, checkpoint, outcome, delivery, train_entry) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (job["id"], job["project"], store_id, job["request"], dump(job["launch"]), "compute", job["continues"], dump(data),
                  state, dump(progress) if progress is not None else None,
-                 dump(checkpoint) if checkpoint is not None else None, dump(outcome), delivery),
+                 dump(checkpoint) if checkpoint is not None else None, dump(outcome), delivery,
+                 dump(train_entry) if train_entry is not None else None),
             )
             recorded = self.get(job["id"])
             assert recorded is not None
