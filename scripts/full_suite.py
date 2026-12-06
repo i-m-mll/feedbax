@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 from types import TracebackType
-from typing import IO, Any, Callable, Iterator, Self, Sequence
+from typing import Any, Iterator, Self, Sequence
 
 
 SCHEMA_VERSION = 2
@@ -42,10 +42,6 @@ NATIVE_THREAD_ENV_VARS = (
 )
 AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 DEFAULT_AUTO_WORKERS = 12
-MINIMUM_ADMITTED_WORKERS = 4
-SLOT_DIR_ENV = "FEEDBAX_TEST_SLOT_DIR"
-ADMITTED_ENV = "FEEDBAX_TEST_ADMITTED_WORKERS"
-SLOT_POLL_SECONDS = 0.25
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
 REQUIRED_FINGERPRINT_FIELDS = (
@@ -318,84 +314,12 @@ def shared_cache_root(repo_root: Path) -> Path:
     return common_dir / "feedbax_test_cache"
 
 
-def auto_worker_cap() -> int:
+def auto_worker_count() -> int:
     """Bound automatic process fanout independently of the machine's core count."""
     requested = int(os.environ.get(AUTO_WORKER_ENV, str(DEFAULT_AUTO_WORKERS)))
     if requested < 1:
         raise ValueError(f"{AUTO_WORKER_ENV} must be a positive integer")
     return min(requested, os.cpu_count() or 1)
-
-
-def worker_slot_dir() -> Path:
-    if override := os.environ.get(SLOT_DIR_ENV):
-        return Path(override)
-    return Path.home() / ".cache" / "feedbax-test-slots"
-
-
-def _announce_wait(free: int) -> None:
-    print(f"Waiting for test worker slots: {free} free", file=sys.stderr, flush=True)
-
-
-def admit_workers(
-    want: int,
-    *,
-    slots: int,
-    directory: Path,
-    minimum: int,
-    on_wait: Callable[[int], None] = _announce_wait,
-) -> tuple[IO[bytes], ...]:
-    """Lock up to ``want`` of ``slots`` slot files, waiting while fewer than ``minimum`` are free.
-
-    Like a make jobserver token, each slot is one core lent to one worker. The locks are
-    ``flock`` locks, so the kernel frees a session's slots when its process exits.
-    """
-    directory.mkdir(parents=True, exist_ok=True)
-    minimum = min(minimum, want)
-    announced = False
-    while True:
-        held: list[IO[bytes]] = []
-        for index in range(slots):
-            if len(held) == want:
-                break
-            handle = (directory / f"slot-{index:03d}").open("ab")
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                handle.close()
-                continue
-            held.append(handle)
-        if len(held) >= minimum:
-            return tuple(held)
-        for handle in held:
-            handle.close()
-        if not announced:
-            on_wait(len(held))
-            announced = True
-        time.sleep(SLOT_POLL_SECONDS)
-
-
-_ADMITTED: tuple[IO[bytes], ...] = ()
-
-
-def auto_worker_count() -> int:
-    """Admit this pytest session's automatic workers from the machine-wide slot pool.
-
-    The slots stay held until the process exits. A session started inside an admitted
-    session runs on its parent's slots, so it takes one worker without waiting.
-    """
-    global _ADMITTED
-    if _ADMITTED:
-        return len(_ADMITTED)
-    if os.environ.get(ADMITTED_ENV):
-        return 1
-    _ADMITTED = admit_workers(
-        auto_worker_cap(),
-        slots=os.cpu_count() or 1,
-        directory=worker_slot_dir(),
-        minimum=MINIMUM_ADMITTED_WORKERS,
-    )
-    os.environ[ADMITTED_ENV] = str(len(_ADMITTED))
-    return len(_ADMITTED)
 
 
 def configure_native_threads() -> None:
@@ -466,7 +390,7 @@ def write_suite_profile(
             json.dumps(fingerprint.payload.get("pytest_args", []), separators=(",", ":")).encode()
         ).hexdigest(),
         "memo_fingerprint_key": fingerprint.key,
-        "auto_workers": auto_worker_cap(),
+        "auto_workers": auto_worker_count(),
         "native_threads": int(
             os.environ.get("FEEDBAX_TEST_NATIVE_THREADS", str(DEFAULT_NATIVE_THREADS))
         ),
@@ -548,7 +472,7 @@ def build_fingerprint(
         "pytest_args": list(pytest_args),
         "runner_args": list(runner_args),
         "execution_environment_sha256": execution_environment_digest(),
-        "auto_workers": auto_worker_cap(),
+        "auto_workers": auto_worker_count(),
         "native_threads": int(
             os.environ.get("FEEDBAX_TEST_NATIVE_THREADS", str(DEFAULT_NATIVE_THREADS))
         ),
@@ -677,8 +601,7 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
     parser = argparse.ArgumentParser(
         description="Run the Feedbax full pytest suite with xdist, JAX cache, and green-tree memoization.",
         epilog=(
-            f"Automatic workers default to {DEFAULT_AUTO_WORKERS} (FEEDBAX_TEST_AUTO_WORKERS overrides), "
-            f"drawn from a pool of one slot per core shared by all sessions on the machine; "
+            f"Automatic workers default to {DEFAULT_AUTO_WORKERS} (FEEDBAX_TEST_AUTO_WORKERS overrides); "
             f"native pools default to {DEFAULT_NATIVE_THREADS} thread per worker (FEEDBAX_TEST_NATIVE_THREADS)."
         ),
     )

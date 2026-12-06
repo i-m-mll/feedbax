@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
-from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -14,7 +12,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BROWSER_LOCK = Path.home() / ".cache" / "agent-full-suite.lock"
+HEAVY_LOCK = Path.home() / ".cache" / "agent-full-suite.lock"
 
 
 def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str], timeout: int = 60) -> None:
@@ -22,21 +20,6 @@ def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str], timeout: i
     result = subprocess.run(command, cwd=cwd, env=env, check=False, timeout=timeout)
     if result.returncode:
         raise RuntimeError(f"command exited {result.returncode}: {' '.join(command)}")
-
-
-@contextmanager
-def browser_lock() -> Iterator[None]:
-    """Wait for the browser suite's fixed Studio port; the worker-slot pool shares the cores."""
-    BROWSER_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with BROWSER_LOCK.open("a+") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(
-                f"Waiting for the browser suite lock: {BROWSER_LOCK}", file=sys.stderr, flush=True
-            )
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
 
 
 def selection(base: str, env: dict[str, str]) -> dict:
@@ -102,8 +85,7 @@ def reference(env: dict[str, str], profile_json: Path | None, python_junit: Path
         python.append(f"--junitxml={python_junit}")
     run(python, env=env, timeout=420)
     run(["bun", "run", "test"], cwd=ROOT / "web", env=env)
-    with browser_lock():
-        run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
+    run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
     run(["bun", "run", "build"], cwd=ROOT / "web", env=env)
 
 
@@ -148,8 +130,7 @@ def affected(
             env=env,
         )
     if report["browser"]:
-        with browser_lock():
-            run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
+        run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
     if report["build"]:
         run(["bun", "run", "build"], cwd=ROOT / "web", env=env)
     if report["clean_wheel"]:
@@ -182,6 +163,7 @@ def main() -> int:
             "--include-capabilities applies to --base; use full_suite.sh --include-optional for the complete optional suite"
         )
     env = os.environ.copy()
+    env.setdefault("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "10")
     env.setdefault("FEEDBAX_TEST_NATIVE_THREADS", "1")
     if args.plan:
         report = (
@@ -191,20 +173,27 @@ def main() -> int:
         )
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
-    try:
-        if args.reference:
-            reference(env, args.profile_json, args.python_junit)
-        else:
-            affected(
-                args.base,
-                env,
-                args.profile_json,
-                args.python_junit,
-                args.include_capabilities,
-            )
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
-        print(f"affected gate failed: {exc}", file=sys.stderr)
-        return 1
+    HEAVY_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with HEAVY_LOCK.open("a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f"shared heavy-suite lock is busy: {HEAVY_LOCK}", file=sys.stderr)
+            return 75
+        try:
+            if args.reference:
+                reference(env, args.profile_json, args.python_junit)
+            else:
+                affected(
+                    args.base,
+                    env,
+                    args.profile_json,
+                    args.python_junit,
+                    args.include_capabilities,
+                )
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f"affected gate failed: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 
