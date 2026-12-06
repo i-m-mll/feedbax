@@ -225,7 +225,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     runs: [{ id: 'eval-1', label: 'perturbation', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
     inputs: [{
       id: 'model',
-      label: 'Trained model',
+      sourceLabel: train.label,
       sourceStepId: train.id,
       subset: { terms: ['rate 0.003'], count: { chosen: 2, total: 6 } },
     }],
@@ -237,7 +237,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     label: 'summary',
     kind: 'report',
     runs: [{ id: 'report-1', label: 'summary', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
-    inputs: [{ id: 'results', label: 'Results', sourceStepId: evalStep.id }],
+    inputs: [{ id: 'results', sourceStepId: evalStep.id }],
   };
   const unrelated: PlanStepView = { ...train, id: 'unrelated', label: 'baseline' };
   const plan = {
@@ -332,7 +332,7 @@ it('lights the lineage of every selected run, not only the last one clicked', as
     runs: probe.values.map((value): PlanRunView => ({
       id: `probe-${value.id}`, label: value.label, values: { probe: value.id }, status: 'not_run', state: 'not_run', results: [], onRun: 'submit',
     })),
-    inputs: [{ id: 'model', label: 'Model', sourceStepId: train.id }],
+    inputs: [{ id: 'model', sourceStepId: train.id }],
     statusCounts: { not_run: 2 },
   };
   await mapWithState({
@@ -354,7 +354,7 @@ it('lights the lineage of every selected run, not only the last one clicked', as
 it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', async () => {
   const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
   const reader: PlanStepView = { ...train, id: 'reader', kind: 'evaluate', sweeps: [], runs: [run('r')], statusCounts: {},
-    inputs: [{ id: 'subject', label: 'Subject', sourceStepId: train.id }] };
+    inputs: [{ id: 'subject', sourceStepId: train.id }] };
   const after: PlanStepView = { ...reader, id: 'after', kind: 'analyze', runs: [run('a')], inputs: [] };
   const view = await mapWithState({ steps: [train, reader, after], edges: [
     { from: { stepId: reader.id, runId: 'r' }, to: { stepId: after.id, runId: 'a' } },

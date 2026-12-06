@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import type { Project, StudioProjectWindowMapRow, StudioSavedTrainRuns } from '@/generated/studioContracts';
 import { layoutPipelineMap } from '@/components/pipeline/pipelineMapLayout';
+import { mapInputRows } from '@/components/pipeline/mapInputRows';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { projectWindowPlan, withAuthoredSteps } from './projectWindowPlan';
 
@@ -69,9 +70,9 @@ it('draws the connections an edit changed from the files, and every other one fr
       step('a', 'train', []), step('b', 'train', []),
       step('compare', 'evaluate', ['a', 'b'].map((sourceStepId, index) => {
         const id = `subject.${index}`;
-        return { id, label: id, sourceStepId };
+        return { id, sourceStepId };
       })),
-      step('vary', 'evaluate', [{ id: 'subject', label: 'subject', sourceStepId: 'b' }]),
+      step('vary', 'evaluate', [{ id: 'subject', sourceStepId: 'b' }]),
     ],
     edges: [['a', 'compare'], ['b', 'compare'], ['b', 'vary']].map(([from, to]) =>
       ({ from: { stepId: from, runId: from }, to: { stepId: to, runId: to } })),
@@ -81,4 +82,35 @@ it('draws the connections an edit changed from the files, and every other one fr
       .edges.map(({ from, to }) => `${from} to ${to}`).sort();
   expect(wires(['a', 'b'])).toEqual(['a to compare', 'b to compare', 'b to vary']);
   expect(wires(['a'])).toEqual(['a to compare', 'b to vary']);
+});
+
+// Catches: a card drawing one row per input, naming a row by an input's or an axis's key, or an input's edge ending
+// away from its row; a step listed before a step it reads.
+it('gives a reader one row per source step and subset, named by labels, and lists it after what it reads', () => {
+  const pick = (id: string, label: string) => ({ terms: { clauses: [{ ensemble: [{ id, label }] }] }, count: 1, total: 2, document: null });
+  const inputs = [['discrete-a', 'discrete', 'Discrete reaches'], ['discrete-b', 'discrete', 'Discrete reaches'],
+    ['continuous-a', 'continuous', 'Continuous reaches'], ['continuous-b', 'continuous', 'Continuous reaches']]
+    .map(([id, value, label]) => ({ id, source_step_id: 'pca', subset: pick(value, label) }));
+  const project: Project = { steps: {
+    pca: { kind: 'analyze', label: 'Hidden-state PCA', base: { inline: {} } },
+    report: { kind: 'report', label: 'Conditioning', base: { inline: {} } },
+  } };
+  const step = (step_id: string, kind: 'analyze' | 'report', stepInputs: typeof inputs) =>
+    ({ variant: 'base', step_id, label: step_id, kind, group: null, document_ids: {}, inputs: stepInputs, status_counts: {} });
+  const saved: StudioSavedTrainRuns = {
+    revision: '0'.repeat(64), host_answered: true, rows: [],
+    window_map: {
+      variants: [{ id: 'base', label: 'Base' }],
+      steps: [step('report', 'report', inputs), step('pca', 'analyze', [])],
+      rows: [], edges: [], problems: [],
+    },
+  };
+  const names = { documents: {}, steps: { pca: 'Hidden-state PCA', report: 'Conditioning' }, elements: {} };
+  const { steps } = projectWindowPlan(project, { base: names }, saved, 'base');
+  expect(steps.map(({ id }) => id)).toEqual(['pca', 'report']);
+  expect(mapInputRows(steps[1]).map(({ sourceLabel, subset }) => [sourceLabel, ...subset.terms])).toEqual([
+    ['Hidden-state PCA', 'Discrete reaches'], ['Hidden-state PCA', 'Continuous reaches'],
+  ]);
+  const rows = mapInputRows(steps[1]).map(({ id }) => id);
+  expect(layoutPipelineMap({ steps, edges: [] }).edges.map(({ row }) => rows.indexOf(row!))).toEqual([0, 0, 1, 1]);
 });
