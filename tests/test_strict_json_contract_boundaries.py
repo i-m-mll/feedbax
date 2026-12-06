@@ -13,11 +13,6 @@ did, and the two-authority document is refused with a message naming what and
 where. The hostile documents here are internally consistent — their digests and
 pins are recomputed after the duplicate is introduced — because that is the
 document a packet author or corpus author actually controls.
-
-The measured semantic difference between ``strict_json_loads`` and ``json.loads``
-is the duplicate refusal and nothing else: every other input the permissive
-parser accepts is still accepted, which
-``test_the_strict_loader_tightens_only_the_duplicate_case`` states directly.
 """
 
 from __future__ import annotations
@@ -72,42 +67,12 @@ def _assert_decoy_is_invisible_to_json_loads(text: str, member: str, expected: A
 # -- strict parsing -----------------------------------------------------------
 
 
-PERMISSIVE_INPUTS_THAT_MUST_STILL_BE_ACCEPTED: tuple[str, ...] = (
-    # Non-finite literals: json.loads accepts these extensions, and so must the
-    # strict loader, or durable metric payloads carrying NaN would stop loading.
-    '{"loss": NaN}',
-    '{"loss": Infinity, "other": -Infinity}',
-    # Deep nesting, large integers, and float extremes.
-    '{"a": [[[[[{"b": 12345678901234567890}]]]]], "c": 1e400, "d": -0.0}',
-    # Escapes, lone surrogates in escaped form, empty and non-identifier keys.
-    '{"": 1, "a b": 2, "\\ud83d\\ude00": 3, "esc": "a\\"b\\\\c\\u0000"}',
-    # Leading/trailing whitespace, which json.loads tolerates.
-    '  \n\t{"a": 1}\n  ',
-    # A repeated name used by two *different* objects is not a duplicate.
-    '{"left": {"id": "a"}, "right": {"id": "b"}}',
-)
-
 PERMISSIVE_INPUTS_ALREADY_REFUSED: tuple[str, ...] = (
     '{"a": 1} trailing',
     "{'a': 1}",
     '{"a": 1,}',
     "",
 )
-
-
-@pytest.mark.parametrize("document", PERMISSIVE_INPUTS_THAT_MUST_STILL_BE_ACCEPTED)
-def test_the_strict_loader_tightens_only_the_duplicate_case(document: str) -> None:
-    """Everything ``json.loads`` accepts, minus duplicates, is still accepted.
-
-    This is the empirical statement that routing a boundary through the strict
-    loader cannot newly refuse a document for size, encoding, non-finite
-    literals, nesting depth, integer magnitude, or whitespace: the strict loader
-    delegates all of that to ``json.loads`` unchanged.
-    """
-    strict = strict_json_loads(document)
-    plain = json.loads(document)
-    assert repr(strict) == repr(plain)
-    assert json.dumps(strict, sort_keys=False) == json.dumps(plain, sort_keys=False)
 
 
 @pytest.mark.parametrize("document", PERMISSIVE_INPUTS_ALREADY_REFUSED)

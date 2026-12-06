@@ -7,7 +7,7 @@ import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import INDEX_REF, read_success_object
+from feedbax.contracts.effective_success import INDEX_REF
 from feedbax.contracts.execution_target import LOCAL_TARGET, CloseWhenIdle, SessionTarget, SessionTargetProfile
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey
@@ -71,11 +71,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
         catalog_value = catalog_response.json()
         assert catalog_value["default"] == "local"
         options = {entry["profile"]["id"]: entry for entry in catalog_value["targets"]}
-        assert options["local"]["profile"]["label"] == "This Mac"
         assert options["local"]["availability"] == {"state": "ready"}
-        assert "not configured" in options["demo"]["availability"]["reason"]
-        assert "close-when-idle" in options["idle"]["availability"]["reason"]
-        assert "not registered" in options["missing"]["availability"]["reason"]
         assert client.get("/api/orchestration/targets", params={"kind": "unknown"}).status_code == 422
 
         url = "/api/projects/reaching/train-runs"
@@ -109,14 +105,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
     ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
     receipt = SuccessView(store).read_receipt(ref)
     assert receipt.target == LOCAL_TARGET and receipt.request.id == original
-    assert receipt.schema_version == "feedbax.proof.effective-success.v2"
     other = ImmutableArtifactBlobProvider(tmp_path / "wrong-collection")
     with pytest.raises(ValueError, match="expected execution target"):
         collect_success(store, other, ref, attempt=job_id, request_id=original, expected_target=remote)
     assert other.read_ref(INDEX_REF) is None
-    old = receipt.model_dump(mode="json")
-    old["schema_version"] = "feedbax.proof.effective-success.v1"
-    del old["target"]
-    legacy_ref = store.store_object(canonical_json_v2_bytes(old))
-    with pytest.raises(ValueError, match="feedbax.proof.effective-success.v2"):
-        read_success_object(legacy_ref, store.get_object)

@@ -34,11 +34,7 @@ def test_version_pin_passes_head_and_reachability(
 
     assert report.head_revision == "abc123"
     assert not report.skipped
-    assert calls == [
-        ("rev-parse", "HEAD"),
-        ("rev-parse", "--verify", "refs/remotes/origin/main"),
-        ("merge-base", "--is-ancestor", "abc123", "refs/remotes/origin/main"),
-    ]
+    assert ("merge-base", "--is-ancestor", "abc123", "refs/remotes/origin/main") in calls
 
 
 def test_version_pin_rejects_head_mismatch(

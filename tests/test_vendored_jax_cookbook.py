@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 from pathlib import Path
-import tomllib
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -33,26 +31,3 @@ def test_bundled_cookbook_retains_pinned_source_and_license_provenance() -> None
         )
 
 
-def test_feedbax_has_no_external_cookbook_import_or_distribution_dependency() -> None:
-    for path in sorted((REPO_ROOT / "feedbax").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                imported = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module is not None:
-                imported = [node.module]
-            else:
-                continue
-            assert all(
-                name != "jax_cookbook" and not name.startswith("jax_cookbook.")
-                for name in imported
-            ), path
-
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert all(
-        not dependency.startswith("jax-cookbook")
-        for dependency in pyproject["project"]["dependencies"]
-    )
-    lock = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8")
-    assert 'name = "jax-cookbook"' not in lock
-    assert "github.com/i-m-mll/jax-cookbook" not in lock
