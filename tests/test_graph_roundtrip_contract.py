@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from importlib.util import find_spec
 from typing import Any
 
 import jax
@@ -265,10 +266,8 @@ def _single_node_spec(
     return spec, prototypes
 
 
-@pytest.fixture
-def roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) -> ComponentRegistry:
+def _roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) -> ComponentRegistry:
     if component_type == "feedbax.PenzaiAdapter":
-        pytest.importorskip("penzai")
         from penzai import pz
 
         monkeypatch.setattr(penzai, "_PENZAI_MODEL_BUILDERS", {})
@@ -281,13 +280,23 @@ def roundtrip_registry(component_type: str, monkeypatch: pytest.MonkeyPatch) -> 
     return ComponentRegistry()
 
 
-@pytest.mark.parametrize("component_type", _registry_cases())
-def test_registered_buildable_component_param_round_trips(
-    component_type: str,
-    roundtrip_registry: ComponentRegistry,
-) -> None:
-    """Every declared leaf parameter is exercised non-default and must survive."""
-    registry = roundtrip_registry
+_SHARDS = 12
+
+
+@pytest.mark.parametrize("shard", range(_SHARDS))
+def test_registered_buildable_component_params_round_trip(shard: int) -> None:
+    """Every declared leaf parameter is exercised non-default and must survive.
+
+    The registered types are split over shards so that the registry is read when a shard runs, not at collection.
+    """
+    for component_type in _registry_cases()[shard::_SHARDS]:
+        if component_type == "feedbax.PenzaiAdapter" and find_spec("penzai") is None:
+            continue
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            _component_params_round_trip(component_type, _roundtrip_registry(component_type, monkeypatch))
+
+
+def _component_params_round_trip(component_type: str, registry: ComponentRegistry) -> None:
     restore_registry = ComponentRegistry()
     meta = registry.get(component_type)
     assert meta is not None

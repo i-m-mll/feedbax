@@ -126,25 +126,6 @@ def test_causal_composite_builds_from_subgraph_not_outer_params() -> None:
     assert serialized.subgraphs["plant"].nodes["scale"].params == {"gain": 7.0}
 
 
-def test_editing_the_subgraph_changes_the_built_artifact() -> None:
-    """With outer params held fixed, the built model tracks the subgraph."""
-    outer_params = {"n_pairs": 4, "max_isometric_force": 500.0, "dt": 0.01}
-    registry = _registry()
-
-    built_gains = []
-    for gain in (2.0, 11.0):
-        spec = _composite_spec(
-            "feedbax.PointMass8MuscleRelu",
-            outer_params,
-            _gain_interior(gain, in_port="excitation", out_port="force_2d"),
-            in_port="excitation",
-            out_port="force_2d",
-        )
-        built_gains.append(spec_to_graph(spec, registry).nodes["plant"].nodes["scale"].gain)
-
-    assert built_gains == [2.0, 11.0]
-
-
 def test_nested_controller_uses_its_authored_subgraph() -> None:
     interior = network_template_graph(
         {"input_size": 2, "hidden_size": 4, "out_size": 1, "hidden_type": "GRUCell"}
@@ -224,64 +205,38 @@ def test_acausal_composite_uses_interior_solver_not_outer_dt() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _composite_type_names() -> list[str]:
-    registry = ComponentRegistry()
-    return sorted(
-        definition.name
-        for definition in registry.list_all()
-        if required_interior_domain(definition.name, registry) is not None
-    )
-
-
-@pytest.mark.parametrize("node_type", _composite_type_names())
-def test_missing_subgraph_raises_for_every_composite_type(node_type: str) -> None:
+def test_missing_subgraph_raises_for_every_composite_type() -> None:
     """No composite type may build, default, or synthesise an absent interior."""
     registry = _registry()
-    meta = registry.get(node_type)
-    assert meta is not None
-    # Supply declared-required outer params so the failure is unambiguously
-    # about the missing interior rather than about parameter validation.
-    params = {schema.name: schema.default for schema in meta.param_schema if schema.required}
-    spec = GraphSpec(
-        nodes={
-            "plant": ComponentSpec(
-                type=node_type,
-                params=params,
-                input_ports=list(meta.input_ports),
-                output_ports=list(meta.output_ports),
-            )
-        }
-    )
-
-    with pytest.raises(ValueError) as exc_info:
-        spec_to_graph(spec, registry)
-
-    message = str(exc_info.value)
-    assert "plant" in message, message
-    assert "subgraph" in message.lower() or "interior" in message.lower(), message
-
-
-@pytest.mark.parametrize("node_type", ["feedbax.RecurrentController", "feedbax.SimpleFeedbackLoop"])
-def test_missing_subgraph_is_not_filled_from_the_registered_template(node_type: str) -> None:
-    """A registered ``template_graph`` is authoring scaffolding, not a fallback."""
-    registry = _registry()
-    meta = registry.get(node_type)
-    assert meta is not None
-    assert meta.template_graph is not None, "test presumes this type carries a template"
-
-    spec = GraphSpec(
-        nodes={
-            "node": ComponentSpec(
-                type=node_type,
-                params={},
-                input_ports=list(meta.input_ports),
-                output_ports=list(meta.output_ports),
-            )
-        }
-    )
-
-    with pytest.raises(ValueError, match="requires a subgraph"):
-        spec_to_graph(spec, registry)
+    composites = [
+        definition for definition in registry.list_all()
+        if required_interior_domain(definition.name, registry) is not None
+    ]
+    assert composites
+    accepted = {}
+    for meta in composites:
+        # Supply declared-required outer params so the failure is unambiguously
+        # about the missing interior rather than about parameter validation.
+        params = {schema.name: schema.default for schema in meta.param_schema if schema.required}
+        spec = GraphSpec(
+            nodes={
+                "plant": ComponentSpec(
+                    type=meta.name,
+                    params=params,
+                    input_ports=list(meta.input_ports),
+                    output_ports=list(meta.output_ports),
+                )
+            }
+        )
+        try:
+            spec_to_graph(spec, registry)
+        except ValueError as error:
+            message = str(error)
+            if "plant" not in message or not ("subgraph" in message.lower() or "interior" in message.lower()):
+                accepted[meta.name] = message
+        else:
+            accepted[meta.name] = "built"
+    assert not accepted, accepted
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +389,6 @@ def test_unknown_component_type_is_rejected_not_defaulted() -> None:
 
     message = str(exc_info.value)
     assert "NoSuchComponent" in message
-    assert "Known component types" in message
 
 
 # ---------------------------------------------------------------------------

@@ -82,7 +82,7 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
             rollout_dataset(prepared, evaluated._replace(trials=missing), params, update_axis=None)
 
 
-def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, host, monkeypatch):
+def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, monkeypatch):
     authored = evaluation_project("observations")
     task = authored["documents"]["simple-reaches-task"]["payload"]
     task["signals"]["drive"]["label"] = task["variables"]["speed-target"]["label"] = "Kick"
@@ -121,7 +121,7 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, host, 
     }
 
     write_project(tmp_path / "trial", project)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         route = "/api/projects/trial"
         revision = client.get(route).json()["revision"]
@@ -137,7 +137,7 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, host, 
     assert body["figure_values"]["signal"]["layers"]["target"]["name"] == "Authored trace"
 
 
-def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_path, host, monkeypatch):
+def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_path, monkeypatch):
     authored = evaluation_project("observations")
     task = authored["documents"]["simple-reaches-task"]["payload"]
     task["variables"]["gain"] = {"label": "Test gain", "type": {"base": "integer"}, "value": 1}
@@ -186,7 +186,7 @@ def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_
         assert "/v1" not in problem.detail
 
     write_project(tmp_path / "trial", project)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         route = "/api/projects/trial"
         revision = client.get(route).json()["revision"]
