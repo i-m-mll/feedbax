@@ -487,7 +487,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--backend", required=True, help="origin of the Studio app backend, e.g. http://127.0.0.1:PORT")
     parser.add_argument("--venue", required=True, help="runpod:<profile id>")
-    parser.add_argument("--workdir", type=Path, required=True, help="a new folder for the project copies and Stores")
+    parser.add_argument("--workdir", type=Path, required=True, help="a folder for the project copies and their Stores; Studio must be able to open them")
     parser.add_argument("--project", type=Path, help="a project folder to use instead of the default subject")
     parser.add_argument("--step", default=SUBJECT_STEP, help="the Train step of --project")
     parser.add_argument("--interval", type=int, default=DEFAULT_INTERVAL, help="the step's checkpoint interval")
@@ -507,9 +507,9 @@ def _subject(arguments: argparse.Namespace) -> Path:
 def main(argv: list[str] | None = None) -> int:
     arguments = _arguments(argv)
     provider, _, target = arguments.venue.partition(":")
-    if provider != "runpod" or not target:
+    if not provider or not target or (provider != "runpod" and not arguments.quote):
         raise SystemExit("--venue must be runpod:<profile id>")
-    arguments.workdir.mkdir(parents=True)
+    arguments.workdir.mkdir(parents=True, exist_ok=True)
     subject = _subject(arguments)
     with httpx.Client(base_url=arguments.backend, timeout=60) as client:
         studio = Studio(client)
