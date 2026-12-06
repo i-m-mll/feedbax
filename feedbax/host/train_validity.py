@@ -222,14 +222,24 @@ def _reprepare(
     from feedbax.persistence.method_checkpoint import materialize_checkpoint_content, verify_method_checkpoint_content
     from feedbax.persistence.canonical_train import (
         BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _decode_train, resolve_training_request_binding,
+        train_dataset_inputs,
     )
-    from feedbax.host.training_worker import _prepare_train
+    from feedbax.contracts.request_identity import decode_request
+    from feedbax.host.training_worker import _prepare_train, bind_train_datasets
 
     request = replay.request
     documents = {ref.sha256: ref for ref in request.documents}
+    data = store.get_object(request.object)
     spec, checkpoint, imported_model, model = _decode_train(
-        request.id, store.get_object(request.object), lambda digest: store.get_object(documents[digest]),
+        request.id, data, lambda digest: store.get_object(documents[digest]),
     )
+    datasets = train_dataset_inputs(decode_request(data, lambda digest: store.get_object(documents[digest])))
+    dataset_inputs = {}
+    for role, reference in datasets.items():
+        (bound,) = inputs[role]
+        if bound.selection is None:
+            raise ValueError(f"Train receipt does not pin the product its {role} input read.")
+        dataset_inputs[reference.request_id] = bound.selection.receipt
     model_receipt = None
     if model is not None:
         (source,) = inputs["checkpoint"]
@@ -241,8 +251,8 @@ def _reprepare(
         spec=spec, project_id="validity-check", request_id=request.id, manifest_root=store.root,
         canonical_request=CanonicalTrainRequestBinding(
             request=request.object, documents=request.documents, checkpoint=checkpoint, imported_model=imported_model,
-            model=model, model_receipt=model_receipt,
-        ), checkpoint_catalog=replay.checkpoint_catalog,
+            model=model, model_receipt=model_receipt, datasets=datasets,
+        ), checkpoint_catalog=replay.checkpoint_catalog, dataset_inputs=dataset_inputs,
     )
     binding = resolve_training_request_binding(launch, registries=registries)
     producer = source_spec = None
@@ -261,6 +271,7 @@ def _reprepare(
     return _prepare_train(
         launch, binding=binding, registries=registries, producer=producer,
         resumed=resumed, source_spec=source_spec, phase=lambda _: None,
+        datasets=bind_train_datasets(launch, views, ports=binding.method.inputs),
     )
 
 

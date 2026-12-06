@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from feedbax.application.composition import load_application
-from tests.support import driven_probe, map_probe
+from tests.support import budget_input, driven_probe, map_probe
 
 
 def _install(module, tmp_path, monkeypatch):
@@ -38,3 +38,9 @@ def probe_operations(tmp_path, monkeypatch):
 def driven_probe_bundle(tmp_path, monkeypatch):
     """The application with `tests.support.driven_probe`'s training method and operations."""
     yield from _install(driven_probe, tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def budget_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.budget_input`'s synthesis method, operation and training method."""
+    yield from _install(budget_input, tmp_path, monkeypatch)

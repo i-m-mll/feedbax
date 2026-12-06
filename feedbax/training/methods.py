@@ -210,25 +210,29 @@ class TrainingMethodDeclaration(CallableDeclaration):
     init: MethodInit[Any]
     metrics: tuple[MethodMetric, ...] = ()
     driven_inputs: DrivenInputs[Any] = ()
+    inputs: Mapping[str, DatasetPort] = field(default_factory=dict)
 
 
 def training_method[S: BaseModel](
     *, settings: type[S], init: MethodInit[S], key: str | None = None,
     label: str | None = None, renamed_from: tuple[str, ...] = (), metrics: Sequence[MethodMetric] = (),
-    driven_inputs: DrivenInputs[S] = (),
+    driven_inputs: DrivenInputs[S] = (), inputs: Mapping[str, DatasetPort] | None = None,
 ) -> Callable[[MethodUpdate[S]], MethodUpdate[S]]:
     """Mark a scalar update for package discovery.
 
     Declare the top-level metrics the update reports, in the order Studio shows them; a metric the update reports and
     does not declare is not shown. Declare driven Model input keys directly, or derive them from the validated method
-    settings.
+    settings. Declare the Dataset roles the update reads from upstream steps, as a synthesis method does; the update
+    reads each bound Dataset as ``ctx.datasets[role]``.
     """
+    if inputs and "checkpoint" in inputs:
+        raise TypeError("Train reserves the checkpoint input role")
     keys = [metric.key for metric in metrics]
     if len(set(keys)) != len(keys):
         raise TypeError("Training metrics must declare distinct keys")
     declaration = TrainingMethodDeclaration(
         settings_model=settings, init=init, key=key, label=label,
-        renamed_from=renamed_from, metrics=tuple(metrics), driven_inputs=driven_inputs,
+        renamed_from=renamed_from, metrics=tuple(metrics), driven_inputs=driven_inputs, inputs=dict(inputs or {}),
     )
     arguments = signature(init).parameters.values()
     parameter = next(iter(arguments), None)
@@ -257,6 +261,7 @@ class RegisteredTrainingMethod:
     update: MethodUpdate[Any]
     metrics: tuple[MethodMetric, ...]
     driven_inputs: DrivenInputs[Any] = ()
+    inputs: Mapping[str, DatasetPort] = field(default_factory=dict)
 
     @property
     def metric_names(self) -> frozenset[str]:
@@ -303,6 +308,7 @@ class TrainingMethodRegistry:
             key=key, source=source, update=function, init=declaration.init,
             settings_model=declaration.settings_model, label=declaration.label,
             renamed_from=declaration.renamed_from, metrics=declaration.metrics, driven_inputs=declaration.driven_inputs,
+            inputs=declaration.inputs,
         )
         self._declarations.add(key, source, function, entry, renamed_from=declaration.renamed_from)
 

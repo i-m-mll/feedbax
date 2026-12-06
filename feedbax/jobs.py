@@ -704,6 +704,7 @@ class JobService(PlanJobReader):
         runs = {}
         checkpoints = {}
         synthesized: dict[str, tuple[RunKey | None, RequestId]] = {}
+        datasets: dict[str, tuple[tuple[RunKey | ElementKey | None, RequestId], ...]] = {}
         names_by_key = {key: name for name, key in selected.items()}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         with folders.admission_plan(project) as current:
@@ -809,6 +810,11 @@ class JobService(PlanJobReader):
                     except ValueError as error:
                         items[name] = _rejected(name, f"/checkpoint_catalog: {error}")
                         continue
+                if binding.datasets:
+                    datasets[name] = tuple(
+                        (run.inputs[role].element or run.inputs[role].producer, reference.request_id)
+                        for role, reference in binding.datasets.items()
+                    )
                 if binding.checkpoint is not None:
                     planned = run.inputs.get("checkpoint")
                     if planned is None or planned.member.reference != binding.checkpoint:
@@ -881,6 +887,26 @@ class JobService(PlanJobReader):
                     assert item.job is not None
                     runs[name] = item.job.data | {"request_id": node.request_id}
             synthesis_predecessors = set()
+            for name, sources in datasets.items():
+                if name not in runs:
+                    continue
+                edges = []
+                for producer, request in sources:
+                    candidate_name = plan_attempt_key(producer) if producer is not None else None
+                    candidate = items.get(candidate_name) if candidate_name is not None else None
+                    anchor = self._product_anchor(project, view, request, candidate)
+                    if anchor is None:
+                        break
+                    edges.append(Edge(anchor))
+                    if candidate is not None:
+                        synthesis_predecessors.add(candidate_name)
+                item = items[name]
+                assert item.job is not None
+                if len(edges) < len(sources):
+                    items[name] = _rejected(name, "cannot_run /inputs: run the steps this Train reads first.")
+                    runs.pop(name)
+                else:
+                    items[name] = replace(item, job=replace(item.job, edges=(*item.job.edges, *edges)))
             for name, (producer, request) in synthesized.items():
                 candidate_name = plan_attempt_key(producer) if producer is not None else None
                 candidate = items.get(candidate_name) if candidate_name is not None else None

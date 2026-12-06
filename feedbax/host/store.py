@@ -462,8 +462,13 @@ class Store:
             root, row["id"], row["request"], payload, outcome, predecessor, collected=collected,
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
+            origins=self._train_origins(row, payload) if collected is None else None,
         )
         return outcome | {"store_success": ref}
+
+    def _train_origins(self, row: sqlite3.Row, payload: dict) -> dict[str, ContentObjectRef] | None:
+        origins = self.train_dataset_origins(row, payload)
+        return {request: ContentObjectRef.model_validate(ref) for request, ref in origins.items()} if origins else None
 
     def _train_predecessor(self, row: sqlite3.Row, payload: dict) -> tuple[dict, dict] | None:
         binding = payload["canonical_request"]
@@ -517,7 +522,10 @@ class Store:
             inputs = original.inputs
         else:
             synthesized = ContentObjectRef.model_validate(binding["model_receipt"]) if "model_receipt" in binding else None
-            inputs = bind_train_inputs(view, request, self._train_predecessor(row, payload), synthesized=synthesized)
+            inputs = bind_train_inputs(
+                view, request, self._train_predecessor(row, payload), synthesized=synthesized,
+                origins=self._train_origins(row, payload),
+            )
         from feedbax.contracts.manifest import TrainingRunManifest, canonical_manifest_path, load_manifest_bytes
         from feedbax.host.job_completion import _read_exact
         from feedbax.persistence.train_metrics import manifest_metric_history
@@ -826,6 +834,25 @@ class Store:
                 else:
                     origins[source["request"]] = self._light_receipt(view, self.deferred.exact_source(source))
             return origins
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            raise CompletionFileError(str(error)) from error
+
+    def train_dataset_origins(self, row: sqlite3.Row, payload: dict) -> dict[str, list[str | int]] | None:
+        """The receipt of each upstream product a Train's method reads, by producer request; None when it reads none."""
+        datasets = (payload.get("canonical_request") or {}).get("datasets")
+        if not datasets:
+            return None
+        try:
+            root = payload["manifest_root"]
+            expected = frozenset(ProductRef.model_validate(reference).request_id for reference in datasets.values())
+            parents = tuple(edge["parent"] for edge in self.db.execute(
+                "SELECT parent FROM edges WHERE job=? AND NOT authenticated_completion ORDER BY parent", (row["id"],),
+            ))
+            view = self._success_view(root)
+            return {
+                source["request"]: self._light_receipt(view, self.deferred.exact_source(source))
+                for source in self._light_parents(row["project"], root, expected, parents)
+            }
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
 
@@ -1529,8 +1556,8 @@ class Store:
                 self.db.execute(
                     """INSERT INTO edges(job, parent, publication, satisfied, authenticated_completion, binding)
                        SELECT ?, parent, publication, satisfied, authenticated_completion, binding
-                       FROM edges WHERE job=? AND authenticated_completion""",
-                    (job_id, continues),
+                       FROM edges WHERE job=? AND (authenticated_completion OR ?)""",
+                    (job_id, continues, job["request"].startswith("train:")),
                 )
         if job["launch"]["warm_entrypoint"] == LIGHT_ENTRYPOINT:
             from feedbax.host.light_jobs import LightDelivery, validate_light_requirements
