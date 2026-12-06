@@ -84,3 +84,17 @@ it('draws a group\'s cards inside its frame, apart from the cards of the other c
   expect(['a2', 'a3'].every(inside)).toBe(true);
   expect(['a1', 'b1', 'b2'].some(inside)).toBe(false);
 });
+
+// Catches: a group of unconnected chains drawn as one tall column of cards.
+it('packs a group\'s unconnected chains into rows, its chains still reading left to right', async () => {
+  const grouped = (id: string, ...sources: string[]) => ({ ...step(id, ...sources), group: 'Imported' });
+  const pairs = Array.from({ length: 9 }, (_, index) => [grouped(`a${index}`, 'load'), grouped(`b${index}`, `a${index}`)]).flat();
+  const steps = [step('load'), ...pairs, step('report', ...pairs.filter(({ id }) => id.startsWith('b')).map(({ id }) => id))];
+  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps)), frames(steps));
+  const frame = placement.frames.get(mapGroupId('Imported'))!;
+  expect(frame.width).toBeGreaterThan(frame.height);
+  const x = (id: string) => placement.cards.get(id)!.x;
+  expect(x('load')).toBeLessThan(frame.x);
+  expect(x('report')).toBeGreaterThan(frame.x + frame.width - 1);
+  for (let index = 0; index < 9; index += 1) expect(x(`a${index}`)).toBeLessThan(x(`b${index}`));
+});
