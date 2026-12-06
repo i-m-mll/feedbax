@@ -19,6 +19,8 @@ from feedbax.plugins.declarations import (
 
 if TYPE_CHECKING:
     from jax import Array
+
+    from feedbax.contracts.operation import DatasetPort
     from jaxtyping import PyTree
     from pydantic import BaseModel
 
@@ -124,6 +126,48 @@ class MetricDescription:
         ):
             raise ValueError("Invalid Train metric description")
         return description
+
+
+TRAIN_METRICS_SCHEMA = "feedbax.train_metrics.v1"
+"""The dataset a Train's metrics are read as: dimensions ``update``, ``replicate``, then each metric's own."""
+
+
+def metric_variable(path: MetricPath) -> str:
+    """The dataset variable that holds a metric path."""
+    return "/".join(path)
+
+
+def metric_dataset_port(descriptions: Iterable[MetricDescription], replicas: tuple[str, ...]) -> DatasetPort:
+    """The fields of the dataset a history with ``descriptions`` and ``replicas`` reads as.
+
+    A declared coordinate is text when any of its values is, and numeric otherwise; a text value is its own label. A
+    dimension without coordinates is indexed from 0. A variable's dtype is the stored one, so it is left open here.
+    """
+    from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replica_coordinate
+    from feedbax.contracts.operation import DatasetPort
+    from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
+
+    variables, coordinates = {}, {UPDATE: UPDATE_COORDINATE, REPLICATE_DIM: replica_coordinate(replicas)}
+    for description in descriptions:
+        variables[metric_variable(description.path)] = FieldDescriptor(
+            dims=(UPDATE, REPLICATE_DIM, *description.dims), units=description.units, label=description.label,
+        )
+        for dim in description.dims:
+            values = description.coords.get(dim)
+            text = values is not None and any(isinstance(value, str) for value in values)
+            field = FieldDescriptor(
+                dims=(dim,), dtype="text" if text else "float" if values is not None else "int",
+                inline_values=tuple(str(value) for value in values) if text and values is not None else None,
+            )
+            if coordinates.setdefault(dim, field) != field:
+                raise ValueError(f"Two metrics give different coordinates along {dim}")
+    return DatasetPort(
+        schema_ids=(TRAIN_METRICS_SCHEMA,), variables=variables, coordinates=coordinates,
+        value_labels={
+            dim: {value: value for value in field.inline_values}
+            for dim, field in coordinates.items() if dim != REPLICATE_DIM and field.inline_values is not None
+        },
+    )
 
 
 def _coordinate(value: Any) -> bool:
