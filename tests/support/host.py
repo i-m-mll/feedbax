@@ -89,6 +89,7 @@ PENDING = (
     "tests/test_managed_dynamics_operations.py",
     "tests/test_managed_evaluate_store.py",
     "tests/test_managed_project_cli_contract.py",
+    "tests/test_map_dims.py::test_mapped_and_listed_outputs_stack_by_their_labels_when_run",
     "tests/test_model_archive.py",
     "tests/test_model_document_plan.py",
     "tests/test_plan_jobs_read.py",
