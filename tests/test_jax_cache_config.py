@@ -156,6 +156,8 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
         observed = {path.stem: json.loads(path.read_text()) for path in records.glob("*.json")}
         if workers == "2":
             assert set(observed) == {"controller", "gw0", "gw1"}
+            # A controller that hands every test to workers runs no JAX, so it leaves the caller's cache alone.
+            assert observed.pop("controller")["cache"] == env["CACHE_CALLER_DIR"]
         if override == "disabled":
             assert {record["cache"] for record in observed.values()} == {env["CACHE_CALLER_DIR"]}
             continue

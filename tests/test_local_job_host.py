@@ -1406,3 +1406,18 @@ def test_shutdown_does_not_wait_for_a_reply_its_handler_already_handed_off(tmp_p
             return task.done()
 
     assert _run_host(tmp_path, probe, accepted=accepted)
+
+
+# Catches: a Host whose worker is exiting failing to end, so that it keeps its root's lock and a Host started next at
+# that root finds the root held. macOS refuses to signal a process group whose leader is exiting, before the leader
+# can be reaped.
+def test_ending_a_worker_that_is_exiting_sends_no_signal(monkeypatch, tmp_path):
+    from feedbax.host import executor as executor_module
+
+    executor = executor_module.ProcessExecutor(tmp_path)
+    process = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    executor.processes[process.pid] = process
+    monkeypatch.setattr(executor_module, "verify", lambda worker, token: ("verified", None))
+    os.killpg(process.pid, signal.SIGKILL)
+    assert wait_until(lambda: executor.signal(process.pid, "token", escalate=True) == (False, None))
+    process.wait()

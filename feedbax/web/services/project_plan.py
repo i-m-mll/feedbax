@@ -1160,19 +1160,21 @@ def _labelled_operation_descriptor(
 _FIRST_READS = Lock()
 _first_reads = 0
 _usual_threshold = 0
+_FIRST_READ_THRESHOLD = 50_000
 
 
 @contextmanager
 def collect_less_often() -> Iterator[None]:
     """Collect garbage less often while a project is first read, because it keeps most of what that read makes.
 
-    Reads can overlap, and the last to end restores the process's threshold: with this one, memory grows over many edits.
+    A process that already collects less often keeps its threshold. Reads can overlap, and the last to end restores
+    the process's threshold: with this one, memory grows over many edits.
     """
     global _first_reads, _usual_threshold
     with _FIRST_READS:
         if not _first_reads:
             _usual_threshold = gc.get_threshold()[0]
-            gc.set_threshold(50_000)
+            gc.set_threshold(max(_usual_threshold, _FIRST_READ_THRESHOLD), *gc.get_threshold()[1:])
         _first_reads += 1
     try:
         yield

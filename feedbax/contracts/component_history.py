@@ -6,6 +6,7 @@ from typing import Any
 from pathlib import Path
 import inspect
 
+from feedbax._real_path import real_path
 from feedbax.contracts.migrations import ComponentMigration
 
 Transform = Callable[[dict[str, Any]], dict[str, Any]]
@@ -52,7 +53,7 @@ class History:
         frame = inspect.currentframe().f_back
         filename = frame.f_code.co_filename
         object.__setattr__(
-            self, "source", None if filename.startswith("<") else Path(filename).resolve()
+            self, "source", None if filename.startswith("<") else real_path(filename)
         )
         object.__setattr__(self, "first_revision", first_revision)
         object.__setattr__(self, "changes", changes)

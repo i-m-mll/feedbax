@@ -5,6 +5,10 @@ from scripts.bundled_python import require_bundled_python
 
 require_bundled_python()
 
+from tests.support.audit_hooks import record_audit_hooks
+
+record_audit_hooks()
+
 from collections.abc import Iterator
 import os
 from pathlib import Path
@@ -14,7 +18,6 @@ from scripts.full_suite import auto_worker_count, configure_native_threads
 
 configure_native_threads()
 
-import jax
 import pytest
 
 import feedbax
@@ -138,5 +141,7 @@ def subprocess_dirty_tolerance():
 @pytest.fixture
 def enable_jax_x64() -> Iterator[None]:
     """Enable JAX x64 within one test's scope."""
+    import jax
+
     with jax.enable_x64(True):
         yield

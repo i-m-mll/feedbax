@@ -682,7 +682,7 @@ web = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "feedbax", extra = ["mjx"] },
+    { name = "feedbax", extra = ["all"] },
     { name = "hypothesis" },
     { name = "psutil" },
     { name = "pyright" },
@@ -711,7 +711,7 @@ requires-dist = [
     { name = "equinox", specifier = ">=0.13.8" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.110.0" },
     { name = "feedbax", extras = ["mjx", "web"], marker = "extra == 'all'" },
-    { name = "filelock", specifier = ">=3.16.1" },
+    { name = "filelock", specifier = ">=3.16.1,<3.30" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "ipyfilechooser", marker = "extra == 'all'", specifier = ">=0.6.0" },
     { name = "ipyfilechooser", marker = "extra == 'notebook'", specifier = ">=0.6.0" },
@@ -790,7 +790,7 @@ provides-extras = ["analysis", "config", "persistence", "training", "viz", "web"
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "feedbax", extras = ["mjx"] },
+    { name = "feedbax", extras = ["all"] },
     { name = "hypothesis", specifier = ">=6.170.15" },
     { name = "psutil", specifier = ">=7.2.1" },
     { name = "pyright", specifier = ">=1.1.407" },
@@ -812,11 +812,11 @@ mjx-warp-cpu = [
 
 [[package]]
 name = "filelock"
-version = "4.2.10"
+version = "3.29.7"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a1/cf/05bcdacabdc0aec7dc8e19d76281bd82325df62dae3b6430e9ba57397689/filelock-4.2.10.tar.gz", hash = "sha256:fcc3c0cb8bfe7f4b3bb0e231c04b15dbad068cb3c2515f343d8fde4dce93bd5d", size = 670595, upload-time = "2026-11-09T18:58:00.54Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/35/94/00f2059e4835eace3ae8fde680b932c496f8ec7bdc99168dfa53fb2e6b79/filelock-3.29.7.tar.gz", hash = "sha256:5b481979797ae69e72f0b389d89a80bdd585c260c5b3f1fb9c0a5ba9bb3f195d", size = 71521, upload-time = "2026-07-08T05:46:58.716Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ef/90/5d0096a325aa0f83ba7a3968bfb485b67e32c947bdf9cd0fcb4b485be718/filelock-4.2.10-py3-none-any.whl", hash = "sha256:9479aaeb4db20b5a53e3da28493edd24720b66b8a0b84030aa56ccdf243d6857", size = 218040, upload-time = "2026-11-09T18:57:59.088Z" },
+    { url = "https://files.pythonhosted.org/packages/60/02/be4a57b60c7149b55b9e3b3c13f609cd8eb5307c751f22bd8fb8d262e75b/filelock-3.29.7-py3-none-any.whl", hash = "sha256:987db6f789a3a2a59f55081801b2b3697cb97e2a736b5f1a9e99b559285fbc51", size = 46036, upload-time = "2026-07-08T05:46:57.53Z" },
 ]
 
 [[package]]

@@ -10,7 +10,9 @@ from enum import StrEnum
 from functools import lru_cache
 from importlib import import_module, metadata
 from inspect import isabstract, isfunction
+from pathlib import Path
 from pkgutil import iter_modules
+import sys
 from types import ModuleType
 from typing import Any
 
@@ -53,6 +55,28 @@ class PackageDeclarations:
 
 
 def installed_packages() -> tuple[DistributionSource, ...]:
+    """The plugin packages of the distributions on the search path."""
+    return _installed_packages(_search_path())
+
+
+def _search_path() -> tuple[tuple[Path, tuple[int, ...] | None], ...]:
+    """What finding distributions reads: each search-path folder, by name and occurrence.
+
+    An installer adds, removes or replaces a distribution's metadata folder, which changes its parent's.
+    """
+    return tuple((path, _occurrence(path)) for path in (Path(entry).absolute() for entry in sys.path))
+
+
+def _occurrence(folder: Path) -> tuple[int, ...] | None:
+    try:
+        info = folder.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=8)
+def _installed_packages(_search: tuple[tuple[Path, tuple[int, ...] | None], ...]) -> tuple[DistributionSource, ...]:
     packages = []
     distributions = set()
     for entry in metadata.entry_points(group=PLUGIN_ENTRY_POINT_GROUP):
