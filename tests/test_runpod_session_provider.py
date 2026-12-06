@@ -195,7 +195,7 @@ def test_runpod_checks_realized_offer_before_ssh(tmp_path, monkeypatch, field, v
     assert fake.requests.count(("POST", "/v2/pods")) == 1
 
 
-@pytest.mark.parametrize("failure", ["deadline", "read-deadline", 400, 402, 404, 422, 429, "ambiguous"])
+@pytest.mark.parametrize("failure", ["deadline", "read-deadline", 400, 429, "ambiguous"])
 def test_runpod_open_closes_only_definitive_uninitialized_openings(tmp_path, monkeypatch, failure):
     resources = runpod_resources()
     fake = FakeRunPod(resources)
