@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, field_validator, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
-from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef
+from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentBinding, ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import RequestObject
@@ -38,6 +38,14 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
 
+class StoreTrainStart(StrictModel):
+    """A predecessor Train's committed receipt and its terminal checkpoint content, read with no producer job."""
+
+    receipt: ContentObjectRef
+    pointer: CheckpointLatestPointer
+    content: ContentBinding
+
+
 class CanonicalTrainRequestBinding(StrictModel):
     request: ContentObjectRef
     documents: tuple[ContentObjectRef, ...]
@@ -47,11 +55,19 @@ class CanonicalTrainRequestBinding(StrictModel):
     model_receipt: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
     datasets: dict[str, ProductRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """The product each Dataset role the method declares reads, by role."""
+    start: StoreTrainStart | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The checkpoint's committed producer when no producer job on this Host delivers it."""
+    dataset_receipts: dict[str, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The committed receipt of each dataset producer that no job on this Host delivers, by producer request."""
 
     @model_validator(mode="after")
     def _one_predecessor(self) -> CanonicalTrainRequestBinding:
         if sum(source is not None for source in (self.checkpoint, self.imported_model, self.model)) > 1:
             raise ValueError("Train accepts one initial model source.")
+        if self.start is not None and not isinstance(self.checkpoint, ProductRef):
+            raise ValueError("A Store start requires a Train checkpoint input.")
+        if not self.dataset_receipts.keys() <= {reference.request_id for reference in self.datasets.values()}:
+            raise ValueError("A pinned dataset receipt names a request the Train does not read.")
         if (self.model is None) != (self.model_receipt is None):
             raise ValueError("A synthesized start requires its exact retained receipt.")
         return self

@@ -100,6 +100,7 @@ from feedbax.persistence.canonical_train import (
     CanonicalTrainRequestBinding,
     bind_canonical_train,
 )
+from feedbax.persistence.train_start import store_train_start
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -706,6 +707,7 @@ class JobService(PlanJobReader):
         synthesized: dict[str, tuple[RunKey | None, RequestId]] = {}
         datasets: dict[str, tuple[tuple[RunKey | ElementKey | None, RequestId], ...]] = {}
         names_by_key = {key: name for name, key in selected.items()}
+        known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         with folders.admission_plan(project) as current:
             if current.store_path != reviewed.store_path:
@@ -819,7 +821,21 @@ class JobService(PlanJobReader):
                     planned = run.inputs.get("checkpoint")
                     if planned is None or planned.member.reference != binding.checkpoint:
                         raise ValueError("The saved Plan disagrees with the encoded checkpoint input.")
-                    checkpoints[name] = ((planned.producer, binding.checkpoint.request_id),)
+                    start = None
+                    if planned.producer not in names_by_key and isinstance(binding.checkpoint, ProductRef):
+                        request = binding.checkpoint.request_id
+                        anchor = self._checkpoint_producer(project, current.store_path, request)
+                        known_anchors[request] = anchor
+                        if anchor is None:
+                            try:
+                                start = store_train_start(store, binding.checkpoint)
+                            except (ValueError, KeyError, OSError) as error:
+                                items[name] = _rejected(name, f"/inputs/checkpoint: {diagnostic_detail(error)}")
+                                continue
+                    if start is not None:
+                        binding = binding.model_copy(update={"start": start})
+                    else:
+                        checkpoints[name] = ((planned.producer, binding.checkpoint.request_id),)
                 data = _plan_run_data(name, current.plan, run)
                 runs[name] = data | {"request_id": run.request_id}
                 items[name] = self._training_item(
@@ -840,6 +856,8 @@ class JobService(PlanJobReader):
                         if producer in names_by_key:
                             source = items[names_by_key[producer]].job
                             anchor = source.id if source is not None else None
+                        elif request_id in known_anchors:
+                            anchor = known_anchors[request_id]
                         else:
                             anchor = self._checkpoint_producer(project, current.store_path, request_id)
                         anchors[request_id] = anchor
@@ -891,22 +909,27 @@ class JobService(PlanJobReader):
                 if name not in runs:
                     continue
                 edges = []
+                pinned = {}
                 for producer, request in sources:
                     candidate_name = plan_attempt_key(producer) if producer is not None else None
                     candidate = items.get(candidate_name) if candidate_name is not None else None
                     anchor = self._product_anchor(project, view, request, candidate)
-                    if anchor is None:
+                    if anchor is not None:
+                        edges.append(Edge(anchor))
+                        if candidate is not None:
+                            synthesis_predecessors.add(candidate_name)
+                    elif candidate is None and (receipt := _committed_receipt(view, request)) is not None:
+                        pinned[request] = receipt
+                    else:
                         break
-                    edges.append(Edge(anchor))
-                    if candidate is not None:
-                        synthesis_predecessors.add(candidate_name)
                 item = items[name]
                 assert item.job is not None
-                if len(edges) < len(sources):
+                if len(edges) + len(pinned) < len(sources):
                     items[name] = _rejected(name, "cannot_run /inputs: run the steps this Train reads first.")
                     runs.pop(name)
                 else:
-                    items[name] = replace(item, job=replace(item.job, edges=(*item.job.edges, *edges)))
+                    job = replace(item.job, edges=(*item.job.edges, *edges))
+                    items[name] = replace(item, job=_with_train_binding(job, dataset_receipts=pinned) if pinned else job)
             for name, (producer, request) in synthesized.items():
                 candidate_name = plan_attempt_key(producer) if producer is not None else None
                 candidate = items.get(candidate_name) if candidate_name is not None else None
@@ -2636,6 +2659,23 @@ def _best_subject(job: dict[str, Any]) -> StudioBoundBestSubject | None:
         )
     except (KeyError, ValueError, TypeError):
         return None
+
+
+def _committed_receipt(view: ResultView, request: RequestId) -> ContentObjectRef | None:
+    """The authored receipt of ``request`` in the Store, when it is intact."""
+    if (ref := view.authored_ref(request)) is None or isinstance(view.account(request, ref), str):
+        return None
+    return ref
+
+
+def _with_train_binding(job: Job, **update: Any) -> Job:
+    """``job`` with its canonical Train binding updated."""
+    payload = BoundStudioTrainingJobInput.model_validate(job.launch.payload)
+    binding = CanonicalTrainRequestBinding.model_validate(payload.canonical_request.model_dump() | update)
+    launch = replace(job.launch, payload=payload.model_copy(update={"canonical_request": binding}).model_dump(
+        mode="json", exclude_none=True,
+    ))
+    return replace(job, launch=launch)
 
 
 def _result_intact(view: ResultView, job: dict[str, Any]) -> bool:

@@ -11,6 +11,8 @@ from secrets import token_urlsafe
 from typing import TYPE_CHECKING, NamedTuple, Never
 from uuid import UUID
 
+from pydantic import Field
+
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
@@ -29,6 +31,16 @@ from feedbax.orchestration.session import (
 )
 from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
+from feedbax.contracts.request_refs import ProductRef
+from feedbax.contracts.store_closure import StoreClosureRef
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.canonical_train import train_attempt_path
+from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.method_checkpoint import bind_method_checkpoint_content, checkpoint_content_ref, occurrence_pointer
+from feedbax.persistence.ssh_store import RemoteStore
+from feedbax.persistence.store_sync import deliver_success, sync_store
+from feedbax.planner.project_plan import planned_input_groups
 
 if TYPE_CHECKING:
     from feedbax.orchestration.venue_jobs import VenueJobs
@@ -44,6 +56,8 @@ class Delegation(SessionModel):
     local_store: str | None = None
     project_root: str | None = None
     environment: str | None = None
+    upstream: tuple[RequestId, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """The requests whose results the delegated runs read and do not themselves make."""
 
 
 def _saved_delegation(
@@ -51,15 +65,48 @@ def _saved_delegation(
 ) -> Delegation:
     if not run_keys:
         raise SessionError("Delegation requires saved runs and a submission token.")
-    selected = {run.key: run.request_id for run in reviewed.plan.runs if run.kind in SESSION_RUN_KINDS}
+    selected = {run.key: run for run in reviewed.plan.runs if run.kind in SESSION_RUN_KINDS}
     if any(key not in selected for key in run_keys):
         raise SessionError("This session accepts saved Train and Evaluate runs.")
+    requests = tuple(selected[key].request_id for key in run_keys)
+    read = {
+        binding.member.reference.request_id
+        for key in run_keys for bindings in planned_input_groups(selected[key]).values() for binding in bindings
+        if isinstance(binding.member.reference, ProductRef)
+    }
     return Delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
-        run_keys=tuple(run_keys), request_ids=tuple(selected[key] for key in run_keys),
+        run_keys=tuple(run_keys), request_ids=requests,
         local_store=str(reviewed.store_path) if destination else None,
         project_root=str(reviewed.project_root) if destination else None,
+        upstream=tuple(sorted(read - set(requests))),
     )
+
+
+def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
+    """Admit at ``destination`` the committed result of each request in ``source``, and each Train's terminal checkpoint.
+
+    A request with no committed result here is left for the venue's admission to refuse.
+    """
+    view = SuccessView(source)
+    for request in requests:
+        if (receipt := view.authored_ref(request)) is None:
+            continue
+        success = view.read_receipt(receipt)
+        deliver_success(source, destination, receipt, attempt=success.attempt, request_id=request)
+        if (occurrence := success.continuation) is None:
+            continue
+        provenance = occurrence.provenance
+        attempt = train_attempt_path(source.root, provenance.run_id)
+        try:
+            pointer = occurrence_pointer(attempt, provenance)
+        except CheckpointCustodyError:
+            continue  # A Train collected here keeps no checkpoint to start from; its Evaluate reads the receipt.
+        content = bind_method_checkpoint_content(attempt, pointer, source, model_store=source)
+        sync_store(
+            source, destination, StoreClosureRef(roots=(content.tree,)),
+            destination_ref=checkpoint_content_ref(provenance.transaction_id),
+        )
 
 
 def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegation:
@@ -438,7 +485,11 @@ class SessionJobs:
 
     def _deliver(self, folders: ProjectFolder, token: str, request: Delegation) -> StudioJobSubmission:
         if self._venue_jobs is not None:
-            assert self._access is not None
+            assert self._access is not None and request.local_store is not None
+            _ship_upstream(
+                ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project),
+                request.upstream,
+            )
             submission = self._venue_jobs.admit(
                 request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token, access=self._access,
                 placement=self.placement,

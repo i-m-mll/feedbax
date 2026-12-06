@@ -458,6 +458,7 @@ def _run(
     from feedbax.contracts.base import Provenance, sha256_file, utc_now
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
     from feedbax.contracts.effective_success import RequestObject
+    from feedbax.contracts.request_refs import ProductRef
     from feedbax.contracts.manifest import (
         InheritedTerminalCheckpoint,
         TrainingRunCertification,
@@ -531,9 +532,10 @@ def _run(
         request: ContentObjectRef.model_validate(receipt) for request, receipt in delivered.get("origins", {}).items()
     }})
     resume = launch.resume
-    source_launch = None
+    source_spec = source_request = started = None
     collected = None
     checkpoint_ref = launch.canonical_request.checkpoint
+    start = launch.canonical_request.start
     if launch.collected_resume is not None:
         if dependencies or launch.collected_resume == job_id:
             raise CompletionFileError("Collected Resume has conflicting recovery authority.")
@@ -547,6 +549,21 @@ def _run(
             collected.recovery.content, store, owner=job_id,
         ))
         resume = PublishedTrainingCheckpoint(checkpoint_root=source, completed_updates=updates, pointer=pointer)
+    elif start is not None:
+        if dependencies:
+            raise CompletionFileError("A Train started from the Store has no predecessor delivery.")
+        if resume is None:
+            from feedbax.persistence.train_start import verify_train_start
+
+            assert isinstance(checkpoint_ref, ProductRef)
+            parent, source_spec = verify_train_start(store, start, checkpoint_ref)
+            source_request = parent.request
+            started = PublishedTrainingCheckpoint(
+                checkpoint_root=recovery_views.enter_context(
+                    materialize_checkpoint_content(start.content, store, owner=job_id),
+                ),
+                completed_updates=start.pointer.completed_updates, pointer=start.pointer,
+            )
     elif checkpoint_ref is not None:
         if len(dependencies) != 1:
             raise CompletionFileError("Train requires one bound predecessor checkpoint.")
@@ -556,6 +573,11 @@ def _run(
         if resume is None:
             scope = "full" if policy is not None and policy.state == "preserve" else "model_only"
             source_launch = verify_bound_training_completion(manifest_root, product, scope=scope)
+            source_spec = source_launch.spec
+            source_request = RequestObject(
+                id=source_launch.request_id, object=source_launch.canonical_request.request,
+                documents=source_launch.canonical_request.documents,
+            )
         launch = launch.model_copy(update={"checkpoint_input": PinnedTrainCheckpoint(
             producer_job_id=product["producer_job_id"],
             receipt=product["receipt"],
@@ -595,8 +617,9 @@ def _run(
     metric_prefix = None
     method_provenance = asdict(method.source) | {"key": method.key}
     provenance = {"method": method_provenance, "request_id": launch.request_id, "binding_sha256": binding_sha256}
-    if launch.checkpoint_input is not None:
-        provenance["checkpoint_initialization"] = checkpoint_reference(launch.checkpoint_input.checkpoint).model_dump(mode="json")
+    initial = launch.checkpoint_input.checkpoint if launch.checkpoint_input is not None else started
+    if initial is not None:
+        provenance["checkpoint_initialization"] = checkpoint_reference(initial).model_dump(mode="json")
     if resume is not None:
         provenance["recovery"] = checkpoint_reference(resume).model_dump(mode="json")
 
@@ -630,10 +653,10 @@ def _run(
         return {"manifest_id": manifest_id, "manifest_sha256": sha256(raw).hexdigest()}
 
     try:
-        producer = resume or (launch.checkpoint_input.checkpoint if launch.checkpoint_input is not None else None)
+        producer = resume or initial
         prepared = _prepare_train(
             launch, binding=trial_binding, registries=registries, producer=producer, resumed=resume is not None,
-            source_spec=source_launch.spec if source_launch is not None else None, phase=events.phase,
+            source_spec=source_spec, phase=events.phase,
             producer_model_store=store if collected is None else None,
             datasets=bind_train_datasets(launch, recovery_views, ports=method.inputs),
         )
@@ -656,16 +679,10 @@ def _run(
                 if prepared.starting_validity is None:
                     raise ValueError("Resume checkpoint does not retain its executed prefix evidence.")
                 set_execution_prefix(checkpoint_evidence(store, prepared.starting_validity))
-            source_request = None
-            if source_launch is not None:
-                source_request = RequestObject(
-                    id=source_launch.request_id, object=source_launch.canonical_request.request,
-                    documents=source_launch.canonical_request.documents,
-                )
             replay_checkpoint = CheckpointStart(
                 kind="resume" if resume is not None else "predecessor",
                 pointer=producer.pointer,
-                content=(collected.recovery.content if collected is not None else
+                content=(collected.recovery.content if collected is not None else start.content if start is not None and resume is None else
                          bind_method_checkpoint_content(producer.checkpoint_root, producer.pointer, store, model_store=store)),
                 source_request=source_request,
             )

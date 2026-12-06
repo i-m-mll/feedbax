@@ -473,7 +473,7 @@ class Store:
     def _train_predecessor(self, row: sqlite3.Row, payload: dict) -> tuple[dict, dict] | None:
         binding = payload["canonical_request"]
         predecessor = None
-        if binding.get("checkpoint") is not None:
+        if binding.get("checkpoint") is not None and "start" not in binding:
             (edge,) = self.completion_bindings(row["id"])
             pinned = edge["completion"]
             parent = self.get(pinned["producer_job_id"])
@@ -521,9 +521,8 @@ class Store:
                 raise ValueError("Collected Resume differs from its original Train request")
             inputs = original.inputs
         else:
-            synthesized = ContentObjectRef.model_validate(binding["model_receipt"]) if "model_receipt" in binding else None
             inputs = bind_train_inputs(
-                view, request, self._train_predecessor(row, payload), synthesized=synthesized,
+                view, request, self._train_predecessor(row, payload), binding,
                 origins=self._train_origins(row, payload),
             )
         from feedbax.contracts.manifest import TrainingRunManifest, canonical_manifest_path, load_manifest_bytes
@@ -844,15 +843,24 @@ class Store:
             return None
         try:
             root = payload["manifest_root"]
-            expected = frozenset(ProductRef.model_validate(reference).request_id for reference in datasets.values())
+            pinned = payload["canonical_request"].get("dataset_receipts", {})
+            expected = frozenset(
+                ProductRef.model_validate(reference).request_id for reference in datasets.values()
+            ) - pinned.keys()
             parents = tuple(edge["parent"] for edge in self.db.execute(
                 "SELECT parent FROM edges WHERE job=? AND NOT authenticated_completion ORDER BY parent", (row["id"],),
             ))
             view = self._success_view(root)
-            return {
+            origins = {
                 source["request"]: self._light_receipt(view, self.deferred.exact_source(source))
                 for source in self._light_parents(row["project"], root, expected, parents)
             }
+            for request, raw in pinned.items():
+                ref = ContentObjectRef.model_validate(raw)
+                if view.read_receipt(ref).request.id != request:
+                    raise ValueError("A pinned dataset receipt names a different request.")
+                origins[request] = ref.model_dump(mode="json")
+            return origins
         except (ValueError, TypeError, KeyError, OSError) as error:
             raise CompletionFileError(str(error)) from error
 
@@ -1052,6 +1060,7 @@ class Store:
                         raise HostError("invalid_request", "Managed operations require an authored exact checkpoint edge.")
                 checkpoint_parents = None
                 best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
+                start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                 terminal = canonical_request.get("terminal") if evaluate else None
                 initial = canonical_request.get("initial_model") if evaluate else None
                 synthesized = canonical_request.get("model") if evaluate else None
@@ -1133,6 +1142,23 @@ class Store:
                             "reason": f"{input_path}: {error}",
                         })
                         continue
+                elif start is not None:
+                    from feedbax.persistence.canonical_train import StoreTrainStart
+                    from feedbax.persistence.train_start import verify_train_start
+
+                    try:
+                        if light or any(edge.get("authenticated_completion") for edge in job["edges"]):
+                            raise ValueError("A Store start has no checkpoint edge.")
+                        verify_train_start(
+                            self._success_view(payload["manifest_root"]).store,
+                            StoreTrainStart.model_validate(start), ProductRef.model_validate(checkpoint),
+                        )
+                    except (OSError, TypeError, ValueError, KeyError) as error:
+                        results.append({
+                            "run_key": run_key, "job_id": None, "disposition": "rejected",
+                            "reason": f"{input_path}: {error}",
+                        })
+                        continue
                 elif best:
                     if not evaluate or job["continues"] is not None:
                         raise HostError("invalid_request", f"{input_path}: Best requires an Evaluate subject.")
@@ -1147,7 +1173,7 @@ class Store:
                     checkpoint is None or job["continues"] is not None or len(job["edges"]) != 1
                 ):
                     raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
-                if terminal is None and not best and checkpoint is not None and job["continues"] is None:
+                if terminal is None and start is None and not best and checkpoint is not None and job["continues"] is None:
                     edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
                     if len(edges) != 1 or not isinstance(checkpoint, dict):
                         raise HostError("invalid_request", f"{input_path}: requires one authenticated checkpoint edge.")
