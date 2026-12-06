@@ -60,7 +60,6 @@ def _enter_project_environment(root: Path, args: argparse.Namespace, output: Com
 
 
 def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.bin.project_plan import write_diagnostics
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.project_io import ProjectReadError, locate_text_project, project_declaration_name
     from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
@@ -84,28 +83,28 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
             synthesis_methods=registries.synthesis_methods, local_folder=location,
         )
         reviewed = folders.read_plan(location.project_id, revision=None, declaration=declaration)
-        if reviewed.plan.diagnostics:
-            write_diagnostics(output, reviewed.plan, None, declaration=project_declaration_name(
-                reviewed.configuration.project,
-            ))
-            return 2
-        keys = [
-            row.key for row in reviewed.plan.rows if isinstance(row, (PlannedAnalyzeRun, PlannedRun))
-        ]
+        plan = reviewed.plan
+        keys = [row.key for row in plan.rows if isinstance(row, (PlannedAnalyzeRun, PlannedRun))]
+        rows = {row.key: row for row in plan.rows}
         selected = dict.fromkeys(keys) if not args.runs else {}
+        refused_steps: set[str] = set()
         for selector in args.runs:
             try:
                 address = ResultAddress.parse(selector)
             except ValueError as error:
                 output.error("unknown_run", str(error), path=selector, address=selector)
                 return 2
-            rows = {row.key: row for row in reviewed.plan.rows}
             matches = [
                 key for key in keys
                 if address.card is None and key.step == address.name
                 and (address.row is None or key.row == address.row)
                 and selects(address.labels, row_names(rows[key].axis_keys, rows[key].coordinates))
             ]
+            if not matches and address.card is None and any(
+                problem.step == address.name for problem in plan.diagnostics
+            ):
+                refused_steps.add(address.name)
+                continue
             if not matches:
                 output.error(
                     "unknown_run", f"No runnable saved rows match {selector!r}.",
@@ -113,6 +112,15 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
                 )
                 return 2
             selected.update(dict.fromkeys(matches))
+        named = {key.step for key in selected} | refused_steps
+        problems = [
+            problem for problem in plan.diagnostics
+            if not args.runs or problem.step is None or problem.step in named
+        ]
+        for problem in problems:
+            output.diagnostic(problem, declaration=project_declaration_name(reviewed.configuration.project))
+        if not selected:
+            return 2
         host = HostClient(interpreter=Path(sys.executable))
         require_matching_host(host)
         jobs = JobService(host, registries)
@@ -141,7 +149,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
         for item in submission.items:
             detail = item.job_id or item.reason or ""
             output.write(f"{item.run_key} {item.disposition} {detail}".rstrip())
-    return int(any(item.disposition == "rejected" for item in submission.items))
+    return int(bool(problems) or any(item.disposition == "rejected" for item in submission.items))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

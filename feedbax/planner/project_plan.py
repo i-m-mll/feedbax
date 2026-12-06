@@ -547,7 +547,6 @@ class PlannedRun(PlannedRow):
     request_id: RequestId
     inputs: Mapping[str, PlannedInput]
     omissions: Mapping[str, str]
-    requires: tuple[str, ...]
     dataset_port: DatasetPort | None = None
     metric_names: frozenset[str] = frozenset()
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
@@ -620,7 +619,6 @@ def planned_input_groups(
 class PlannedAnalyzeRun(PlannedRow):
     elements: Mapping[ElementKey, PlannedElement]
     """Each request of each element, one per element unless the element maps over labels."""
-    requires: tuple[str, ...]
     inputs: Mapping[str, tuple[PlannedInput, ...]]
     figures: Mapping[str, FigureDocument]
     dataset_inputs: Mapping[str, DatasetPort]
@@ -3267,6 +3265,7 @@ class _Compiler:
         *,
         sources: bool = False,
         trial_resolution: _TrialResolution | None = None,
+        check_requires: bool = True,
     ) -> ResolvedStep | ProjectDiagnostic:
         project = self.variants[key.variant]
         resolved = composition.bind(
@@ -3276,7 +3275,7 @@ class _Compiler:
             read_document=reader, training_methods=self.training_methods,
         ).resolve(
             row, include_sources=sources, partial_figures=project.steps[key.step].kind == "analyze",
-            trial_resolution=trial_resolution,
+            trial_resolution=trial_resolution, check_requires=check_requires,
         )
         if not row.task_additions or isinstance(resolved, ProjectDiagnostic):
             return resolved
@@ -3317,7 +3316,7 @@ class _Compiler:
             composition = self.definition_template(key.variant, key.step)
         if isinstance(composition, ProjectDiagnostic):
             return None
-        resolved = self.resolve_row(composition, key, row, None, sources=True)
+        resolved = self.resolve_row(composition, key, row, None, sources=True, check_requires=False)
         if isinstance(resolved, ProjectDiagnostic) or resolved.sources is None:
             return None
         sources = {f"/payload{path}": source for path, source in resolved.sources.items()}
@@ -4736,7 +4735,7 @@ class _Compiler:
                 self.remember_definition(run_key, row, {name: (binding,) for name, binding in inputs.items()})
                 if (definition := self.definition_rows.get(run_key)) is not None:
                     definition.pinned_model = lowered.pinned_model
-                if (run := self.record_run(run_key, lowered, inputs, {}, template.requires)) is not None:
+                if (run := self.record_run(run_key, lowered, inputs, {})) is not None:
                     result.append(run)
                 continue
             if chosen is None and (paired_step is not None or len(members) > 1):
@@ -4800,7 +4799,7 @@ class _Compiler:
                 if origin is not None:
                     problem = self.locate_authored_problem(problem, origin)
                     lowered = replace(lowered, diagnostics=(problem,))
-            if (run := self.record_run(run_key, lowered, inputs, omissions, template.requires)) is not None:
+            if (run := self.record_run(run_key, lowered, inputs, omissions)) is not None:
                 result.append(run)
         return tuple(result)
 
@@ -4958,7 +4957,7 @@ class _Compiler:
 
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
-        omissions: Mapping[str, str], requires: tuple[str, ...],
+        omissions: Mapping[str, str],
     ) -> PlannedRun | None:
         row = self.rows[key]
         followed = lowered.followed_documents
@@ -5010,7 +5009,7 @@ class _Compiler:
             )
         run = PlannedRun(
             key, row.kind, row.label, row.coordinates, encoded.id,
-            MappingProxyType(dict(inputs)), MappingProxyType(dict(omissions)), requires,
+            MappingProxyType(dict(inputs)), MappingProxyType(dict(omissions)),
             axis_keys=row.axis_keys,
             input_axes=row.input_axes,
             kept_axes=row.kept_axes,
@@ -5115,7 +5114,7 @@ class _Compiler:
                 lowered = self.lower_row(template, key, row, "report", inputs, basis)
                 if unknown_roles:
                     lowered = replace(lowered, request=None)
-                if (run := self.record_run(key, lowered, inputs, {}, template.requires)) is not None:
+                if (run := self.record_run(key, lowered, inputs, {})) is not None:
                     runs.append(run)
         return tuple(runs)
 
@@ -5184,7 +5183,7 @@ class _Compiler:
                     continue
                 self.remember_definition(key, row, {role: (binding,) for role, binding in inputs.items()})
                 lowered = self.lower_row(template, key, row, "synthesize", inputs, template.row_basis)
-                if (run := self.record_run(key, lowered, inputs, {}, template.requires)) is not None:
+                if (run := self.record_run(key, lowered, inputs, {})) is not None:
                     result.append(run)
         return tuple(result)
 
@@ -5402,7 +5401,7 @@ class _Compiler:
         return _work(
             self.previous.analyze_rows, self.work.analyze_rows, key,
             (
-                self.rows[key], template.requires, objective_bound, tuple(inputs.items()),
+                self.rows[key], objective_bound, tuple(inputs.items()),
                 tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
                 resolved.document_uses, resolved.document_problems, resolved.input_documents,
             ),
@@ -5555,7 +5554,7 @@ class _Compiler:
         original = self.rows[key]
         run = PlannedAnalyzeRun(
             key, original.kind, original.label, original.coordinates,
-            MappingProxyType(elements), template.requires, MappingProxyType(dict(inputs)), MappingProxyType(figures),
+            MappingProxyType(elements), MappingProxyType(dict(inputs)), MappingProxyType(figures),
             MappingProxyType(dataset_inputs),
             MappingProxyType({name: MappingProxyType(ports) for name, ports in dataset_outputs.items()}),
             objective_required=objective_required,

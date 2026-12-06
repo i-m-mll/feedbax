@@ -337,8 +337,6 @@ class PlanJobReader:
         from feedbax.persistence.canonical_evaluate import decode_rollout_request
         from feedbax.contracts.rollout import CannotRun
 
-        if run.requires:
-            raise CannotRun("/requires", "Evaluate has unresolved capabilities.")
         _, params, checkpoint = decode_rollout_request(run.request_id, plan.requests[run.request_id])
         if isinstance(checkpoint, ProductRef) and checkpoint.request_id in plan.requests:
             if checkpoint.request_id.partition(":")[0] not in {"train", "synthesize"}:
@@ -790,9 +788,6 @@ class JobService(PlanJobReader):
                     path = _changed_request_path(reviewed.plan, old.request_id, current.plan, run.request_id)
                     items[name] = _rejected(name, f"The selected Train request changed at {path}.")
                     continue
-                if run.requires:
-                    items[name] = _rejected(name, "/requires: Train has unresolved capabilities.")
-                    continue
                 try:
                     spec, binding = bind_canonical_train(
                         run.request_id,
@@ -982,8 +977,6 @@ class JobService(PlanJobReader):
         from feedbax.persistence.effective_success import store_document_inputs, store_request
 
         store = view.store
-        if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
-            raise ValueError("/requires: unresolved capabilities.")
         if isinstance(row, PlannedRun) and (problem := row.admission_problem) is not None:
             raise ValueError(f"{problem.path}: {problem.detail}")
         raw = plan.requests[node.request_id]
