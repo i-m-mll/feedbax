@@ -178,8 +178,8 @@ def main() -> int:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print(f"shared heavy-suite lock is busy: {HEAVY_LOCK}", file=sys.stderr)
-            return 75
+            print(f"Waiting for the heavy-suite lock: {HEAVY_LOCK}", file=sys.stderr, flush=True)
+            fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             if args.reference:
                 reference(env, args.profile_json, args.python_junit)
