@@ -214,7 +214,10 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             remote.observe(app.state.project_folders, app.state.job_service)
             rows = {row["job_id"]: row for row in client.get("/api/jobs").json()["jobs"] if row["job_id"] in ids}
             assert rows.keys() == set(ids)
-            assert all(row["ended_at_ms"] is None for row in rows.values())
+            ended = {
+                id_: (row["status"], row["reason"], row["outcome"]) for id_, row in rows.items() if row["ended_at_ms"]
+            }
+            assert not ended, (ended, venue.events()["events"])
             submitted = {id_: row["submitted_at_ms"] for id_, row in rows.items()}
             accepting = True
             body = {"job_ids": ids, "mode": "force"}
