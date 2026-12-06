@@ -1,4 +1,6 @@
+import ELK from 'elkjs/lib/elk.bundled.js';
 import { layoutPipelineMap } from '../src/components/pipeline/pipelineMapLayout';
+import { mapPlacer } from '../src/components/pipeline/pipelineMapPlacement';
 import type { PlanView } from '../src/features/pipeline/planView';
 import type { VariantNames } from '../src/features/projectFolder/memberLabels';
 import { projectWindowPlan, withAuthoredSteps } from '../src/features/projectFolder/projectWindowPlan';
@@ -12,20 +14,25 @@ interface Opened {
   structure: StudioPlanStructure;
 }
 
-/** What places a map's cards before any has runs: its columns, its wires, and the rule drawn for each input. */
-function drawn(plan: PlanView) {
-  const { columns, edges } = layoutPipelineMap(plan);
+const elk = new ELK();
+const placeMap = mapPlacer(() => elk);
+
+/** What places a map's cards before any has runs or is measured: their places, the wires, and the rule drawn for each input. */
+async function drawn(plan: PlanView) {
+  const layout = layoutPipelineMap(plan);
+  const { cards } = await placeMap(layout, new Map());
   return {
-    columns: columns.map((steps) => steps.map(({ id, inputs }) =>
-      ({ id, rules: inputs.flatMap(({ id, subset }) => subset ? [{ id, terms: subset.terms }] : []) }))),
-    wires: edges.map(({ id }) => id).sort(),
+    cards: layout.steps.map(({ id, inputs }) => ({
+      id, at: cards.get(id), rules: inputs.flatMap(({ id, subset }) => subset ? [{ id, terms: subset.terms }] : []),
+    })),
+    wires: layout.edges.map(({ id }) => id).sort(),
   };
 }
 
 for await (const line of console) {
   const { saved, names, structure }: Opened = JSON.parse(line);
   console.log(JSON.stringify({
-    files: drawn(withAuthoredSteps({ steps: [], edges: [] }, saved.project, saved)),
-    plan: drawn(projectWindowPlan(saved.project, names, structure, null)),
+    files: await drawn(withAuthoredSteps({ steps: [], edges: [] }, saved.project, saved)),
+    plan: await drawn(projectWindowPlan(saved.project, names, structure, null)),
   }));
 }

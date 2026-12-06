@@ -1,5 +1,5 @@
-import ELK, { type ElkNode } from 'elkjs/lib/elk-api.js';
-import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import type ELK from 'elkjs/lib/elk-api.js';
+import type { ElkNode } from 'elkjs/lib/elk-api.js';
 import { mapInputRows } from './mapInputRows';
 import { mapAnchor, mapCardWidth, type MapEdge, type MapLayout, type MapPoint } from './pipelineMapLayout';
 
@@ -107,11 +107,6 @@ export function mapPlacer(elk: () => Layouter, remembered = 32) {
     return placement;
   };
 }
-
-let worker: InstanceType<typeof ELK> | undefined;
-
-/** The map's placement of a plan's cards, laid out in a worker off the interaction path. */
-export const placePipelineMap = mapPlacer(() => worker ??= new ELK({ workerUrl: elkWorkerUrl }));
 
 /** The path of an edge from its source's output anchor to its reader's anchor. */
 export function mapEdgePath(
