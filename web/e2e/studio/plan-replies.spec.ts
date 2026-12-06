@@ -131,6 +131,8 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await expect(page.locator('[data-map-card] [data-status-mark]')).toHaveCount(0);
   const run = page.getByRole('button', { name: 'Run', exact: true }).first();
   await expect(run).toBeDisabled();
+  // The cards are drawn once the map is placed.
+  await expect(mapCard(page, 'evaluate-0')).toBeVisible();
   const before = await boxes();
   plan.release();
   await expect(checked).toHaveCount(marks);
@@ -143,6 +145,7 @@ test('a reopened project shows the runs it last had, and acts on none until they
   const opening = await holdPlan(page, projectPath);
   await page.reload();
   await opening.sent;
+  await expect(compact.first()).toBeVisible();
   await expect(compact.locator('[data-status-seen]')).toHaveCount(await compact.count());
   await expect(steps.locator('[data-status-seen]')).toHaveCount(await steps.getByRole('treeitem').count());
   const compactBefore = await boxes();

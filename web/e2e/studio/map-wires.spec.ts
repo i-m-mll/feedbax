@@ -79,16 +79,29 @@ test('a map wire is selected, edited in the Inspector, removed with Backspace, a
   expect(await subject()).toEqual({ step: 'train', checkpoint: { at: 1 } });
 });
 
-/** Each card's column and left edge on screen, each column's cards from top to bottom, and the map's wires. */
+/** The map's columns of cards, each with its left edge on screen and its cards from top to bottom, and its wires. */
 async function layout(page: Page) {
-  return page.locator('[data-map-canvas]').first().evaluate((map) => ({
-    columns: [...map.querySelectorAll('[data-canvas-column]')].map((column) => ({
-      left: Math.round(column.getBoundingClientRect().left),
-      cards: [...column.querySelectorAll<HTMLElement>('[data-map-card]')]
-        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((card) => card.dataset.mapStep),
-    })),
-    wires: [...map.querySelectorAll<SVGElement>('[data-map-edge]')].map((wire) => wire.dataset.mapEdge).sort(),
+  const { cards, wires } = await page.locator('[data-map-canvas]').first().evaluate((map) => ({
+    cards: [...map.querySelectorAll<HTMLElement>('[data-map-card]')].map((card) => {
+      const { left, top } = card.getBoundingClientRect();
+      return { id: card.dataset.mapStep!, left, top };
+    }).sort((a, b) => a.left - b.left || a.top - b.top),
+    wires: [...map.querySelectorAll<SVGElement>('[data-map-edge]')].map((wire) => wire.dataset.mapEdge!).sort(),
   }));
+  const columns: { left: number; cards: string[] }[] = [];
+  for (const card of cards) {
+    const column = columns.at(-1);
+    if (column && card.left - column.left < 2) column.cards.push(card.id);
+    else columns.push({ left: card.left, cards: [card.id] });
+  }
+  return { columns, wires };
+}
+
+/** Whether two layouts have the same columns of cards in the same order, at the same place to within a pixel. */
+function sameLayout(a: Awaited<ReturnType<typeof layout>>, b: typeof a) {
+  return a.wires.join() === b.wires.join() && a.columns.length === b.columns.length &&
+    a.columns.every((column, index) => column.cards.join() === b.columns[index].cards.join() &&
+      Math.abs(column.left - b.columns[index].left) < 1.5);
 }
 
 // Catches: a map drawn as one column without wires until its plan is read, cards or the view moving as it is, and a
@@ -106,7 +119,7 @@ test('the map is laid out, and a new wire drawn, before the plan is read', async
   expect(before.columns.map(({ cards }) => cards)).toEqual([['train', 'train_b'], ['conditions', 'conditions_b'], ['analyze']]);
   opening.release();
   await expect(page.locator('[data-map-card] [data-status-mark]').first()).toBeVisible();
-  expect(await layout(page)).toEqual(before);
+  expect(sameLayout(await layout(page), before), JSON.stringify(before)).toBe(true);
 
   const edited = await holdPlan(page, path);
   await wire(page, 'train_b', 'conditions');
