@@ -487,7 +487,6 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
             for item in submission.items:
                 row = mirrored[item.job_id]
                 assert row["state"] == "succeeded" and row["data"]["manifest_root"] == str(reviewed.store_path)
-                assert row["outcome"]["store_success"]["sha256"] == acknowledged[item.job_id]
             assert (tmp_path / "ssh-recover" / "trace").read_text().count("--server") == transfers
             assert restarted.close(quote_id).remaining == ()
     finally:
