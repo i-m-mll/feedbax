@@ -1,8 +1,9 @@
 """Opt-in, local pytest timing diagnostics; no public artifact contract.
 
-CPU and resident memory are counted for each pytest process and for every process that inherits
-its `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree. Each Host and
-Studio server a test not marked `round` spawned is listed under the test's `servers`.
+CPU and resident memory are counted for each pytest process, for every process that inherits its
+`TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
+descendant of those, which includes children started with an environment that drops the tag. Each
+Host and Studio server a test not marked `round` spawned is listed under the test's `servers`.
 """
 
 from collections import Counter, defaultdict
@@ -45,8 +46,9 @@ def _rusage_seconds(who: int) -> float:
 
 
 class TaggedProcesses:
-    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it,
-    and the peak resident memory of this process and those together.
+    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it
+    or that descend from this process or one of those, and the peak resident memory of this process and
+    those together.
 
     The environment read is the one a process was started with, so an xdist worker carries its
     controller's tag, and a nested pytest session's tag lies under the tag of the test that ran it.
@@ -83,15 +85,12 @@ class TaggedProcesses:
         while not self.stopped.wait(POLL_SECONDS):
             self.sample()
 
-    def _carries_tag(self, pid: int) -> psutil.Process | None:
+    def _carries_tag(self, process: psutil.Process) -> bool:
         try:
-            process = psutil.Process(pid)
             tag = process.environ().get(TAG_ENV, "")
         except (psutil.Error, OSError):
-            return None
-        if tag == self.tag or tag.startswith((f"{self.tag}:", f"{self.tag}/")):
-            return process
-        return None
+            return False
+        return tag == self.tag or tag.startswith((f"{self.tag}:", f"{self.tag}/"))
 
     @staticmethod
     def _role(process: psutil.Process) -> str | None:
@@ -105,14 +104,26 @@ class TaggedProcesses:
             live = set(psutil.pids())
             live.discard(self.me)
             self.untagged &= live
+            new = {}
             for pid in live - self.untagged - self.tracked.keys():
-                if (process := self._carries_tag(pid)) is None:
-                    self.untagged.add(pid)
-                else:
-                    self.tracked[pid] = process
+                try:
+                    process = psutil.Process(pid)
+                    new[pid] = process, process.ppid()
+                except (psutil.Error, OSError):
+                    continue
+            # Descendants of this process or of a tracked one, whatever order their pids come in.
+            owners = self.tracked.keys() | {self.me}
+            found = {pid for pid, (process, ppid) in new.items() if ppid in owners or self._carries_tag(process)}
+            while found:
+                for pid in found:
+                    self.tracked[pid] = new.pop(pid)[0]
                     self.seen += 1
+                    process = self.tracked[pid]
                     if self.test is not None and (role := self._role(process)) is not None:
                         self.servers[self.test].append(role)
+                owners |= found
+                found = {pid for pid, (_, ppid) in new.items() if ppid in owners}
+            self.untagged |= new.keys()
             rss = self.own.memory_info().rss
             for pid, process in list(self.tracked.items()):
                 try:
