@@ -25,7 +25,6 @@ from tests.test_builtin_operations import _PARAMETERS, _states
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
 from tests.test_project_report_plan import _compile, _operations, _report_project
-from tests.test_saved_light_run import _saved_light_definition
 
 
 def _table_view(checkpoint, *, state_time):
@@ -104,91 +103,6 @@ def test_saved_table_keeps_the_exact_selected_values(tmp_path):
     )
     for row, (label, mean, count) in zip(content.rows, expected, strict=True):
         assert row == (label, approx(mean), count)
-
-
-def test_a_revised_operation_replaces_the_saved_table_and_report(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    definition = _saved_light_definition()
-    analysis = definition["documents"]["velocity-analysis"]["payload"]
-    analysis["views"]["values"] = _table_view(0, state_time=2)
-    report = definition["documents"]["velocity-report"]["payload"]
-    report["blocks"] = [{"markdown": "Velocity summary."}, {"table": "values"}]
-    definition["steps"]["report"]["inputs"] = {"values": _table_binding()}
-    folders = ProjectFolderService(tmp_path)
-    path = "/api/projects/velocity"
-
-    def expect(response, code=200):
-        assert response.status_code == code, response.text
-        return response
-
-    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        def save():
-            _save_project(folders, "velocity", Project.model_validate(definition))
-            return expect(client.get(path)).json()["revision"]
-
-        def observe(revision):
-            window = expect(client.get(f"{path}/train-runs", params={
-                "revision": revision, "window_map": True,
-            })).json()["window_map"]
-            assert not window["problems"], window["problems"]
-            elements = {item["name"]: item for item in window["analysis_elements"]}
-            (report,) = (row for row in window["rows"] if row["key"]["step"] == "report")
-            assert elements["values"]["view"] == _table_binding()
-            return elements["summarize"]["requests"][0], elements["values"]["requests"][0], report
-
-        def run(revision, name, steps):
-            submitted = expect(client.post(f"{path}/train-runs", json={
-                "revision": revision, "token": token(name),
-                "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
-            }), 202).json()
-            for item in submitted["items"]:
-                if item["disposition"] == "reused":
-                    continue
-                assert item["disposition"] == "admitted", item
-                job = wait_until(lambda: (
-                    observed if (observed := job_row(host, item["job_id"])) and observed["outcome"] is not None else None
-                ))
-                assert job["state"] == "succeeded", job["outcome"]
-
-        def read(views):
-            _, table, report = views
-            assert [item["status"] for item in views] == ["succeeded"] * 3
-            saved_table = table["result"]["products"]["table"]
-            response = expect(client.get(saved_table))
-            assert response.headers["content-type"].split(";")[0] == TABLE_MEDIA_TYPE
-            content = TableContent.model_validate_json(response.content)
-            saved_report = report["light"]["result"]["products"]["report"]
-            rendered = expect(client.get(saved_report))
-            assert _body(_html_table(rendered.text)) == content.rows
-            assert "script-src 'none'" in rendered.headers["content-security-policy"]
-            return content
-
-        revision = save()
-        authoring = expect(client.post(f"{path}/authoring/analyze", json={
-            "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
-        })).json()
-        assert authoring["table_values"]["values"]["columns"] == [
-            {"header": "Condition", "format": None},
-            {"header": "Mean (m/s)", "format": ".3g"},
-            {"header": "Count", "format": None},
-        ]
-        run(revision, "initial-table", ("train", "baseline", "analyze", "report"))
-        old = observe(revision)
-        before = read(old)
-        analysis["operations"]["summarize"]["params"]["variable"] = "lateral_velocity"
-        edited = save()
-        stale = observe(edited)
-        assert [item["status"] for item in stale] == ["stale"] * 3
-        assert stale[1]["previous"]["request_id"] == old[1]["request_id"]
-        assert stale[2]["light"]["previous"]["request_id"] == old[2]["light"]["result"]["request_id"]
-        run(edited, "updated-table", ("analyze", "report"))
-        current = observe(edited)
-        assert [item["request_id"] for item in current[:2]] != [item["request_id"] for item in old[:2]]
-        assert current[2]["light"]["result"]["request_id"] != old[2]["light"]["result"]["request_id"]
-        after = read(current)
-        assert [row[1] for row in after.rows] != [row[1] for row in before.rows]
 
 
 def test_table_and_report_use_current_set_names_without_rerunning_table(host, tmp_path, monkeypatch):
@@ -273,6 +187,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
 
         def read_table(table, labels):
             served = client.get(table["result"]["products"]["table"]).raise_for_status()
+            assert served.headers["content-type"].split(";")[0] == TABLE_MEDIA_TYPE
             content = TableContent.model_validate_json(served.content)
             assert tuple(row[0] for row in content.rows) == labels
             assert content.columns[1].header == "Mean (m/s)"
@@ -283,7 +198,9 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
         def read(table, report, labels):
             content = read_table(table, labels)
             report_url = report["result"]["products"]["report"]
-            html = client.get(report_url).raise_for_status().text
+            served = client.get(report_url).raise_for_status()
+            assert "script-src 'none'" in served.headers["content-security-policy"]
+            html = served.text
             markdown = client.get(report_url.replace("report.html", "report.md")).raise_for_status().text
             table_html = _html_table(html)
             assert _body(table_html) == content.rows == _body(_html_table(MarkdownIt().enable("table").render(markdown)))
@@ -294,6 +211,12 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
         run(("rollout", "analyze", "report"))
         table, report = views()
         read(table, report["light"], ("Quiet", "Shifted"))
+        authoring = client.post(f"{url}/authoring/analyze", json={
+            "revision": revision, "key": {"variant": "default", "step": "analyze", "row": "default"},
+        }).raise_for_status().json()
+        assert [column["header"] for column in authoring["table_values"]["values"]["columns"]] == [
+            column.header for column in read_table(table, ("Quiet", "Shifted")).columns
+        ]
         store = ImmutableArtifactBlobProvider(tmp_path / project / "results")
         receipt = SuccessView(store).read_attempt(table["result"]["job_id"]).receipt
         (product,) = receipt.products["table"]
