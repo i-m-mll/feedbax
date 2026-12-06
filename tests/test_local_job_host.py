@@ -1406,3 +1406,16 @@ def test_shutdown_does_not_wait_for_a_reply_its_handler_already_handed_off(tmp_p
             return task.done()
 
     assert _run_host(tmp_path, probe, accepted=accepted)
+
+
+# Catches: a Host whose idle worker has exited unreaped failing to end, so that it keeps its root's lock and a Host
+# started next at that root finds the root held (macOS refuses to signal such a process group).
+def test_ending_a_worker_that_has_exited_unreaped_sends_no_signal(monkeypatch, tmp_path):
+    from feedbax.host import executor as executor_module
+
+    executor = executor_module.ProcessExecutor(tmp_path)
+    process = subprocess.Popen(["true"], start_new_session=True)
+    executor.processes[process.pid] = process
+    monkeypatch.setattr(executor_module, "verify", lambda worker, token: ("verified", None))
+    wait_until(lambda: psutil.Process(process.pid).status() == psutil.STATUS_ZOMBIE)
+    assert executor.signal(process.pid, "token", escalate=True) == (False, None)

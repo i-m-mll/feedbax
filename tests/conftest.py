@@ -5,6 +5,10 @@ from scripts.bundled_python import require_bundled_python
 
 require_bundled_python()
 
+from tests.support.audit_hooks import record_audit_hooks
+
+record_audit_hooks()
+
 from collections.abc import Iterator
 import os
 from pathlib import Path

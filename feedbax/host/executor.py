@@ -93,6 +93,11 @@ class ProcessExecutor:
             os.killpg(worker, signal.SIGKILL if escalate else signal.SIGTERM)
         except ProcessLookupError:
             return False, None
+        except PermissionError:
+            # macOS refuses to signal a process group whose members have all exited and are not yet reaped.
+            if self.exited(worker):
+                return False, None
+            raise
         return True, None
 
     def hold_awake(self, active: bool) -> None:
