@@ -63,7 +63,8 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import SweepInputMember, sweep_value_name
-from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef
+from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
+from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     EvaluationRequestSpec,
@@ -765,7 +766,18 @@ class _Lowerer:
                     fitted.model_copy(update={"coordinates": fitted.coordinates | {STATE_FIELD: coordinate}}),
                     {STATE_FIELD: labels},
                 )
-            outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
+            fitted = fitted.with_replicate_axis(replica) if replica is not None else fitted
+            if model is not None and isinstance(model.member.reference, ProductRef) and isinstance(
+                model.member.reference.select, UpdateSeriesMember,
+            ):
+                fitted = fitted.model_copy(update={
+                    "variables": {
+                        name: field.model_copy(update={"dims": (UPDATE, *field.dims), "inline_values": None})
+                        for name, field in fitted.variables.items()
+                    },
+                    "coordinates": {UPDATE: UPDATE_COORDINATE, **fitted.coordinates},
+                })
+            outputs[role] = fitted
         return outputs
 
     def _operation_datasets(

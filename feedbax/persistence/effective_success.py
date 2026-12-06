@@ -52,7 +52,7 @@ from feedbax.contracts.request_refs import (
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.checkpoint_publication import checkpoint_model_objects
+from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.receipt_content import continuation_objects, verify_success_content
 from feedbax.persistence.evaluation_subject import (
     evaluation_subject_objects,
@@ -207,6 +207,10 @@ class SuccessView:
                 for member in members:
                     if source := member.checkpoint_model:
                         bindings.append(source.publication.train_binding)
+                    if series := member.checkpoint_series:
+                        bindings.extend(item.train_binding for item in series.checkpoints)
+                        if series.closure is not None:
+                            bindings.append(series.closure.checkpoint.train_binding)
                     if subject := member.evaluation_subject:
                         bindings.extend(item.train_binding for item in subject.checkpoints)
                         bindings.extend(item.checkpoint.train_binding for item in subject.ranked_candidates)
@@ -264,11 +268,12 @@ class SuccessView:
         )
 
     def _verify_bound(self, decoded: DecodedRequest, member: InputMember, bound: BoundMember) -> None:
-        if bound.checkpoint_model is not None:
+        if bound.checkpoint_bound:
             exact = exact_model_checkpoint_input(decoded)
             if exact is None or exact[1] != member:
                 raise ValueError("Unexpected checkpoint model evidence")
-            for ref in checkpoint_model_objects(self.store, member, bound):
+            objects = checkpoint_model_objects if bound.checkpoint_model is not None else checkpoint_series_objects
+            for ref in objects(self.store, member, bound):
                 require_sound(self.store, ref)
                 self.store.verify_object(ref)
         elif bound.evaluation_subject is not None:
@@ -282,16 +287,16 @@ class SuccessView:
 
     def bind(
         self, request: RequestObject, *, origins: Mapping[RequestId, ContentObjectRef] | None = None,
-        checkpoint_model: BoundMember | None = None, excluded: ExcludedInputs | None = None,
+        checkpoint_bound: BoundMember | None = None, excluded: ExcludedInputs | None = None,
     ) -> tuple[EffectiveBindingId, Bindings]:
         decoded = self.read_request(request)
         retained = self.retained_inputs(decoded, excluded or {})
         checkpoint = exact_model_checkpoint_input(decoded)
-        if (checkpoint is None) != (checkpoint_model is None):
+        if (checkpoint is None) != (checkpoint_bound is None):
             raise ValueError("Analyze requires the exact Host checkpoint binding")
         model_member = checkpoint[1] if checkpoint is not None else None
-        if model_member is not None and checkpoint_model is not None:
-            self._verify_bound(decoded, model_member, checkpoint_model)
+        if model_member is not None and checkpoint_bound is not None:
+            self._verify_bound(decoded, model_member, checkpoint_bound)
         if origins is None:
             origins = self._index.authored
         else:
@@ -305,7 +310,7 @@ class SuccessView:
                 raise ValueError("Explicit origins must cover the exact authored producer requests")
         inputs = {
             role: tuple(
-                checkpoint_model if member == model_member and checkpoint_model is not None else self.resolve(
+                checkpoint_bound if member == model_member and checkpoint_bound is not None else self.resolve(
                     decoded, member,
                     origins.get(member.reference.request_id)
                     if isinstance(member.reference, ProductRef)

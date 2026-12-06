@@ -28,6 +28,7 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     RenderRequestSpec,
@@ -41,7 +42,8 @@ from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
-from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
+from feedbax.dataset_sweep import dataset_entries, stack_dataset_members, stack_updates
+from feedbax.persistence.checkpoint_publication import checkpoint_series_members
 from feedbax.persistence.completion import read_completion_bindings
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.host.io import append
@@ -281,10 +283,23 @@ def _compute(
         dataset_bindings = {name: bindings[name] for name in readers}
         with ExitStack() as stack:
             datasets = _dataset_inputs(store, request, dataset_bindings, stack, readers, input_names)
-            dataset = run_operation(
-                operation, parameters, bindings, datasets,
-                registry=registry, artifacts=store,
-            )
+            series = next((
+                (name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None
+            ), None)
+            if series is None:
+                dataset = run_operation(operation, parameters, bindings, datasets, registry=registry, artifacts=store)
+            else:
+                name, bound = series
+                members = checkpoint_series_members(store, bound)
+                if not members:
+                    raise CannotRun(f"/inputs/{name}/checkpoint", "None of the selected updates is saved.")
+                dataset = stack_updates([
+                    (update, run_operation(
+                        operation, parameters, bindings | {name: (member,)}, datasets,
+                        registry=registry, artifacts=store,
+                    ))
+                    for update, member in members
+                ])
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
                 content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
@@ -414,6 +429,11 @@ def main(_argv: list[str]) -> int:
     except FigureBindingError as error:
         append(log, "result", {"outcome": "failed", "error": {
             "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
+        }}, sync=True)
+        return 1
+    except CannotRun as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "cannot_run", "path": error.path, "message": error.reason,
         }}, sync=True)
         return 1
     except OperationParametersInvalid as error:

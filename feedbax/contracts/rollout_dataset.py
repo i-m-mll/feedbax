@@ -17,6 +17,9 @@ from feedbax.contracts.task_document import SetInterventionKey, Signal, TaskDocu
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
+UPDATE = "update"
+UPDATE_COORDINATE = FieldDescriptor(dims=(UPDATE,), dtype="int", label="Update")
+"""The coordinate of a dataset read from a series of checkpoints: one entry per saved update."""
 XY_NAMES = {"x": "X", "y": "Y"}
 XY = FieldDescriptor(dims=("xy",), dtype="text", label="Cartesian component", inline_values=tuple(XY_NAMES))
 _SIGNAL_DTYPES: dict[ValueBase, FieldDType] = {
@@ -101,7 +104,8 @@ class RolloutModelOutput:
 def rollout_coordinates(update_axis: UpdateAxis | None) -> dict[str, FieldDescriptor]:
     time = TrialFigureTime()
     coordinates = {} if update_axis is None else {
-        update_axis: FieldDescriptor(dims=(update_axis,), dtype="int", label=update_axis.capitalize()),
+        update_axis: UPDATE_COORDINATE if update_axis == UPDATE
+        else FieldDescriptor(dims=(update_axis,), dtype="int", label=update_axis.capitalize()),
     }
     return {
         **coordinates,

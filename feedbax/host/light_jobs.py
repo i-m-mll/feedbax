@@ -40,7 +40,9 @@ from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
 from feedbax.contracts.request_identity import DecodedRequest
-from feedbax.contracts.request_refs import BatchMember, ContentRef, LastMember, ProductRef, RequestId, is_synthesized_model_product
+from feedbax.contracts.request_refs import (
+    BatchMember, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember, is_synthesized_model_product,
+)
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     NumericalSettings,
@@ -141,7 +143,8 @@ def _typed_operation_input(port, members) -> bool:
         reference = members[0].reference
         return (
             isinstance(reference, ProductRef) and reference.request_id.startswith("train:")
-            and reference.role == "checkpoint" and isinstance(reference.select, (LastMember, BatchMember))
+            and reference.role == "checkpoint"
+            and isinstance(reference.select, (LastMember, BatchMember, UpdateSeriesMember))
         ) or is_synthesized_model_product(reference) or (isinstance(reference, ContentRef) and not reference.tree and reference.media_type in {
             INITIAL_MODEL_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE,
         })

@@ -1005,7 +1005,9 @@ class JobService(PlanJobReader):
                     continue
                 source = binding.element or binding.producer
                 candidate = items.get(plan_attempt_key(source)) if source is not None else None
-                exact_checkpoint = reference.role == "checkpoint" and isinstance(reference.select, BatchMember)
+                exact_checkpoint = reference.role == "checkpoint" and isinstance(
+                    reference.select, (BatchMember, UpdateSeriesMember),
+                )
                 if candidate is None and exact_checkpoint:
                     anchor = self._checkpoint_producer(project, store.root, reference.request_id)
                 else:
