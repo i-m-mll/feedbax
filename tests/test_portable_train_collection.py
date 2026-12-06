@@ -17,7 +17,7 @@ from feedbax.contracts.jobs import JobStatus
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import read_text_project_snapshot
 from feedbax.host import HostClient
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, take_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
@@ -147,7 +147,12 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         destination_project = {
             "project": local_plan.project_id, "store": local_plan.store_path, "project_root": local_plan.project_root,
         }
-        collected = local_jobs.collect_train_attempt(source, producer, **destination_project)
+        def collect(attempt, **project):
+            target = destination_project | project
+            take_custody(source, attempt, project=target["project"], store=target["store"])
+            return local_jobs.mirror_session_attempt(attempt, **target)
+
+        collected = collect(producer).activity
         assert collected.status == JobStatus.SUCCEEDED and collected.job_id == producer_id
         assert observed_success(host.jobs(job_id=producer_id)[0], destination) == original_producer
         assert not (Path(destination.root) / "checkpoints").exists()
@@ -160,14 +165,14 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         advanced = observed_success(terminal(host, advanced_id, "succeeded"), destination)
         assert advanced.ref != original_producer.ref
         assert advanced.receipt.supersedes == original_producer.ref
-        retry = local_jobs.collect_session_attempt(source, producer, **destination_project)
+        retry = collect(producer)
         assert retry.activity.job_id == producer_id
         assert retry.evidence_sha256 == original_producer.ref.sha256
         assert SuccessView(destination).authored(original_producer.receipt.request.id) == advanced
 
         wrong = stopped | {"outcome": stopped["outcome"] | {"store_job_entry": producer["outcome"]["store_success"]}}
         with pytest.raises(ValueError, match="observed Store reference"):
-            local_jobs.collect_session_attempt(source, wrong, **destination_project)
+            collect(wrong)
         assert not host.jobs(job_id=stopped_id)
 
         recovery_tree = exact.recovery.content.tree
@@ -181,7 +186,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
 
             interrupted.setattr(ImmutableArtifactBlobProvider, "_clone_object_from", interrupt_after_checkpoint_descriptor)
             with pytest.raises(InterruptedError, match="connection interrupted"):
-                local_jobs.collect_train_attempt(source, stopped, **destination_project)
+                collect(stopped)
         assert not host.jobs(job_id=stopped_id)
         with pytest.raises(FileNotFoundError):
             read_train_job(destination, stopped_id)
@@ -194,7 +199,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
             raw = path.read_bytes()
             path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
             with pytest.raises((ArtifactBlobCustodyError, OSError, ValueError)):
-                local_jobs.collect_train_attempt(source, stopped, **destination_project)
+                collect(stopped)
             path.write_bytes(raw)
             source.verify_object(damaged)
         assert not host.jobs(job_id=stopped_id)
@@ -205,19 +210,27 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
 
             disconnected.setattr(host, "mirror_collected_train", lose_controller)
             with pytest.raises(ConnectionError, match="before acknowledgement"):
-                local_jobs.collect_train_attempt(source, stopped, **destination_project)
+                collect(stopped)
         assert read_train_job(destination, stopped_id) == exact
         assert not host.jobs(job_id=stopped_id)
 
-        mirrored = local_jobs.collect_train_attempt(source, stopped, **destination_project)
+        copies = []
+        with monkeypatch.context() as counted:
+            def count(provider, other, ref):
+                copies.append(ref)
+                return clone(provider, other, ref)
+
+            counted.setattr(ImmutableArtifactBlobProvider, "_clone_object_from", count)
+            mirrored = collect(stopped).activity
+        assert not copies, "a held result is not transferred again"
         assert mirrored.status == JobStatus.STOPPED and mirrored.can_resume and mirrored.outcome.receipt is None
         assert read_train_job(destination, stopped_id) == exact
         observed_cursor = host.jobs_snapshot()["cursor"]
         other_root = tmp_path / "other-project"
         other_root.mkdir()
         with pytest.raises(JobConflict):
-            local_jobs.collect_session_attempt(source, stopped, **(destination_project | {"project_root": other_root}))
-        retry = local_jobs.collect_session_attempt(source, stopped, **destination_project)
+            collect(stopped, project_root=other_root)
+        retry = collect(stopped)
         assert retry.activity == mirrored
         assert retry.evidence_sha256 == observed_entry.sha256
         assert host.jobs_snapshot()["cursor"] == observed_cursor

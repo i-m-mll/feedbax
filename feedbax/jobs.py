@@ -1834,33 +1834,17 @@ class JobService(PlanJobReader):
             for job_id in ids
         ]
 
-    def collect_session_attempt(
-        self, source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
-        project_root: Path,
-        progress: Callable[[StoreTransferProgress], None] | None = None,
+    def mirror_session_attempt(
+        self, attempt: Mapping[str, Any], *, project: str, store: Path, project_root: Path,
     ) -> CollectedSessionAttempt:
-        """Collect one terminal Jobs snapshot attempt and identify the verified custody for acknowledgement."""
-        from feedbax.contracts.artifact_custody import ContentObjectRef
+        """Turn an attempt whose content is already held in ``store`` into this project's local job."""
         from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_train_job
 
-        kind = attempt["request"].partition(":")[0]
-        state = attempt["state"]
-        outcome = attempt["outcome"]
-        if (
-            attempt["project"] != project or attempt["data"].get("manifest_root") != str(source.root)
-            or not isinstance(outcome, dict) or outcome.get("outcome") != state
-        ):
-            raise JobConflict("Collection requires an exact terminal Jobs observation from its source Store.")
-        if state == "succeeded" and kind in {"train", "evaluate"}:
-            evidence_key = "store_success"
-        elif state == "stopped" and kind == "train":
-            evidence_key = "store_job_entry"
-        else:
-            raise JobConflict("Only successful Train or Evaluate and checkpoint-stopped Train can be collected.")
-        ref = ContentObjectRef.model_validate(outcome.get(evidence_key))
+        kind, state, ref = _terminal_evidence(attempt, project=project)
         attempt_id = attempt["id"]
+        destination = ImmutableArtifactBlobProvider(store)
         existing = self.host.jobs(job_id=attempt_id, include_launch=kind == "train")
         if existing:
             (local,) = existing
@@ -1873,57 +1857,40 @@ class JobService(PlanJobReader):
                 or local_data.get(f"collected_{kind}") is not True
                 or (kind == "train" and local["launch"].get("project_root") != str(project_root))
                 or attempt_target(local_data.get("target")) != attempt_target(attempt["data"].get("target"))
-                or not isinstance(local_outcome, dict) or local_outcome.get(evidence_key) != ref.model_dump(mode="json")
-                or (kind == "evaluate" and local_outcome.get("receipt") != outcome.get("receipt"))
+                or not isinstance(local_outcome, dict)
+                or local_outcome.get(_EVIDENCE_KEY[state]) != ref.model_dump(mode="json")
+                or (kind == "evaluate" and local_outcome.get("receipt") != attempt["outcome"].get("receipt"))
             ):
                 raise JobConflict("The local Host already has different evidence for this attempt.")
-            destination = ImmutableArtifactBlobProvider(store)
             if state == "succeeded":
                 SuccessView(destination).read_owned_success(ref)
             else:
                 entry = read_train_job(destination, attempt_id, expected=ref)
-                stopped = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
+                stopped = PublishedTrainingCheckpoint.model_validate(attempt["outcome"]["checkpoint"])
                 if entry.recovery.pointer != stopped.pointer:
                     raise JobConflict("The local Train entry differs from the observed Stop checkpoint.")
             activity = self._activity_rows(existing)[attempt_id]
         elif kind == "train":
-            activity = self.collect_train_attempt(
-                source, attempt, project=project, store=store, project_root=project_root, progress=progress,
-            )
+            activity = self._mirror_train(attempt, ref, project=project, destination=destination, project_root=project_root)
         else:
-            activity = self._collect_evaluate_attempt(source, attempt, project=project, store=store, ref=ref, progress=progress)
+            activity = self._mirror_evaluate(attempt, ref, project=project, destination=destination)
         if activity.status != JobStatus(state):
             raise JobConflict("The locally retained attempt differs from the observed terminal status.")
         return CollectedSessionAttempt(activity, ref.sha256)
 
-    def _collect_evaluate_attempt(
-        self, source: StoreEndpoint, attempt: Mapping[str, Any], *,
-        project: str, store: Path, ref: ContentObjectRef,
-        progress: Callable[[StoreTransferProgress], None] | None = None,
+    def _mirror_evaluate(
+        self, attempt: Mapping[str, Any], ref: ContentObjectRef, *,
+        project: str, destination: ImmutableArtifactBlobProvider,
     ) -> StudioActivityJob:
-        from feedbax.persistence.store_sync import collect_success
         from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, EvaluationRequestBinding, decode_rollout_request, evaluation_manifest_id,
+            BoundEvaluationJobInput, EvaluationRequestBinding, decode_rollout_request,
         )
+        from feedbax.persistence.effective_success import SuccessView
 
         attempt_id, request_id = attempt["id"], attempt["request"]
         placement = attempt_target(attempt["data"].get("target"))
-        observed = JobReceipt.model_validate(attempt["outcome"]["receipt"])
-
-        def verify(success: Success) -> None:
-            manifest = success.evaluation_manifest
-            if (
-                success.attempt != attempt_id or success.request.id != request_id or manifest is None
-                or (observed.manifest_id, observed.manifest_sha256)
-                != (evaluation_manifest_id(attempt_id), manifest.sha256)
-            ):
-                raise JobConflict("Evaluate observation differs from its exact Store receipt.")
-
-        destination = ImmutableArtifactBlobProvider(store)
-        success = collect_success(
-            source, destination, ref, attempt=attempt_id, request_id=request_id,
-            expected_target=placement, verify=verify, progress=progress,
-        ).receipt
+        success = SuccessView(destination).read_owned_success(ref).receipt
+        _verify_evaluate_receipt(attempt, success)
         _, _, subject = decode_rollout_request(request_id, destination.get_object(success.request.object))
         payload = BoundEvaluationJobInput(
             project_id=project, request_id=request_id, manifest_root=Path(destination.root),
@@ -1951,54 +1918,36 @@ class JobService(PlanJobReader):
         )
         return self._activity_rows(self.host.jobs(job_id=attempt_id))[attempt_id]
 
-    def collect_train_attempt(
-        self, source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
-        project_root: Path,
-        progress: Callable[[StoreTransferProgress], None] | None = None,
+    def _mirror_train(
+        self, attempt: Mapping[str, Any], ref: ContentObjectRef, *,
+        project: str, destination: ImmutableArtifactBlobProvider, project_root: Path,
     ) -> StudioActivityJob:
-        """Collect an observed terminal Train and durably mirror its original attempt."""
-        from feedbax.contracts.artifact_custody import ContentObjectRef
         from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-        from feedbax.persistence.store_sync import collect_success
-        from feedbax.persistence.train_job import collect_train_job
+        from feedbax.persistence.effective_success import SuccessView
+        from feedbax.persistence.train_job import read_train_job
 
         attempt_id, request_id, state = attempt["id"], attempt["request"], attempt["state"]
         data = attempt["data"]
-        outcome = attempt["outcome"]
-        if (
-            attempt["project"] != project or data.get("manifest_root") != str(source.root)
-            or state not in {"succeeded", "stopped"} or not request_id.startswith("train:")
-            or not isinstance(outcome, dict) or outcome.get("outcome") != state
-        ):
-            raise JobConflict("Collection requires an exact terminal Train observation from its source Store.")
-        destination = ImmutableArtifactBlobProvider(store)
         placement = attempt_target(data.get("target"))
         if state == "succeeded":
-            receipt = ContentObjectRef.model_validate(outcome["store_success"])
-            result = collect_success(
-                source, destination, receipt, attempt=attempt_id, request_id=request_id,
-                expected_target=placement, verify=_require_train_continuation, progress=progress,
-            )
-            request = result.receipt.request
+            success = SuccessView(destination).read_owned_success(ref).receipt
+            _require_train_continuation(success)
+            request = success.request
         else:
-            stopped = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
-            receipt = ContentObjectRef.model_validate(raw) if (raw := outcome.get("store_job_entry")) else None
-            entry = collect_train_job(
-                source, destination, attempt=attempt_id, request_id=request_id, pointer=stopped.pointer,
-                expected=receipt, progress=progress,
-            )
+            entry = read_train_job(destination, attempt_id, expected=ref)
+            if entry.recovery.pointer != PublishedTrainingCheckpoint.model_validate(attempt["outcome"]["checkpoint"]).pointer:
+                raise JobConflict("The collected Train entry differs from the observed Stop checkpoint.")
             request = entry.request
-
         spec, binding = bind_canonical_train(
             request_id, destination.get_object(request.object),
-            {ref.sha256: destination.get_object(ref) for ref in request.documents},
+            {document.sha256: destination.get_object(document) for document in request.documents},
             destination, registries=self.registries,
         )
         item = self._training_item(
             project, request_id, spec,
             {key: data[key] for key in ("run_key", "stage_id", "scenario_id", "label", "coordinates")}
             | ({"revision": data["revision"]} if "revision" in data else {})
-            | {"collected_train": True, "target": placement.model_dump(mode="json")}, store,
+            | {"collected_train": True, "target": placement.model_dump(mode="json")}, Path(destination.root),
             canonical_request=binding,
             checkpoint_catalog=tuple(attempt["launch"]["payload"].get("checkpoint_catalog", ())),
         )
@@ -2006,7 +1955,7 @@ class JobService(PlanJobReader):
         assert item.job is not None
         job = replace(item.job, id=attempt_id, continues=attempt["continues"])
         self.host.mirror_collected_train(
-            job, state=state, receipt=receipt.model_dump(mode="json") if receipt is not None else None,
+            job, state=state, receipt=ref.model_dump(mode="json"),
             progress=attempt["progress"], delivery=attempt["delivery"],
             submitted_at_ms=attempt["submitted_at_ms"], ended_at_ms=attempt["ended_at_ms"],
         )
@@ -2550,6 +2499,77 @@ def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]
                 ):
                     catalogs.setdefault(reference.request_id, set()).add(reference.select.batch)
     return catalogs
+
+
+_EVIDENCE_KEY = {"succeeded": "store_success", "stopped": "store_job_entry"}
+
+
+def _terminal_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, str, ContentObjectRef]:
+    kind = attempt["request"].partition(":")[0]
+    state = attempt["state"]
+    outcome = attempt["outcome"]
+    if attempt["project"] != project or not isinstance(outcome, dict) or outcome.get("outcome") != state:
+        raise JobConflict("Collection requires an exact terminal Jobs observation.")
+    if not (state == "succeeded" and kind in {"train", "evaluate"} or state == "stopped" and kind == "train"):
+        raise JobConflict("Only successful Train or Evaluate and checkpoint-stopped Train can be collected.")
+    return kind, state, ContentObjectRef.model_validate(outcome.get(_EVIDENCE_KEY[state]))
+
+
+def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:
+    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+
+    observed = JobReceipt.model_validate(attempt["outcome"]["receipt"])
+    manifest = success.evaluation_manifest
+    if (
+        success.attempt != attempt["id"] or success.request.id != attempt["request"] or manifest is None
+        or (observed.manifest_id, observed.manifest_sha256)
+        != (evaluation_manifest_id(attempt["id"]), manifest.sha256)
+    ):
+        raise JobConflict("Evaluate observation differs from its exact Store receipt.")
+
+
+def take_custody(
+    source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
+    progress: Callable[[StoreTransferProgress], None] | None = None,
+) -> ContentObjectRef:
+    """Copy and verify one terminal attempt's content into ``store``; it reads no project and no registry.
+
+    The destination Store answers whether custody is already held, so a repeat transfers nothing.
+    """
+    from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.store_sync import collect_success
+    from feedbax.persistence.train_job import collect_train_job, read_train_job
+
+    kind, state, ref = _terminal_evidence(attempt, project=project)
+    if attempt["data"].get("manifest_root") != str(source.root):
+        raise JobConflict("Collection requires an exact terminal Jobs observation from its source Store.")
+    attempt_id, request_id = attempt["id"], attempt["request"]
+    destination = ImmutableArtifactBlobProvider(store)
+    if state == "stopped":
+        pointer = PublishedTrainingCheckpoint.model_validate(attempt["outcome"]["checkpoint"]).pointer
+        if destination.read_ref(f"jobs/{attempt_id}") is None:
+            collect_train_job(
+                source, destination, attempt=attempt_id, request_id=request_id, pointer=pointer,
+                expected=ref, progress=progress,
+            )
+        elif read_train_job(destination, attempt_id, expected=ref).recovery.pointer != pointer:
+            raise JobConflict("The held Train entry differs from the observed Stop checkpoint.")
+        return ref
+    view = SuccessView(destination)
+    held = view.attempt_ref(attempt_id)
+    if held is None:
+        collect_success(
+            source, destination, ref, attempt=attempt_id, request_id=request_id,
+            expected_target=attempt_target(attempt["data"].get("target")),
+            verify=_require_train_continuation if kind == "train" else partial(_verify_evaluate_receipt, attempt),
+            progress=progress,
+        )
+    elif held != ref:
+        raise JobConflict("The destination Store holds different evidence for this attempt.")
+    else:
+        view.read_owned_success(ref)
+    return ref
 
 
 def _require_train_continuation(success: Success) -> None:
