@@ -1,38 +1,28 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import fcntl
-import getpass
 import hashlib
 from importlib import metadata
 import json
 import os
 from pathlib import Path
 import platform
-import re
 import secrets
 import shutil
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from types import TracebackType
-from typing import Any, Iterator, Self, Sequence
+from typing import Any, Iterator, Sequence
 
 
 SCHEMA_VERSION = 2
 PROFILE_SCHEMA_ID = "feedbax.test-suite-profile"
 PROFILE_SCHEMA_VERSION = 1
-LOCK_PROTOCOL_VERSION = 1
-LOCK_BUSY_EXIT = 75
-LOCK_ENV_VAR = "FULL_SUITE_LOCK_DIR"
-LOCK_FILENAME = "full-suite.lock"
-LOCK_REPOSITORY = "feedbax"
 NATIVE_THREAD_ENV_VARS = (
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
@@ -76,10 +66,6 @@ SUITE_MARKER_EXPRESSIONS = {
     "mjx": "optional_mjx or not optional_mjx",
     "all": "optional_mjx or not optional_mjx",
 }
-
-
-class FullSuiteLockBusy(RuntimeError):
-    """Raised when another repository-wide full-suite run owns the lock."""
 
 
 class TemporaryRootOwnershipError(RuntimeError):
@@ -151,112 +137,6 @@ def owned_suite_temporary_root(
             )
         _make_owned_tree_removable(path)
         shutil.rmtree(path)
-
-
-class FullSuiteLock(AbstractContextManager["FullSuiteLock"]):
-    """Hold the machine-wide advisory lock used by participating test suites."""
-
-    def __init__(
-        self,
-        path: Path,
-        *,
-        repo_root: Path,
-        repository: str = LOCK_REPOSITORY,
-        command: Sequence[str] | None = None,
-        wait: bool = False,
-    ) -> None:
-        self.path = path
-        self.wait = wait
-        self.repo_root = repo_root
-        self.repository = repository
-        self.command = list(sys.argv if command is None else command)
-        self._handle: Any | None = None
-
-    def _read_holder(self) -> str:
-        assert self._handle is not None
-        self._handle.seek(0)
-        raw = self._handle.read().strip()
-        if not raw:
-            return "holder metadata unavailable"
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            return f"unreadable holder metadata: {raw!r}"
-        return ", ".join(
-            f"{key}={data[key]}"
-            for key in ("repository", "pid", "host", "started_at", "worktree", "command")
-            if data.get(key) is not None
-        )
-
-    def _write_holder(self) -> None:
-        assert self._handle is not None
-        holder = {
-            "schema_version": LOCK_PROTOCOL_VERSION,
-            "protocol_version": LOCK_PROTOCOL_VERSION,
-            "repository": self.repository,
-            "pid": os.getpid(),
-            "host": socket.gethostname(),
-            "started_at": datetime.now(UTC).isoformat(),
-            "worktree": str(self.repo_root),
-            "command": self.command,
-        }
-        self._handle.seek(0)
-        self._handle.truncate()
-        json.dump(holder, self._handle, sort_keys=True)
-        self._handle.write("\n")
-        self._handle.flush()
-        os.fsync(self._handle.fileno())
-
-    def __enter__(self) -> Self:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._handle = self.path.open("a+", encoding="utf-8")
-        try:
-            try:
-                fcntl.flock(self._handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                busy = f"Full suite already running; active holder: {self._read_holder()}"
-                if not self.wait:
-                    raise FullSuiteLockBusy(busy) from exc
-                print(f"{busy}. Waiting for it to finish.", file=sys.stderr, flush=True)
-                fcntl.flock(self._handle, fcntl.LOCK_EX)
-            self._write_holder()
-            print(f"Acquired full-suite lock: {self.path}", file=sys.stderr, flush=True)
-            return self
-        except BaseException:
-            self._handle.close()
-            self._handle = None
-            raise
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_value: BaseException | None,
-        traceback: TracebackType | None,
-    ) -> None:
-        if self._handle is None:
-            return
-        try:
-            fcntl.flock(self._handle, fcntl.LOCK_UN)
-        finally:
-            self._handle.close()
-            self._handle = None
-
-
-def full_suite_lock_dir(environ: dict[str, str] | None = None) -> Path:
-    """Return the shared, user-scoped full-suite lock directory."""
-    env = dict(os.environ) if environ is None else environ
-    if override := env.get(LOCK_ENV_VAR):
-        return Path(override).expanduser()
-    try:
-        user_token = str(os.getuid())
-    except AttributeError:  # pragma: no cover - exercised only on platforms without getuid.
-        user_token = re.sub(r"[^A-Za-z0-9_.-]", "_", getpass.getuser()) or "unknown"
-    return Path(tempfile.gettempdir()) / f"full-suite-lock-{user_token}"
-
-
-def full_suite_lock_path(environ: dict[str, str] | None = None) -> Path:
-    """Return the shared lock-file path used across participating repositories."""
-    return full_suite_lock_dir(environ) / LOCK_FILENAME
 
 
 @dataclass(frozen=True)
@@ -634,11 +514,6 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
         help="Run these already selected Python test files without selecting again.",
     )
     parser.add_argument(
-        "--wait",
-        action="store_true",
-        help="Wait for another run's lock instead of exiting 75.",
-    )
-    parser.add_argument(
         "--dry-run", action="store_true", help="Print the computed command and memo state."
     )
     parser.add_argument(
@@ -762,77 +637,71 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("No affected Python tests")
         return 0
 
-    lock_path = full_suite_lock_path()
-    try:
-        with FullSuiteLock(lock_path, repo_root=repo_root, wait=args.wait):
-            fingerprint = build_fingerprint(
-                repo_root,
-                suite_profile=args.suite_profile,
-                pytest_args=passthrough,
-                runner_args=runner_args,
-                affected_selection=selection,
+    fingerprint = build_fingerprint(
+        repo_root,
+        suite_profile=args.suite_profile,
+        pytest_args=passthrough,
+        runner_args=runner_args,
+        affected_selection=selection,
+    )
+    would_skip = (
+        not args.force
+        and not args.no_memo
+        and not args.profile_json
+        and has_green_memo(memo_dir, fingerprint)
+    )
+
+    if fingerprint.refusal_reasons:
+        reasons = "; ".join(fingerprint.refusal_reasons)
+        print(f"Full-suite memo disabled: {reasons}", file=sys.stderr)
+
+    if would_skip:
+        print(f"Skipping full suite: green memo {memo_file(memo_dir, fingerprint)}")
+        return 0
+
+    if candidate:
+        print(f"Running affected Python suite: {len(collection_roots)} related test files")
+    else:
+        print("Running:", " ".join(command))
+    started = time.perf_counter()
+    with owned_suite_temporary_root() as temporary_root:
+        env = {**os.environ, "TMPDIR": str(temporary_root)}
+        raw_profile = temporary_root / "profile.json"
+        if args.profile_json:
+            env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
+        result = subprocess.run(
+            command,
+            cwd=repo_root,
+            env=env,
+            check=False,
+        )
+        if args.profile_json:
+            profile_data = read_suite_profile(raw_profile)
+            write_suite_profile(
+                args.profile_json,
+                profile_data,
+                fingerprint,
+                elapsed_seconds=time.perf_counter() - started,
+                returncode=result.returncode,
+                cleanup_complete=False,
             )
-            would_skip = (
-                not args.force
-                and not args.no_memo
-                and not args.profile_json
-                and has_green_memo(memo_dir, fingerprint)
-            )
-
-            if fingerprint.refusal_reasons:
-                reasons = "; ".join(fingerprint.refusal_reasons)
-                print(f"Full-suite memo disabled: {reasons}", file=sys.stderr)
-
-            if would_skip:
-                print(f"Skipping full suite: green memo {memo_file(memo_dir, fingerprint)}")
-                return 0
-
-            if candidate:
-                print(f"Running affected Python suite: {len(collection_roots)} related test files")
-            else:
-                print("Running:", " ".join(command))
-            started = time.perf_counter()
-            with owned_suite_temporary_root() as temporary_root:
-                env = {**os.environ, "TMPDIR": str(temporary_root)}
-                raw_profile = temporary_root / "profile.json"
-                if args.profile_json:
-                    env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
-                result = subprocess.run(
-                    command,
-                    cwd=repo_root,
-                    env=env,
-                    check=False,
-                )
-                if args.profile_json:
-                    profile_data = read_suite_profile(raw_profile)
-                    write_suite_profile(
-                        args.profile_json,
-                        profile_data,
-                        fingerprint,
-                        elapsed_seconds=time.perf_counter() - started,
-                        returncode=result.returncode,
-                        cleanup_complete=False,
-                    )
-            if args.profile_json:
-                write_suite_profile(
-                    args.profile_json,
-                    profile_data,
-                    fingerprint,
-                    elapsed_seconds=time.perf_counter() - started,
-                    returncode=result.returncode,
-                )
-            if (
-                result.returncode == 0
-                and not args.no_memo
-                and not args.profile_json
-                and fingerprint.memo_allowed
-            ):
-                path = write_green_memo(memo_dir, fingerprint, command)
-                print(f"Recorded full-suite green memo: {path}")
-            return result.returncode
-    except FullSuiteLockBusy as error:
-        print(error, file=sys.stderr, flush=True)
-        return LOCK_BUSY_EXIT
+    if args.profile_json:
+        write_suite_profile(
+            args.profile_json,
+            profile_data,
+            fingerprint,
+            elapsed_seconds=time.perf_counter() - started,
+            returncode=result.returncode,
+        )
+    if (
+        result.returncode == 0
+        and not args.no_memo
+        and not args.profile_json
+        and fingerprint.memo_allowed
+    ):
+        path = write_green_memo(memo_dir, fingerprint, command)
+        print(f"Recorded full-suite green memo: {path}")
+    return result.returncode
 
 
 if __name__ == "__main__":
