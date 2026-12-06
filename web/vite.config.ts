@@ -33,21 +33,24 @@ function desktopResources(): Plugin {
       }
     },
     generateBundle(_options, bundle) {
-      const packages = new Map<string, { license?: string; notices: string[] }>();
+      const packages = new Map<string, { license?: string; source?: string; notices: string[] }>();
       const visited = new Set<string>();
       function recordPackage(directory: string) {
         if (visited.has(directory)) return;
         visited.add(directory);
-        const { name, version, license } = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
+        const { name, version, license, repository } = JSON.parse(readFileSync(path.join(directory, 'package.json'), 'utf8'));
         if (!name || !version) return;
         const notices = readdirSync(directory, { withFileTypes: true })
           .filter((entry) => entry.isFile() && /^(licen[cs]e|notice|copying)([-._]|$)/i.test(entry.name))
           .sort((a, b) => a.name.localeCompare(b.name))
           .map((entry) => readFileSync(path.join(directory, entry.name), 'utf8'));
-        packages.set(`${name}@${version}`, { license, notices });
+        const source = typeof repository === 'string' ? repository : repository?.url;
+        packages.set(`${name}@${version}`, { license, source, notices });
       }
       const plotly = path.join(__dirname, 'node_modules', plotlyPackage);
       recordPackage(plotly);
+      // The map's layout worker is emitted as a file, not a module, so no chunk below names it.
+      recordPackage(path.join(__dirname, 'node_modules', 'elkjs'));
       this.emitFile({
         type: 'asset',
         fileName: desktopPlotlyAsset,

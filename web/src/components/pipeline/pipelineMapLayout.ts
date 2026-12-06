@@ -11,7 +11,7 @@ export interface PipelineCardPresentation {
   sweepOrder?: readonly string[];
 }
 
-interface MapEdge {
+export interface MapEdge {
   id: string;
   from: string;
   to: string;
@@ -23,13 +23,10 @@ interface MapEdge {
 
 export const mapCardWidth = 256;
 export const compactMapCardWidth = 176;
-export const mapColumnGap = 36;
-export const mapRowGap = 12;
-export const mapPadding = 16;
 
 /** Whether the cards, placed at full size, fit a region of this size at natural scale. */
-export function fullMapFits(placement: MapPlacement, width: number, height: number) {
-  return !width || !height || (placement.width <= width && placement.height <= height);
+export function fullMapFits(extent: { readonly width: number; readonly height: number }, width: number, height: number) {
+  return !width || !height || (extent.width <= width && extent.height <= height);
 }
 
 export function mapStepLineage(
@@ -117,63 +114,22 @@ export function layoutPipelineMap(plan: PlanView) {
     column.sort((a, b) => first(a) - first(b) || byKey(a.id, b.id));
     for (const step of column) order.set(step.id, order.size);
   }
-  return { columns, edges: [...edges.values()], upstream, downstream };
+  return { steps: plan.steps, dependencyOrder: columns.flat(), edges: [...edges.values()], upstream, downstream };
 }
 
 function byKey(a: string, b: string) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * The map's graph: `steps` in the author's order, which the placement keeps where nothing else decides;
+ * `dependencyOrder`, each step after the steps it reads.
+ */
 export type MapLayout = ReturnType<typeof layoutPipelineMap>;
 
 export interface MapPoint {
   readonly x: number;
   readonly y: number;
-}
-
-/** Where the cards sit: each column's left edge and width, each card's top-left corner, and the extent with padding. */
-export interface MapPlacement {
-  readonly columns: readonly { readonly x: number; readonly width: number }[];
-  readonly cards: ReadonlyMap<string, MapPoint>;
-  readonly width: number;
-  readonly height: number;
-}
-
-/**
- * A card's place is a function of the cards upstream of it, so that a changed connection moves the card that changed
- * and what is downstream of it, and nothing upstream. In each column, in order, a card's top is its first upstream
- * card's top, or just below the cards placed before it in its column when that place is taken.
- */
-export function placePipelineMap(
-  { columns, upstream }: Pick<MapLayout, 'columns' | 'upstream'>,
-  size: (step: PlanStepView) => { readonly width: number; readonly height: number },
-): MapPlacement {
-  const cards = new Map<string, MapPoint>();
-  const order = new Map(columns.flat().map(({ id }, index) => [id, index]));
-  const placed: { x: number; width: number }[] = [];
-  let x = mapPadding;
-  let bottom = mapPadding;
-  for (const column of columns) {
-    const width = Math.max(0, ...column.map((step) => size(step).width));
-    let next = mapPadding;
-    for (const step of column) {
-      const first = [...upstream.get(step.id) ?? []]
-        .sort((a, b) => order.get(a)! - order.get(b)!)
-        .find((id) => cards.has(id));
-      const y = Math.max(first ? cards.get(first)!.y : mapPadding, next);
-      cards.set(step.id, { x, y });
-      next = y + size(step).height + mapRowGap;
-      bottom = Math.max(bottom, next - mapRowGap);
-    }
-    placed.push({ x, width });
-    x += width + mapColumnGap;
-  }
-  return {
-    columns: placed,
-    cards,
-    width: (placed.length ? x - mapColumnGap : mapPadding) + mapPadding,
-    height: bottom + mapPadding,
-  };
 }
 
 /**

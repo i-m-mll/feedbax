@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -14,7 +14,7 @@ import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
 import {
-  fullMapFits, layoutPipelineMap, mapCardWidth, mapMarkSize, placePipelineMap, type PipelineCardPresentation,
+  layoutPipelineMap, mapCardWidth, mapMarkSize, type PipelineCardPresentation,
 } from './pipelineMapLayout';
 
 beforeEach(() => {
@@ -67,7 +67,7 @@ const train: PlanStepView = {
   statusCounts: { not_run: 6 },
 };
 
-function mapWithState(
+async function mapWithState(
   plan: PlanView,
   props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands'> = {},
 ) {
@@ -93,16 +93,19 @@ function mapWithState(
       />
     );
   }
-  return { ...render(<View />), selectionChanged, presentationChanged };
+  const view = render(<View />);
+  // The cards are drawn once they are placed.
+  await waitFor(() => expect(view.container.querySelector('[data-map-place][style*="hidden"]')).toBeNull());
+  return { ...view, selectionChanged, presentationChanged };
 }
 
 const select = (label: string) => studioAccessibleName('select', label);
 const mark = (coordinates: string) => select(`${coordinates} · ${studioRunStatus('not_run')}`);
 
-it('keeps the step, sweep-value, and individual-run handles distinct', () => {
+it('keeps the step, sweep-value, and individual-run handles distinct', async () => {
   const onNewStep = vi.fn();
   const onNewSweep = vi.fn();
-  const { selectionChanged } = mapWithState({ steps: [train], edges: [] }, {
+  const { selectionChanged } = await mapWithState({ steps: [train], edges: [] }, {
     newStepCommand: (source, subject) => bindStudioCommand('newStep', () => onNewStep(source), { subject }),
     cardMenuCommands: (id, subject) => [bindStudioCommand('newSweep', () => onNewSweep(id), { subject })],
   });
@@ -161,7 +164,7 @@ it('folds the sweeps after the first two into one mark per cell, named after the
     }))),
     statusCounts: { not_run: 12 },
   };
-  const { selectionChanged, presentationChanged } = mapWithState({ steps: [step], edges: [] });
+  const { selectionChanged, presentationChanged } = await mapWithState({ steps: [step], edges: [] });
   const card = within(screen.getByRole('article'));
   const labels = card.getAllByRole('button', { name: /^Sweep / });
   expect(labels.map((label) => label.textContent)).toEqual(['↓\u00a0seed', '→\u00a0rate', '(curl\u00a0×2)']);
@@ -213,7 +216,7 @@ it('shrinks marks to the largest of three sizes at which both directions fit, an
   expect(mapMarkSize(60, 60).id).toBe('smallest');
 });
 
-it('draws the input subset and follows only linked runs into the drawer and direct step neighbors', () => {
+it('draws the input subset and follows only linked runs into the drawer and direct step neighbors', async () => {
   const evalStep: PlanStepView = {
     id: 'eval',
     label: 'perturbations',
@@ -244,7 +247,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
       { from: { stepId: evalStep.id, runId: 'eval-1' }, to: { stepId: report.id, runId: 'report-1' } },
     ],
   };
-  const view = mapWithState(plan, { drawerOpen: true });
+  const view = await mapWithState(plan, { drawerOpen: true });
   const card = within(screen.getByRole('article', { name: studioAccessibleName('train', train.label) }));
   const evaluation = within(screen.getByRole('article', { name: studioAccessibleName('evaluate', evalStep.label) }));
   expect(evaluation.getByText('rate 0.003')).toBeTruthy();
@@ -277,39 +280,6 @@ it('draws the input subset and follows only linked runs into the drawer and dire
   expect(onSelectionChange).toHaveBeenCalledWith({
     selection: { kind: 'steps', stepIds: [report.id] }, focus: null,
   });
-});
-
-it('uses the region at natural scale to decide when full cards fit', () => {
-  const columns = Array.from({ length: 3 }, (_, depth) =>
-    Array.from({ length: 12 }, (_, row) => ({ ...train, id: `${depth}-${row}` })));
-  const placed = (rows: number) => placePipelineMap(
-    { columns: columns.map((column) => column.slice(0, rows)), upstream: new Map() },
-    () => ({ width: mapCardWidth, height: 96 }),
-  );
-  expect(fullMapFits(placed(12), 1440, 900)).toBe(false);
-  expect(fullMapFits(placed(2), 1440, 900)).toBe(true);
-  expect(fullMapFits(placed(2), 580, 900)).toBe(false);
-});
-
-it('moves the cards downstream of a changed subject together, and none upstream of it', () => {
-  const step = (id: string, kind: PlanStepView['kind'], source?: string): PlanStepView => ({
-    id, label: id, kind, sweeps: [], runs: [], statusCounts: {},
-    inputs: source ? [{ id: 'subject', label: 'subject', sourceStepId: source }] : [],
-  });
-  const heights: Record<string, number> = { train: 200, 'train-2': 120, evaluate: 80, report: 60 };
-  const place = (subject: string) => {
-    const plan = { edges: [], steps: [step('evaluate', 'evaluate', subject), step('report', 'report', 'evaluate'),
-      step('train-2', 'train'), step('train', 'train')] };
-    return placePipelineMap(layoutPipelineMap(plan), ({ id }) => ({ width: mapCardWidth, height: heights[id] })).cards;
-  };
-  const before = place('train-2');
-  const after = place('train');
-  expect(after.get('train')).toEqual(before.get('train'));
-  expect(after.get('train-2')).toEqual(before.get('train-2'));
-  const offset = after.get('evaluate')!.y - before.get('evaluate')!.y;
-  expect(offset).not.toBe(0);
-  expect(after.get('report')!.y - before.get('report')!.y).toBe(offset);
-  expect(after.get('evaluate')!.y).toBe(after.get('train')!.y);
 });
 
 it('ends the drawer of an empty project with its add row', () => {
@@ -355,7 +325,7 @@ it.each([
   expect(container.querySelectorAll('[data-status-mark]')).toHaveLength(0);
 });
 
-it('lights the lineage of every selected run, not only the last one clicked', () => {
+it('lights the lineage of every selected run, not only the last one clicked', async () => {
   const probe = { id: 'probe', label: 'probe', values: [{ id: 'x', label: 'probe x', valueLabel: 'x' }, { id: 'y', label: 'probe y', valueLabel: 'y' }] };
   const evaluate: PlanStepView = {
     id: 'probes', label: 'probes', kind: 'evaluate', sweeps: [probe],
@@ -365,7 +335,7 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
     inputs: [{ id: 'model', label: 'Model', sourceStepId: train.id }],
     statusCounts: { not_run: 2 },
   };
-  mapWithState({
+  await mapWithState({
     steps: [train, evaluate],
     edges: [
       { from: { stepId: train.id, runId: 'mid-first' }, to: { stepId: evaluate.id, runId: 'probe-x' } },
@@ -381,12 +351,12 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
   }
 });
 
-it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', () => {
+it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', async () => {
   const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
   const reader: PlanStepView = { ...train, id: 'reader', kind: 'evaluate', sweeps: [], runs: [run('r')], statusCounts: {},
     inputs: [{ id: 'subject', label: 'Subject', sourceStepId: train.id }] };
   const after: PlanStepView = { ...reader, id: 'after', kind: 'analyze', runs: [run('a')], inputs: [] };
-  const view = mapWithState({ steps: [train, reader, after], edges: [
+  const view = await mapWithState({ steps: [train, reader, after], edges: [
     { from: { stepId: reader.id, runId: 'r' }, to: { stepId: after.id, runId: 'a' } },
   ] });
   const hits = [...view.container.querySelectorAll<SVGPathElement>('path[data-map-wire-hit]')];
