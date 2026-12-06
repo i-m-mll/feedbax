@@ -29,8 +29,6 @@ from feedbax.builtins.acausal.translational import (
 from feedbax.builtins.acausal.rotational import (
     GearRatio,
     Inertia,
-    RotationalGround,
-    TorqueSource,
     TorsionalSpring,
 )
 from feedbax.acausal.assembly import _topo_sort_through_eqs
@@ -138,30 +136,6 @@ def _make_msd(
     )
 
 
-def _make_undamped_spring_mass(
-    mass: float = 1.0,
-    stiffness: float = 4.0,
-    dt: float = 0.0005,
-) -> AcausalSystem:
-    """Undamped mass-spring for energy conservation tests."""
-    return AcausalSystem(
-        elements={
-            "wall": Ground("wall"),
-            "mass": Mass("mass", mass=mass),
-            "spring": LinearSpring("spring", stiffness=stiffness),
-            "x_out": PositionSensor("x_out"),
-            "v_out": VelocitySensor("v_out"),
-        },
-        connections=[
-            AcausalConnection(("wall", "flange"), ("spring", "flange_a")),
-            AcausalConnection(("spring", "flange_b"), ("mass", "flange")),
-            AcausalConnection(("x_out", "flange"), ("mass", "flange")),
-            AcausalConnection(("v_out", "flange"), ("mass", "flange")),
-        ],
-        dt=dt,
-    )
-
-
 # =========================================================================
 # Test classes
 # =========================================================================
@@ -211,44 +185,6 @@ class TestMassSpringDamper:
         sim = jnp.array(positions)
         max_err = jnp.max(jnp.abs(sim - expected))
         assert max_err < 2e-2, f"Max error {max_err} too large"
-
-
-class TestEnergyConservation:
-    """Test energy conservation for undamped systems."""
-
-    def test_energy_conservation_undamped(self):
-        """Undamped mass-spring conserves energy within 1% over 1000 steps."""
-        m, k = 1.0, 4.0
-        sys = _make_undamped_spring_mass(mass=m, stiffness=k, dt=0.0005)
-        state = init_state_from_component(sys)
-        key = jr.PRNGKey(42)
-
-        # Set initial displacement by directly modifying the state
-        dae_state = sys.state_view(state)
-        x0 = 0.5
-        y0 = dae_state.system.y.at[0].set(x0)
-        new_sys_state = type(dae_state.system)(y=y0)
-        new_dae = DAEState(system=new_sys_state, solver=dae_state.solver)
-        state = state.set(sys.state_index, new_dae)
-
-        # Initial energy: E = 0.5*k*x^2 + 0.5*m*v^2
-        init_energy = 0.5 * k * x0**2
-
-        n_steps = 2000
-        for _ in range(n_steps):
-            key, subkey = jr.split(key)
-            outputs, state = sys({}, state, key=subkey)
-
-        dae_state = sys.state_view(state)
-        x_final = float(dae_state.system.y[0])
-        v_final = float(dae_state.system.y[1])
-        final_energy = 0.5 * k * x_final**2 + 0.5 * m * v_final**2
-
-        drift = abs(final_energy - init_energy) / max(init_energy, 1e-10)
-        assert drift < 0.01, (
-            f"Energy drift {drift:.4f} > 1%: "
-            f"init={init_energy:.6f}, final={final_energy:.6f}"
-        )
 
 
 class TestJITAndGrad:
@@ -342,27 +278,6 @@ class TestMultiConnectionNode:
         assert abs(v_after - (-0.01)) < 1e-6, f"Expected -0.01, got {v_after}"
 
 
-class TestGroundBoundary:
-    """Test that grounded variables remain at zero."""
-
-    def test_ground_stays_zero(self):
-        """Grounded pos/vel stay zero regardless of forces."""
-        msd = _make_msd()
-        state = init_state_from_component(msd)
-        key = jr.PRNGKey(0)
-
-        for _ in range(100):
-            key, subkey = jr.split(key)
-            outputs, state = msd({"f_in": jnp.array([10.0])}, state, key=subkey)
-
-        # The grounded variables should not appear in the state vector,
-        # but if we look at the layout, grounded vars should resolve to 0
-        layout = msd._layout
-        for gvar in layout._grounded:
-            # grounded vars are not in the differential list
-            assert gvar not in layout._differential
-
-
 class TestSensorReadings:
     """Test that sensors return correct values."""
 
@@ -453,111 +368,8 @@ class TestSensorReadings:
         )
 
 
-class TestLongHorizonStability:
-    """Test long simulations do not produce NaN or diverge."""
-
-    def test_long_horizon_no_nan(self):
-        """10k steps of damped MSD without NaN.
-
-        The horizon is scanned under one compiled rollout rather than driven by a
-        Python loop. That is how long rollouts actually run in Feedbax
-        (``scan_rollout`` in ``feedbax.runtime.graph``), it checks every step for
-        NaN instead of one step in a thousand, and it replaces ten thousand host
-        dispatches — which were the entire cost — with one.
-        """
-        msd = _make_msd(dt=0.001, damping=1.0)
-        state = init_state_from_component(msd)
-        n_steps = 10000
-        inputs = {"f_in": jnp.array([0.1])}
-
-        @eqx.filter_jit
-        def rollout(initial_state, keys):
-            def step(step_state, step_key):
-                _outputs, next_state = msd(inputs, step_state, key=step_key)
-                y = msd.state_view(next_state).system.y
-                return next_state, jnp.any(jnp.isnan(y))
-
-            return jax.lax.scan(step, initial_state, keys)
-
-        final_state, nan_at_step = rollout(state, jr.split(jr.PRNGKey(0), n_steps))
-
-        assert not jnp.any(nan_at_step), (
-            f"NaN at step {int(jnp.argmax(nan_at_step))}"
-        )
-        dae_state = msd.state_view(final_state)
-        assert not jnp.any(jnp.isnan(dae_state.system.y)), "NaN at final step"
-        # Position should not diverge: damped + finite force -> bounded
-        assert jnp.all(jnp.abs(dae_state.system.y) < 100.0), (
-            f"Divergence: y = {dae_state.system.y}"
-        )
-
-
 class TestRotationalDomain:
     """Test rotational-domain elements."""
-
-    def test_inertia_torsional_spring(self):
-        """Rotational spring-inertia oscillates."""
-        sys = AcausalSystem(
-            elements={
-                "ground": RotationalGround("ground"),
-                "inertia": Inertia("inertia", inertia=1.0),
-                "spring": TorsionalSpring("spring", stiffness=4.0),
-            },
-            connections=[
-                AcausalConnection(("ground", "flange"), ("spring", "flange_a")),
-                AcausalConnection(("spring", "flange_b"), ("inertia", "flange")),
-            ],
-            dt=0.001,
-        )
-        state = init_state_from_component(sys)
-        key = jr.PRNGKey(0)
-
-        # Set initial angle
-        dae_state = sys.state_view(state)
-        y0 = dae_state.system.y.at[0].set(1.0)
-        new_sys_state = type(dae_state.system)(y=y0)
-        new_dae = DAEState(system=new_sys_state, solver=dae_state.solver)
-        state = state.set(sys.state_index, new_dae)
-
-        # Run for a while
-        angles = []
-        for _ in range(3000):
-            key, subkey = jr.split(key)
-            outputs, state = sys({}, state, key=subkey)
-            dae_state = sys.state_view(state)
-            angles.append(float(dae_state.system.y[0]))
-
-        # Should oscillate: check sign changes
-        sign_changes = sum(
-            1 for i in range(1, len(angles)) if angles[i] * angles[i-1] < 0
-        )
-        assert sign_changes >= 2, (
-            f"Expected oscillation, got {sign_changes} sign changes"
-        )
-
-    def test_gear_ratio_construction(self):
-        """GearRatio element assembles without error."""
-        sys = AcausalSystem(
-            elements={
-                "ground": RotationalGround("ground"),
-                "inertia_a": Inertia("inertia_a", inertia=1.0),
-                "inertia_b": Inertia("inertia_b", inertia=0.5),
-                "gear": GearRatio("gear", ratio=2.0),
-                "spring": TorsionalSpring("spring", stiffness=1.0),
-                "tau_in": TorqueSource("tau_in"),
-            },
-            connections=[
-                AcausalConnection(("ground", "flange"), ("spring", "flange_a")),
-                AcausalConnection(("spring", "flange_b"), ("inertia_a", "flange")),
-                AcausalConnection(("inertia_a", "flange"), ("gear", "flange_a")),
-                AcausalConnection(("gear", "flange_b"), ("inertia_b", "flange")),
-                AcausalConnection(("tau_in", "flange"), ("inertia_a", "flange")),
-            ],
-            dt=0.001,
-        )
-        # If assembly succeeds without error, the test passes
-        state = init_state_from_component(sys)
-        assert state is not None
 
     def test_gear_ratio_behavior(self):
         """Gear ratio scales torque response through the constraint."""

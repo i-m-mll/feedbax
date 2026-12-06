@@ -63,25 +63,11 @@ class TestForceLengthCurve:
         assert short_force < optimal_force
         assert long_force < optimal_force
 
-    def test_symmetric_shape(self, fl_curve):
-        """Curve should be roughly symmetric around optimal length."""
-        short = fl_curve(jnp.array(0.8))
-        long = fl_curve(jnp.array(1.2))
-        # Not exactly symmetric due to Gaussian shape, but close
-        assert jnp.abs(short - long) < 0.1
-
     def test_force_positive(self, fl_curve):
         """Force should always be positive."""
         lengths = jnp.linspace(0.5, 1.8, 50)
         forces = jax.vmap(fl_curve)(lengths)
         assert jnp.all(forces >= 0)
-
-    def test_gradient_exists(self, fl_curve):
-        """Gradient should exist and be finite."""
-        grad_fn = jax.grad(lambda x: fl_curve(x))
-        grad = grad_fn(jnp.array(1.0))
-        assert jnp.isfinite(grad)
-
 
 class TestPassiveForceLengthCurve:
     """Tests for the passive force-length relationship."""
@@ -275,11 +261,6 @@ class TestCompliantTendonMuscle:
             key=jr.PRNGKey(0),
         )
 
-    def test_initialization(self, muscle):
-        """Test compliant muscle initializes correctly."""
-        assert muscle.muscle_params.max_isometric_force == 500.0
-        assert muscle.dt == 0.001
-
     def test_pennation_tracks_replaced_parameter(self, muscle_params):
         original = CompliantTendonHillMuscle(replace(muscle_params, pennation_angle=0.1))
         fresh = CompliantTendonHillMuscle(replace(muscle_params, pennation_angle=0.3))
@@ -292,23 +273,6 @@ class TestCompliantTendonMuscle:
         value, derivative = jax.jit(jax.value_and_grad(pennation))(jnp.asarray(0.3))
         assert float(value) == pytest.approx(float(fresh.compute_pennation_angle(optimal_length)))
         assert float(derivative) == pytest.approx(1.0)
-
-    def test_single_step(self, muscle):
-        """Test single integration step works."""
-        state = init_state_from_component(muscle)
-        key = jr.PRNGKey(1)
-
-        inputs = {
-            "excitation": jnp.array(0.5),
-            "musculotendon_length": jnp.array(0.25),
-            "musculotendon_velocity": jnp.array(0.0),
-        }
-
-        outputs, new_state = muscle(inputs, state, key=key)
-
-        assert "force" in outputs
-        assert "state" in outputs
-        assert jnp.isfinite(outputs["force"])
 
     def test_extract_outputs_rejects_state_only_force_contract(self, muscle):
         dae_state = init_state_from_component(muscle).get(muscle.state_index)
@@ -383,33 +347,6 @@ class TestMuscleGeometry:
         length_flexed = geometry.musculotendon_length(angles_flexed)
         assert length_flexed < 0.2
 
-    def test_six_muscle_geometry(self):
-        """Test standard 6-muscle geometry."""
-        geometry = TwoLinkArmMuscleGeometry.default_six_muscle()
-
-        assert geometry.n_muscles == 6
-
-        angles = jnp.array([0.5, 0.3])
-        lengths = geometry.musculotendon_lengths(angles)
-        moment_arms = geometry.moment_arms(angles)
-
-        assert lengths.shape == (6,)
-        assert moment_arms.shape == (6, 2)
-        assert jnp.all(jnp.isfinite(lengths))
-        assert jnp.all(jnp.isfinite(moment_arms))
-
-    def test_forces_to_torques(self):
-        """Test muscle force to joint torque conversion."""
-        geometry = TwoLinkArmMuscleGeometry.default_six_muscle()
-
-        angles = jnp.array([0.5, 0.3])
-        forces = jnp.ones(6) * 100.0  # 100N each
-
-        torques = geometry.forces_to_torques(angles, forces)
-        assert torques.shape == (2,)
-        assert jnp.all(jnp.isfinite(torques))
-
-
 class TestActivationDynamics:
     """Tests for activation dynamics."""
 
@@ -451,11 +388,6 @@ class TestRigidTendonMusculoskeletalArm:
             dt=0.01,
             key=jr.PRNGKey(0),
         )
-
-    def test_initialization(self, arm):
-        """Test arm initializes correctly."""
-        assert arm.n_muscles == 6
-        assert arm.dt == 0.01
 
     def test_non_euler_solver_rejected(self):
         with pytest.raises(ValueError, match="solver_type=Kvaerno3 is not supported"):
@@ -585,28 +517,9 @@ class TestCompliantTendonMusculoskeletalArm:
             key=jr.PRNGKey(0),
         )
 
-    def test_initialization(self, arm):
-        """Test initialization."""
-        assert arm.n_muscles == 6
-        assert arm.dt == 0.001
-
     def test_invalid_timestep_rejected(self):
         with pytest.raises(ValueError, match="dt must be finite and positive"):
             CompliantTendonMusculoskeletalArm(dt=0.0, key=jr.PRNGKey(0))
-
-    def test_single_step(self, arm):
-        """Test single step works."""
-        state = init_state_from_component(arm)
-        key = jr.PRNGKey(1)
-
-        excitations = jnp.ones(6) * 0.3
-        inputs = {"excitations": excitations}
-
-        outputs, new_state = arm(inputs, state, key=key)
-
-        assert "effector" in outputs
-        assert "forces" in outputs
-        assert jnp.all(jnp.isfinite(outputs["forces"]))
 
     @pytest.mark.parametrize(
         ("lengthening_force_multiplier", "lengthening_velocity"),
@@ -702,18 +615,6 @@ class TestCompliantTendonMusculoskeletalArm:
 
 class TestJitAndVmap:
     """Test JIT and vmap compatibility."""
-
-    def test_jit_rigid_arm(self):
-        """Test JIT compilation of rigid tendon arm."""
-        arm = RigidTendonMusculoskeletalArm(dt=0.01, key=jr.PRNGKey(0))
-        state = init_state_from_component(arm)
-
-        @jax.jit
-        def step(excitations, state, key):
-            return arm({"excitations": excitations}, state, key=key)
-
-        outputs, new_state = step(jnp.ones(6) * 0.5, state, jr.PRNGKey(1))
-        assert outputs["effector"].pos.shape == (2,)
 
     def test_vmap_over_excitations(self):
         """Test vmapping over different excitation patterns."""

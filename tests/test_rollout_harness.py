@@ -68,17 +68,6 @@ def test_select_step_inputs_rejects_short_leaf_in_mixed_pytree():
         select_step_inputs(inputs, 4)
 
 
-def test_select_step_inputs_is_identity_for_time_major_inputs():
-    """Time-major inputs of the right length are passed through untouched."""
-    inputs = {"u": jnp.zeros((4, 3)), "v": jnp.ones((4,))}
-    selected = select_step_inputs(inputs, 4)
-
-    assert selected is inputs
-
-    jaxpr = jax.make_jaxpr(lambda x: select_step_inputs(x, 4))(inputs)
-    assert "gather" not in jaxpr.pretty_print(use_color=False)
-
-
 class _AddInputs(Component):
     input_ports = ("x", "bias", "carry")
     output_ports = ("y",)

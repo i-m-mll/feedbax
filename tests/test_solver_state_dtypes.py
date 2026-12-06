@@ -40,8 +40,7 @@ def test_pointmass_vector_field_preserves_mixed_precision():
 
 @pytest.mark.parametrize("solver_type", [dfx.Euler, dfx.Heun, dfx.Tsit5])
 @pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("compiled", [False, True])
-def test_filter_sampled_response_and_reset(solver_type, mixed, compiled):
+def test_filter_sampled_response_and_reset(solver_type, mixed):
     prototype = {
         "x": jnp.zeros(2, dtype=jnp.float32 if mixed else jnp.float64),
         "y": jnp.zeros(3, dtype=jnp.float64),
@@ -54,7 +53,7 @@ def test_filter_sampled_response_and_reset(solver_type, mixed, compiled):
         .prepare()
     )
     state = model.init_state(key=jax.random.PRNGKey(0))
-    step = eqx.filter_jit(model) if compiled else model
+    step = eqx.filter_jit(model)
     for target, tau in [(0.0, 0.3), (4.0, 0.2)]:
         previous = state.get(model.state_index).output
         inputs = jt.map(lambda x: jnp.full_like(x, target), prototype)

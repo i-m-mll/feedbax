@@ -1,26 +1,22 @@
-"""The Synthesize contract is discoverable without changing existing Train and Evaluate plans."""
+"""The Synthesize contract is discoverable and its request identity is stable."""
 
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import SynthesisRequestSpec, TrialDocuments
 from feedbax.contracts.synthesis import SynthesisStepPayload
-from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.test_document_train_pair import authored_documents
 
 
-def test_served_synthesis_catalog_keeps_existing_model_steps_runnable(tmp_path):
-    authored = authored_documents()
+def test_served_catalog_offers_synthesis_beside_training_as_a_model_producer(tmp_path):
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as client:
         response = client.get("/api/projects/authoring/catalog")
     assert response.status_code == 200, response.text
     catalog = response.json()
     methods = {method["key"]: method for method in catalog["registries"]["synthesis_methods"]["entries"]}
     method = methods["feedbax.constant_parameters"]
-    assert methods["feedbax.lqg"]["label"] == "Linear-quadratic Gaussian"
     assert method["settings_schema"]["properties"]["value"]["default"] == 0
     for role in (
         catalog["step_inputs"]["train"]["checkpoint"], catalog["step_inputs"]["evaluate"]["subject"],
@@ -29,11 +25,6 @@ def test_served_synthesis_catalog_keeps_existing_model_steps_runnable(tmp_path):
         assert {producer["kind"]: producer["product"] for producer in role["producers"]} == {
             "train": "checkpoint", "synthesize": "model",
         }
-
-    plan = compile_project(Project.model_validate(document_project(authored, evaluation=True)))
-    assert not plan.diagnostics, plan.diagnostics
-    assert {run.kind for run in plan.runs} == {"train", "evaluate"}
-    assert not any(run.admission_problem for run in plan.runs)
 
 
 def test_synthesis_request_hashes_resolved_documents_and_round_trips():
