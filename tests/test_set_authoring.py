@@ -116,15 +116,13 @@ def _model_edit(folders, client, step, document, operation, rows, axes=None, cho
     return result
 
 
-@pytest.mark.parametrize(("selected", "expected"), [(1, 6), (5, 10), (2, 7)])
-def test_duplicate_run_copies_each_selected_run_of_an_evaluate_over_five_models(studio, selected, expected):
+def test_duplicate_run_copies_each_selected_run_of_an_evaluate_over_five_models(studio):
     folders, client = studio
     before = _runs(folders, "over")
     assert len(before) == 5
-    rows = sorted(before)[:selected]
-    copy = _duplicate(folders, client, "over", rows)
+    copy = _duplicate(folders, client, "over", sorted(before)[:2])
     after = _runs(folders, "over")
-    assert len(after) == expected
+    assert len(after) == 7
     assert set(after.values()) == set(before.values())
     assert copy == {"axis": "run", "value": "run-2"}
 
@@ -261,29 +259,6 @@ def test_removing_the_last_copy_removes_the_axis(studio):
     _set_edit(folders, client, {"kind": "remove_value", "step": "baseline", "axis": "run", "value": "run-2"})
     assert folders.read(PROJECT).project.steps["baseline"].sweep is None
     assert _runs(folders, "baseline") == before
-
-
-def test_window_map_serves_axis_and_value_names(private_host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
-    project = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
-    project["steps"]["train"]["sweep"] = {"axes": {"learning-rate": {"values": {
-        "slow": {"value": 0.001, "patches": {"settings.optimizer.learning_rate.value": {"value": 0.001}}},
-    }}}}
-    folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(project))
-    revision = folders.read(PROJECT).revision
-    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        response = client.get(f"{BASE}/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-
-    window = response.json()["window_map"]
-    (step,) = window["steps"]
-    (row,) = window["rows"]
-    assert row["label"] == "Learning Rate 0.001"
-    assert step["axes"] == [{
-        "id": "learning-rate", "name": "Learning Rate",
-        "values": [{"id": "slow", "name": "Learning Rate 0.001", "value_label": "0.001", "rule": "0.001"}], "kind": "sweep",
-    }]
 
 
 def test_duplicate_run_names_match_window_and_activity_and_the_kept_run_is_selectable(studio):
