@@ -4014,7 +4014,7 @@ class _Compiler:
         documents: _ReadDocuments, objects: dict[str, bytes],
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
         from feedbax.compiler.model_document import ModelCompilationProblem, complete_model_fields
-        from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
+        from feedbax.compiler.set_fields import SetFieldProblem
         from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems
         from feedbax.contracts.rollout import CannotRun
         from feedbax.tasks.registry import resolve_python_task_instance
@@ -4519,7 +4519,7 @@ class _Compiler:
     ) -> tuple[Payload, LoweredEvaluateAttachments]:
         """Lower an Evaluate's authored Model and Set fields to qualified rollout edits."""
         from feedbax.compiler.model_attachment import lower_evaluate_attachments, lower_model_difference_values
-        from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
+        from feedbax.compiler.set_fields import SetFieldProblem
         from feedbax.training.evaluation_variant import resolve_evaluation_task
 
         params = payload.get("params")
@@ -4556,7 +4556,7 @@ class _Compiler:
         self, key: RunKey, payload: Payload, model_source: _ModelSource | None, reference: object,
         model: _EvaluationModel | None, read: Callable[[str], Document | None], *, task_labels: TaskFieldLabels,
     ) -> tuple[Payload, dict[str, str]] | ProjectDiagnostic | _EvaluatePayload:
-        from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
+        from feedbax.compiler.set_fields import SetFieldProblem
         from feedbax.compiler.model_document import ModelCompilationProblem, model_input_prototypes
         from feedbax.compiler.resolution import resolve_graph_parameters
         from feedbax.application.task_signals import matched_task_inputs, model_task_signals
