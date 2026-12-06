@@ -68,6 +68,7 @@ def metric_interval_history(
     origin = history.chunks[0][1].start_exclusive
     total = history.chunks[-1][1].end_inclusive - origin
     width = (total + intervals - 1) // intervals
+    shown = {path for path, _ in labels}
     ends = []
     series: dict[MetricPath, list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = {}
     final: dict[MetricPath, np.ndarray | np.generic] = {}
@@ -80,6 +81,8 @@ def metric_interval_history(
         starts = cuts - lengths
         ends.extend((node.start_exclusive + cuts).tolist())
         for path, array in arrays.items():
+            if path not in shown:
+                continue
             # Boolean diagnostics are stored exactly. Their plotted magnitudes are 0 and 1.
             if array.dtype.kind == "b":
                 array = array.astype(np.uint8)
