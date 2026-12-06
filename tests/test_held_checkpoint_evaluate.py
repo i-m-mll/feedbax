@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import signal
@@ -243,3 +244,155 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
         resumed = probe.jobs.resume(train.job_id, token("local-resume"))
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
+
+
+ISSUER_KEY = b"fixture issuing key for held checkpoint reads"
+
+
+@pytest.mark.round(
+    "An Evaluate here reads a checkpoint of a Train still running on a machine, and stays current after the Train "
+    "succeeds there, or is lost and resumed here."
+)
+def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, tmp_path, monkeypatch):
+    from functools import partial
+    import secrets
+    import time
+    from uuid import uuid4
+
+    from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTargetProfile
+    from feedbax.host.process import process_group_member_pids
+    from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
+    from feedbax.orchestration.session_jobs import SessionJobs
+    from feedbax.orchestration.targets import TargetRegistry
+    from feedbax.orchestration.venue_jobs import VenueJobs
+    from feedbax.persistence.train_job import held_train_job_ref, read_train_job
+    from feedbax.web.services.project_plan import run_refusals, run_selection
+    from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
+    from tests.support.publication_gate import publication_gate
+    from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
+    from tests.support.store_transport import loopback_store
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    registries = new_application_registry_bundle()
+    folders = ProjectFolderService(tmp_path / "projects")
+    local_jobs = JobService(host, registries)
+    plans = {}
+    for name in ("control", "finish", "lost"):
+        _save_project(folders, name, _project())
+        plans[name] = folders.read_plan(name, revision=None)
+    by_step = {run.key.step: run for run in plans["control"].plan.runs}
+
+    gate = tmp_path / "gate"
+    provider = LocalVenueProvider(tmp_path / "provider", host_environment=publication_gate(gate))
+    driver = SessionDriver(
+        tmp_path / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
+    )
+    transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
+
+    def venue_jobs(driver, session_id):
+        directory = provider.directory(driver.record(session_id).venue)
+        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+            transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
+            projects_root=directory / "projects", stores_root=directory / "stores",
+        ))
+
+    profile = SessionTargetProfile(
+        kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
+        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+    )
+    request = TargetRegistry((profile,), (provider,)).session_request(
+        profile.id, session_id=uuid4(), environment=ENVIRONMENT,
+    )
+    fields = {
+        "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
+        "expires_at_ms": time.time_ns() // 1_000_000 + 600_000, "ceiling_microusd": request.maximum_microusd,
+    }
+    authorization = SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
+    owner = StudioRemoteRuns(
+        (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 90, lambda _: StudioVenueQuote(provider.rate)),),
+        attest=lambda _, __: authorization,
+    )
+    remote = ProjectRemoteRuns(owner)
+    service = ProjectPlanService(folders, local_jobs, remote.project_attempts, remote.opening_rows)
+
+    def observe():
+        remote.observe(folders, local_jobs)
+
+    def held_at(name, job, update):
+        store = ImmutableArtifactBlobProvider(plans[name].store_path)
+        ref = held_train_job_ref(store, job)
+        return ref is not None and read_train_job(store, job, expected=ref).recovery.pointer.completed_updates == update
+
+    def local_terminal(job):
+        return wait_until(lambda: (rows := host.jobs(job_id=job)) and rows[0]["outcome"] and rows[0])
+
+    def evaluate_here(name, step):
+        (item,) = local_jobs.admit_plan(folders, plans[name], run_keys=(by_step[step].key,), token=token(f"{name}-{step}")).items
+        assert item.disposition == "admitted", item.reason
+        row = local_terminal(item.job_id)
+        assert row["state"] == "succeeded", row["outcome"]
+        return item.job_id
+
+    def validity(name):
+        return service.read(name, revision=plans[name].revision).evaluations[by_step["held"].key].result.validity.state
+
+    def states(name, job):
+        with local_jobs.read_evaluation_result(store=plans[name].store_path, job_id=job).open_states() as dataset:
+            return dataset.data("checkpoint").tolist(), np.asarray(dataset.data("objective/total"))
+
+    host.policy(compute=1)
+    (control_train,) = local_jobs.admit_plan(folders, plans["control"], run_keys=(by_step["train"].key,), token=token("control")).items
+    assert local_terminal(control_train.job_id)["state"] == "succeeded"
+    control = evaluate_here("control", "held")
+
+    with ExitStack() as cleanup:
+        cleanup.callback(owner.stop_collection)
+        cleanup.callback(lambda: [provider.remove(resource) for resource in provider.inventory()])
+        state = driver.open(request, authorization, adoption_token=secrets.token_urlsafe())
+        session = venue_jobs(driver, request.id)
+
+        # A Train held after update 2 on the machine: its update 2 is evaluated here while it runs, then it succeeds.
+        (gate / "hold-2").touch()
+        (finishing,) = session.delegate(folders, plans["finish"], run_keys=(by_step["train"].key,), token="finish").items
+        wait_until(lambda: (gate / "at-2").exists())
+        wait_until(lambda: observe() or held_at("finish", finishing.job_id, 2))
+        evaluate_here("finish", "held")
+        assert validity("finish") == "current"
+        (gate / "hold-2").unlink()
+        wait_until(lambda: observe() or ((rows := host.jobs(job_id=finishing.job_id)) and rows[0]["state"] == "succeeded"))
+        assert validity("finish") == "current"
+
+        # A Train held at update 4 after update 2 reached this Mac: 2 runs here, 4 waits on the machine.
+        for update in (2, 4):
+            (gate / f"hold-{update}").touch()
+        (cut,) = session.delegate(folders, plans["lost"], run_keys=(by_step["train"].key,), token="lost").items
+        wait_until(lambda: (gate / "at-2").exists())
+        wait_until(lambda: observe() or held_at("lost", cut.job_id, 2))
+        (gate / "hold-2").unlink()
+        wait_until(lambda: (gate / "at-4").exists())
+        assert not held_at("lost", cut.job_id, 4)
+        read = service.read("lost", revision=plans["lost"].revision)
+        refused = run_refusals(run_selection(read, (by_step["held"].key, by_step["unheld"].key)), LOCAL_TARGET_ID)
+        assert by_step["held"].key not in refused and by_step["unheld"].key in refused
+        (unheld,) = local_jobs.admit_plan(folders, plans["lost"], run_keys=(by_step["unheld"].key,), token=token("unheld")).items
+        assert unheld.disposition == "rejected"
+        evaluated = evaluate_here("lost", "held")
+        (update,), total = states("lost", evaluated)
+        (control_update,), control_total = states("control", control)
+        assert update == control_update == 2
+        np.testing.assert_allclose(total, control_total, rtol=1e-6)
+
+        venue_host = json.loads((provider.directory(state.venue) / "host-process.json").read_bytes())["pid"]
+        os.kill(venue_host, signal.SIGKILL)
+        # The Host's keep-awake helper shares its process group and leaves when the Host is gone.
+        wait_until(lambda: not process_group_member_pids(venue_host)[0])
+        provider.remove(state.venue)
+        (gate / "hold-4").unlink()
+        (lost,) = wait_until(lambda: observe() or host.jobs(job_id=cut.job_id))
+        assert lost["state"] == "interrupted"
+        assert validity("lost") == "current"
+        resumed = remote.resume(local_jobs, cut.job_id, "local-resume")
+        assert local_terminal(resumed.job_id)["state"] == "succeeded"
+        assert validity("lost") == "current"
