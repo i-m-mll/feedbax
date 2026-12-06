@@ -16,7 +16,7 @@ from feedbax.contracts.expression_storage import AuthoredExpressionText, EXPRESS
 from feedbax.contracts.expression_text import parse_sequence_rule, print_stored_expression
 from feedbax.contracts.expression_sequence import sequence_definition
 from feedbax.contracts.expression_values import (
-    DrawValue, Expression, NameValue, SequenceValue, UnresolvedValue, ValueRecord, children,
+    DrawValue, Expression, LiteralValue, NameValue, SequenceValue, UnresolvedValue, ValueRecord, children,
 )
 
 
@@ -117,6 +117,13 @@ def family_reason(reason: str, coordinates: Mapping[str, str]) -> str:
 
 def named_index_name(key: str, value: Expression | NamedIndexValue) -> str:
     return value.label or key if isinstance(value, NamedIndexValue) else key
+
+
+def named_index_literals(rule: Mapping[str, Expression | NamedIndexValue]) -> bool:
+    """Whether every named value is a written scalar, so the index reaches data as its values rather than its keys."""
+    return all(
+        isinstance(item.value if isinstance(item, NamedIndexValue) else item, LiteralValue) for item in rule.values()
+    )
 
 
 def index_rule_count(rule: IndexRule) -> int:
