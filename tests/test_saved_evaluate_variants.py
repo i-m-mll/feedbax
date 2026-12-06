@@ -33,6 +33,11 @@ from tests.test_model_document_plan import _add_attachment, _attachment_owner
 
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def _patch(path, value, *, op="replace"):
     return {"path": path, "value": value, "op": op}
 

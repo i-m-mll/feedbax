@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import platform
 import sys
-from threading import local
+from threading import get_ident, local
 from time import time_ns
 from types import ModuleType
 
@@ -79,9 +79,16 @@ _recorder: WorkerRecorder | None = None
 _audit_installed = False
 
 
+def _here() -> WorkerRecorder | None:
+    """The recorder observing the current thread, if one is."""
+    if _recorder is not None and _recorder.thread in (None, get_ident()):
+        return _recorder
+    return None
+
+
 def _observe_open(event: str, arguments: tuple[object, ...]) -> None:
-    if event == "open" and _recorder is not None:
-        _recorder.observe_open(*arguments)
+    if event == "open" and (recorder := _here()) is not None:
+        recorder.observe_open(*arguments)
 
 
 @dataclass(frozen=True)
@@ -115,6 +122,7 @@ class WorkerRecorder:
         self.attempt: _Attempt | None = None
         self._audit = local()
         self._numerical_depth = 0
+        self.thread: int | None = None
 
     @cached_property
     def _distribution_owners(self) -> dict[str, list[str]]:
@@ -125,11 +133,14 @@ class WorkerRecorder:
         return tuple(dict.fromkeys((Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())))
 
     @contextmanager
-    def monitor(self) -> Iterator[None]:
+    def monitor(self, *, only_this_thread: bool = False) -> Iterator[None]:
+        """Observe the process, or with `only_this_thread` only the calling thread, until the context exits."""
         global _recorder, _audit_installed
         if _recorder is not None:
             raise RuntimeError("A worker recorder already owns this process")
         _recorder = self
+        self.thread = get_ident() if only_this_thread else None
+        self.entered.thread = self.host.thread = self.thread
         if not _audit_installed:
             sys.addaudithook(_observe_open)
             _audit_installed = True
@@ -139,6 +150,7 @@ class WorkerRecorder:
                 yield
         finally:
             _recorder = None
+            self.thread = self.entered.thread = self.host.thread = None
 
     @contextmanager
     def numerical_work(self) -> Iterator[None]:
@@ -293,10 +305,21 @@ class WorkerRecorder:
     def _scope(self, attempt: _Attempt) -> Iterator[None]:
         previous, self.attempt = self.attempt, attempt
         try:
-            with self.entered.collect(attempt.observe_entry), observe_declarations(attempt.observe):
+            with self.entered.collect(attempt.observe_entry), observe_declarations(self._declaration_observer(attempt)):
                 yield
         finally:
             self.attempt = previous
+
+    def _declaration_observer(self, attempt: _Attempt):
+        if self.thread is None:
+            return attempt.observe
+        thread = self.thread
+
+        def observe(family: str, key: str, definition: ResolvedDeclaration) -> None:
+            if get_ident() == thread:
+                attempt.observe(family, key, definition)
+
+        return observe
 
     def observe_open(self, filename: object, _mode: object, flags: object) -> None:
         attempt = self.attempt
@@ -536,54 +559,54 @@ class WorkerRecorder:
 @contextmanager
 def numerical_work() -> Iterator[None]:
     """Suspend protected Host observation while executing covered numerical work."""
-    if _recorder is None:
+    if (recorder := _here()) is None:
         yield
     else:
-        with _recorder.numerical_work():
+        with recorder.numerical_work():
             yield
 
 
 @contextmanager
 def nested_execution(attempt: str) -> Iterator[None]:
     """Scope an Evaluate point executing inside its producer's Train delivery."""
-    if _recorder is None:
+    if (recorder := _here()) is None:
         yield
     else:
-        with _recorder.nested(attempt):
+        with recorder.nested(attempt):
             yield
 
 
 def record_computation(snapshot: ComputationSnapshot) -> None:
-    if _recorder is not None and (attempt := _recorder.attempt) is not None:
+    if (recorder := _here()) is not None and (attempt := recorder.attempt) is not None:
         attempt.computation = snapshot
 
 
 def set_execution_prefix(ref: ExecutionEvidenceRef) -> None:
-    if _recorder is not None and (attempt := _recorder.attempt) is not None and ref not in attempt.prefixes:
+    if (recorder := _here()) is not None and (attempt := recorder.attempt) is not None and ref not in attempt.prefixes:
         attempt.prefixes.append(ref)
 
 
 def snapshot_execution(store: ImmutableArtifactBlobProvider) -> ReceiptEvidence | None:
-    if _recorder is None or _recorder.attempt is None:
+    if (recorder := _here()) is None or recorder.attempt is None:
         return None
-    return _recorder.snapshot(store)
+    return recorder.snapshot(store)
 
 
 def checkpoint_execution_endpoint(store: ImmutableArtifactBlobProvider, completed_updates: int) -> CheckpointEvidenceRoot | None:
-    if _recorder is None or _recorder.attempt is None:
+    if (recorder := _here()) is None or recorder.attempt is None:
         return None
-    return _recorder.checkpoint(store, completed_updates)
+    return recorder.checkpoint(store, completed_updates)
 
 
 def assert_execution_unchanged() -> None:
-    if _recorder is None or _recorder.attempt is None:
+    if (recorder := _here()) is None or recorder.attempt is None:
         raise RuntimeError("Validity checking requires a scoped Host recorder")
-    _recorder.ensure_unchanged()
+    recorder.ensure_unchanged()
 
 
 def execution_dependencies() -> ExecutionDependencies | None:
     """Detach observations needed to repeat an already prepared live operation."""
-    if _recorder is None or (attempt := _recorder.attempt) is None:
+    if (recorder := _here()) is None or (attempt := recorder.attempt) is None:
         return None
     return ExecutionDependencies(
         tuple((filename, frozenset(functions)) for filename, functions in attempt.entered.items()),
@@ -593,7 +616,7 @@ def execution_dependencies() -> ExecutionDependencies | None:
 
 
 def inherit_execution_dependencies(dependencies: ExecutionDependencies | None) -> None:
-    if dependencies is None or _recorder is None or (attempt := _recorder.attempt) is None:
+    if dependencies is None or (recorder := _here()) is None or (attempt := recorder.attempt) is None:
         return
     for filename, functions in dependencies.entered:
         attempt.entered[filename].update(functions)

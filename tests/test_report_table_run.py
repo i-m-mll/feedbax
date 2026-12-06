@@ -5,6 +5,7 @@ from xml.etree import ElementTree
 
 from fastapi.testclient import TestClient
 from markdown_it import MarkdownIt
+import pytest
 from pytest import approx
 
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
@@ -25,6 +26,11 @@ from tests.test_builtin_operations import _PARAMETERS, _states
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
 from tests.test_project_report_plan import _compile, _operations, _report_project
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def _table_view(checkpoint, *, state_time):

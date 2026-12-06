@@ -1,21 +1,21 @@
 """Host entrypoint for read-only result checks and quick environment replay."""
 
 from collections.abc import Callable
-from pathlib import Path
-import os
 
+from feedbax.host.delivery import current_delivery
 from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckDelivery, ValidityCheckEvidence
 from feedbax.host.io import append
 from feedbax.validity.recording import assert_execution_unchanged
 
 
 def main(argv: list[str]) -> int:
-    delivery = ValidityCheckDelivery.model_validate_json(Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes())
-    log = Path(os.environ["FEEDBAX_HOST_EVENT_LOG"])
+    current = current_delivery()
+    delivery = ValidityCheckDelivery.model_validate_json(current.input.read_bytes())
+    log = current.event_log
     try:
         verify = _observation_guard(delivery)
         verify()
-        evidence = _check(delivery)
+        evidence = _check(delivery, current.job_id)
         verify()
         assert_execution_unchanged()
     except (OSError, ValueError) as error:
@@ -52,7 +52,7 @@ def _observation_guard(delivery: ValidityCheckDelivery) -> Callable[[], None]:
     return verify
 
 
-def _check(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
+def _check(delivery: ValidityCheckDelivery, attempt: str) -> ValidityCheckEvidence:
     match delivery.request_id.partition(":")[0]:
         case "train":
             from feedbax.host.training_worker import check_train
@@ -63,10 +63,10 @@ def _check(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
 
             return check_evaluate(delivery)
         case _:
-            return _check_light(delivery)
+            return _check_light(delivery, attempt)
 
 
-def _check_light(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
+def _check_light(delivery: ValidityCheckDelivery, attempt: str) -> ValidityCheckEvidence:
     from feedbax.host.light_worker import check_light_environment
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
@@ -79,7 +79,7 @@ def _check_light(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     view.verify_bindings(previous.request, previous.inputs, excluded=previous.excluded)
     matches = check_light_environment(
         store, view.read_request(previous.request), previous.inputs, previous.products,
-        os.environ["FEEDBAX_HOST_JOB_ID"],
+        attempt,
     )
     return ValidityCheckEvidence(environment=CheckOutcome(
         outcome="equal" if matches else "different",

@@ -14,6 +14,8 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from feedbax.host.delivery import current_delivery
+
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -182,7 +184,8 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
 
 def main(argv: Sequence[str]) -> int:
     """Run one accepted delivery. The launcher owns the terminal event."""
-    events = _Events(Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]))
+    delivery = current_delivery()
+    events = _Events(delivery.event_log)
     try:
         if argv:
             events.current_phase = "binding"
@@ -192,9 +195,9 @@ def main(argv: Sequence[str]) -> int:
         with ExitStack() as recovery_views:
             result = _run(
                 events,
-                job_id=os.environ["FEEDBAX_HOST_JOB_ID"],
-                input_path=Path(os.environ["FEEDBAX_HOST_INPUT"]),
-                stop_file=Path(os.environ["FEEDBAX_HOST_STOP_FILE"]),
+                job_id=delivery.job_id,
+                input_path=delivery.input,
+                stop_file=delivery.stop_file,
                 recovery_views=recovery_views,
             )
     except Exception as exc:
@@ -490,7 +493,7 @@ def _run(
         raise ValueError("The Host delivery owns the resolved Train checkpoint input.")
 
     dependencies = (
-        read_completion_bindings()["bindings"] if "FEEDBAX_HOST_COMPLETION_BINDINGS" in os.environ else []
+        read_completion_bindings()["bindings"] if current_delivery().completion_bindings is not None else []
     )
     resume = launch.resume
     source_launch = None
@@ -643,7 +646,7 @@ def _run(
             "metrics": summary_metrics(latest_metric_arrays),
         })
         evaluate_checkpoint = None
-        if "FEEDBAX_HOST_LIVE_EVALUATE" in os.environ:
+        if current_delivery().live_evaluate is not None:
             from feedbax.host.live_evaluate_worker import live_evaluation_callback
 
             try:

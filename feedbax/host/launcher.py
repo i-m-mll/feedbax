@@ -67,14 +67,15 @@ def _outcome(log: Path, status: int, require_result: bool) -> dict:
     }
 
 
-def _terminal(log: Path, status: int, require_result: bool) -> None:
+def record_terminal(log: Path, status: int, *, require_result: bool, token: str) -> None:
+    """Append the terminal event of the delivery logging to `log`, if the worker that holds `token` accepted it."""
     if not log.exists():
         return
     with log.open("rb") as stream:
         accepted = json.loads(stream.readline())
     if (
         accepted.get("kind") == "accepted"
-        and accepted["data"].get("token") == os.environ[TOKEN_ENV]
+        and accepted["data"].get("token") == token
     ):
         outcome = _outcome(log, status, require_result)
         if outcome["outcome"] == "succeeded" and (evidence := log.with_name(EVIDENCE_FILE)).is_file():
@@ -102,9 +103,9 @@ def main(control_fd: str, profile_path: str) -> int:
                 log = Path(record["event_log"])
             else:
                 assert log is not None
-                _terminal(log, record["status"], require_result=True)
+                record_terminal(log, record["status"], require_result=True, token=os.environ[TOKEN_ENV])
                 log = None
     status = child.wait()
     if log is not None:
-        _terminal(log, status, bool(profile["warm_entrypoint"]))
+        record_terminal(log, status, require_result=bool(profile["warm_entrypoint"]), token=os.environ[TOKEN_ENV])
     return 0

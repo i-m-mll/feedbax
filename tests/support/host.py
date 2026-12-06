@@ -14,6 +14,9 @@ child process of the test are not seen here; `make test-record` fails a fast-tie
 Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
 
+`inline_host` is a Host in the pytest process whose jobs run in it too (`tests/support/inline_host.py`); it starts
+no process and is shared and cleaned up like `host`.
+
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
 Loaded as a plugin by `tests/conftest.py`, which also brings the follower-thread check, the session-end
@@ -33,7 +36,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import pytest
 
@@ -41,6 +44,9 @@ from feedbax.host import AdmissionItem, HostClient, HostError, Job, Launch
 from feedbax.host import client as _client_module
 from feedbax.host.io import OWNER_ENV
 from tests.support.hang import HANG_SECONDS
+
+if TYPE_CHECKING:
+    from tests.support.inline_host import InlineHost
 
 T = TypeVar("T")
 
@@ -251,6 +257,8 @@ def restart(host: HostClient) -> None:
     `private_host` comes back through the client, with the environment of the moment.
     """
     before = host.ping()["pid"]
+    if before == os.getpid():
+        raise AssertionError("An `inline_host` runs in the test process and cannot be restarted; mark the test `round`.")
     started = _started.get(host.root)
     os.kill(before, signal.SIGKILL)
     if started is None:
@@ -475,6 +483,35 @@ def _serve(served: _Served, namespace: str) -> Iterator[HostClient]:
         admin = _client(root)
         _stop_live(admin)
         admin.policy(**served.policy)
+
+
+@pytest.fixture(scope="session")
+def _shared_inline_host(tmp_path_factory) -> Iterator["InlineHost"]:
+    from tests.support.inline_host import InlineHost
+
+    inline = InlineHost(tmp_path_factory.mktemp("inline-host"))
+    try:
+        yield inline
+    finally:
+        inline.stop()
+
+
+@pytest.fixture
+def inline_host(_shared_inline_host) -> Iterator[HostClient]:
+    """The pytest process's Host that runs in this process and runs its jobs' deliveries here; see `inline_host`.
+
+    It is shared like `host`: each test's keys are namespaced, its live jobs are stopped when it ends, and the
+    policy is restored.
+    """
+    inline = _shared_inline_host
+    if not inline.running():
+        pytest.fail(f"The inline Host at {inline.root} has stopped.")
+    admin = _client(inline.root)
+    policy = admin.policy()
+    with _following(inline.root, f"t{next(_tests)}-"):
+        yield _client(inline.root)
+        _stop_live(admin)
+        admin.policy(**policy)
 
 
 @pytest.fixture
