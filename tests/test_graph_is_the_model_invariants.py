@@ -224,41 +224,38 @@ def test_acausal_composite_uses_interior_solver_not_outer_dt() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _composite_type_names() -> list[str]:
-    registry = ComponentRegistry()
-    return sorted(
-        definition.name
-        for definition in registry.list_all()
-        if required_interior_domain(definition.name, registry) is not None
-    )
-
-
-@pytest.mark.parametrize("node_type", _composite_type_names())
-def test_missing_subgraph_raises_for_every_composite_type(node_type: str) -> None:
+def test_missing_subgraph_raises_for_every_composite_type() -> None:
     """No composite type may build, default, or synthesise an absent interior."""
     registry = _registry()
-    meta = registry.get(node_type)
-    assert meta is not None
-    # Supply declared-required outer params so the failure is unambiguously
-    # about the missing interior rather than about parameter validation.
-    params = {schema.name: schema.default for schema in meta.param_schema if schema.required}
-    spec = GraphSpec(
-        nodes={
-            "plant": ComponentSpec(
-                type=node_type,
-                params=params,
-                input_ports=list(meta.input_ports),
-                output_ports=list(meta.output_ports),
-            )
-        }
-    )
-
-    with pytest.raises(ValueError) as exc_info:
-        spec_to_graph(spec, registry)
-
-    message = str(exc_info.value)
-    assert "plant" in message, message
-    assert "subgraph" in message.lower() or "interior" in message.lower(), message
+    composites = [
+        definition for definition in registry.list_all()
+        if required_interior_domain(definition.name, registry) is not None
+    ]
+    assert composites
+    accepted = {}
+    for meta in composites:
+        # Supply declared-required outer params so the failure is unambiguously
+        # about the missing interior rather than about parameter validation.
+        params = {schema.name: schema.default for schema in meta.param_schema if schema.required}
+        spec = GraphSpec(
+            nodes={
+                "plant": ComponentSpec(
+                    type=meta.name,
+                    params=params,
+                    input_ports=list(meta.input_ports),
+                    output_ports=list(meta.output_ports),
+                )
+            }
+        )
+        try:
+            spec_to_graph(spec, registry)
+        except ValueError as error:
+            message = str(error)
+            if "plant" not in message or not ("subgraph" in message.lower() or "interior" in message.lower()):
+                accepted[meta.name] = message
+        else:
+            accepted[meta.name] = "built"
+    assert not accepted, accepted
 
 
 @pytest.mark.parametrize("node_type", ["feedbax.RecurrentController", "feedbax.SimpleFeedbackLoop"])

@@ -1,6 +1,5 @@
 """The authored Model address identifies exactly one typed element or field."""
 
-from hypothesis import given, strategies as st
 from pydantic import ValidationError
 import pytest
 
@@ -11,41 +10,52 @@ from feedbax.contracts.project_sweep import (
 )
 
 
-def _record(tag, value, **fields):
-    return st.fixed_dictionaries({tag: st.just(value), **fields})
+def _strategies():
+    """The Model ids, field parents and elements Hypothesis draws, built when a property test first runs."""
+    from hypothesis import strategies as st
+
+    def record(tag, value, **fields):
+        return st.fixed_dictionaries({tag: st.just(value), **fields})
+
+    ids = st.one_of(
+        st.sampled_from(("inputs", "outputs", "valve-left", "01")),
+        st.from_regex(r"[A-Za-z_][A-Za-z0-9_-]{0,10}", fullmatch=True),
+    )
+    ports = record("kind", "port", end=st.one_of(
+        record("owner", "component", component=ids, port=ids, direction=st.sampled_from(("input", "output", "physical"))),
+        *(record("owner", boundary, port=ids) for boundary in ("inputs", "outputs", "boundary")),
+    ))
+    wires = record("kind", "wire", id=ids)
+    attachments = record("kind", "attachment", id=ids, parent=st.one_of(ports, wires))
+    parents = st.one_of(
+        record("kind", "graph"), record("kind", "component", id=ids),
+        record("kind", "physical_connection", id=ids), ports, wires, attachments,
+    )
+    parts = st.one_of(
+        st.integers(min_value=0, max_value=2**53 - 1),
+        st.sampled_from(("0", "001", "quote\"", "path/part", "a.b#c", "a..b", "_", "line\nbreak")),
+        st.text(st.characters(exclude_categories=("Cs",)), max_size=12),
+    )
+    elements = st.one_of(
+        parents, record("kind", "inputs"), record("kind", "outputs"),
+        record("kind", "field", parent=parents, path=st.lists(parts, min_size=1, max_size=4)),
+    )
+    return st, ids, parents, parts, elements
 
 
-_IDS = st.one_of(
-    st.sampled_from(("inputs", "outputs", "valve-left", "01")),
-    st.from_regex(r"[A-Za-z_][A-Za-z0-9_-]{0,10}", fullmatch=True),
-)
-_PORTS = _record("kind", "port", end=st.one_of(
-    _record("owner", "component", component=_IDS, port=_IDS, direction=st.sampled_from(("input", "output", "physical"))),
-    *(_record("owner", boundary, port=_IDS) for boundary in ("inputs", "outputs", "boundary")),
-))
-_WIRES = _record("kind", "wire", id=_IDS)
-_ATTACHMENTS = _record("kind", "attachment", id=_IDS, parent=st.one_of(_PORTS, _WIRES))
-_PARENTS = st.one_of(
-    _record("kind", "graph"), _record("kind", "component", id=_IDS),
-    _record("kind", "physical_connection", id=_IDS), _PORTS, _WIRES, _ATTACHMENTS,
-)
-_PARTS = st.one_of(
-    st.integers(min_value=0, max_value=2**53 - 1),
-    st.sampled_from(("0", "001", "quote\"", "path/part", "a.b#c", "a..b", "_", "line\nbreak")),
-    st.text(st.characters(exclude_categories=("Cs",)), max_size=12),
-)
-_ELEMENTS = st.one_of(
-    _PARENTS, _record("kind", "inputs"), _record("kind", "outputs"),
-    _record("kind", "field", parent=_PARENTS, path=st.lists(_PARTS, min_size=1, max_size=4)),
-)
+def test_authored_model_address_round_trips_every_element_shape():
+    from hypothesis import given
 
+    st, ids, _, _, elements = _strategies()
 
-@given(composites=st.lists(_IDS, max_size=3), element=_ELEMENTS)
-def test_authored_model_address_round_trips_every_element_shape(composites, element):
-    address = ModelAddress.model_validate({"composites": composites, "element": element})
-    stored = address.to_authored_text()
-    assert ModelAddress.from_authored_text(stored) == address
-    assert ModelAddress.from_authored_text(stored).to_authored_text() == stored
+    @given(composites=st.lists(ids, max_size=3), element=elements)
+    def round_trips(composites, element):
+        address = ModelAddress.model_validate({"composites": composites, "element": element})
+        stored = address.to_authored_text()
+        assert ModelAddress.from_authored_text(stored) == address
+        assert ModelAddress.from_authored_text(stored).to_authored_text() == stored
+
+    round_trips()
 
 
 def test_compact_spelling_distinguishes_boundaries_positions_and_quoted_keys():
@@ -81,19 +91,26 @@ def test_authored_model_address_refuses_malformed_and_noncanonical_spelling(text
         ModelAddress.from_authored_text(text)
 
 
-@given(composites=st.lists(_IDS, max_size=3), parent=_PARENTS, parts=st.lists(_PARTS, min_size=1, max_size=4))
-def test_sweep_targets_round_trip_compact_typed_fields(composites, parent, parts):
-    address = ModelAddress.model_validate({
-        "composites": composites, "element": {"kind": "field", "parent": parent, "path": parts},
-    })
-    for scope in (None, ("documents", "reach-model"), ("steps", "train")):
-        text = model_field_path(address, scope)
-        axis = ListedAxis(path=text, values=[1])
-        target = model_field_target(axis.path)
-        assert target.address == address
-        assert target.scope == scope
-        write = OverridePatch(path=text, value=1)
-        assert sweep_patch(write.path, SetValue(value=1)).address == address
+def test_sweep_targets_round_trip_compact_typed_fields():
+    from hypothesis import given
+
+    st, ids, parents, parts, _ = _strategies()
+
+    @given(composites=st.lists(ids, max_size=3), parent=parents, parts=st.lists(parts, min_size=1, max_size=4))
+    def round_trips(composites, parent, parts):
+        address = ModelAddress.model_validate({
+            "composites": composites, "element": {"kind": "field", "parent": parent, "path": parts},
+        })
+        for scope in (None, ("documents", "reach-model"), ("steps", "train")):
+            text = model_field_path(address, scope)
+            axis = ListedAxis(path=text, values=[1])
+            target = model_field_target(axis.path)
+            assert target.address == address
+            assert target.scope == scope
+            write = OverridePatch(path=text, value=1)
+            assert sweep_patch(write.path, SetValue(value=1)).address == address
+
+    round_trips()
 
 
 def test_checkpoint_rule_target_is_disjoint_and_legacy_sweep_addresses_are_refused():
