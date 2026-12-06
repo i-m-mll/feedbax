@@ -92,8 +92,9 @@ export interface MapSceneEdge extends MapEdge {
 
 /**
  * What the map draws: the steps outside collapsed or hidden groups, in their layout order; each expanded group as a
- * frame around its steps; each collapsed group as one card. An edge to or from a collapsed group's step is merged
- * with the others between the same two cards; an edge to or from a hidden step is not drawn.
+ * frame around its steps; each collapsed group as one card. A group holds only the steps the layout has, and one with
+ * none is not drawn. An edge to or from a collapsed group's step is merged with the others between the same two
+ * cards; an edge to or from a hidden step is not drawn.
  */
 export interface MapScene {
   readonly steps: readonly PlanStepView[];
@@ -104,7 +105,10 @@ export interface MapScene {
   readonly order: readonly ({ readonly kind: 'step'; readonly step: PlanStepView } | { readonly kind: 'group'; readonly group: MapGroup })[];
 }
 
-export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, groups: readonly MapGroup[]): MapScene {
+export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, allGroups: readonly MapGroup[]): MapScene {
+  const laid = new Set(layout.steps.map(({ id }) => id));
+  const groups = allGroups.map((group) => group.steps.every(({ id }) => laid.has(id)) ? group
+    : { ...group, steps: group.steps.filter(({ id }) => laid.has(id)) }).filter(({ steps }) => steps.length);
   const owner = new Map<string, MapGroup>();
   for (const group of groups) for (const step of group.steps) owner.set(step.id, group);
   const card = (stepId: string) => {

@@ -53,3 +53,13 @@ it('merges a collapsed group\'s edges into one per neighbouring card, with their
     [group, 'report', 2], ['load', group, 2],
   ].sort());
 });
+
+// Catches: an isolated map drawing a collapsed card or an empty frame for a group none of whose steps it draws.
+it('draws a group with only the steps the layout has, and not at all when it has none', () => {
+  const shown = steps.filter(({ id }) => ['load', 'fit', 'report'].includes(id));
+  const groups = mapGroups(steps, [{ name: 'Imported ensembles', collapsed: true }]);
+  const scene = mapScene(layoutPipelineMap({ steps: shown, edges: [] }), groups);
+  expect(scene.collapsed.map(({ name, steps: members }) => [name, members.map(({ id }) => id)])).toEqual([['Imported ensembles', ['fit']]]);
+  expect(scene.frames).toEqual([]);
+  expect(scene.order.filter(({ kind }) => kind === 'group')).toHaveLength(1);
+});

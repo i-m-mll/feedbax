@@ -1134,6 +1134,11 @@ export function StudioPipelineMap({
     [isolation, mode, plan, fullLayout]);
   const layout = useMemo(() => isolatedPlan ? layoutPipelineMap(isolatedPlan) : fullLayout, [isolatedPlan, fullLayout]);
   const scene = isolatedPlan && isolation ? JSON.stringify(isolation.view) : '';
+  const isolatedStep = isolatedPlan && isolation?.view.stepId;
+  // The group that holds the isolated step is drawn open, so that the step is.
+  const drawnGroups = useMemo(() => (groups?.groups ?? noGroups).map((group) =>
+    isolatedStep && (group.collapsed || group.hidden) && group.steps.some(({ id }) => id === isolatedStep)
+      ? { ...group, collapsed: false, hidden: false } : group), [groups, isolatedStep]);
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
   const selectedSteps = state.selection?.kind === 'steps' ? state.selection.stepIds
@@ -1170,8 +1175,8 @@ export function StudioPipelineMap({
     () => focus && upstream && downstream ? focusedMapEdgePairs(plan.edges, roots, upstream, downstream) : null,
     [focus, roots, upstream, downstream, plan.edges],
   );
-  const hiddenSteps = useMemo(() => new Set((groups?.groups ?? noGroups).filter(({ hidden }) => hidden)
-    .flatMap((group) => group.steps.map(({ id }) => id))), [groups]);
+  const hiddenSteps = useMemo(() => new Set(drawnGroups.filter(({ hidden }) => hidden)
+    .flatMap((group) => group.steps.map(({ id }) => id))), [drawnGroups]);
   const strongEdges = new Set(layout.edges.filter(({ from, to }) =>
     focusPairs ? focusPairs.has(mapEdgePair(from, to)) : !documentScope &&
       (ancestry.upstream.has(from) && ancestry.upstream.has(to) ||
@@ -1219,7 +1224,7 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} leave={leaveIsolation} groups={groups?.groups ?? noGroups} frameCommands={groups?.commands}
+          <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} leave={leaveIsolation} groups={drawnGroups} frameCommands={groups?.commands}
             groupCard={(group, compact) => <CollapsedGroupCard group={group} compact={compact}
               status={<StatusCounts step={groupStep(group)} />}
               selected={group.steps.every(({ id }) => selectedSteps.includes(id))}
