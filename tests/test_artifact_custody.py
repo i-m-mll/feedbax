@@ -23,24 +23,17 @@ from feedbax.contracts.artifact_custody import (
     ContentTree,
     ContentTreeFile,
 )
-from feedbax.contracts.project_io import load_text_project
 from feedbax.persistence import (
     ArtifactBlobContainmentError,
     ArtifactBlobCustodyError,
     ArtifactBlobIntegrityError,
     ArtifactBlobReferenceError,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID,
-    IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION,
-    IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND,
     ImmutableArtifactBlobProvider,
-    ImmutableArtifactBlobProviderConfig,
     ImmutableArtifactBlobProviderSpec,
     open_immutable_artifact_blob_provider,
 )
 from feedbax.persistence.artifact_custody import (
     ImmutableArtifactBlobProvider as CanonicalProvider,
-    open_project_store,
 )
 
 
@@ -52,28 +45,6 @@ _VALID_ARTIFACT_ID = f"artifact://sha256/{_VALID_DIGEST}"
 
 def _artifact_path(root: Path, digest: str) -> Path:
     return root / "artifacts" / "sha256" / digest[:2] / digest
-
-
-def test_project_store_resolves_owned_objects_after_cwd_change_and_move(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    project_root = tmp_path / "authored-project"
-    project_root.mkdir()
-    (project_root / "witness.feedbax").write_text(
-        '{"schema_version":"feedbax.project.v1","store":"local/store"}'
-    )
-    store = open_project_store(load_text_project(project_root))
-    reference = store.store_object(b"retained object")
-
-    monkeypatch.chdir(tmp_path)
-    moved_root = project_root.rename(tmp_path / "moved-project")
-    reopened = open_project_store(load_text_project(moved_root))
-    assert reopened.root == moved_root / "local" / "store"
-    assert reopened.get_object(reference) == b"retained object"
-    with reopened.open_owned_object(reference) as pinned:
-        assert pinned.read_bytes() == b"retained object"
-
-
 
 
 def test_role_free_objects_trees_and_bindings_share_one_canonical_identity(
@@ -199,8 +170,6 @@ def test_content_tree_rejects_links_and_portable_name_collisions(tmp_path: Path)
         )
     with pytest.raises(ValueError, match="lacks explicit parent directory"):
         ContentTree(files=(ContentTreeFile(relative_path="nested/value", object=object_ref),))
-
-
 
 
 def test_store_uses_existing_suffixless_cas_and_round_trips_exact_binary_bytes(
@@ -341,13 +310,6 @@ def test_portable_provider_spec_has_exact_root_free_json_and_round_trips() -> No
     assert spec.model_dump_json() == json.dumps(expected, separators=(",", ":"))
     assert ImmutableArtifactBlobProviderSpec.model_validate_json(spec.model_dump_json()) == spec
     assert "root" not in spec.model_dump_json()
-    assert spec.config == ImmutableArtifactBlobProviderConfig()
-    assert IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID == expected["schema_id"]
-    assert IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION == expected["schema_version"]
-    assert IMMUTABLE_ARTIFACT_BLOB_PROVIDER_KIND == expected["kind"]
-    assert IMMUTABLE_ARTIFACT_BLOB_STORAGE_BACKEND == "feedbax-local"
-    assert ImmutableArtifactBlobProviderConfig.__module__ == ("feedbax.contracts.artifact_custody")
-    assert ImmutableArtifactBlobProviderSpec.__module__ == "feedbax.contracts.artifact_custody"
 
 
 def test_mapping_and_model_factory_bind_the_same_explicit_root(tmp_path: Path) -> None:

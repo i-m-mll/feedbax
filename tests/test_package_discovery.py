@@ -172,13 +172,21 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
     return store, run_worker, publish, log
 
 
-def test_managed_worker_runs_the_installed_operation(installed_site, monkeypatch, tmp_path):
+def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_its_provider(
+    installed_site, monkeypatch, tmp_path,
+):
+    """Caught: the Host committing a result whose provider is not the one the job was admitted with."""
     monkeypatch.syspath_prepend(str(installed_site))
     store, run_worker, publish, log = _shift_delivery(installed_site, tmp_path)
     worker = run_worker()
     assert worker.returncode == 0, worker.stderr
     result = json.loads(log.read_text())["data"]
     assert result["outcome"] == "succeeded"
+    with pytest.raises(ValueError):
+        publish(result["provider"] | {"version": "9.9.9"})
+    with pytest.raises(ValueError):
+        publish(None)
+    assert SuccessView(store).attempt_ref("test-attempt") is None
     publish(result["provider"])
     receipt = SuccessView(store).read_attempt("test-attempt").receipt
     provider = receipt.provider
@@ -201,20 +209,6 @@ def test_a_worker_refuses_a_declaration_that_changed_after_planning(installed_si
     store, run_worker, _, log = _shift_delivery(installed_site, tmp_path, planned)
     assert run_worker().returncode != 0
     assert not log.read_text(), "the worker computed under a declaration it was not admitted with"
-
-
-def test_the_host_refuses_a_result_from_another_provider(installed_site, monkeypatch, tmp_path):
-    """Caught: the Host committing a result whose provider is not the one the job was admitted with."""
-    monkeypatch.syspath_prepend(str(installed_site))
-    store, run_worker, publish, log = _shift_delivery(installed_site, tmp_path)
-    worker = run_worker()
-    assert worker.returncode == 0, worker.stderr
-    provider = json.loads(log.read_text())["data"]["provider"]
-    with pytest.raises(ValueError):
-        publish(provider | {"version": "9.9.9"})
-    with pytest.raises(ValueError):
-        publish(None)
-    assert SuccessView(store).attempt_ref("test-attempt") is None
 
 
 def test_describe_fails_if_an_installed_package_cannot_import(installed_site, tmp_path):
