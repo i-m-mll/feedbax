@@ -165,7 +165,18 @@ _PRESENTATION = {
 }
 
 type _Observe = Callable[[Project], object]
-_meaning = partial(project_file_meaning, registries=StoredRegionRegistries())
+_regions = StoredRegionRegistries()
+
+
+@pytest.fixture(autouse=True)
+def _installed_regions():
+    """Read each test with the application it installs: some install the reaching task or a training method."""
+    global _regions
+    _regions = StoredRegionRegistries()
+
+
+def _meaning(model):
+    return project_file_meaning(model, registries=_regions)
 
 
 def _read(files: Mapping[str, bytes], root: Path, observe: _Observe | None):
