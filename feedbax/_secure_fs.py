@@ -12,7 +12,10 @@ import errno
 import os
 import stat
 import sys
-from collections.abc import Callable, Iterable
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import TypeAlias
@@ -331,6 +334,60 @@ def open_existing_file(
     )
 
 
+def _absolute_directory(
+    directory: Path | str, *, create: bool, error_factory: ErrorFactory, context: str,
+) -> Path:
+    absolute_directory = canonicalize_trusted_system_aliases(directory)
+    if not Path(absolute_directory.anchor).anchor:
+        raise error_factory(f"{context} must resolve to an absolute path: {directory}")
+    require_secure_path_capabilities(
+        SecurePathRigor.DIRECTORY_IDENTITY,
+        error_factory=error_factory,
+        extra_dir_fd_operations=((os.mkdir,) if create else ()),
+    )
+    return absolute_directory
+
+
+def _open_chain_component(
+    component: str,
+    path: Path,
+    *,
+    parent: int,
+    create: bool,
+    error_factory: ErrorFactory,
+    context: str,
+    create_mode: int,
+) -> tuple[int, os.stat_result]:
+    try:
+        return open_existing_path(
+            component,
+            rigor=SecurePathRigor.DIRECTORY_IDENTITY,
+            error_factory=error_factory,
+            context=f"{context} component {path}",
+            dir_fd=parent,
+        )
+    except FileNotFoundError:
+        if not create:
+            raise
+    try:
+        os.mkdir(component, mode=create_mode, dir_fd=parent)
+    except FileExistsError:
+        pass
+    return open_existing_path(
+        component,
+        rigor=SecurePathRigor.DIRECTORY_IDENTITY,
+        error_factory=error_factory,
+        context=f"{context} component {path}",
+        dir_fd=parent,
+    )
+
+
+def _chain_error(exc: OSError, *, error_factory: ErrorFactory, context: str) -> Exception:
+    if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+        return error_factory(f"{context} traverses a symlink or non-directory")
+    return exc
+
+
 def open_directory_chain(
     directory: Path | str,
     *,
@@ -340,15 +397,10 @@ def open_directory_chain(
     create_mode: int = 0o777,
 ) -> list[DirectoryRecord]:
     """Open every component of an absolute path without following links."""
-    absolute_directory = canonicalize_trusted_system_aliases(directory)
-    anchor = Path(absolute_directory.anchor)
-    if not anchor.anchor:
-        raise error_factory(f"{context} must resolve to an absolute path: {directory}")
-    require_secure_path_capabilities(
-        SecurePathRigor.DIRECTORY_IDENTITY,
-        error_factory=error_factory,
-        extra_dir_fd_operations=((os.mkdir,) if create else ()),
+    absolute_directory = _absolute_directory(
+        directory, create=create, error_factory=error_factory, context=context,
     )
+    anchor = Path(absolute_directory.anchor)
     records: list[DirectoryRecord] = []
     try:
         descriptor, anchor_stat = open_existing_path(
@@ -361,38 +413,213 @@ def open_directory_chain(
         current_path = anchor
         for component in absolute_directory.parts[1:]:
             current_path /= component
-            try:
-                next_descriptor, next_stat = open_existing_path(
-                    component,
-                    rigor=SecurePathRigor.DIRECTORY_IDENTITY,
-                    error_factory=error_factory,
-                    context=f"{context} component {current_path}",
-                    dir_fd=records[-1][1],
-                )
-            except FileNotFoundError:
-                if not create:
-                    raise
-                try:
-                    os.mkdir(component, mode=create_mode, dir_fd=records[-1][1])
-                except FileExistsError:
-                    pass
-                next_descriptor, next_stat = open_existing_path(
-                    component,
-                    rigor=SecurePathRigor.DIRECTORY_IDENTITY,
-                    error_factory=error_factory,
-                    context=f"{context} component {current_path}",
-                    dir_fd=records[-1][1],
-                )
+            next_descriptor, next_stat = _open_chain_component(
+                component, current_path, parent=records[-1][1], create=create,
+                error_factory=error_factory, context=context, create_mode=create_mode,
+            )
             records.append((current_path, next_descriptor, next_stat))
         return records
     except OSError as exc:
         close_directory_chain(records, raise_errors=False)
-        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-            raise error_factory(f"{context} traverses a symlink or non-directory") from exc
-        raise
+        error = _chain_error(exc, error_factory=error_factory, context=context)
+        if error is exc:
+            raise
+        raise error from exc
     except Exception:
         close_directory_chain(records, raise_errors=False)
         raise
+
+
+class _HeldDirectory:
+    """One directory of the process's held chains: its descriptor and the identity it was opened with."""
+
+    __slots__ = ("key", "path", "name", "descriptor", "opened", "parent", "children", "users", "used")
+
+    def __init__(
+        self, key: tuple[str, ...], path: Path, name: str, descriptor: int,
+        opened: os.stat_result, parent: _HeldDirectory | None,
+    ) -> None:
+        self.key = key
+        self.path = path
+        self.name = name
+        self.descriptor = descriptor
+        self.opened = opened
+        self.parent = parent
+        self.children: set[_HeldDirectory] = set()
+        self.users = 0
+        self.used = 0.0
+
+    def still_named(self) -> bool:
+        """Whether this directory's name in its held parent, or the anchor itself, is still this directory."""
+        try:
+            if self.parent is None:
+                named = os.stat(self.path, follow_symlinks=False)
+            else:
+                named = os.stat(self.name, dir_fd=self.parent.descriptor, follow_symlinks=False)
+        except OSError:
+            return False
+        return stat.S_ISDIR(named.st_mode) and _identity(named) == _identity(self.opened)
+
+
+class _HeldDirectories:
+    """The directory chains this process is using, kept open while in use and for a short idle time.
+
+    A chain is reused only after every held directory in it is proved to be still named by its
+    path, by the same no-follow descriptor-relative stat a fresh open checks; any other directory
+    is opened as `open_directory_chain` opens it. A held directory is never closed while in use.
+    """
+
+    def __init__(self, *, limit: int, idle_seconds: float) -> None:
+        self._limit = limit
+        self._idle_seconds = idle_seconds
+        self._reset()
+
+    def _reset(self) -> None:
+        self._lock = threading.Condition()
+        self._held: dict[tuple[str, ...], _HeldDirectory] = {}
+        self._reaper: threading.Thread | None = None
+        self._reaper_idle = False
+
+    def after_fork_in_child(self) -> None:
+        held = list(self._held.values())
+        self._reset()
+        close_descriptors((entry.descriptor for entry in held), raise_errors=False)
+
+    def acquire(
+        self, directory: Path, *, create: bool, error_factory: ErrorFactory, context: str,
+        create_mode: int,
+    ) -> list[_HeldDirectory]:
+        parts = directory.parts
+        chain: list[_HeldDirectory] = []
+        with self._lock:
+            try:
+                parent: _HeldDirectory | None = None
+                for index, name in enumerate(parts):
+                    key = parts[: index + 1]
+                    held = self._held.get(key)
+                    if held is None or held.parent is not parent or not held.still_named():
+                        if held is not None:
+                            self._forget(held)
+                        held = self._open(
+                            key, name, parent, create=create, error_factory=error_factory,
+                            context=context, create_mode=create_mode,
+                        )
+                    chain.append(held)
+                    parent = held
+            except OSError as exc:
+                error = _chain_error(exc, error_factory=error_factory, context=context)
+                if error is exc:
+                    raise
+                raise error from exc
+            for held in chain:
+                held.users += 1
+            if self._reaper is None:
+                self._reaper = threading.Thread(
+                    target=self._reap, name="feedbax-held-directories", daemon=True,
+                )
+                self._reaper.start()
+        return chain
+
+    def release(self, chain: list[_HeldDirectory]) -> None:
+        now = time.monotonic()
+        with self._lock:
+            for held in chain:
+                held.users -= 1
+                held.used = now
+                if held.users == 0 and self._held.get(held.key) is not held:
+                    os.close(held.descriptor)
+            while len(self._held) > self._limit:
+                idle = [held for held in self._held.values() if held.users == 0]
+                if not idle:
+                    break
+                self._forget(min(idle, key=lambda held: held.used))
+            if self._reaper_idle:
+                self._lock.notify()
+
+    def _open(
+        self, key: tuple[str, ...], name: str, parent: _HeldDirectory | None, *, create: bool,
+        error_factory: ErrorFactory, context: str, create_mode: int,
+    ) -> _HeldDirectory:
+        path = Path(*key)
+        if parent is None:
+            descriptor, opened = open_existing_path(
+                path,
+                rigor=SecurePathRigor.DIRECTORY_IDENTITY,
+                error_factory=error_factory,
+                context=f"{context} anchor",
+            )
+        else:
+            descriptor, opened = _open_chain_component(
+                name, path, parent=parent.descriptor, create=create,
+                error_factory=error_factory, context=context, create_mode=create_mode,
+            )
+        held = _HeldDirectory(key, path, name, descriptor, opened, parent)
+        self._held[key] = held
+        if parent is not None:
+            parent.children.add(held)
+        return held
+
+    def _forget(self, held: _HeldDirectory) -> None:
+        """Stop holding a directory and everything held beneath it; close what is not in use."""
+        for child in list(held.children):
+            self._forget(child)
+        if self._held.get(held.key) is held:
+            del self._held[held.key]
+        if held.parent is not None:
+            held.parent.children.discard(held)
+        if held.users == 0:
+            os.close(held.descriptor)
+
+    def _reap(self) -> None:
+        with self._lock:
+            while True:
+                idle = [held for held in self._held.values() if held.users == 0]
+                if not idle:
+                    self._reaper_idle = True
+                    self._lock.wait()
+                    self._reaper_idle = False
+                    continue
+                expires = min(held.used for held in idle) + self._idle_seconds
+                now = time.monotonic()
+                if expires > now:
+                    self._lock.wait(expires - now)
+                    continue
+                for held in idle:
+                    if self._held.get(held.key) is held and held.used + self._idle_seconds <= now:
+                        self._forget(held)
+
+
+_HELD_DIRECTORIES = _HeldDirectories(limit=64, idle_seconds=5.0)
+os.register_at_fork(after_in_child=_HELD_DIRECTORIES.after_fork_in_child)
+
+
+@contextmanager
+def directory_chain(
+    directory: Path | str,
+    *,
+    create: bool,
+    error_factory: ErrorFactory,
+    context: str,
+    create_mode: int = 0o777,
+) -> Iterator[list[DirectoryRecord]]:
+    """Yield the open chain of every component of an absolute path, reached without following links.
+
+    The descriptors belong to the process and stay open between uses; each use first proves the
+    held chain still names the path. Threads share them, so a caller uses them only as the
+    directory of descriptor-relative calls: it never closes one or reads a directory stream
+    through one. The stat of each record is the one its directory was opened with.
+    """
+    absolute_directory = _absolute_directory(
+        directory, create=create, error_factory=error_factory, context=context,
+    )
+    chain = _HELD_DIRECTORIES.acquire(
+        absolute_directory, create=create, error_factory=error_factory, context=context,
+        create_mode=create_mode,
+    )
+    try:
+        yield [(held.path, held.descriptor, held.opened) for held in chain]
+    finally:
+        _HELD_DIRECTORIES.release(chain)
 
 
 def recheck_directory_chain(

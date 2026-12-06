@@ -19,8 +19,7 @@ from uuid import uuid4
 
 from feedbax._secure_fs import (
     SecurePathRigor,
-    close_directory_chain,
-    open_directory_chain,
+    directory_chain,
     open_existing_file,
     recheck_directory_chain,
 )
@@ -2807,10 +2806,9 @@ def _verified_training_receipt(
 
 
 def _read_training_metric_names(path: Path, receipt: JobReceipt, job_id: str) -> tuple[str, ...]:
-    directories = open_directory_chain(
+    with directory_chain(
         path.parent, create=False, error_factory=ValueError, context="training receipt"
-    )
-    try:
+    ) as directories:
         descriptor, _ = open_existing_file(
             path.name, dir_fd=directories[-1][1],
             rigor=SecurePathRigor.REGULAR_FILE_IDENTITY,
@@ -2819,8 +2817,6 @@ def _read_training_metric_names(path: Path, receipt: JobReceipt, job_id: str) ->
         with os.fdopen(descriptor, "rb") as stream:
             raw = stream.read()
         recheck_directory_chain(directories, error_factory=ValueError, context="training receipt")
-    finally:
-        close_directory_chain(directories)
     if sha256(raw).hexdigest() != receipt.manifest_sha256 or not raw.lstrip().startswith(b"{"):
         raise ValueError("The training manifest has changed.")
     manifest = load_manifest_bytes(raw)

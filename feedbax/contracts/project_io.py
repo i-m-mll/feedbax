@@ -17,8 +17,7 @@ from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from feedbax._secure_fs import (
     SecurePathRigor,
-    close_directory_chain,
-    open_directory_chain,
+    directory_chain,
     open_existing_file,
     recheck_directory_chain,
 )
@@ -106,8 +105,7 @@ class TextProjectExternalInputs:
 
     def _read_target(self, target: Path) -> bytes:
         context = "pinned project input"
-        chain = open_directory_chain(target.parent, create=False, error_factory=OSError, context=context)
-        try:
+        with directory_chain(target.parent, create=False, error_factory=OSError, context=context) as chain:
             if self.authority_identity is not None:
                 for path, _, info in chain:
                     if path == self.authority and (info.st_dev, info.st_ino) == self.authority_identity:
@@ -122,8 +120,6 @@ class TextProjectExternalInputs:
                 raw = stream.read()
             recheck_directory_chain(chain, error_factory=OSError, context=context)
             return raw
-        finally:
-            close_directory_chain(chain)
 
     def read(self, name: str) -> bytes:
         source = self.root / name
