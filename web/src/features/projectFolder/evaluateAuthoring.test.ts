@@ -19,7 +19,6 @@ it('keeps open and bounded cadences as authored rules', () => {
   expect(checkpointDraftRule({ kind: 'every', every: 7, from: null, through: null })).toEqual({ rule: [{ every: 7 }] });
   const bounded = [{ every: 7, from: 8, through: 21 }];
   expect(checkpointDraftRule(checkpointDraft(bounded))).toEqual({ rule: bounded });
-  expect(editableCheckpointRule([{ at: 10 }, { every: 100 }])).toBeUndefined();
   expect(editableCheckpointRule({ every_k: 7, through: 21 })).toBeUndefined();
   expect(editableCheckpointRule({ batches: [14, 7] })).toBeUndefined();
 });
@@ -125,4 +124,19 @@ it('reads update 0 of a fresh run and not the origin of a continuation', () => {
   expect(checkpointDraftRule({ kind: 'at', at: 0 }, range(0))).toEqual({ rule: { at: 0 } });
   expect(checkpointDraftRule({ kind: 'at', at: 4 }, range(4))).toHaveProperty('problem.field', 'at');
   expect(checkpointDraftRule({ kind: 'at', at: 5 }, range(4))).toEqual({ rule: { at: 5 } });
+});
+
+// Catches a rule of several clauses losing a clause, or an empty cadence row saved as a clause, when the editor holds it.
+it('keeps every clause of a rule through its editor and leaves out an empty cadence', () => {
+  const rule = [{ at: 10 }, { at: 50 }, { every: 100, from: 0 }, { every: 7, through: 40 }];
+  expect(checkpointDraftRule(checkpointDraft(editableCheckpointRule(rule)!))).toEqual({ rule });
+  const draft = checkpointDraft([{ every: 100 }], ['clauses']);
+  expect(draft.kind).toBe('clauses');
+  if (draft.kind !== 'clauses') return;
+  const added = { ...draft, cadences: [...draft.cadences, { every: null, from: null, through: null }] };
+  expect(checkpointDraftRule(added)).toEqual({ rule: [{ every: 100 }] });
+  const unbounded = { ...draft, cadences: [{ every: null, from: 5, through: null }] };
+  expect(checkpointDraftRule(unbounded).rule).toBeUndefined();
+  const reversed = { ...draft, cadences: [{ every: 5, from: 20, through: 10 }] };
+  expect(checkpointDraftRule(reversed).problem?.field).toBe('through.0');
 });

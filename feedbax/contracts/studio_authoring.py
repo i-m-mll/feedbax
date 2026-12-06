@@ -150,6 +150,12 @@ class StudioAuthoringSequence(StrictModel):
     kind: Literal["sequence"]
 
 
+class StudioAuthoringCheckpointRule(StrictModel):
+    """A list of update clauses, as a Train step's checkpoint rule."""
+
+    kind: Literal["checkpoint_rule"]
+
+
 class StudioAuthoringSource(StrictModel):
     kind: Literal["document", "step", "variant"]
     name: str
@@ -163,7 +169,7 @@ class StudioAuthoringField(StrictModel):
     source: StudioAuthoringSource | None
     control: (
         Annotated[
-            StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence,
+            StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule,
             Field(discriminator="kind"),
         ] | None
     )

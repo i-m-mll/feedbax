@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { TrialsEditor } from "./StudioEvaluateAuthoring";
+import { CheckpointEditor, TrialsEditor } from "./StudioEvaluateAuthoring";
 
 afterEach(cleanup);
 
@@ -19,4 +19,16 @@ it("marks a refused Trials edit on the kind or on the count, never as a line und
   expect(screen.getByRole("img", { name: "Problem" }).getAttribute("data-app-tip")).toBe(reason);
   expect(screen.getByRole("textbox", { name: "Count" }).getAttribute("aria-invalid")).toBe("true");
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+// Catches a Train's rule saved without the clause the author kept, reordered, or with a removed cadence left in.
+it("saves a rule of several clauses as typed, and without a cadence once it is removed", () => {
+  const onSave = vi.fn();
+  render(<CheckpointEditor initial={[{ every: 100 }]} kinds={["clauses"]} name="Checkpoints" disabled={false} onSave={onSave} />);
+  const updates = screen.getByRole("textbox", { name: "Updates" });
+  fireEvent.change(updates, { target: { value: "50, 10" } });
+  fireEvent.blur(updates);
+  expect(onSave).toHaveBeenLastCalledWith([{ at: 50 }, { at: 10 }, { every: 100 }]);
+  fireEvent.click(screen.getByRole("button", { name: "Remove Cadence" }));
+  expect(onSave).toHaveBeenLastCalledWith([{ at: 50 }, { at: 10 }]);
 });

@@ -6,7 +6,7 @@ import {
   BatchCheckpointSchema, StepReferenceSchema, UnresolvedValueSchema, UpdateRuleSchema,
   type BatchCheckpoint, type CheckpointRule, type JsonValue, type ProjectValueEdit, type Step, type StepReference,
   type StoredCheckpointRule, type StudioTrialName,
-  type SubsetTerms, type UnresolvedValue, type UpdateRule,
+  type SubsetTerms, type UnresolvedValue, type UpdateCadence, type UpdateCheckpoint, type UpdateRule,
 } from '@/generated/studioContracts';
 import { modelSourceSubset } from './createCheckpointTrain';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
@@ -40,7 +40,7 @@ export function editableCheckpointRule(rule: StoredCheckpointRule | CheckpointRu
   const point = BatchCheckpointSchema.safeParse(rule);
   if (point.success) return point.data;
   const series = UpdateRuleSchema.safeParse(rule);
-  if (series.success && (series.data.every((clause) => 'at' in clause) || series.data.length === 1)) return series.data;
+  if (series.success) return series.data;
   const held = UnresolvedValueSchema.safeParse(rule);
   return held.success ? held.data : undefined;
 }
@@ -86,28 +86,46 @@ export interface CheckpointRange {
   readonly through: CheckpointBound;
 }
 
-/** The kinds of checkpoint rule the Evaluate inspector edits: the last update, one update, a list, or one cadence. */
-export type CheckpointKind = 'last' | 'at' | 'list' | 'every';
+/**
+ * The kinds of checkpoint rule the inspector edits: the last update, one update, a list, one cadence, or several
+ * clauses (a list and any number of cadences).
+ */
+export type CheckpointKind = 'last' | 'at' | 'list' | 'every' | 'clauses';
+
+/** One cadence as typed: every this many updates, optionally from and through an update. */
+export interface CadenceDraft {
+  readonly every: number | null;
+  readonly from: number | null;
+  readonly through: number | null;
+}
 
 /** A checkpoint rule as its editor holds it: the kind chosen and the numbers typed for it, valid or not. */
 export type CheckpointDraft =
   | { kind: 'last' }
   | { kind: 'at'; at: number | null }
   | { kind: 'list'; updates: string }
-  | { kind: 'every'; every: number | null; from: number | null; through: number | null };
+  | { kind: 'every' } & CadenceDraft
+  | { kind: 'clauses'; updates: string; cadences: readonly CadenceDraft[] };
 
-/** The draft field a reason belongs on. */
-export type CheckpointDraftField = 'at' | 'updates' | 'every' | 'from' | 'through';
+export type CadenceField = 'every' | 'from' | 'through';
 
-export function checkpointDraft(rule: EditableCheckpointRule): CheckpointDraft {
+/** The draft field a reason belongs on; a field of the clauses' cadences by its index. */
+export type CheckpointDraftField = 'at' | 'updates' | CadenceField | `${CadenceField}.${number}`;
+
+const cadenceDraft = ({ every, from, through }: { every: number; from?: number | null; through?: number | null }): CadenceDraft =>
+  ({ every, from: from ?? null, through: through ?? null });
+
+/** `rule` as its editor holds it, as the first of `kinds` that states it, or as clauses. */
+export function checkpointDraft(rule: EditableCheckpointRule, kinds?: readonly CheckpointKind[]): CheckpointDraft {
+  const offers = (kind: CheckpointKind) => !kinds || kinds.includes(kind);
   if (rule === 'last') return { kind: 'last' };
   if ('text' in rule) return { kind: 'list', updates: rule.text };
   if (!Array.isArray(rule)) return { kind: 'at', at: rule.at };
-  const [first] = rule;
-  if (rule.length === 1 && 'every' in first) {
-    return { kind: 'every', every: first.every, from: first.from ?? null, through: first.through ?? null };
-  }
-  return { kind: 'list', updates: rule.flatMap((clause) => 'at' in clause ? [clause.at] : []).join(', ') };
+  const updates = rule.flatMap((clause) => 'at' in clause ? [clause.at] : []).join(', ');
+  const cadences = rule.flatMap((clause) => 'every' in clause ? [cadenceDraft(clause)] : []);
+  if (!updates && cadences.length === 1 && offers('every')) return { kind: 'every', ...cadences[0] };
+  if (!cadences.length && offers('list')) return { kind: 'list', updates };
+  return { kind: 'clauses', updates, cadences };
 }
 
 /** An empty draft of `kind`, holding nothing until its fields are filled. */
@@ -117,6 +135,7 @@ export function emptyCheckpointDraft(kind: CheckpointKind): CheckpointDraft {
     case 'at': return { kind, at: null };
     case 'list': return { kind, updates: '' };
     case 'every': return { kind, every: null, from: null, through: null };
+    case 'clauses': return { kind, updates: '', cadences: [] };
   }
 }
 
@@ -151,36 +170,63 @@ export function checkpointDraftRule(draft: CheckpointDraft, range?: CheckpointRa
       const text = draft.updates.trim();
       if (!text) return {};
       if (text === 'last') return { rule: 'last' };
-      const held = { rule: { kind: 'unresolved', text } as const };
-      if (!/^\d+(?:\s*,\s*\d+)*$/.test(text)) {
-        return { ...held, problem: { field: 'updates', reason: studioReason('invalidCheckpointRule', text) } };
-      }
-      const updates = text.split(',').map(Number);
-      const parsed = UpdateRuleSchema.safeParse(updates.map((at) => ({ at })));
-      if (!parsed.success || new Set(updates).size !== updates.length) {
-        return { ...held, problem: { field: 'updates', reason: studioReason('invalidUpdateList', text) } };
-      }
-      return { rule: parsed.data, problem: outside('updates', updates.map(beyond).find((end) => end !== undefined)) };
+      const listed = listedUpdates(text);
+      if ('problem' in listed) return { rule: { kind: 'unresolved', text }, problem: listed.problem };
+      return { rule: listed.clauses, problem: outside('updates', listed.clauses.map(({ at }) => beyond(at)).find((end) => end !== undefined)) };
     }
     case 'every': {
-      if (draft.every === null) return {};
-      for (const field of ['every', 'from', 'through'] as const) {
-        const value = draft[field];
-        if (value !== null && !(Number.isSafeInteger(value) && (value > 0 || value === 0 && field !== 'every'))) {
-          return { problem: { field, reason: studioReason('positiveUpdates', String(value)) } };
-        }
+      const made = cadenceClause(draft, (field) => field);
+      return 'clause' in made ? { rule: [made.clause] } : made;
+    }
+    case 'clauses': {
+      const text = draft.updates.trim();
+      const listed = text ? listedUpdates(text) : { clauses: [] };
+      if ('problem' in listed) return { problem: listed.problem };
+      const cadences: UpdateCadence[] = [];
+      for (const [index, cadence] of draft.cadences.entries()) {
+        if (cadence.every === null && cadence.from === null && cadence.through === null) continue;
+        const made = cadenceClause(cadence, (field) => `${field}.${index}`);
+        if (!('clause' in made)) return made;
+        cadences.push(made.clause);
       }
-      const rule = {
-        every: draft.every,
-        ...(draft.from !== null && { from: draft.from }),
-        ...(draft.through !== null && { through: draft.through }),
-      };
-      if (rule.from !== undefined && rule.through !== undefined && rule.from > rule.through) {
-        return { problem: { field: 'through', reason: studioReason('reversedUpdates', `${rule.from}–${rule.through}`) } };
-      }
-      return { rule: UpdateRuleSchema.parse([rule]) };
+      const rule = [...listed.clauses, ...cadences];
+      if (!rule.length) return {};
+      return { rule, problem: outside('updates', listed.clauses.map(({ at }) => beyond(at)).find((end) => end !== undefined)) };
     }
   }
+}
+
+/** The single updates of a list typed as `10, 50`, or why it is no list of distinct updates. */
+function listedUpdates(text: string): { readonly clauses: UpdateCheckpoint[] } | { readonly problem: CheckpointDraftProblem } {
+  if (!/^\d+(?:\s*,\s*\d+)*$/.test(text)) {
+    return { problem: { field: 'updates', reason: studioReason('invalidCheckpointRule', text) } };
+  }
+  const updates = text.split(',').map(Number);
+  const parsed = UpdateRuleSchema.safeParse(updates.map((at) => ({ at })));
+  if (!parsed.success || new Set(updates).size !== updates.length) {
+    return { problem: { field: 'updates', reason: studioReason('invalidUpdateList', text) } };
+  }
+  return { clauses: updates.map((at) => ({ at })) };
+}
+
+/** The cadence `draft` states, nothing while its interval is empty, or why it states none; `field` names its fields. */
+function cadenceClause(draft: CadenceDraft, field: (name: CadenceField) => CheckpointDraftField):
+  { readonly clause: UpdateCadence } | { readonly problem: CheckpointDraftProblem } | Record<string, never> {
+  if (draft.every === null) return {};
+  for (const name of ['every', 'from', 'through'] as const) {
+    const value = draft[name];
+    if (value !== null && !(Number.isSafeInteger(value) && (value > 0 || value === 0 && name !== 'every'))) {
+      return { problem: { field: field(name), reason: studioReason('positiveUpdates', String(value)) } };
+    }
+  }
+  if (draft.from !== null && draft.through !== null && draft.from > draft.through) {
+    return { problem: { field: field('through'), reason: studioReason('reversedUpdates', `${draft.from}–${draft.through}`) } };
+  }
+  return { clause: {
+    every: draft.every,
+    ...(draft.from !== null && { from: draft.from }),
+    ...(draft.through !== null && { through: draft.through }),
+  } };
 }
 
 export type TrialSet =
