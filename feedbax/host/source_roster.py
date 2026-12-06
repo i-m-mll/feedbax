@@ -4,6 +4,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 import sys
+from threading import get_ident
 from types import CodeType
 
 
@@ -13,8 +14,12 @@ class SourceRoster:
         self.label = label
         self.names: dict[str, set[str]] = defaultdict(set)
         self._observe: Callable[[str, str], bool] | None = None
+        # The thread whose entries count, when other threads run code the roster must not collect.
+        self.thread: int | None = None
 
     def _entered(self, code: CodeType, _offset: int):
+        if self.thread is not None and get_ident() != self.thread:
+            return None
         name = code.co_qualname.replace(".<locals>.", ".")
         self.names[code.co_filename].add(name)
         if self._observe is not None and not self._observe(code.co_filename, name):

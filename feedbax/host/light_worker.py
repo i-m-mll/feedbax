@@ -6,13 +6,13 @@ from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import asdict
 from functools import cache, lru_cache
-import os
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import numpy as np
 
+from feedbax.host.delivery import current_delivery
 from feedbax.host.operation_runtime import run_operation
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
@@ -385,9 +385,10 @@ def _compute_products(
 
 
 def main(_argv: list[str]) -> int:
-    attempt = os.environ["FEEDBAX_HOST_JOB_ID"]
-    log = Path(os.environ["FEEDBAX_HOST_EVENT_LOG"])
-    payload = Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes()
+    current = current_delivery()
+    attempt = current.job_id
+    log = current.event_log
+    payload = current.input.read_bytes()
     delivery = LightDelivery.model_validate(strict_json_loads(payload))
     exact = LightCompletionBindings.model_validate(read_completion_bindings())
     store = ImmutableArtifactBlobProvider(delivery.manifest_root)

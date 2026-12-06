@@ -199,12 +199,11 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
         published = SuccessView(store).read_attempt(regenerated["result"]["job_id"])
         assert published is not None
-        monkeypatch.setenv("FEEDBAX_HOST_JOB_ID", "report-quick-replay")
         replay = _check_light(ValidityCheckDelivery(
             project_root=tmp_path / project, store_root=store.root,
             request_id=published.receipt.request.id, receipt=published.ref,
             checks=("environment",), conditions=CheckConditions(code=(), environment=()),
-        ))
+        ), "report-quick-replay")
         assert replay.environment.outcome == "equal", replay
 
         # Supply an authentic old dataset header after the usual receipt check.
