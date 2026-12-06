@@ -144,10 +144,10 @@ let worker: InstanceType<typeof ELK> | undefined;
 /** The map's placement of a plan's cards, laid out in a worker off the interaction path. */
 export const placePipelineMap = mapPlacer(() => worker ??= new ELK({ workerUrl: elkWorkerUrl }));
 
-/** The path of an edge from its source's output anchor to its reader's anchor. */
-export function mapEdgePath(
+/** Where an edge starts, at its source's output anchor, and ends, at its reader's anchor. */
+export function mapEdgeEnds(
   edge: MapEdge, cards: ReadonlyMap<string, MapPoint>, frames: ReadonlyMap<string, MapCardFrame>,
-): string | undefined {
+): { readonly a: MapPoint; readonly b: MapPoint } | undefined {
   const at = (stepId: string, anchor: string) => {
     const card = cards.get(stepId);
     const offset = frames.get(stepId)?.anchors.get(anchor);
@@ -155,7 +155,16 @@ export function mapEdgePath(
   };
   const a = at(edge.from, mapAnchor(edge.from, 'out'));
   const b = at(edge.to, readerAnchor(edge, frames.get(edge.to)));
-  if (!a || !b) return undefined;
+  return a && b ? { a, b } : undefined;
+}
+
+/** The path of an edge from its source's output anchor to its reader's anchor. */
+export function mapEdgePath(
+  edge: MapEdge, cards: ReadonlyMap<string, MapPoint>, frames: ReadonlyMap<string, MapCardFrame>,
+): string | undefined {
+  const ends = mapEdgeEnds(edge, cards, frames);
+  if (!ends) return undefined;
+  const { a, b } = ends;
   const bend = Math.max(16, (b.x - a.x) / 2);
   return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
 }

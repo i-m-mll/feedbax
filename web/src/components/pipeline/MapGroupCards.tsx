@@ -68,8 +68,7 @@ export function CollapsedGroupCard({ group, compact, status, selected, select, e
   return (
     <Card data-map-card data-canvas-item data-map-step={id} data-map-group={group.name} data-map-density={compact ? 'compact' : 'full'}
       selected={selected} role="article" aria-label={group.name}
-      className={clsx('studio-map-card nopan pointer-events-auto text-sm',
-        'shadow-[4px_4px_0_-1px_var(--color-shell-surface),4px_4px_0_0_var(--color-shell-divider),8px_8px_0_-1px_var(--color-shell-surface),8px_8px_0_0_var(--color-shell-divider)]')}
+      className="studio-map-card nopan pointer-events-auto text-sm"
       style={{ width: compact ? compactMapCardWidth : mapCardWidth }}>
       <CardHead className="relative flex items-center">
         <span aria-hidden="true" data-map-anchor={mapAnchor(id, 'in')} className="pointer-events-none absolute -left-px top-1/2" />

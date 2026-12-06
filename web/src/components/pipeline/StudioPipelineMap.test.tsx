@@ -13,6 +13,7 @@ import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/pl
 import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
+import { mapGroups } from './mapGroups';
 import {
   layoutPipelineMap, mapCardWidth, mapMarkSize, type PipelineCardPresentation,
 } from './pipelineMapLayout';
@@ -371,4 +372,26 @@ it('selects a wire by the input it fills, draws it selected, and selects a wire 
   expect(selectedEdges()).toHaveLength(1);
   fireEvent.click(view.container.querySelector(`[data-map-step="${train.id}"] button[data-canvas-focus]`)!);
   expect(selectedEdges()).toHaveLength(0);
+});
+
+// Catches: grouped steps listed outside their heading, a heading whose counts are not its steps', or choosing a
+// heading selecting nothing.
+it('lists a group\'s steps under its heading, after the ungrouped steps, and choosing the heading selects them', () => {
+  const grouped = (id: string, failed: number): PlanStepView => ({
+    ...train, id, label: id, group: 'Imported ensembles', statusCounts: { failed, not_run: 6 - failed },
+  });
+  const steps = [grouped('fit', 1), { ...train, group: null }, grouped('score', 2)];
+  const onSelectionChange = vi.fn();
+  const groups = {
+    groups: mapGroups(steps), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn(),
+  };
+  render(<StudioPipelineMapDrawer plan={{ steps, edges: [] }} state={emptyPipelineSelection}
+    onSelectionChange={onSelectionChange} groups={groups} />);
+  const drawer = screen.getByRole('navigation', { name: studioName('steps') });
+  const rows = within(drawer).getAllByRole('treeitem');
+  expect(rows.map((row) => row.getAttribute('aria-level'))).toEqual(['1', '1', '2', '2']);
+  const heading = rows[1];
+  expect(within(heading).getByLabelText(studioRunStatus('failed')).parentElement!.textContent).toBe('3');
+  fireEvent.click(within(heading).getByText('Imported ensembles'));
+  expect(onSelectionChange).toHaveBeenLastCalledWith({ selection: { kind: 'steps', stepIds: ['fit', 'score'] }, focus: null });
 });

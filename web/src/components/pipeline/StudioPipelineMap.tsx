@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { ChevronRight, Layers, Plus } from 'lucide-react';
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Layers, Plus } from 'lucide-react';
 import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
   memo,
@@ -76,6 +76,7 @@ import {
 } from './pipelineMapLayout';
 import {
   betweenPlacements,
+  mapEdgeEnds,
   mapEdgePath,
   mapLegibleZoom,
   placePipelineMap,
@@ -84,7 +85,8 @@ import {
   type MapPlacement,
   type MapPlacementInput,
 } from './pipelineMapPlacement';
-import { mapScene } from './mapGroups';
+import { isMapGroupId, mapGroupId, mapScene, type MapGroup, type MapScene } from './mapGroups';
+import { CollapsedGroupCard, groupStep, MapGroupFrame } from './MapGroupCards';
 import { StudioName } from '@/help/StudioName';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
@@ -153,6 +155,8 @@ export interface StudioPipelineMapProps {
   onEnterStep?: (stepId: string) => void;
   /** The shown revision's plan is being read. */
   pending?: RegionPending;
+  /** The steps' groups; absent where they cannot be changed. */
+  groups?: MapGroupControls;
 }
 
 export interface MapConnect {
@@ -230,6 +234,7 @@ export interface CardMenu {
 }
 
 const emptyPresentation: PipelineCardPresentation = {};
+const noGroups: readonly MapGroup[] = [];
 
 function stepRunSelection(selection: PipelineSelection | null, stepId: string) {
   return selection?.kind !== 'steps' && selection?.stepId === stepId ? selection : null;
@@ -243,7 +248,7 @@ function stepSelection(selection: PipelineSelection | null, stepId: string) {
 
 function StatusCounts({ id, step: { statusCounts: counts, refusal, runs }, onProblems }: {
   id?: string;
-  step: PlanStepView;
+  step: Pick<PlanStepView, 'statusCounts' | 'refusal' | 'runs'>;
   onProblems?: (opener: HTMLButtonElement) => void;
 }) {
   const className = 'inline-flex items-center gap-1 whitespace-nowrap tabular-nums';
@@ -551,7 +556,7 @@ function MapEdges({
   handle, edges, frames, width, strongEdges, selectedWire, selectWire, wireMenu, wire,
 }: {
   handle: Ref<MapEdgesHandle>;
-  edges: MapLayout['edges'];
+  edges: MapScene['edges'];
   frames: ReadonlyMap<string, MapCardFrame>;
   width: number;
   strongEdges: ReadonlySet<string>;
@@ -573,7 +578,15 @@ function MapEdges({
       {edges.map((edge) => {
         const d = mapEdgePath(edge, cards, frames);
         if (!d) return null;
-        const { id, from, to, inputId } = edge;
+        const { id, from, to, inputId, count } = edge;
+        if (inputId === null && (count > 1 || isMapGroupId(from) || isMapGroupId(to))) {
+          const { a, b } = mapEdgeEnds(edge, cards, frames)!;
+          return <g key={id} data-map-edge={id} data-map-edge-count={count}>
+            <path d={d} stroke="currentColor" fill="none" strokeWidth={1.5 + Math.min(count, 6) * 0.25} className="studio-map-edge text-shell-muted" />
+            <text x={(a.x + b.x) / 2} y={(a.y + b.y) / 2} dy="0.35em" textAnchor="middle" paintOrder="stroke"
+              className="fill-shell-foreground stroke-shell-surface text-xs tabular-nums" strokeWidth={4}>{count}</text>
+          </g>;
+        }
         const shown: MapWire = { source: from, reader: to, inputId };
         const selected = !!selectedWire && sameWire(selectedWire, shown);
         return <g key={id}>
@@ -595,6 +608,9 @@ function MapEdges({
 
 function MapDiagram({
   layout,
+  groups,
+  groupCard,
+  frameCommands,
   card,
   fullSteps,
   clearSelection,
@@ -606,6 +622,9 @@ function MapDiagram({
   wireMenu,
 }: {
   layout: MapLayout;
+  groups: readonly MapGroup[];
+  groupCard: (group: MapGroup, compact: boolean) => ReactNode;
+  frameCommands?: (group: MapGroup) => readonly StudioCommand[];
   card: (step: PlanStepView, compact: boolean) => ReactNode;
   /** In compact density, the steps whose cards stay full: the primary step, and the step whose runs a rule is picking. */
   fullSteps: ReadonlySet<string>;
@@ -628,10 +647,9 @@ function MapDiagram({
   const [fullHeights, setFullHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const visibleSize = useRef({ width: 0, height: 0 });
   if (width && height) visibleSize.current = { width, height };
-  const fullFrames = useMemo(() => new Map(layout.steps.map(({ id }) => [id, {
-    ...unmeasuredFrame, height: fullHeights.get(id) ?? unmeasuredFrame.height,
-  }])), [layout.steps, fullHeights]);
-  const scene = useMemo(() => mapScene(layout, []), [layout]);
+  const scene = useMemo(() => mapScene(layout, groups), [layout, groups]);
+  const fullFrames = useMemo(() => new Map([...scene.steps.map(({ id }) => id), ...scene.collapsed.map(({ name }) => mapGroupId(name))]
+    .map((id) => [id, { ...unmeasuredFrame, height: fullHeights.get(id) ?? unmeasuredFrame.height }])), [scene, fullHeights]);
   const full = useMapPlacement(scene, fullFrames).placement;
   const compact = !!full && !fullMapFits(full, visibleSize.current.width, visibleSize.current.height);
   const compactCard = (step: PlanStepView) => compact && !fullSteps.has(step.id);
@@ -664,7 +682,7 @@ function MapDiagram({
     const observer = new ResizeObserver(measure);
     for (const card of grid.querySelectorAll('[data-map-card]')) observer.observe(card);
     return () => observer.disconnect();
-  }, [grid, layout, compact, fullSteps, getViewport]);
+  }, [grid, scene, compact, fullSteps, getViewport]);
   useLayoutEffect(() => {
     if (!placement || !grid) return;
     const from = drawn.current;
@@ -737,14 +755,27 @@ function MapDiagram({
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
             style={{ width: placement?.width ?? 0, height: placement?.height ?? 0 }}>
-            <MapEdges handle={edges} edges={layout.edges} frames={frames} width={placement?.width ?? 0}
+            {scene.frames.map((group) => {
+              const box = placement?.frames.get(mapGroupId(group.name));
+              return box && <MapGroupFrame key={group.name} group={group} box={box} commands={frameCommands && (() => frameCommands(group))} />;
+            })}
+            <MapEdges handle={edges} edges={scene.edges} frames={frames} width={placement?.width ?? 0}
               strongEdges={strongEdges} selectedWire={selectedWire} selectWire={selectWire} wireMenu={wireMenu} wire={wire} />
-            {layout.dependencyOrder.map((step) => {
+            {layout.dependencyOrder.filter((step) => scene.steps.includes(step)).map((step) => {
               const at = placement?.cards.get(step.id);
               return (
                 <div key={step.id} data-map-place={step.id} data-canvas-column={at && Math.round(at.x)}
                   className="absolute left-0 top-0" style={at ? undefined : { visibility: 'hidden' }}>
                   {card(step, compactCard(step))}
+                </div>
+              );
+            })}
+            {scene.collapsed.map((group) => {
+              const id = mapGroupId(group.name);
+              const at = placement?.cards.get(id);
+              return (
+                <div key={id} data-map-place={id} className="absolute left-0 top-0" style={at ? undefined : { visibility: 'hidden' }}>
+                  {groupCard(group, compact)}
                 </div>
               );
             })}
@@ -796,10 +827,42 @@ function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
   );
 }
 
+/** A group heading's row id in the drawer; no step's key can take it. */
 const groupId = (group: string) => '\u0000' + group;
 
-function MapDrawer({ steps, newStep, framed = false, pending, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
+/** A group's status counts, and the controls that collapse and hide it on the map. */
+function GroupTrailing({ group, commands }: { group: MapGroup; commands: readonly StudioCommand[] }) {
+  const counts = groupStep(group).statusCounts;
+  const toggles = commands.filter(({ id }) => id === 'collapseGroup' || id === 'hideGroup');
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-shell-muted">
+      {counts ? (Object.entries(counts) as [StudioResultState, number][]).map(([status, count]) => count > 0 && (
+        <span key={status} className="inline-flex items-center gap-1 tabular-nums">{count}<StatusMark status={status} label={studioRunStatus(status)} /></span>
+      )) : <UnreadStatus />}
+      {toggles.map((command) => {
+        const Glyph = command.id === 'hideGroup' ? command.name === 'showGroup' ? EyeOff : Eye
+          : command.name === 'expandGroup' ? ChevronsUpDown : ChevronsDownUp;
+        return <IconButton key={command.id} variant="bare" size="mark" label={command.label} icon={<Glyph aria-hidden="true" />}
+          {...commandAttributes(command)} pressed={command.name === 'showGroup' || command.name === 'expandGroup'}
+          disabled={!command.enabled} onClick={(event) => { event.stopPropagation(); command.run(); }} />;
+      })}
+    </span>
+  );
+}
+
+/** The groups of the map's steps, and how the map's drawer and cards change them. */
+export interface MapGroupControls {
+  readonly groups: readonly MapGroup[];
+  commands(group: MapGroup): readonly StudioCommand[];
+  rename(from: string, to: string): void;
+  /** A group whose heading's name is put into editing once the heading is drawn. */
+  readonly renaming: string | null;
+  renamed(): void;
+}
+
+function MapDrawer({ steps, groups, newStep, framed = false, pending, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
   steps: readonly PlanStepView[];
+  groups?: MapGroupControls;
   newStep?: StudioCommand;
   framed?: boolean;
   pending?: RegionPending;
@@ -808,10 +871,21 @@ function MapDrawer({ steps, newStep, framed = false, pending, selection, related
   const tree = useRef<TreeHandle>(null);
   const commands = stepMenu && ((step: PlanStepView) =>
     stepMenu(step, { start: () => tree.current?.rename(step.id), surface: 'drawer' }));
+  const shownGroups = groups?.groups ?? [];
+  const headings = new Map(shownGroups.map((group) => [groupId(group.name), group]));
   useCommandSource(commands && (() => steps.forEach((step) => { if (!step.adding) commands(step); })));
-  const menu = commands && ((node: TreeNode) => {
+  useCommandSource(groups && (() => shownGroups.forEach((group) => groups.commands(group))));
+  const renaming = groups?.renaming;
+  useEffect(() => {
+    if (!renaming || !headings.has(groupId(renaming))) return;
+    tree.current?.rename(groupId(renaming));
+    groups.renamed();
+  });
+  const menu = (commands || groups) && ((node: TreeNode) => {
+    const group = headings.get(node.id);
+    if (group && groups) return <CommandMenuItems commands={() => groups.commands(group)} />;
     const step = steps.find(({ id }) => id === node.id);
-    return step && <CommandMenuItems commands={() => commands(step)} />;
+    return step && commands && <CommandMenuItems commands={() => commands(step)} />;
   });
   const rows = (entries: readonly PlanStepView[]): TreeNode[] => entries.map((step) => {
     const { Icon } = studioStep(step.kind);
@@ -825,17 +899,17 @@ function MapDrawer({ steps, newStep, framed = false, pending, selection, related
       trailing: stepTrailing(step, applySelection),
     };
   });
-  const grouped = new Map<string | null, PlanStepView[]>();
-  for (const step of steps) {
-    const group = step.group ?? null;
-    const entries = grouped.get(group);
-    if (entries) entries.push(step);
-    else grouped.set(group, [step]);
-  }
-  const nodes = [...grouped].flatMap(([group, entries]): TreeNode[] => group === null ? rows(entries)
-    : [{ id: groupId(group), name: group, disabled: true, children: rows(entries) }]);
+  const nodes: TreeNode[] = [
+    ...rows(steps.filter(({ group }) => !group)),
+    ...shownGroups.map((group): TreeNode => ({
+      id: groupId(group.name), name: group.name, muted: group.hidden, renamable: !!groups,
+      children: rows(steps.filter((step) => step.group === group.name)),
+      trailing: groups && <GroupTrailing group={group} commands={groups.commands(group)} />,
+    })),
+  ];
   const selected = steps.filter(({ id }) => stepSelection(selection, id)).map(({ id }) => id);
-  const choose = (ids: string[]) => {
+  const choose = (chosen: string[]) => {
+    const ids = [...new Set(chosen.flatMap((id) => headings.get(id)?.steps.map((step) => step.id) ?? [id]))];
     const before = new Set(selected);
     const after = new Set(ids);
     const changed = [...ids.filter((id) => !before.has(id)), ...selected.filter((id) => !after.has(id))];
@@ -860,20 +934,24 @@ function MapDrawer({ steps, newStep, framed = false, pending, selection, related
       )}
       <ScrollFade axis="y" className="min-h-0 flex-1">
         <Tree ref={tree} aria-label={studioName('steps')} nodes={nodes} menu={menu} selected={selected} onSelectedChange={choose}
-          onRename={rename && ((stepId, name) => rename.commit(stepId, name))} renameLabel={studioName('rename')}
-          onActivate={enterStep}
-          defaultExpanded={[...grouped.keys()].flatMap((group) => group === null ? [] : [groupId(group)])} />
+          onRename={(id, name) => {
+            const group = headings.get(id);
+            if (group) return groups?.rename(group.name, name);
+            return rename?.commit(id, name);
+          }} renameLabel={studioName('rename')}
+          onActivate={(id) => { if (!headings.has(id)) enterStep?.(id); }}
+          defaultExpanded={[...headings.keys()]} />
       </ScrollFade>
     </nav>
   );
 }
 
-export function StudioPipelineMapDrawer({ plan, state, onSelectionChange, newStepCommand, documentScope, onChooseStep, rename, onEnterStep, stepMenu, pending }: Pick<
-  StudioPipelineMapProps, 'plan' | 'state' | 'onSelectionChange' | 'newStepCommand' | 'documentScope' | 'onChooseStep' | 'rename' | 'onEnterStep' | 'stepMenu' | 'pending'
+export function StudioPipelineMapDrawer({ plan, state, onSelectionChange, newStepCommand, documentScope, onChooseStep, rename, onEnterStep, stepMenu, pending, groups }: Pick<
+  StudioPipelineMapProps, 'plan' | 'state' | 'onSelectionChange' | 'newStepCommand' | 'documentScope' | 'onChooseStep' | 'rename' | 'onEnterStep' | 'stepMenu' | 'pending' | 'groups'
 >) {
   const lineage = useMemo(() => indexPlanLineage(plan.edges), [plan.edges]);
   const applySelection: ApplyMapSelection = (change) => onSelectionChange(change(state));
-  return <MapDrawer steps={plan.steps} selection={state.selection} related={state.focus ? lineage.related(lineageRoots(state)) : null}
+  return <MapDrawer steps={plan.steps} groups={groups} selection={state.selection} related={state.focus ? lineage.related(lineageRoots(state)) : null}
     focusedStepId={state.focus?.stepId} documentScope={documentScope} applySelection={applySelection}
     chooseStep={chooseMapStep(applySelection, onChooseStep)} rename={rename} enterStep={onEnterStep} stepMenu={stepMenu}
     newStep={newStepCommand?.() ?? unboundStudioCommand('newStep')} framed pending={pending} />;
@@ -985,6 +1063,7 @@ export function StudioPipelineMap({
   wireMenu,
   onEnterStep,
   pending,
+  groups,
 }: StudioPipelineMapProps) {
   const region = useRegionPending(pending);
   const [wiringFrom, setWiringFrom] = useState<string | null>(null);
@@ -1079,6 +1158,7 @@ export function StudioPipelineMap({
           {drawDrawer && (
             <MapDrawer
               steps={layout.dependencyOrder}
+              groups={groups}
               selection={state.selection}
               related={related}
               focusedStepId={state.focus?.stepId}
@@ -1091,7 +1171,17 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
+          <ReactFlowProvider><MapDiagram layout={layout} groups={groups?.groups ?? noGroups} frameCommands={groups?.commands}
+            groupCard={(group, compact) => <CollapsedGroupCard group={group} compact={compact}
+              status={<StatusCounts step={groupStep(group)} />}
+              selected={group.steps.every(({ id }) => selectedSteps.includes(id))}
+              select={(extend) => applySelection((current) => ({
+                selection: { kind: 'steps', stepIds: [...new Set([...extend && current.selection?.kind === 'steps' ? current.selection.stepIds : [],
+                  ...group.steps.map(({ id }) => id)])] }, focus: null,
+              }))}
+              expand={() => groups?.commands(group).find(({ id }) => id === 'collapseGroup')?.run()}
+              commands={groups && (() => groups.commands(group))} />}
+            clearSelection={clearSelection} fullSteps={fullSteps}
             strongEdges={strongEdges} viewportRef={viewportRef} wiring={wiring}
             selectedWire={state.wire} selectWire={selectWire} wireMenu={wireMenu}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (

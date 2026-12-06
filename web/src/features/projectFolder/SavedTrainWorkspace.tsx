@@ -37,8 +37,8 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
-import { mapGroups } from '@/components/pipeline/mapGroups';
-import { stepGroupCommands, type GroupEditing } from './groupCommands';
+import { mapGroups, type MapGroup } from '@/components/pipeline/mapGroups';
+import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
@@ -2054,6 +2054,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     reached: activeDocumentScope ? undefined
       : reachedSteps && new Set([...reachedSteps].filter((id) => id !== step?.id)),
     pending: planPending,
+    groups: {
+      groups, commands: (group: MapGroup) => groupCommands(groupEditing, group),
+      rename: (from: string, to: string) => renameGroup(groupEditing, from, to),
+      renaming: renamingGroup, renamed: () => setRenamingGroup(null),
+    },
   };
   const activity = bindStudioCommand('activity', () => setPanel((current) => current?.kind === 'activity' ? null : { kind: 'activity' }));
   const problemCommand = bindStudioCommand('problems', () => openProjectProblems());

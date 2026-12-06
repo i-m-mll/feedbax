@@ -81,6 +81,10 @@ export function mapGroupId(name: string) {
   return `group:${name}`;
 }
 
+export function isMapGroupId(id: string) {
+  return id.startsWith('group:');
+}
+
 /** An edge between two cards on the map, either of which may be a collapsed group: `count` edges between steps. */
 export interface MapSceneEdge extends MapEdge {
   readonly count: number;
