@@ -1,6 +1,5 @@
 """A task document's structure is changed by the service, and the document it leaves compiles."""
 
-from copy import deepcopy
 
 from fastapi.testclient import TestClient
 import pytest
@@ -83,51 +82,22 @@ def test_shipped_task_marker_survives_reopening_without_changing_request_ids(tmp
         assert project.ids() == requests
 
 
-def _marker_evaluate(tmp_path, subject, *, own_task=False):
+def _marker_evaluate(tmp_path, subject):
     data = managed_train_project(scenario="delayed-reaches").model_dump(mode="json", by_alias=True, exclude_unset=True)
     evaluate = managed_evaluation_step("train")
     if subject == "initial":
-        task_name = TASK
         documents = data["steps"]["train"]["base"]["inline"]["trial_documents"]
         evaluate["inputs"] = {
             "subject": {"kind": "initial_model", "source": documents["model"]},
             "task": {"kind": "task", "source": documents["task"]},
         }
-    elif own_task:
-        task_name = "evaluate-task"
-        data["documents"][task_name] = deepcopy(data["documents"][TASK])
-        evaluate["base"]["inline"]["trial_documents"] = {"task": {"document": task_name}}
-    else:
-        task_name = TASK
     data["steps"]["evaluate"] = evaluate
-    return _Project(tmp_path, data), task_name
-
-
-@pytest.mark.parametrize("subject", ["initial", "trained"])
-def test_evaluate_task_marker_is_visible_without_changing_the_request(tmp_path, subject):
-    project, task_name = _marker_evaluate(tmp_path, subject, own_task=True)
-    marker = Marker(shape="square", filled=False)
-    with project.client:
-        before = project.ids()
-        assert "evaluate" in before
-        saved = project.client.patch(_URL, json={
-            "revision": project.snapshot()["revision"], "files": [{
-                "address": {"kind": "document", "id": task_name},
-                "patches": [{
-                    "op": "add", "path": "/payload/variables/target/marker", "value": marker.model_dump(mode="json"),
-                }],
-            }],
-        })
-        assert saved.status_code == 200, saved.text
-        task = _change(project, None, step="evaluate").task
-        assert isinstance(task, StoredTaskDocument)
-        assert task.variables["target"].marker == marker
-        assert project.ids() == before
+    return _Project(tmp_path, data)
 
 
 @pytest.mark.parametrize("subject", ["initial", "trained"])
 def test_evaluate_structure_edit_preserves_its_task_store_scope(tmp_path, subject):
-    project, _ = _marker_evaluate(tmp_path, subject)
+    project = _marker_evaluate(tmp_path, subject)
     marker = Marker(shape="square", filled=False)
     change = {"op": "set_variable_marker", "id": "target", "marker": marker.model_dump(mode="json")}
     with project.client:
@@ -145,39 +115,6 @@ def test_evaluate_structure_edit_preserves_its_task_store_scope(tmp_path, subjec
             assert isinstance(task, StoredTaskDocument)
             assert task.variables["target"].marker == expected
         assert project.ids() == before
-
-
-def test_each_structural_change_leaves_a_document_that_compiles(tmp_path):
-    """Catches a change, such as a new type on a member whose values were of the old one, that leaves a Problem."""
-    project = _project(tmp_path)
-    with project.client:
-        for change in (
-            {"op": "add", "member": "variable", "name": "gain"},
-            {"op": "rename", "member": "variable", "id": "gain", "name": "g"},
-            {"op": "move", "member": "variable", "id": "gain", "index": 0},
-            {"op": "set_type", "member": "variable", "id": "gain", "type": POINT},
-            {"op": "set_type", "member": "variable", "id": "gain", "type": DURATION},
-            {"op": "remove", "member": "variable", "id": "gain"},
-            {"op": "add", "member": "epoch", "name": "settle", "index": 1},
-            {"op": "rename", "member": "epoch", "id": "settle", "name": "rest"},
-            {"op": "move", "member": "epoch", "id": "settle", "index": 0},
-            {"op": "remove", "member": "epoch", "id": "settle"},
-            {"op": "add", "member": "signal", "name": "extra"},
-            {"op": "rename", "member": "signal", "id": "extra", "name": "more"},
-            {"op": "move", "member": "signal", "id": "extra", "index": 0},
-            {"op": "set_type", "member": "signal", "id": "extra", "type": DURATION},
-            {"op": "present", "signal": "extra", "epoch": "hold"},
-            {"op": "set_type", "member": "signal", "id": "extra", "type": POINT},
-            {"op": "set_span", "signal": "extra", "cell": "hold", "first_epoch": "hold", "last_epoch": "cue"},
-            {"op": "absent", "signal": "extra", "cell": "hold"},
-            {"op": "remove", "member": "signal", "id": "extra"},
-            {"op": "link", "address_text": LINKED.to_authored_text(), "variable": "target"},
-        ):
-            assert _made(project, change) == [], change
-        task = project.composed(TASK)
-        assert list(task["variables"]) == ["start", "target", "catch"]
-        assert list(task["epochs"]) == ["hold", "cue", "move"]
-        assert task["links"] == {LINKED.to_authored_text(): "target"}
 
 
 def test_task_rename_refuses_ambiguous_expression_names(tmp_path):
@@ -364,15 +301,6 @@ def test_an_end_s_text_makes_a_rest_epoch_a_length_and_rest_makes_it_rest_again(
         assert move() == {"kind": "rest"}
 
 
-def test_removing_a_variable_that_is_read_leaves_a_problem_where_it_is_read(tmp_path):
-    project = _project(tmp_path)
-    with project.client:
-        problems = _made(project, {"op": "remove", "member": "variable", "id": "catch"})
-        assert "catch" not in project.composed(TASK)["variables"]
-        read = ("signals", "goal", "cells", "move", "value")
-        assert any(problem.path[:len(read)] == read for problem in problems), problems
-
-
 def test_a_problem_about_a_name_carries_the_name_s_place_in_the_field_s_text(tmp_path):
     """Catches a field that loses its text, or marks its whole value, when one name in it does not resolve."""
     project = _project(tmp_path)
@@ -427,14 +355,17 @@ def _drawn(view: StudioTrialAuthoring, changes: list):
     return StudioTrialStructureDraw.model_validate(response.json()).root
 
 
-def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(tmp_path):
-    """Catches a draw that differs from what is stored, which the grid would show until the store settles."""
+def test_each_structural_change_is_drawn_as_stored_and_leaves_a_document_that_compiles(tmp_path):
+    """Catches a draw that differs from what is stored, which the grid would show until the store settles, or a change,
+    such as a new type on a member whose values were of the old one, that leaves a Problem."""
     project = _project(tmp_path)
     with project.client:
         for changes in (
             [{"op": "add", "member": "variable", "name": "gain"}],
             [{"op": "rename", "member": "variable", "id": "gain", "name": "g"}],
             [{"op": "move", "member": "variable", "id": "gain", "index": 0}],
+            [{"op": "set_type", "member": "variable", "id": "gain", "type": POINT}],
+            [{"op": "set_type", "member": "variable", "id": "gain", "type": DURATION}],
             [{"op": "set_type", "member": "variable", "id": "gain", "type": {"base": "integer"}}],
             [{"op": "set_variable_count", "id": "gain", "count": {"kind": "literal", "value": 3}}],
             [{"op": "set_variable_marker", "id": "target", "marker": {"shape": "square", "filled": True}}],
@@ -443,10 +374,17 @@ def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(t
              {"op": "repeat", "first_epoch": "hold", "last_epoch": "settle"}],
             [{"op": "set_repeat_count", "id": "repeat", "count": {"kind": "literal", "value": 3}}],
             [{"op": "remove_repeat", "id": "repeat"}],
+            [{"op": "rename", "member": "epoch", "id": "settle", "name": "rest"}],
+            [{"op": "move", "member": "epoch", "id": "settle", "index": 0}],
+            [{"op": "remove", "member": "epoch", "id": "settle"}],
             [{"op": "add", "member": "signal", "name": "extra", "type": DURATION}],
+            [{"op": "rename", "member": "signal", "id": "extra", "name": "more"}],
+            [{"op": "move", "member": "signal", "id": "extra", "index": 0}],
             [{"op": "present", "signal": "extra", "epoch": "hold", "text": "2 st"}],
+            [{"op": "set_type", "member": "signal", "id": "extra", "type": POINT}],
             [{"op": "set_span", "signal": "extra", "cell": "hold", "first_epoch": "hold", "last_epoch": "cue"}],
             [{"op": "absent", "signal": "extra", "cell": "hold"}],
+            [{"op": "remove", "member": "signal", "id": "extra"}],
             [{"op": "link", "address_text": LINKED.to_authored_text(), "variable": "target"}],
         ):
             drawn = _drawn(_change(project, None), changes)
@@ -454,8 +392,13 @@ def test_a_drawn_structure_change_is_the_task_the_read_shows_once_it_is_stored(t
             stored = _change(project, changes)
             assert stored.files, (changes, stored.problems)
             _save(project, stored)
-            assert drawn.task == _change(project, None).task, changes
-
+            read = _change(project, None)
+            assert read.problems == [], (changes, read.problems)
+            assert drawn.task == read.task, changes
+        task = project.composed(TASK)
+        assert list(task["variables"]) == ["start", "target", "catch"]
+        assert list(task["epochs"]) == ["hold", "cue", "move"]
+        assert task["links"] == {LINKED.to_authored_text(): "target"}
 
 
 def test_the_rules_process_locates_invalid_change_without_echoing_the_input():

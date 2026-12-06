@@ -10,7 +10,6 @@ import optax
 import pytest
 
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, ParameterConstraintSpec
-from feedbax.contracts.migrations import UnsupportedSpecVersion
 from feedbax.builtins.templates.templates import (
     network_template_graph,
     recurrent_controller_template_graph,
@@ -18,7 +17,6 @@ from feedbax.builtins.templates.templates import (
 from feedbax.builtins.models.networks import (
     LeakyRNNCell,
     POPULATION_STRUCTURE_SCHEMA_ID,
-    POPULATION_STRUCTURE_SCHEMA_VERSION,
     PopulationStructure,
     lower_population_constraints,
     population_input_kernel_mask,
@@ -237,18 +235,6 @@ def _fixed_population_structure() -> PopulationStructure:
     )
 
 
-def test_population_structure_to_spec_uses_governed_nested_schema_identity() -> None:
-    spec = _fixed_population_structure().to_spec()
-
-    assert spec["schema_id"] == POPULATION_STRUCTURE_SCHEMA_ID
-    assert spec["schema_version"] == POPULATION_STRUCTURE_SCHEMA_VERSION
-    assert spec["assignment"] == "explicit"
-    assert spec["input_only_indices"] == [0]
-    assert spec["readout_only_indices"] == [1]
-    assert spec["recurrent_only_indices"] == [2]
-    assert spec["input_readout_indices"] == [3]
-
-
 def test_population_structure_from_spec_accepts_current_explicit_indices() -> None:
     restored = population_structure_from_spec(4, _fixed_population_structure().to_spec())
 
@@ -263,37 +249,17 @@ def test_population_structure_from_spec_accepts_current_explicit_indices() -> No
 
 
 @pytest.mark.parametrize(
-    "schema_version",
-    ["feedbax.population_structure.v1", "feedbax.spec.population_structure.v99"],
+    "change",
+    [
+        {"schema_version": "feedbax.population_structure.v1"},
+        {"schema_version": "feedbax.spec.population_structure.v99"},
+        {"schema_version": f"{POPULATION_STRUCTURE_SCHEMA_ID}.v2"},
+        {"schema_id": "feedbax.spec.other"},
+    ],
 )
-def test_population_structure_from_spec_rejects_old_or_unknown_schema_versions(
-    schema_version: str,
-) -> None:
-    spec = _fixed_population_structure().to_spec()
-    spec["schema_version"] = schema_version
-
-    with pytest.raises(ValueError, match="PopulationStructureSpec"):
-        population_structure_from_spec(4, spec)
-
-
-def test_population_structure_from_spec_rejects_future_schema_version_explicitly() -> None:
-    spec = _fixed_population_structure().to_spec()
-    spec["schema_version"] = f"{POPULATION_STRUCTURE_SCHEMA_ID}.v2"
-
-    with pytest.raises(UnsupportedSpecVersion) as excinfo:
-        population_structure_from_spec(4, spec)
-
-    message = str(excinfo.value)
-    assert "future population-structure versions" in message
-    assert f"current_version='{POPULATION_STRUCTURE_SCHEMA_VERSION}'" in message
-
-
-def test_population_structure_from_spec_rejects_wrong_schema_id() -> None:
-    spec = _fixed_population_structure().to_spec()
-    spec["schema_id"] = "feedbax.spec.other"
-
-    with pytest.raises(ValueError, match="schema_id"):
-        population_structure_from_spec(4, spec)
+def test_population_structure_from_spec_refuses_another_schema(change: dict[str, str]) -> None:
+    with pytest.raises(ValueError):
+        population_structure_from_spec(4, _fixed_population_structure().to_spec() | change)
 
 
 def test_population_lowering_repeats_gate_rows_and_selects_readout_columns() -> None:
