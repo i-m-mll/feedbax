@@ -46,7 +46,7 @@ from feedbax.contracts.model_values import component_model_facts
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.rollout_dataset import RolloutModelOutput
 from feedbax.contracts.task_document import PythonTaskSelection
-from feedbax.contracts.trial_bindings import TrainingInputDriver, selected_signal_id
+from feedbax.contracts.trial_bindings import InputDriver, selected_signal_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime.graph import GraphTraceRequest, InitialOrderError
@@ -171,7 +171,7 @@ def _pair_root_defaults(source: GraphSpec, paired: GraphSpec, model: ModelDocume
 
 
 def _driven_defaults(
-    driver: TrainingInputDriver, ports: Mapping[str, SignalInput], task_inputs: Mapping[str, ValueType],
+    driver: InputDriver, ports: Mapping[str, SignalInput], task_inputs: Mapping[str, ValueType],
     *, keyed_root_ports: bool,
 ) -> tuple[tuple[tuple[str, np.ndarray], ...], tuple[Problem, ...]]:
     defaults = []
@@ -181,16 +181,16 @@ def _driven_defaults(
         name = key if port is None or keyed_root_ports else port.name
         address = None if port is None else boundary_signal_port((), "inputs", port.id)
         if port is None:
-            reason = f"{driver.method_label} drives Model input {key!r}, which the Model does not have."
+            reason = f"{driver.label} drives Model input {key!r}, which the Model does not have."
         elif port.default is None:
-            reason = f"{driver.method_label} drives Model input {port.name!r}, which needs a default for validation."
+            reason = f"{driver.label} drives Model input {port.name!r}, which needs a default for validation."
         elif name in task_inputs:
-            reason = f"{driver.method_label} and the Task both drive Model input {port.name!r}."
+            reason = f"{driver.label} and the Task both drive Model input {port.name!r}."
         else:
             try:
                 default = np.asarray(port.default.value, dtype=_signal_dtype(port.type.base))
             except (TypeError, ValueError, OverflowError):
-                reason = f"{driver.method_label} drives Model input {port.name!r}, whose default does not fit its declared type."
+                reason = f"{driver.label} drives Model input {port.name!r}, whose default does not fit its declared type."
             else:
                 default.flags.writeable = False
                 defaults.append((name, default))
@@ -216,7 +216,7 @@ def pair_trial_source(
     reset_fields: list[ModelResetField] | None = None,
     nominal: bool = False,
     keyed_root_ports: bool = False,
-    input_driver: TrainingInputDriver | None = None,
+    input_driver: InputDriver | None = None,
     task_labels: TaskFieldLabels | None = None,
     constants: dict[tuple, np.ndarray | None] | None = None,
 ) -> TrialPair | tuple[Problem, ...]:
@@ -360,7 +360,7 @@ class TrialPairs:
         graph_override: GraphSpec | None = None,
         nominal: bool = False,
         keyed_root_ports: bool = False,
-        input_driver: TrainingInputDriver | None = None,
+        input_driver: InputDriver | None = None,
         task_labels: TaskFieldLabels | None = None,
     ) -> TrialPair | tuple[Problem, ...]:
         """`pair_trial_source`, once for each distinct input. A Python Task's own code runs each time."""
@@ -562,7 +562,7 @@ def compile_trial_execution(
     initialization_key: jax.Array | None = None,
     artifact_provider: ArtifactBlobProvider | None = None,
     graph_override: GraphSpec | None = None,
-    input_driver: TrainingInputDriver | None = None,
+    input_driver: InputDriver | None = None,
 ) -> PreparedTrialExecution | tuple[Problem, ...]:
     """Bind a trial source and compile the paired model and optional objective."""
     trial = resolve_trial_execution(
@@ -645,7 +645,7 @@ def resolve_trial_execution(
     graph_override: GraphSpec | None = None,
     nominal: bool = False,
     keyed_root_ports: bool = False,
-    input_driver: TrainingInputDriver | None = None,
+    input_driver: InputDriver | None = None,
     pairs: TrialPairs | None = None,
 ) -> ResolvedTrialExecution | tuple[Problem, ...]:
     """Validate the paired Model, Task and Objective before runtime construction."""

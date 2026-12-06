@@ -149,7 +149,7 @@ def run_operation(
                     raise ValueError("This operation requires an Objective.")
             paired = prepare_model_task(
                 source, paired_task, registry=registry, artifacts=artifacts, input_bindings=input_bindings,
-                objective=objective, objective_use=objective_use,
+                objective=objective, objective_use=objective_use, input_driver=operation.value.input_driver(parameters),
             )
             if isinstance(paired, tuple):
                 raise ValueError(paired[0].reason)
