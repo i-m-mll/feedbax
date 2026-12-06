@@ -13,7 +13,7 @@ from uuid import UUID
 
 from pydantic import Field, JsonValue
 
-from feedbax.contracts.artifact_custody import StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_inputs import ProjectName

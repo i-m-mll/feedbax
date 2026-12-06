@@ -2,8 +2,11 @@
 
 from contextlib import ExitStack
 from functools import partial
+import json
+import os
 from pathlib import Path
 import secrets
+import signal
 import sys
 import time
 from uuid import uuid4
@@ -27,6 +30,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_job import held_train_job_ref, read_train_job
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.web.app import create_app
+from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.host import private_host as host_fixture, wait_until
@@ -105,14 +109,23 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
             adoption_token=secrets.token_urlsafe(),
         )
         session = venue_jobs(driver, first.id)
-        (_, control_item) = session.delegate(folders, reviewed, run_keys=(prefix, child), token="control").items
-        wait_until(lambda: observe() or [
-            row["state"] for row in host.jobs(job_id=control_item.job_id)
-        ] == ["succeeded"])
-        (control_row,) = host.jobs(job_id=control_item.job_id)
-        control = SuccessView(destination).read_owned_success(
+        # The control is the same project run whole on this Mac in a Store of its own, so the cut's request has no
+        # result here before its continuation comes home.
+        control_folders = ProjectFolderService(tmp_path / "control-projects")
+        control_plan, _, _ = _saved_chain(control_folders)
+        assert control_plan.plan.requests == reviewed.plan.requests
+        control_items = local_jobs.admit_plan(control_folders, control_plan, run_keys=(prefix, child), token="control").items
+        (control_row,) = wait_until(lambda: (
+            rows := host.jobs(job_id=control_items[1].job_id)
+        ) and rows[0]["outcome"] and rows)
+        assert control_row["state"] == "succeeded", control_row["outcome"]
+        control_store = ImmutableArtifactBlobProvider(control_plan.store_path)
+        control = SuccessView(control_store).read_owned_success(
             ContentObjectRef.model_validate(control_row["outcome"]["store_success"]),
         ).receipt
+
+        (producer,) = session.delegate(folders, reviewed, run_keys=(prefix,), token="producer").items
+        wait_until(lambda: observe() or [row["state"] for row in host.jobs(job_id=producer.job_id)] == ["succeeded"])
 
         # The cut Train is held after its second checkpoint, which reaches this Mac; then the machine is lost.
         (gate / "hold-32").touch()
@@ -124,7 +137,10 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
             and read_train_job(destination, cut, expected=ref).recovery.pointer.completed_updates == 32
         ))
         held = read_train_job(destination, cut)
+        venue_host = json.loads((provider.directory(opened.venue) / "host-process.json").read_bytes())["pid"]
+        os.killpg(venue_host, signal.SIGKILL)  # The machine goes with everything on it.
         provider.remove(opened.venue)
+        (gate / "hold-32").unlink()
         lost = wait_until(lambda: observe() or host.jobs(job_id=cut))
         assert [row["state"] for row in lost] == ["interrupted"]
 
@@ -162,9 +178,9 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
         assert result.recovery == CheckpointOccurrenceRef(
             run_id=recovered.run_id, transaction_id=recovered.transaction_id, manifest_sha256=recovered.manifest_sha256,
         ), "the second machine starts from the held checkpoint, not from update 0"
-        assert result.request == control.request and result.inputs == control.inputs
+        assert result.request == control.request and result.inputs == held.inputs
         assert result.continuation.clock == control.continuation.clock
-        resumed_metrics, control_metrics = _metrics(destination, result), _metrics(destination, control)
+        resumed_metrics, control_metrics = _metrics(destination, result), _metrics(control_store, control)
         assert resumed_metrics.keys() == control_metrics.keys()
         for path, values in control_metrics.items():
             np.testing.assert_allclose(resumed_metrics[path], values, rtol=1e-5, atol=1e-7, err_msg=str(path))

@@ -2055,7 +2055,9 @@ class JobService(PlanJobReader):
                 payload["collected_resume"] = job_id
             else:
                 payload["resume"] = row.get("checkpoint")
-            launch = Launch(**(launch_data | {"payload": payload}))
+            launch = Launch(**(launch_data | {
+                "argv": tuple(launch_data["argv"]), "preload": tuple(launch_data.get("preload", ())), "payload": payload,
+            }))
             if placement is None:
                 placement = attempt_target(cast(dict[str, Any], row["data"]).get("target"))
                 if isinstance(placement, SessionTarget) and self.host.session_id != str(placement.session_id):
