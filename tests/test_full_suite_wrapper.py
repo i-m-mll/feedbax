@@ -4,19 +4,16 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import signal
 import shutil
 import stat
 import subprocess
 import sys
-import threading
 import tomllib
 
 import pytest
 
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import until_exists
 
 
 def load_full_suite_module():
@@ -51,7 +48,6 @@ def test_affected_collection_omits_an_unrelated_failing_test(tmp_path: Path) -> 
     environment = {
         **os.environ,
         "FEEDBAX_FULL_SUITE_DISABLE_XDIST": "1",
-        "FULL_SUITE_LOCK_DIR": str(tmp_path / "locks"),
     }
     affected = subprocess.run(
         [*command, "--affected-base", "HEAD", "--no-memo"],
@@ -91,54 +87,6 @@ def make_full_suite_repo(repo: Path) -> Path:
     run_fixture_git(repo, "add", ".")
     run_fixture_git(repo, "commit", "-m", "initial")
     return repo
-
-
-def lock_helper_code() -> str:
-    return f"""
-import importlib.util
-import os
-from pathlib import Path
-import sys
-
-script_path, lock_path, worktree, release_path, repository = sys.argv[1:]
-spec = importlib.util.spec_from_file_location("feedbax_full_suite_helper", script_path)
-module = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = module
-spec.loader.exec_module(module)
-
-with module.FullSuiteLock(
-    Path(lock_path),
-    repo_root=Path(worktree),
-    repository=repository,
-    command=[repository, "scripts/full_suite.sh"],
-):
-    print("acquired " + str(os.getpid()), flush=True)
-{until_exists("release_path", indent="    ")}"""
-
-
-def start_lock_helper(
-    script_path: Path,
-    lock_path: Path,
-    worktree: Path,
-    release_path: Path,
-    *,
-    repository: str = "feedbax",
-) -> subprocess.Popen[str]:
-    return subprocess.Popen(
-        [
-            sys.executable,
-            "-c",
-            lock_helper_code(),
-            str(script_path),
-            str(lock_path),
-            str(worktree),
-            str(release_path),
-            repository,
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
 
 
 def test_green_memo_lookup_fails_closed_on_lockfile_drift(tmp_path: Path) -> None:
@@ -367,133 +315,6 @@ def test_shared_cache_root_is_common_across_worktrees(tmp_path: Path) -> None:
     assert full_suite.shared_cache_root(repo) == full_suite.shared_cache_root(worktree)
 
 
-def test_lock_directory_default_and_override(tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    override = tmp_path / "shared"
-    environ = {"FULL_SUITE_LOCK_DIR": str(override)}
-    assert full_suite.full_suite_lock_dir(environ) == override
-    assert full_suite.full_suite_lock_path(environ) == override / "full-suite.lock"
-
-
-def test_full_suite_lock_refuses_and_reports_holder(tmp_path: Path) -> None:
-    holder_repository = "rlrmp"
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
-    lock_path = tmp_path / "shared-lock" / "full-suite.lock"
-    holder_release = tmp_path / "release-holder"
-    contender_release = tmp_path / "release-contender"
-    holder_worktree = Path(f"/worktrees/{holder_repository}-holder")
-    holder = start_lock_helper(
-        script_path,
-        lock_path,
-        holder_worktree,
-        holder_release,
-        repository=holder_repository,
-    )
-    assert holder.stdout is not None
-    assert holder.stdout.readline().startswith("acquired ")
-
-    contender = start_lock_helper(
-        script_path, lock_path, Path("/worktrees/contender"), contender_release
-    )
-    contender_stdout, contender_stderr = contender.communicate(timeout=HANG_SECONDS)
-    assert contender.returncode != 0
-    assert contender_stdout == ""
-    assert "Full suite already running; active holder:" in contender_stderr
-    assert f"repository={holder_repository}" in contender_stderr
-    assert f"worktree={holder_worktree}" in contender_stderr
-    assert f"command=['{holder_repository}', 'scripts/full_suite.sh']" in contender_stderr
-    assert "pid=" in contender_stderr
-    assert "started_at=" in contender_stderr
-
-    holder_release.touch()
-    holder_stdout, holder_stderr = holder.communicate(timeout=HANG_SECONDS)
-    assert holder.returncode == 0, holder_stderr
-    assert holder_stdout == ""
-    released_metadata = json.loads(lock_path.read_text(encoding="utf-8"))
-    assert released_metadata["repository"] == holder_repository
-    assert released_metadata["worktree"] == str(holder_worktree)
-    assert released_metadata["command"] == [holder_repository, "scripts/full_suite.sh"]
-
-
-def test_main_returns_temporary_failure_when_lock_is_held(
-    monkeypatch, tmp_path: Path, capsys
-) -> None:
-    full_suite = load_full_suite_module()
-    repo_root = Path(__file__).resolve().parents[1]
-    lock_dir = tmp_path / "shared-lock"
-    monkeypatch.setenv("FULL_SUITE_LOCK_DIR", str(lock_dir))
-
-    with full_suite.FullSuiteLock(
-        lock_dir / "full-suite.lock",
-        repo_root=repo_root,
-        repository="rlrmp",
-    ):
-        result = full_suite.main(["--force", "--no-memo"])
-
-    assert result == full_suite.LOCK_BUSY_EXIT
-    assert "repository=rlrmp" in capsys.readouterr().err
-
-
-def test_waiting_lock_acquires_once_the_holder_releases(tmp_path: Path) -> None:
-    full_suite = load_full_suite_module()
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
-    lock_path = tmp_path / "shared-lock" / "full-suite.lock"
-    release = tmp_path / "release-holder"
-    holder = start_lock_helper(
-        script_path, lock_path, Path("/worktrees/holder"), release, repository="rlrmp"
-    )
-    assert holder.stdout is not None
-    assert holder.stdout.readline().startswith("acquired ")
-    acquired = threading.Event()
-
-    def wait_for_lock() -> None:
-        with full_suite.FullSuiteLock(lock_path, repo_root=Path("/worktrees/waiter"), wait=True):
-            acquired.set()
-
-    waiter = threading.Thread(target=wait_for_lock)
-    waiter.start()
-    release.touch()
-    waiter.join(timeout=HANG_SECONDS)
-    holder.communicate(timeout=HANG_SECONDS)
-
-    assert acquired.is_set()
-    assert json.loads(lock_path.read_text(encoding="utf-8"))["worktree"] == "/worktrees/waiter"
-
-
-def test_full_suite_lock_recovers_after_abnormal_holder_exit(tmp_path: Path) -> None:
-    script_path = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
-    lock_path = tmp_path / "shared-lock" / "full-suite.lock"
-    holder_release = tmp_path / "release-holder"
-    contender_release = tmp_path / "release-contender"
-    holder = start_lock_helper(
-        script_path,
-        lock_path,
-        Path("/worktrees/interrupted-holder"),
-        holder_release,
-        repository="rlrmp",
-    )
-    assert holder.stdout is not None
-    assert holder.stdout.readline().startswith("acquired ")
-
-    os.kill(holder.pid, signal.SIGKILL)
-    holder.wait(timeout=HANG_SECONDS)
-    contender = start_lock_helper(
-        script_path, lock_path, Path("/worktrees/after-interrupt"), contender_release
-    )
-    assert contender.stdout is not None
-    assert contender.stdout.readline().startswith("acquired ")
-    contender_release.touch()
-    _, contender_stderr = contender.communicate(timeout=HANG_SECONDS)
-    assert contender.returncode == 0, contender_stderr
-
-    # The kernel releases the advisory lock after SIGKILL. The next holder
-    # safely replaces stale metadata before running; release retains that last
-    # complete record so contenders never observe an intentional empty window.
-    metadata = json.loads(lock_path.read_text(encoding="utf-8"))
-    assert metadata["repository"] == "feedbax"
-    assert metadata["worktree"] == "/worktrees/after-interrupt"
-
-
 @pytest.mark.parametrize("returncode", [0, 7])
 def test_main_removes_sealed_temporary_tree_after_pytest_exit(
     monkeypatch, tmp_path: Path, returncode: int
@@ -511,7 +332,6 @@ def test_main_removes_sealed_temporary_tree_after_pytest_exit(
     observed_root = None
 
     monkeypatch.setenv("TMPDIR", str(caller_root))
-    monkeypatch.setenv("FULL_SUITE_LOCK_DIR", str(tmp_path / "lock"))
     monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo_root)
     monkeypatch.setattr(full_suite, "shared_cache_root", lambda root: tmp_path / "cache")
@@ -562,7 +382,6 @@ def test_main_removes_sealed_temporary_tree_after_interruption(monkeypatch, tmp_
     observed_root = None
 
     monkeypatch.setenv("TMPDIR", str(caller_root))
-    monkeypatch.setenv("FULL_SUITE_LOCK_DIR", str(tmp_path / "lock"))
     monkeypatch.setenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", "1")
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo_root)
     monkeypatch.setattr(full_suite, "shared_cache_root", lambda root: tmp_path / "cache")
@@ -664,10 +483,12 @@ def test_session_worker_count_follows_what_it_runs(tmp_path, selection, workers)
     root = Path(__file__).resolve().parents[1]
     files = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))]
     (tmp_path / "report_workers.py").write_text(REPORT_WORKERS, encoding="utf-8")
+    # The conftest's own answer: a plugin the shell names in PYTEST_PLUGINS may wrap the hook.
+    environment = {name: value for name, value in os.environ.items() if name != "PYTEST_PLUGINS"}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "report_workers", *selection(files)],
         cwd=root,
-        env={**os.environ, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "3"},
+        env={**environment, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "3"},
         capture_output=True,
         text=True,
         timeout=HANG_SECONDS,
@@ -700,7 +521,6 @@ def test_profile_runs_without_memo_and_redacts_argument_values(
     full_suite = load_full_suite_module()
     repo = tmp_path / "private checkout"
     repo.mkdir()
-    monkeypatch.setenv("FULL_SUITE_LOCK_DIR", str(tmp_path / "lock"))
     monkeypatch.setattr(full_suite, "repo_root_from", lambda start: repo)
     monkeypatch.setattr(full_suite, "shared_cache_root", lambda root: tmp_path / "cache")
     clock = [10.0]
