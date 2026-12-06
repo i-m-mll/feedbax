@@ -111,12 +111,18 @@ def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree(tmp_path, w
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_detached.py").write_text("""import os, subprocess, sys
-BURN = "import time, sys\\nwhile time.process_time() < 1.0: pass\\nopen(sys.argv[1], 'w').close()"
+BURN = "import time, sys\\nwhile time.process_time() < 1.0: pass\\nopen(sys.argv[1], 'w').close()\\nsys.stdin.read()"
 LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
+RELEASE = []
 def test_detached(tmp_path):
+    # The burner lives until this process exits and closes its stdin,
+    # so all of its CPU is in the profiler's sample at the test's end.
     done = tmp_path / "done"
     os.mkfifo(done)
-    subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], check=True)
+    read, write = os.pipe()
+    subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], stdin=read, check=True)
+    os.close(read)
+    RELEASE.append(write)
     done.read_bytes()
 def test_idle():
     pass
@@ -160,13 +166,19 @@ def test_profiler_counts_memory_of_a_spawned_process_against_its_worker(tmp_path
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_resident.py").write_text("""import os, subprocess, sys
-HOLD = "import os, sys, time\\nheld = os.urandom(200 * 2**20)\\ntime.sleep(0.5)\\nopen(sys.argv[1], 'w').close()"
+HOLD = "import os, sys\\nheld = os.urandom(200 * 2**20)\\nopen(sys.argv[1], 'w').close()\\nsys.stdin.read()"
 LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
+RELEASE = []
 def test_resident(tmp_path):
-    done = tmp_path / "done"
-    os.mkfifo(done)
-    subprocess.run([sys.executable, "-c", LAUNCH, HOLD, str(done)], check=True)
-    done.read_bytes()
+    # The holder keeps its memory until this process exits and closes its stdin,
+    # so it is alive when the profiler samples at the test's end.
+    ready = tmp_path / "ready"
+    os.mkfifo(ready)
+    read, write = os.pipe()
+    subprocess.run([sys.executable, "-c", LAUNCH, HOLD, str(ready)], stdin=read, check=True)
+    os.close(read)
+    RELEASE.append(write)
+    ready.read_bytes()
 """)
     config = tmp_path / "pytest.ini"
     config.write_text("[pytest]\n")
