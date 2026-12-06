@@ -106,7 +106,7 @@ def test_profiler_retains_worker_crash_without_worker_output(tmp_path):
 
 
 @pytest.mark.parametrize("workers", ["0", "1"])
-def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree(tmp_path, workers):
+def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree_or_drop_its_tag(tmp_path, workers):
     root = Path(__file__).resolve().parents[1]
     tests = tmp_path / "tests"
     tests.mkdir()
@@ -118,6 +118,9 @@ def test_detached(tmp_path):
     os.mkfifo(done)
     subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], check=True)
     done.read_bytes()
+def test_untagged(tmp_path):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("FEEDBAX_")}
+    subprocess.run([sys.executable, "-c", BURN, str(tmp_path / "done")], env=env, check=True)
 def test_idle():
     pass
 """)
@@ -149,7 +152,9 @@ def test_idle():
     data = json.loads(output.read_text())
     detached = data["tests"]["tests/test_detached.py::test_detached"]
     idle = data["tests"]["tests/test_detached.py::test_idle"]
+    untagged = data["tests"]["tests/test_detached.py::test_untagged"]
     assert 0.9 < detached["spawned_cpu_seconds"] < 2.0
+    assert 0.9 < untagged["spawned_cpu_seconds"] < 2.0
     assert idle["cpu_seconds"] < 0.5
     assert data["cpu"]["cpu_seconds"] > detached["cpu_seconds"]
 
