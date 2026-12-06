@@ -894,3 +894,64 @@ def test_applying_an_inapplicable_set_stores_the_reference_and_marks_the_differe
         assert path.startswith("/sweep/axes/draft/values/heavy/patches/")
         assert any(problem.authored_path.startswith(path) for problem in folders.read_plan(PROJECT, revision=None).plan.diagnostics
                    if problem.authored_path is not None)
+
+
+def test_copies_that_differ_in_training_settings_save_as_a_set_that_trains_the_same_runs(studio):
+    """Catches Save Set refusing copies that differ in a Train's settings, a Set whose entries train other requests
+    than the copies did, or a Set of training changes used in trials without a Problem on that use."""
+    folders, client = studio
+    copies = _runs(folders, "five")
+    _set_edit(folders, client, {"kind": "save_set", "step": "five", "axis": "rate"})
+    project = folders.read(PROJECT).project
+    assert project.steps["five"].sweep.axes["rate"].set == "set"
+    entries = project.documents["set"].payload["entries"]
+    assert {key: entry["training"] for key, entry in entries.items()} == {
+        f"r{index}": {"/settings/optimizer/learning_rate/value": {"value": index / 1000}} for index in range(1, 6)
+    }
+    assert _runs(folders, "five") == copies
+
+    _set_edit(folders, client, {"kind": "apply_set", "step": "train", "set": "set"})
+    assert sorted(_runs(folders, "train").values()) == sorted(copies.values())
+
+    revision = folders.read(PROJECT).revision
+    refused = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": {
+        "kind": "apply_set", "step": "other", "set": "set", "use": "in_trials",
+    }})
+    assert refused.status_code == 422
+    written = client.patch(BASE, json={"revision": revision, "files": [{
+        "address": {"kind": "step", "id": "other"},
+        "patches": [{"op": "add", "path": "/set_fields", "value": {
+            "rates": {"axis": {"set": "set"}, "sampling": {"kind": "weighted"}},
+        }}],
+    }]})
+    assert written.status_code == 200, written.text
+    plan = folders.read_plan(PROJECT, revision=None).plan
+    problems = [problem for problem in plan.diagnostics if problem.step == "other"] + [
+        problem for row in plan.rows if row.key.step == "other" for problem in row.problems
+    ]
+    assert len(problems) == 1, problems
+
+
+def test_the_set_view_names_a_changed_training_setting_by_its_label(studio):
+    """Catches a change of training shown by its stored key, a tagged class by its tag, or not shown at all."""
+    folders, client = studio
+    _set_edit(folders, client, {"kind": "save_set", "step": "five", "axis": "rate"})
+    revision = folders.read(PROJECT).revision
+    written = client.patch(BASE, json={"revision": revision, "files": [{
+        "address": {"kind": "document", "id": "set"},
+        "patches": [{"op": "replace", "path": "/payload/entries/r1/training", "value": {
+            "/settings/optimizer": {"value": {"type": "adamw"}},
+        }}],
+    }]})
+    assert written.status_code == 200, written.text
+    view = client.post(f"{BASE}/authoring/set-view", json={
+        "revision": folders.read(PROJECT).revision, "step": "five", "set": "set",
+    })
+    assert view.status_code == 200, view.text
+    changes = {entry["key"]: entry["changes"] for entry in view.json()["entries"]}
+    rate, = changes["r2"]
+    assert rate["value"] == "0.002" and rate["between_runs"] and "address" not in rate
+    optimizer, = changes["r1"]
+    assert optimizer["value"] not in (None, "adamw")
+    for change in (rate, optimizer):
+        assert not {"optimizer", "learning_rate", "value"} & set(change["name"].split(" › "))

@@ -334,16 +334,20 @@ type SetChangeMark = Literal["added", "changed", "removed"]
 
 
 class StudioSetChange(StrictModel):
-    """One change an entry makes to the step's Model.
+    """One change an entry makes to the step's Model, or to a Train step's training.
 
     ``name`` names the changed element with labels, a composite's path before it (``Sensory noise › Noise.output →
     Sum.in_1``); an attachment's ``name`` is its owner's, and ``attachment`` the vocabulary id of its operation or kind
     (``add``, ``delay``); a changed field of a component is ``field``, its path under the component.
+
+    A change of training has no ``address``: its ``name`` is the setting's labels (``Channels › Position unit``) and
+    ``value`` the label of the class or the number it is given, where it is one.
     """
 
-    address: ModelAddress
+    address: ModelAddress | None = None
     mark: SetChangeMark
     name: str
+    value: str | None = None
     attachment: str | None = None
     field: list[str] = Field(default_factory=list)
     between_runs: bool

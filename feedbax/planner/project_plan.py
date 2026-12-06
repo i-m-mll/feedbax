@@ -3226,7 +3226,9 @@ class _Compiler:
                             composed = compose_document(read, document, regions=self.regions)
                             if not isinstance(composed, ProjectDiagnostic) and isinstance(composed.payload, dict):
                                 model = document, composed.payload
-                    sets = resolve_set_axes(composition.sweep, read, model)
+                    sets = resolve_set_axes(
+                        composition.sweep, read, model, resolved.payload if kind == "train" else None,
+                    )
                 for axis_name, axis in (composition.sweep.axes if composition.sweep is not None else {}).items():
                     if axis_name in RESERVED_LABELS and not isinstance(axis, InputAxis):
                         raise SweepExpansionError(
