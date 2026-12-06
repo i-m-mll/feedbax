@@ -10,7 +10,6 @@ import shutil
 import socket
 import sqlite3
 import sys
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -1087,7 +1086,7 @@ class Host:
                 self.wake.set()
 
     async def run(self) -> None:
-        threading.Thread(target=jax_cache.evict, args=(self.cache,), name="jax-cache-evict", daemon=True).start()
+        jax_cache.evict_in_background(self.cache)
         self.address.unlink(missing_ok=True)
         self._watch_owner()
         server = await asyncio.start_unix_server(self._accept, str(self.address), limit=MAX_RPC_BYTES)

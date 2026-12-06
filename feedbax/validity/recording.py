@@ -19,6 +19,7 @@ from types import ModuleType
 
 from packaging.utils import canonicalize_name
 
+from feedbax._real_path import real_path
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
@@ -130,7 +131,7 @@ class WorkerRecorder:
 
     @cached_property
     def _interpreter_roots(self) -> tuple[Path, ...]:
-        return tuple(dict.fromkeys((Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())))
+        return tuple(dict.fromkeys((real_path(sys.prefix), real_path(sys.base_prefix))))
 
     @contextmanager
     def monitor(self, *, only_this_thread: bool = False) -> Iterator[None]:
@@ -191,7 +192,7 @@ class WorkerRecorder:
             named = Path(filename)
             source = self.catalog.locate(named)
             if source is not None and source.scope == "project" and any(
-                named.resolve().is_relative_to(root) for root in self._interpreter_roots
+                real_path(named).is_relative_to(root) for root in self._interpreter_roots
             ):
                 source = None
             self._source_names[filename] = source
