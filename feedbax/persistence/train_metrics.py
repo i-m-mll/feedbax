@@ -76,7 +76,21 @@ def _read_described_segment(
     decoded = decode_array_container(
         store.get_object(node.container), expected_descriptor_sha256=node.descriptor_sha256,
     )
-    metadata = decoded.descriptor.metadata
+    paths, descriptions = segment_paths(decoded.descriptor.metadata)
+    names = [str(index) for index in range(len(paths))]
+    if decoded.tensors.keys() != set(names):
+        raise ValueError("Train metric paths differ from the array container")
+    arrays = {path: decoded.tensors[name] for path, name in zip(paths, names, strict=True)}
+    count = node.end_inclusive - node.start_exclusive
+    if any(not array.ndim or len(array) != count or array.dtype.kind not in "biuf" for array in arrays.values()):
+        raise ValueError("Train metric arrays differ from their checkpoint coordinates or have a non-real dtype")
+    if any(arrays[path].ndim - len(description.dims) not in (1, 2) for path, description in descriptions.items()):
+        raise ValueError("Train metric arrays differ from their declared dimensions")
+    return arrays, descriptions
+
+
+def segment_paths(metadata: object) -> tuple[list[MetricPath], dict[MetricPath, MetricDescription]]:
+    """The metric paths of one stored segment, in tensor order, and what it states about the described ones."""
     if not isinstance(metadata, list):
         raise ValueError("Invalid Train metric paths")
     paths = []
@@ -96,16 +110,7 @@ def _read_described_segment(
         previous == following[:len(previous)] for previous, following in zip(paths, paths[1:])
     ):
         raise ValueError("Train metric paths must name distinct, ordered leaves")
-    names = [str(index) for index in range(len(paths))]
-    if decoded.tensors.keys() != set(names):
-        raise ValueError("Train metric paths differ from the array container")
-    arrays = {path: decoded.tensors[name] for path, name in zip(paths, names, strict=True)}
-    count = node.end_inclusive - node.start_exclusive
-    if any(not array.ndim or len(array) != count or array.dtype.kind not in "biuf" for array in arrays.values()):
-        raise ValueError("Train metric arrays differ from their checkpoint coordinates or have a non-real dtype")
-    if any(arrays[path].ndim - len(description.dims) not in (1, 2) for path, description in descriptions.items()):
-        raise ValueError("Train metric arrays differ from their declared dimensions")
-    return arrays, descriptions
+    return paths, descriptions
 
 
 def metric_descriptions(store: ImmutableArtifactBlobProvider, history: MetricHistory) -> dict[MetricPath, MetricDescription]:
@@ -190,12 +195,16 @@ def train_metric_product(ref: ContentObjectRef) -> Product:
 
 
 def metric_product_prefix(product: Product) -> ContentObjectRef:
-    if (
-        product.name != TRAIN_METRIC_HISTORY_NAME or product.content.media_type != TRAIN_METRIC_HISTORY_MEDIA_TYPE
-        or product.content.tree or product.descriptor is not None
-    ):
+    if product.name != TRAIN_METRIC_HISTORY_NAME or product.descriptor is not None:
         raise ValueError("The exact Train receipt has no supported metric history")
-    ref = success_content_ref(product.content)
+    return metric_prefix(product.content)
+
+
+def metric_prefix(content: ContentRef) -> ContentObjectRef:
+    """The last segment of a saved metric history."""
+    if content.media_type != TRAIN_METRIC_HISTORY_MEDIA_TYPE or content.tree:
+        raise ValueError("The exact Train receipt has no supported metric history")
+    ref = success_content_ref(content)
     assert isinstance(ref, ContentObjectRef)
     return ref
 

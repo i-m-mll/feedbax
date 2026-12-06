@@ -22,6 +22,7 @@ from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
 from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
 from feedbax.contracts.project_sources import pointer
@@ -58,6 +59,7 @@ from feedbax.host.light_jobs import (
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
@@ -91,6 +93,16 @@ def _decoded_dataset(root: Path, digest: str, size: int, descriptor_sha256: str)
     )
 
 
+def _open_input(store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack) -> Dataset:
+    if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
+        return stack.enter_context(open_metric_dataset(store, member.content))
+    ref = dataset_member(member)
+    # The Store binds and verifies the exact object before every cache lookup.
+    if ref.content.size <= _MAX_CACHED_DATASET_BYTES:
+        return _decoded_dataset(store.root, ref.content.sha256, ref.content.size, ref.descriptor_sha256)
+    return stack.enter_context(open_stored_dataset(store, ref))
+
+
 def _dataset_inputs(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
@@ -106,16 +118,7 @@ def _dataset_inputs(
         labelled = {member.key: member for member in labelled_members(request.inputs[role])}
         inputs = []
         for member in members:
-            ref = dataset_member(member)
-            # The Store binds and verifies the exact object before every cache lookup.
-            dataset = (
-                _decoded_dataset(
-                    store.root, ref.content.sha256, ref.content.size, ref.descriptor_sha256
-                )
-                if ref.content.size <= _MAX_CACHED_DATASET_BYTES
-                else stack.enter_context(open_stored_dataset(store, ref))
-            )
-            inputs.append((labelled[member.key], dataset))
+            inputs.append((labelled[member.key], _open_input(store, member, stack)))
         if len(inputs) == 1 and not inputs[0][0].coordinates:
             ((_, datasets[role]),) = inputs
         else:
@@ -230,7 +233,9 @@ def figure_source_runs(
     producers: dict[str, tuple[FigureRun, ...]] = {}
 
     def lineage(member: BoundMember) -> tuple[FigureRun, ...]:
-        if member.selection is None or member.content.media_type != DATASET_MEDIA_TYPE:
+        if member.selection is None or member.content.media_type not in {
+            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
+        }:
             return ()
         ref = member.selection.receipt
         if ref.sha256 not in producers:

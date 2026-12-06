@@ -150,13 +150,16 @@ def _typed_operation_input(port, members) -> bool:
             return False
         reference = members[0].reference
         return isinstance(reference, ContentRef) and not reference.tree and reference.media_type == TASK_INPUT_MEDIA_TYPE
-    return all(
-        isinstance(member.reference, ProductRef) and (
-            member.reference.request_id.startswith("analyze:")
-            or member.reference.request_id.startswith("evaluate:") and member.reference.role == "states"
-            or member.reference.request_id.startswith("synthesize:") and member.reference.role != "model"
-        )
-        for member in members
+    return all(_dataset_product(member.reference) for member in members)
+
+
+def _dataset_product(reference) -> bool:
+    """Saved Evaluate states, a Train's metrics, or an operation's dataset."""
+    return isinstance(reference, ProductRef) and (
+        reference.request_id.startswith("analyze:")
+        or reference.request_id.startswith("evaluate:") and reference.role == "states"
+        or reference.request_id.startswith("train:") and reference.role == "metrics"
+        or reference.request_id.startswith("synthesize:") and reference.role != "model"
     )
 
 
@@ -251,16 +254,9 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")
         if len(members) > 1 and (
-            isinstance(spec, ReportRequestSpec) or not all(
-                isinstance(member.reference, ProductRef) and (
-                    member.reference.request_id.startswith("analyze:")
-                    or member.reference.role == "states" and member.reference.request_id.startswith("evaluate:")
-                    or member.reference.request_id.startswith("synthesize:") and member.reference.role != "model"
-                )
-                for member in members
-            )
+            isinstance(spec, ReportRequestSpec) or not all(_dataset_product(member.reference) for member in members)
         ):
-            raise ValueError(f"Multiple members of {role!r} must supply saved Evaluate states or operation datasets")
+            raise ValueError(f"Multiple members of {role!r} must supply saved datasets")
         for member in members:
             reference = member.reference
             if isinstance(reference, ProductRef):

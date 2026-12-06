@@ -190,6 +190,7 @@ from feedbax.contracts.task_document import (
 )
 from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
 from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
+from feedbax.training.methods import metric_dataset_port
 from feedbax.planner.trial_names import (
     TrialNameParts, TrialValueNames, listed_set_axis_labels, numbered_trial_parts, trial_coordinate_value_names,
     trial_name_parts,
@@ -991,6 +992,8 @@ class _Role:
         )
         if self.producer_kind == "train" and self.product_role == "checkpoint":
             return primary, InputProducer(kind="synthesize", product="model", operation_outputs=False)
+        if self.producer_kind == "evaluate" and self.operation_outputs:
+            return primary, InputProducer(kind="train", product="metrics", operation_outputs=False)
         return (primary,)
 
     @property
@@ -1101,6 +1104,8 @@ def _labelled(role: _Role, members: _Members) -> bool:
     One operation output read alone is the dataset the same wire reads inside one card, so a Split that cuts the
     wire changes no request.
     """
+    if role.producer_kind == "train":
+        return role.product_role == "metrics"
     if role.producer_kind != "evaluate":
         return False
     if any(binding.producer_element is None for binding, _ in members):
@@ -5443,7 +5448,7 @@ class _Compiler:
                 reference = source.member.reference
                 if source.producer is None or source.producer in datasets or not isinstance(reference, ProductRef):
                     continue
-                if reference.request_id.partition(":")[0] not in {"evaluate", "synthesize"}:
+                if reference.request_id.partition(":")[0] not in {"evaluate", "synthesize", "train"}:
                     continue
                 spec = request_identity.restore_encoded_spec(
                     self.requests[reference.request_id], self.documents.__getitem__,
@@ -5452,11 +5457,20 @@ class _Compiler:
                 if isinstance(spec, SynthesisRequestSpec):
                     assert self.synthesis_methods is not None
                     ports = self.synthesis_methods.resolve(spec.method).declaration.outputs
+                elif isinstance(spec, DocumentTrainingRequestSpec):
+                    _, method, settings = normalize_train_method(spec, self.training_methods)
+                    ports = {"metrics": metric_dataset_port(
+                        method.metric_descriptions(spec.trial_documents.objective, settings),
+                        tuple(map(str, range(spec.training_config.replicates))),
+                    )}
                 else:
                     ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
+                step_label = member_name(self.variants[row.key.variant].steps, row.key.step)
+                printed = row.label
+                if isinstance(spec, DocumentTrainingRequestSpec):
+                    printed = step_label if row.key.row == DEFAULT_SWEEP_ROW else f"{step_label} · {row.label or 'Run'}"
                 datasets[source.producer] = DatasetStepSource(
-                    spec, LabelName(row.key.row, row.label, kind="row"), ports,
-                    member_name(self.variants[row.key.variant].steps, row.key.step),
+                    spec, LabelName(row.key.row, printed, kind="row"), ports, step_label,
                 )
         (elements, encoded, problems, figures, dataset_inputs, dataset_outputs,
          objective_required, model_selector_choices) = lower_analyze(
@@ -5835,8 +5849,18 @@ class _Compiler:
                 ResolutionCode.BAD_REFERENCE, path, "The input reference is unresolved.",
                 name, missing_subject=target,
             )
-        synthesis_dataset = role.operation_outputs and reference.element is None and reference.product is not None
-        if role.operation_outputs and reference.product is not None:
+        reads_train = role.operation_outputs and reference.element is None and getattr(
+            self.variants[variant].steps.get(reference.step), "kind", None,
+        ) == "train"
+        if reads_train:
+            if reference.product not in (None, "metrics"):
+                return ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, path, "A Train step's dataset is its metrics.", name,
+                )
+            role = replace(role, producer_kind="train", product_role="metrics")
+        synthesis_dataset = role.operation_outputs and reference.element is None and reference.product is not None and not reads_train
+        product_dataset = synthesis_dataset or reads_train
+        if role.operation_outputs and reference.product is not None and not reads_train:
             role = replace(role, producer_kind="synthesize" if synthesis_dataset else "analyze", product_role=reference.product)
         element_input = role.producer_kind == "analyze"
         if element_input:
@@ -5845,7 +5869,7 @@ class _Compiler:
                     ResolutionCode.BAD_REFERENCE, path,
                     f"declare a render element and its {role.product_role!r} product", name,
                 )
-        elif not synthesis_dataset and (reference.element is not None or reference.product is not None):
+        elif not product_dataset and (reference.element is not None or reference.product is not None):
             return ProjectDiagnostic(
                 ResolutionCode.BAD_REFERENCE, path,
                 "this input selects a step row without an element or product", name,
@@ -6031,7 +6055,7 @@ class _Compiler:
                     del named["source"]
                     label = requests[0][1].label if requests and requests[0][1] is not None else None
                     named["element"] = LabelName(reference.element, label, kind="element", card=run.key.step)
-                elif role.producer_kind != "evaluate" and not synthesis_dataset:
+                elif role.producer_kind != "evaluate" and not product_dataset:
                     labels = {}
             except ValueError as error:
                 return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), name)

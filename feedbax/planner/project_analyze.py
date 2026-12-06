@@ -66,6 +66,7 @@ from feedbax.contracts.project_sweep import SweepInputMember, sweep_value_name
 from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
+    DocumentTrainingRequestSpec,
     EvaluationRequestSpec,
     RenderRequestSpec,
     RequestSpec,
@@ -375,7 +376,7 @@ class _Lowerer:
             assert isinstance(reference, ProductRef) and binding.producer is not None
             producer = self.datasets[binding.producer]
             evaluation = producer.spec
-            if isinstance(evaluation, SynthesisRequestSpec):
+            if isinstance(evaluation, (SynthesisRequestSpec, DocumentTrainingRequestSpec)):
                 if (port := producer.ports.get(reference.role)) is None:
                     raise _ElementIssue(path, f"{producer.step_label} declares no Dataset product {reference.role!r}.")
                 ports.append(port)

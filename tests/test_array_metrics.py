@@ -1,5 +1,7 @@
 """A method's per-update record with named dimensions: saved described, and kept out of the live views."""
 
+from base64 import b64decode
+import json
 import os
 from pathlib import Path
 import sys
@@ -10,6 +12,7 @@ import pytest
 from feedbax.application.composition import load_application
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.jobs import JobService
@@ -62,7 +65,7 @@ def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and
     raw = managed_train_project(batches=_UPDATES).model_dump(mode="json", by_alias=True, exclude_unset=True)
     authored = raw["steps"]["train"]["base"]["inline"]
     authored.update(method="array_metric_probe.recorded", settings={"bands": _BANDS}, seed=5)
-    authored["training_config"].update(n_batches=_UPDATES, batch_size=2, snapshot_interval=2, replicates=_REPLICATES)
+    authored["training_config"].update(n_batches=_UPDATES, batch_size=2, checkpoints=[{"every": 2}], replicates=_REPLICATES)
     for name, data in dump_text_project(
         Project.model_validate(raw), ProjectConfiguration(project="recorded", store=str(tmp_path / "results")),
     ).items():
@@ -122,3 +125,87 @@ def test_a_record_whose_coordinates_disagree_with_its_shape_is_refused(tmp_path)
         delta.write(0, 1, {"energy": np.zeros((1, 1, 4, 2), dtype=np.float32)}, replicas=1)
     with pytest.raises(ValueError, match="Energy has 1 axes"):
         delta.write(0, 1, {"energy": np.zeros((1, 1, 4), dtype=np.float32)}, replicas=1)
+
+
+def test_an_analyze_draws_train_metrics_against_update_and_overlays_two_train_steps(tmp_path, recorded_method, request):
+    """A figure reads a declared record of one Train step against update, and another overlays the losses of two
+    Train steps, one line per step and run."""
+    host = request.getfixturevalue("private_host")
+    host.policy(compute=2, light=1)
+    registries = recorded_method
+    folders = ProjectFolder(
+        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
+        operations=registries.operations, functions=registries.expression_functions,
+        training_methods=registries.training_methods,
+    )
+    raw = managed_train_project(batches=_UPDATES).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    train = raw["steps"]["train"]
+    train["label"] = "Swept"
+    authored = train["base"]["inline"]
+    authored.update(method="array_metric_probe.recorded", settings={"bands": _BANDS}, seed=5)
+    authored["training_config"].update(n_batches=_UPDATES, batch_size=2, replicates=1)
+    train["sweep"] = {"axes": {"copy": {"label": "Copy", "values": {
+        name: {"label": label, "patches": {"seed": {"value": seed}}} for name, label, seed in (("a", "A", 5), ("b", "B", 6))
+    }}}}
+    raw["steps"]["other"] = {key: value for key, value in train.items() if key != "sweep"} | {"label": "Other"}
+    raw["steps"]["other"]["base"] = {"inline": {**authored, "seed": 7}}
+
+    def figure(inputs, layers):
+        return {"kind": "analyze", "inputs": {"metrics": inputs}, "base": {"inline": {
+            "inputs": {"metrics": {"kind": "dataset"}},
+            "views": {"plot": {"label": "Plot", "inputs": {"metrics": {"input": "metrics"}}, "figure": {
+                "data": ["metrics"], "layout": {"plot": {"row": 1, "col": 1}}, "layers": layers,
+            }}},
+        }}}
+
+    raw["steps"]["energy"] = figure({"step": "other"}, {"energy": {
+        "role": "metrics", "panel": "plot", "mark": "line", "group": ["replicate"],
+        "select": {"level_band": "mid", "time": {"index": 0}, "channel": "y"},
+        "encode": {"x": "update", "y": "push_energy"},
+    }}) | {"label": "Energy"}
+    raw["steps"]["losses"] = figure([{"step": "train"}, {"step": "other"}], {"loss": {
+        "role": "metrics", "panel": "plot", "mark": "line", "group": ["member", "replicate"],
+        "encode": {"x": "update", "y": "train_loss"}, "style": {"label": "{member}"},
+    }}) | {"label": "Losses"}
+    for name, data in dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project="recorded", store=str(tmp_path / "results")),
+    ).items():
+        path = folders.root / "recorded" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    review = folders.read_plan("recorded", revision=None)
+    assert not review.plan.diagnostics, [(d.path, d.detail) for d in review.plan.diagnostics]
+    jobs = JobService(host, registries)
+    result = jobs.admit_plan(folders, review, run_keys=tuple(row.key for row in review.plan.rows), token="all")
+    assert all(item.disposition == "admitted" for item in result.items), result
+
+    def finished():
+        rows = host.jobs(project=review.project_id)
+        return rows if rows and all(row["outcome"] is not None for row in rows) else None
+
+    rows = wait_until(finished)
+    assert all(row["state"] == "succeeded" for row in rows), [row["outcome"] for row in rows]
+    store = ImmutableArtifactBlobProvider(review.store_path)
+
+    def traces(step):
+        (row,) = (row for row in rows if any(
+            item.job_id == row["id"] and item.run_key.split("/")[0] == f'["default","{step}","default"]'
+            for item in result.items
+        ))
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(row["outcome"]["store_success"]))
+        (product,) = receipt.receipt.products["figure"]
+        return json.loads(store.get_object(success_content_ref(product.content)))["data"]
+
+    def array(values):
+        return np.frombuffer(b64decode(values["bdata"]), dtype=values["dtype"]) if isinstance(values, dict) else values
+
+    updates = list(range(1, _UPDATES + 1))
+    (energy,) = traces("energy")
+    assert array(energy["x"]).tolist() == updates
+    assert len(array(energy["y"])) == _UPDATES and np.all(np.isfinite(array(energy["y"])))
+    losses = traces("losses")
+    assert sorted(trace["name"] for trace in losses) == ["Other", "Swept · A", "Swept · B"]
+    assert all(array(trace["x"]).tolist() == updates for trace in losses)
+    (other,) = (trace for trace in losses if trace["name"] == "Other")
+    position = _BANDS.index("mid") * array_metric_method.STEPS * 3 + array_metric_method.CHANNELS.index("y")
+    assert np.allclose(array(energy["y"]), (position + 1) * array(other["y"]), rtol=1e-4)
