@@ -3,8 +3,6 @@
 from hashlib import sha256
 import json
 
-from plotly.offline import get_plotlyjs
-
 from feedbax.analysis.report_document import (
     PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, figure_height, render, report_content_security_policy,
 )
@@ -15,6 +13,8 @@ from tests.support.browser_seed_actions import NonSeed, print_action
 
 
 def render_files():
+    from plotly.offline import get_plotlyjs
+
     layouts = [{"height": height} if height else {} for height in (None, 900, 300, None, 700, 450)]
     raw = [json.dumps({"data": [{"y": [0, index]}], "layout": layout}) for index, layout in enumerate(layouts)]
     figures = {f"figure_{index}": figure.encode() for index, figure in enumerate(raw)}

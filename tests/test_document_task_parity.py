@@ -10,7 +10,6 @@ import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
 import pytest
-from scipy.stats import ks_2samp
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.compiler.model_document import ResolvedModelInterface, lower_model_document
@@ -57,6 +56,13 @@ from feedbax.runtime.epoch_windows import EpochRecord
 from feedbax.runtime.graph import GraphTraceRequest
 from feedbax.compiler.model_reset import ModelResetError, ModelResetPlan
 from tests.test_model_document_plan import _nested_model
+
+
+def _ks_statistic(first: np.ndarray, second: np.ndarray) -> float:
+    from scipy.stats import ks_2samp
+
+    return float(ks_2samp(first, second).statistic)
+
 
 PERIOD = 0.01
 STEPS = 80
@@ -442,7 +448,7 @@ def test_zero_length_and_delayed_distribution(functions, references):
     for b, a in zip(before[2:], after[2:], strict=True):
         for dimension in range(2):
             assert (
-                ks_2samp(np.asarray(b[:, dimension]), np.asarray(a[:, dimension])).statistic < 0.025
+                _ks_statistic(np.asarray(b[:, dimension]), np.asarray(a[:, dimension])) < 0.025
             )
 
 
@@ -1000,7 +1006,7 @@ def test_reach_and_stabilization_sample_distributions(kind, functions, reference
     for old_values, new_values in zip(before, after, strict=True):
         for axis in range(2):
             assert (
-                ks_2samp(np.asarray(old_values[:, axis]), np.asarray(new_values[:, axis])).statistic
+                _ks_statistic(np.asarray(old_values[:, axis]), np.asarray(new_values[:, axis]))
                 < 0.025
             )
     if kind == "stabilization":
