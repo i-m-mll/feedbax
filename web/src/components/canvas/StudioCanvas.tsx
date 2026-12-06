@@ -31,6 +31,11 @@ type Props = ReactFlowProps & {
    * the content or the region changes, zooming in as far as `maxZoom`.
    */
   refit?: 'once' | 'overflow' | 'always';
+  /**
+   * The least scale Fit uses. Content too large to fit at it is shown from its top-left (centred along an axis where it
+   * fits), and the rest is reached by panning.
+   */
+  legibleZoom?: number;
   /** Holds the view still while set, as for a gesture that places content where the pointer is; it refits after. */
   lockAutoFit?: boolean;
   viewportRef?: Ref<CanvasViewport>;
@@ -46,12 +51,12 @@ function adjacentControl(root: HTMLElement, current: HTMLElement, [dx, dy]: read
   const origin = current.getBoundingClientRect();
   const cx = origin.left + origin.width / 2;
   const cy = origin.top + origin.height / 2;
-  const column = current.closest('[data-canvas-column]');
+  const column = current.closest('[data-canvas-column]')?.getAttribute('data-canvas-column');
   let nearest: HTMLElement | undefined;
   let score = Infinity;
   for (const item of root.querySelectorAll<HTMLElement>('[data-canvas-focus]')) {
     if (item === current || !item.getClientRects().length) continue;
-    if (column && (item.closest('[data-canvas-column]') === column) !== Boolean(dy)) continue;
+    if (column && (item.closest('[data-canvas-column]')?.getAttribute('data-canvas-column') === column) !== Boolean(dy)) continue;
     const bounds = item.getBoundingClientRect();
     const x = bounds.left + bounds.width / 2 - cx;
     const y = bounds.top + bounds.height / 2 - cy;
@@ -68,7 +73,7 @@ function adjacentControl(root: HTMLElement, current: HTMLElement, [dx, dy]: read
 
 /** The shared mounted canvas, with a viewport independent of the region's size. */
 export function StudioCanvas({
-  contentBounds, fitReady = true, refit = 'once', lockAutoFit = false, viewportRef, navigateContent = false,
+  contentBounds, fitReady = true, refit = 'once', legibleZoom, lockAutoFit = false, viewportRef, navigateContent = false,
   children, onMove, minZoom = 0.5, maxZoom = 2, zoomOnDoubleClick = true, ...flow
 }: Props) {
   const flowId = useId();
@@ -88,12 +93,22 @@ export function StudioCanvas({
   const moved = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const revealFrame = useRef<number>(undefined);
+  const fittedView = useCallback((liveBounds: Rect) => {
+    const view = getViewportForBounds(liveBounds, width, height, minZoom, refit === 'always' ? maxZoom : Math.min(1, maxZoom), 0.14);
+    if (legibleZoom === undefined || view.zoom >= legibleZoom) return view;
+    const zoom = legibleZoom;
+    const along = (start: number, extent: number, region: number) => {
+      const margin = region * 0.07;
+      return extent * zoom + 2 * margin <= region ? (region - extent * zoom) / 2 - start * zoom : margin - start * zoom;
+    };
+    return { zoom, x: along(liveBounds.x, liveBounds.width, width), y: along(liveBounds.y, liveBounds.height, height) };
+  }, [width, height, minZoom, refit, maxZoom, legibleZoom]);
   const fit = useCallback(() => {
     const liveBounds = contentBounds === undefined && !fitReady
       ? getNodesBounds([...store.getState().nodeLookup.values()]) : bounds;
     if (!liveBounds || !viewportInitialized || !width || !height) return;
-    void setViewport(getViewportForBounds(liveBounds, width, height, minZoom, refit === 'always' ? maxZoom : Math.min(1, maxZoom), 0.14));
-  }, [bounds, contentBounds, fitReady, store, viewportInitialized, width, height, minZoom, refit, maxZoom, setViewport]);
+    void setViewport(fittedView(liveBounds));
+  }, [bounds, contentBounds, fitReady, store, viewportInitialized, width, height, fittedView, setViewport]);
   const viewport = {
     fitView: () => { moved.current = false; fit(); },
     zoomIn: () => { moved.current = true; void zoomIn(); },
@@ -109,12 +124,14 @@ export function StudioCanvas({
       if (moved.current) return;
       fitted.current = key;
       const { x, y, zoom } = getViewport();
+      // Content past the region at the legible scale is the user's to pan; the view refits only when its scale changes.
+      if (refit !== 'always' && legibleZoom !== undefined && zoom === legibleZoom && fittedView(bounds).zoom === legibleZoom) return;
       const left = bounds.x * zoom + x, top = bounds.y * zoom + y;
       if (refit === 'always' || left < 0 || top < 0 || left + bounds.width * zoom > width ||
           top + bounds.height * zoom > height) fit();
     });
     return () => cancelAnimationFrame(frame);
-  }, [fit, boundsKey, bounds, fitReady, viewportInitialized, width, height, refit, lockAutoFit, getViewport]);
+  }, [fit, fittedView, boundsKey, bounds, fitReady, viewportInitialized, width, height, refit, legibleZoom, lockAutoFit, getViewport]);
   useEffect(() => () => {
     if (revealFrame.current !== undefined) cancelAnimationFrame(revealFrame.current);
   }, []);

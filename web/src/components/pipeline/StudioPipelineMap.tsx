@@ -4,7 +4,9 @@ import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
   memo,
   useCallback,
+  useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -68,11 +70,19 @@ import {
   mapEdgePair,
   mapStepLineage,
   orderedMapSweeps,
-  placePipelineMap,
   type MapLayout,
-  type MapPlacement,
+  type MapPoint,
   type PipelineCardPresentation,
 } from './pipelineMapLayout';
+import {
+  betweenPlacements,
+  mapEdgePath,
+  mapLegibleZoom,
+  placePipelineMap,
+  unmeasuredFrame,
+  type MapCardFrame,
+  type MapPlacement,
+} from './pipelineMapPlacement';
 import { StudioName } from '@/help/StudioName';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
@@ -500,11 +510,85 @@ function dropTarget(event: PointerEvent<Element>) {
   return card?.dataset.mapStep ?? null;
 }
 
-/** A card's height before it is measured; it is measured before the first paint. */
-const unmeasuredCardHeight = 96;
+/** How long cards take to move to a new placement. */
+const placementMotion = 200;
 
-function sameHeights(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>) {
-  return a.size === b.size && [...a].every(([id, height]) => b.get(id) === height);
+function easeOut(t: number) {
+  return 1 - (1 - t) ** 3;
+}
+
+function sameFrames(a: ReadonlyMap<string, MapCardFrame>, b: ReadonlyMap<string, MapCardFrame>) {
+  return a.size === b.size && [...a].every(([id, frame]) => {
+    const other = b.get(id);
+    return !!other && other.width === frame.width && other.height === frame.height &&
+      other.anchors.size === frame.anchors.size &&
+      [...frame.anchors].every(([anchor, { x, y }]) => other.anchors.get(anchor)?.x === x && other.anchors.get(anchor)?.y === y);
+  });
+}
+
+/** The latest placement of these cards; whether it is for the cards as they are now. */
+function useMapPlacement(layout: MapLayout | null, frames: ReadonlyMap<string, MapCardFrame>) {
+  const request = useMemo(() => layout && { layout, frames }, [layout, frames]);
+  const [placed, setPlaced] = useState<{ request: typeof request; placement: MapPlacement }>();
+  useEffect(() => {
+    if (!request) return;
+    let wanted = true;
+    void placePipelineMap(request.layout, request.frames).then((placement) => {
+      if (wanted) setPlaced({ request, placement });
+    });
+    return () => { wanted = false; };
+  }, [request]);
+  return { placement: placed?.placement, current: !!request && placed?.request === request };
+}
+
+interface MapEdgesHandle {
+  draw(cards: ReadonlyMap<string, MapPoint>): void;
+}
+
+function MapEdges({
+  handle, edges, frames, width, strongEdges, selectedWire, selectWire, wireMenu, wire,
+}: {
+  handle: Ref<MapEdgesHandle>;
+  edges: MapLayout['edges'];
+  frames: ReadonlyMap<string, MapCardFrame>;
+  width: number;
+  strongEdges: ReadonlySet<string>;
+  selectedWire?: MapWire;
+  selectWire: (wire: MapWire) => void;
+  wireMenu?: (wire: MapWire) => readonly StudioCommand[];
+  wire?: { source: string; from: MapPoint; to: MapPoint };
+}) {
+  const [cards, setCards] = useState<ReadonlyMap<string, MapPoint>>(() => new Map());
+  useImperativeHandle(handle, () => ({ draw: setCards }), []);
+  return (
+    <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
+      <defs>
+        <linearGradient id="studio-map-turbo-edge" gradientUnits="userSpaceOnUse" x1={0} x2={width || 1} y1={0} y2={0}>
+          <stop offset="0%" style={{ stopColor: 'var(--turbo-start)' }} />
+          <stop offset="100%" style={{ stopColor: 'var(--turbo-end)' }} />
+        </linearGradient>
+      </defs>
+      {edges.map((edge) => {
+        const d = mapEdgePath(edge, cards, frames);
+        if (!d) return null;
+        const { id, from, to, inputId } = edge;
+        const shown: MapWire = { source: from, reader: to, inputId };
+        const selected = !!selectedWire && sameWire(selectedWire, shown);
+        return <g key={id}>
+          <path d={d} stroke="currentColor" fill="none"
+            data-map-edge={id} data-map-emphasis={selected || strongEdges.has(id) ? 'strong' : 'light'}
+            data-map-selected={selected || undefined}
+            className={`studio-map-edge ${selected ? 'text-shell-foreground' : strongEdges.has(id) ? 'text-shell-muted' : 'text-shell-divider'}`}
+            strokeWidth={selected ? 2.5 : strongEdges.has(id) ? 2 : 1.5} />
+          <CommandContextMenu commands={wireMenu && (() => wireMenu(shown))} onOpen={() => { if (!selected) selectWire(shown); }}
+            trigger={<path d={d} stroke="transparent" fill="none" strokeWidth={wireHitWidth} data-map-wire-hit={id}
+              className="nopan cursor-pointer" style={{ pointerEvents: 'stroke' }} onClick={() => selectWire(shown)} />} />
+        </g>;
+      })}
+      {wire && <path data-map-wire={wire.source} stroke="currentColor" fill="none" strokeWidth={2}
+        className="text-shell-muted" d={`M ${wire.from.x} ${wire.from.y} L ${wire.to.x} ${wire.to.y}`} />}
+    </svg>
+  );
 }
 
 function MapDiagram({
@@ -535,62 +619,81 @@ function MapDiagram({
   wireMenu?: (wire: MapWire) => readonly StudioCommand[];
 }) {
   const [grid, setGrid] = useState<HTMLDivElement | null>(null);
-  const [wire, setWire] = useState<{ source: string; from: { x: number; y: number }; to: { x: number; y: number } }>();
+  const [wire, setWire] = useState<{ source: string; from: MapPoint; to: MapPoint }>();
   const { ref, width, height } = useElementSize<HTMLDivElement>();
   const { getViewport } = useReactFlow();
-  const fullHeights = useRef(new Map<string, number>());
-  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [frames, setFrames] = useState<ReadonlyMap<string, MapCardFrame>>(() => new Map());
+  const [fullHeights, setFullHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const visibleSize = useRef({ width: 0, height: 0 });
   if (width && height) visibleSize.current = { width, height };
-  const compact = !fullMapFits(
-    placePipelineMap(layout, ({ id }) => ({ width: mapCardWidth, height: fullHeights.current.get(id) ?? unmeasuredCardHeight })),
-    visibleSize.current.width, visibleSize.current.height,
-  );
+  const fullFrames = useMemo(() => new Map(layout.steps.map(({ id }) => [id, {
+    ...unmeasuredFrame, height: fullHeights.get(id) ?? unmeasuredFrame.height,
+  }])), [layout.steps, fullHeights]);
+  const full = useMapPlacement(layout, fullFrames).placement;
+  const compact = !!full && !fullMapFits(full, visibleSize.current.width, visibleSize.current.height);
   const compactCard = (step: PlanStepView) => compact && !fullSteps.has(step.id);
-  const placement: MapPlacement = useMemo(() => placePipelineMap(layout, ({ id }) => ({
-    width: compact && !fullSteps.has(id) ? compactMapCardWidth : mapCardWidth,
-    height: heights.get(id) ?? unmeasuredCardHeight,
-  })), [layout, heights, compact, fullSteps]);
-  const [geometry, setGeometry] = useState<{
-    width: number; height: number; compact: boolean;
-    paths: readonly { id: string; wire: MapWire; d: string }[];
-  }>();
+  const { placement, current } = useMapPlacement(full ? layout : null, frames);
+  const edges = useRef<MapEdgesHandle>(null);
+  const drawn = useRef<ReadonlyMap<string, MapPoint>>(new Map());
   useLayoutEffect(() => {
     if (!grid) return;
     const measure = () => {
-      const origin = grid.getBoundingClientRect();
       const { zoom } = getViewport();
-      const positions = new Map<string, { x: number; y: number }>();
-      const measured = new Map<string, number>();
+      const measured = new Map<string, MapCardFrame>();
+      const fullMeasured = new Map<string, number>();
       for (const card of grid.querySelectorAll<HTMLElement>('[data-map-card]')) {
-        if (!card.offsetHeight) continue;
-        measured.set(card.dataset.mapStep!, card.offsetHeight);
-        if (card.dataset.mapDensity === 'full') fullHeights.current.set(card.dataset.mapStep!, card.offsetHeight);
+        const box = card.getBoundingClientRect();
+        const anchors = new Map([...card.querySelectorAll<HTMLElement>('[data-map-anchor]')].map((anchor) => {
+          const bounds = anchor.getBoundingClientRect();
+          return [anchor.dataset.mapAnchor!, {
+            x: Math.round((bounds.left - box.left) / zoom), y: Math.round((bounds.top - box.top) / zoom),
+          }];
+        }));
+        measured.set(card.dataset.mapStep!, { width: card.offsetWidth, height: card.offsetHeight, anchors });
+        if (card.dataset.mapDensity === 'full' && card.offsetHeight) fullMeasured.set(card.dataset.mapStep!, card.offsetHeight);
       }
-      setHeights((prior) => sameHeights(prior, measured) ? prior : measured);
-      for (const anchor of grid.querySelectorAll<HTMLElement>('[data-map-anchor]')) {
-        const bounds = anchor.getBoundingClientRect();
-        positions.set(anchor.dataset.mapAnchor!, { x: (bounds.left - origin.left) / zoom, y: (bounds.top - origin.top) / zoom });
-      }
-      const paths = layout.edges.flatMap(({ id, from, to, inputId, atInput }) => {
-        const a = positions.get(mapAnchor(from, 'out'));
-        const b = (atInput ? positions.get(mapAnchor(to, 'in', inputId!)) : undefined) ?? positions.get(mapAnchor(to, 'in'));
-        if (!a || !b) return [];
-        const bend = Math.max(16, (b.x - a.x) / 2);
-        return [{ id, wire: { source: from, reader: to, inputId }, d: `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}` }];
-      });
-      setGeometry({ width: grid.offsetWidth, height: grid.offsetHeight, compact, paths });
+      setFrames((prior) => sameFrames(prior, measured) ? prior : measured);
+      setFullHeights((prior) => [...fullMeasured].every(([id, h]) => prior.get(id) === h)
+        ? prior : new Map([...prior, ...fullMeasured]));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
-    observer.observe(grid);
     for (const card of grid.querySelectorAll('[data-map-card]')) observer.observe(card);
     return () => observer.disconnect();
-  }, [grid, layout.edges, compact, placement, getViewport]);
-  const bounds = useMemo(() => geometry?.width && geometry.height
-    ? { x: 0, y: 0, width: geometry.width, height: geometry.height } : null,
-  [geometry?.width, geometry?.height]);
+  }, [grid, layout, compact, fullSteps, getViewport]);
+  useLayoutEffect(() => {
+    if (!placement || !grid) return;
+    const from = drawn.current;
+    const to = placement.cards;
+    const draw = (cards: ReadonlyMap<string, MapPoint>) => {
+      drawn.current = cards;
+      for (const place of grid.querySelectorAll<HTMLElement>('[data-map-place]')) {
+        const at = cards.get(place.dataset.mapPlace!);
+        if (at) place.style.transform = `translate(${at.x}px, ${at.y}px)`;
+      }
+      edges.current?.draw(cards);
+    };
+    const moves = [...to].some(([id, end]) => {
+      const start = from.get(id);
+      return start && (start.x !== end.x || start.y !== end.y);
+    });
+    if (!moves || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      draw(to);
+      return;
+    }
+    const start = performance.now();
+    let frame = 0;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / placementMotion);
+      draw(betweenPlacements(from, to, easeOut(t)));
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    step(start);
+    return () => cancelAnimationFrame(frame);
+  }, [placement, grid]);
+  const bounds = useMemo(() => placement ? { x: 0, y: 0, width: placement.width, height: placement.height } : null,
+    [placement]);
   const local = (x: number, y: number) => {
     const origin = grid!.getBoundingClientRect();
     const { zoom } = getViewport();
@@ -625,45 +728,23 @@ function MapDiagram({
   } : undefined;
   return (
     <div ref={ref} className="min-h-0 min-w-0 flex-1" data-map-canvas>
-      <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} refit="overflow"
-        fitReady={geometry?.compact === compact && !!width && !!height}
+      <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} legibleZoom={mapLegibleZoom}
+        refit="overflow" fitReady={current && !!width && !!height}
         elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearSelection}>
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
-            style={{ width: placement.width, height: placement.height }}>
-            <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full">
-              <defs>
-                <linearGradient id="studio-map-turbo-edge" gradientUnits="userSpaceOnUse" x1={0} x2={geometry?.width ?? 1} y1={0} y2={0}>
-                  <stop offset="0%" style={{ stopColor: 'var(--turbo-start)' }} />
-                  <stop offset="100%" style={{ stopColor: 'var(--turbo-end)' }} />
-                </linearGradient>
-              </defs>
-              {geometry?.paths.map(({ id, d, wire }) => {
-                const selected = !!selectedWire && sameWire(selectedWire, wire);
-                return <g key={id}>
-                  <path d={d} stroke="currentColor" fill="none"
-                    data-map-edge={id} data-map-emphasis={selected || strongEdges.has(id) ? 'strong' : 'light'}
-                    data-map-selected={selected || undefined}
-                    className={`studio-map-edge ${selected ? 'text-shell-foreground' : strongEdges.has(id) ? 'text-shell-muted' : 'text-shell-divider'}`}
-                    strokeWidth={selected ? 2.5 : strongEdges.has(id) ? 2 : 1.5} />
-                  <CommandContextMenu commands={wireMenu && (() => wireMenu(wire))} onOpen={() => { if (!selected) selectWire(wire); }}
-                    trigger={<path d={d} stroke="transparent" fill="none" strokeWidth={wireHitWidth} data-map-wire-hit={id}
-                      className="nopan cursor-pointer" style={{ pointerEvents: 'stroke' }} onClick={() => selectWire(wire)} />} />
-                </g>;
-              })}
-              {wire && <path data-map-wire={wire.source} stroke="currentColor" fill="none" strokeWidth={2}
-                className="text-shell-muted" d={`M ${wire.from.x} ${wire.from.y} L ${wire.to.x} ${wire.to.y}`} />}
-            </svg>
-            {layout.columns.map((steps, index) => (
-              <div key={index} data-canvas-column={index} className="absolute top-0 h-full"
-                style={{ left: placement.columns[index].x, width: placement.columns[index].width }}>
-                {steps.map((step) => (
-                  <div key={step.id} className="absolute left-0" style={{ top: placement.cards.get(step.id)!.y }}>
-                    {card(step, compactCard(step))}
-                  </div>
-                ))}
-              </div>
-            ))}
+            style={{ width: placement?.width ?? 0, height: placement?.height ?? 0 }}>
+            <MapEdges handle={edges} edges={layout.edges} frames={frames} width={placement?.width ?? 0}
+              strongEdges={strongEdges} selectedWire={selectedWire} selectWire={selectWire} wireMenu={wireMenu} wire={wire} />
+            {layout.dependencyOrder.map((step) => {
+              const at = placement?.cards.get(step.id);
+              return (
+                <div key={step.id} data-map-place={step.id} data-canvas-column={at && Math.round(at.x)}
+                  className="absolute left-0 top-0" style={at ? undefined : { visibility: 'hidden' }}>
+                  {card(step, compactCard(step))}
+                </div>
+              );
+            })}
           </div>
         </ViewportPortal>
       </StudioCanvas>
@@ -994,7 +1075,7 @@ export function StudioPipelineMap({
         <>
           {drawDrawer && (
             <MapDrawer
-              steps={layout.columns.flat()}
+              steps={layout.dependencyOrder}
               selection={state.selection}
               related={related}
               focusedStepId={state.focus?.stepId}
