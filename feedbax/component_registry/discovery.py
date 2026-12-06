@@ -8,6 +8,7 @@ import inspect
 from pathlib import Path
 from typing import Any
 
+from feedbax._real_path import real_path
 from feedbax.contracts.portable import ComponentOwner, GraphTemplate
 from feedbax.plugins.declarations import DistributionSource, declaration_key
 
@@ -28,7 +29,7 @@ def source_path(obj: Any) -> Path | None:
         return None
     if path is None or path.startswith("<"):
         return None
-    return Path(path).resolve()
+    return real_path(path)
 
 
 def compile_owner(

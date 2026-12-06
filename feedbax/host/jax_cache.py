@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import threading
 
 from .io import JAX_CACHE_ENV, JAX_CACHE_MAX_SIZE, private_directory
 
@@ -128,6 +129,17 @@ def _live_temporary(name: str) -> bool:
     except PermissionError:
         return True
     return True
+
+
+_evicting: set[Path] = set()
+
+
+def evict_in_background(directory: Path) -> None:
+    """Evict `directory` on a thread of its own, the first time a Host of this process starts with it."""
+    if directory in _evicting:
+        return
+    _evicting.add(directory)
+    threading.Thread(target=evict, args=(directory,), name="jax-cache-evict", daemon=True).start()
 
 
 def evict(directory: Path, max_size: int = JAX_CACHE_MAX_SIZE) -> None:

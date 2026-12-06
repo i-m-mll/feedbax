@@ -21,6 +21,7 @@ import sys
 
 from packaging.utils import canonicalize_name
 
+from feedbax._real_path import real_path
 from feedbax.contracts.code_validity import SourceDifference, SourcePath
 from feedbax.validity.occurrence import FileStamp, file_stamp
 
@@ -50,7 +51,7 @@ class SourceCatalog:
 
     def locate(self, path: Path) -> SourcePath | None:
         named = Path(os_path.abspath(path))
-        target = named.resolve()
+        target = real_path(named)
         if not any(target.is_relative_to(root) for root in self.roots.values()):
             return None
         for name, root in self.roots.items():
@@ -64,7 +65,7 @@ class SourceCatalog:
     def resolve(self, source: SourcePath) -> Path | None:
         if (named := self._named(source)) is None:
             return None
-        path = named.resolve()
+        path = real_path(named)
         return path if any(path.is_relative_to(item) for item in self.roots.values()) else None
 
     def _named(self, source: SourcePath) -> Path | None:
@@ -72,9 +73,10 @@ class SourceCatalog:
         return root / source.path if root is not None else None
 
     def file_digest(self, source: SourcePath) -> str | None:
-        path = self.resolve(source)
-        if path is None:
+        """Read through the name, so a link retargeted since it was resolved is read where it now points."""
+        if self.resolve(source) is None:
             return None
+        path = self._named(source)
         try:
             metadata = path.stat()
         except FileNotFoundError:
@@ -102,10 +104,9 @@ class SourceCatalog:
         stamp = file_stamp(metadata)
         if (cached := self._files.get(named)) is not None and cached[0] == stamp:
             return cached[1]
-        path = self.resolve(source)
-        if path is None:
+        if self.resolve(source) is None:
             return None
-        data = path.read_bytes()
+        data = named.read_bytes()
         file = SourceFile(data, sha256(data).hexdigest(), metadata.st_mtime_ns)
         self._files[named] = stamp, file
         return file
@@ -196,7 +197,7 @@ def _catalog(project_root: Path | None) -> SourceCatalog:
 def _catalog_roots(project_root: Path | None, owners: Mapping[str, str]) -> dict[str, Path]:
     roots = dict(plugin_source_roots(owners))
     if project_root is not None:
-        roots["project"] = project_root.resolve()
+        roots["project"] = real_path(project_root)
     return roots
 
 

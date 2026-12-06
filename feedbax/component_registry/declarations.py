@@ -12,6 +12,7 @@ from typing import (
 
 from pydantic import BaseModel, ValidationError
 
+from feedbax._real_path import real_path
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.base import validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -251,7 +252,7 @@ class ComponentStudioFacet:
         frame = inspect.currentframe().f_back.f_back
         filename = frame.f_code.co_filename
         if self.source is None and not filename.startswith("<"):
-            object.__setattr__(self, "source", Path(filename).resolve())
+            object.__setattr__(self, "source", real_path(filename))
 
 
 @dataclass(frozen=True)
