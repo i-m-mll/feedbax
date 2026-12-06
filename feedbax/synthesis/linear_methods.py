@@ -1,11 +1,11 @@
-"""Bind address-independent observer synthesis to an authored controller."""
+"""Bind address-independent linear synthesis to an authored controller."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 from functools import wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import jax.numpy as jnp
 import numpy as np
@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ObserverGains:
+    """Gains of the Linear Controller: an observer of the plant's order and a scheduled feedback gain."""
+
+    controller: ClassVar[str] = "Linear Controller"
+
     A: NDArray
     B: NDArray
     H: NDArray
@@ -34,7 +38,26 @@ class ObserverGains:
     x0: NDArray
 
 
-type LinearSynthesisResult = ObserverGains | tuple[ObserverGains, Mapping[str, Dataset]] | tuple[Problem, ...]
+@dataclass(frozen=True)
+class HistoryGains:
+    """Gains of the History Controller, in the lowered problem's Task coordinates.
+
+    command[t] = P[t] (x0 - X r) + sum over s <= t of F[t, :, s] (y[s] - Y r), for reference r and
+    measurement y. F has shape (steps, commands, steps, measurements) and its entries for s > t never act;
+    P has shape (steps, commands, states).
+    """
+
+    controller: ClassVar[str] = "History Controller"
+
+    F: NDArray
+    P: NDArray
+    X: NDArray
+    Y: NDArray
+    x0: NDArray
+
+
+type ControllerGains = ObserverGains | HistoryGains
+type LinearSynthesisResult[G: ControllerGains] = G | tuple[G, Mapping[str, Dataset]] | tuple[Problem, ...]
 
 
 @dataclass(frozen=True)
@@ -43,8 +66,10 @@ class _ControllerBinding:
     slots: Mapping[str, str]
 
 
-def _controller_slots(problem: SynthesisProblem) -> _ControllerBinding | tuple[Problem, ...]:
-    names = {field.name for field in fields(ObserverGains)}
+def _controller_slots(
+    problem: SynthesisProblem, gains: type[ControllerGains],
+) -> _ControllerBinding | tuple[Problem, ...]:
+    names = {field.name for field in fields(gains)}
     slots = {}
     scopes = set()
     for text in problem.slots:
@@ -61,7 +86,7 @@ def _controller_slots(problem: SynthesisProblem) -> _ControllerBinding | tuple[P
         if scope:
             controller = ModelAddress(composites=scope[:-1], element=ComponentElement(kind="component", id=scope[-1]))
             return _ControllerBinding(controller, slots)
-    return (_problem(problem.target, "Select one Linear Controller with all eight gain parameters."),)
+    return (_problem(problem.target, f"Select one {gains.controller} with all {len(names)} gain parameters."),)
 
 
 def _problem(address: ModelAddress, reason: str) -> Problem:
@@ -79,17 +104,21 @@ def _locate_input(problem: Problem, lowered: LinearProblem) -> Problem:
             return problem
 
 
-def linear_synthesis_method[S: BaseModel](
-    *, settings: type[S], numerical: JaxOperation, key: str | None = None, label: str | None = None,
-    outputs: Mapping[str, DatasetPort] | None = None,
-) -> Callable[[Callable[[LinearProblem, S], LinearSynthesisResult]], SynthesisMethod[S]]:
-    """Lower and bind a numerical method whose inputs contain no Model addresses."""
-    def declare(method: Callable[[LinearProblem, S], LinearSynthesisResult]) -> SynthesisMethod[S]:
+def linear_synthesis_method[S: BaseModel, G: ControllerGains](
+    *, settings: type[S], gains: type[G], numerical: JaxOperation, key: str | None = None,
+    label: str | None = None, outputs: Mapping[str, DatasetPort] | None = None,
+) -> Callable[[Callable[[LinearProblem, S], LinearSynthesisResult[G]]], SynthesisMethod[S]]:
+    """Lower and bind a numerical method whose inputs contain no Model addresses.
+
+    The method's gains type names the controller template it fills: each field of ``gains`` is the
+    gain parameter of the component with that id in one composite.
+    """
+    def declare(method: Callable[[LinearProblem, S], LinearSynthesisResult[G]]) -> SynthesisMethod[S]:
         @wraps(method)
         def synthesize(problem: SynthesisProblem, options: S) -> Synthesis | tuple[Problem, ...]:
             from feedbax.linear import lower
 
-            binding = _controller_slots(problem)
+            binding = _controller_slots(problem, gains)
             if isinstance(binding, tuple):
                 return binding
             lowered = lower(problem.prepared, binding.controller)
@@ -98,16 +127,16 @@ def linear_synthesis_method[S: BaseModel](
             result = method(lowered, options)
             datasets = {}
             match result:
-                case ObserverGains() as gains:
+                case gains() as values:
                     pass
-                case ObserverGains() as gains, datasets:
+                case gains() as values, datasets:
                     pass
                 case _:
                     return tuple(_locate_input(issue, lowered) for issue in result)
             parameters = {}
             for name, address in binding.slots.items():
                 slot = problem.slots[address]
-                value = np.asarray(getattr(gains, name))
+                value = np.asarray(getattr(values, name))
                 if value.ndim == 2 and len(slot.shape) == 3:
                     value = np.broadcast_to(value, (slot.shape[0], *value.shape))
                 if value.shape != slot.shape:

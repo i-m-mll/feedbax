@@ -38,6 +38,18 @@
     "initial_value": 0.0,
     "input_dtype": null
   },
+  "feedbax.builtins.control.history_gain._HistoryGainConfig": {
+    "gain": [
+      [
+        [
+          [
+            1.0
+          ]
+        ]
+      ]
+    ]
+  },
+  "feedbax.builtins.control.history_gain._HistoryParameter": {},
   "feedbax.builtins.control.matrix_gain._GainParameter": {
     "steps": null
   },
@@ -437,6 +449,12 @@
     "alpha": 0.1,
     "dtype": "float32",
     "bias_init": null
+  },
+  "feedbax.builtins.templates.history_controller.HistoryControllerSettings": {
+    "states": 4,
+    "commands": 2,
+    "measurements": 4,
+    "steps": 60
   },
   "feedbax.builtins.templates.linear_controller.LinearControllerSettings": {
     "states": 4,
