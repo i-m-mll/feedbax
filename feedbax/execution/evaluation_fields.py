@@ -243,7 +243,7 @@ def declare_evaluation_fields(
     masks = {mask for group in companions.values() for mask in group}
     retainable = MappingProxyType({
         key: field for key, field in variables.items()
-        if _per_step(field) and key not in masks and not key.startswith("/v1/model/carry/")
+        if _per_step(field) and key not in masks
     })
     dropped: frozenset[str] = frozenset()
     if kept is not None:

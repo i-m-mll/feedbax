@@ -1702,6 +1702,7 @@ def _evaluation_field_port(
     value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None,
 ) -> tuple[DatasetPort, Mapping[str, str]]:
     """The Evaluate's planned dataset port, and the labels of the per-step fields its retention list may name."""
+    from feedbax.compiler.model_ports import ModelRegistryPorts
     from feedbax.compiler.model_signals import model_measure_scope
     from feedbax.planner.model_state import state_name
     from feedbax.contracts.expression_units import canonical_unit
@@ -1748,8 +1749,10 @@ def _evaluation_field_port(
     retainable = (fields if settings.kept_fields is not None else declare(
         settings.model_copy(update={"retention": ()}),
     )).retainable
+    authority = ModelRegistryPorts(components)
     names = {
-        key: name for key, field in retainable.items() if (name := state_name(model, key) or field.label) is not None
+        key: name for key, field in retainable.items()
+        if (name := state_name(model, key, authority) or field.label) is not None
     }
     port = fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
     return port, names
@@ -5574,7 +5577,7 @@ class _Compiler:
             role: str, task: PlannedInput, model: PlannedInput, dimension: str, driver: InputDriver | None,
         ) -> tuple[FieldDescriptor, dict[str, str]]:
             paired, display = pair(task, model, driver)
-            return planned_state_field(paired.model.retained_state, display_model(role, display), dimension)
+            return planned_state_field(paired.model.retained_state, display_model(role, display), dimension, authority)
 
         def address_choices(
             role: str, task: PlannedInput | None, model: PlannedInput, operation: RegisteredOperation, setting: str,

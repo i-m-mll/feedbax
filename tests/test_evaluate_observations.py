@@ -72,6 +72,24 @@ def _model():
     }
 
 
+_HIDDEN = semantic_key("model", "carry", (), "hidden-register", wire="recur")
+
+
+def _recurrent_model():
+    """The fixture Model with a recurrent network whose hidden state reaches the next step only through its carry."""
+    model = _model()
+    model["interior"]["components"]["cell"] = {
+        "kind": "leaf", "label": "Network", "type": "feedbax.GRU", "fields": {"hidden_size": 3},
+    }
+    model["interior"]["wires"] |= {
+        "encode": _wire("inputs.drive", "cell.input"),
+        "recur": _wire("cell.hidden", "cell.hidden") | {"attachments": {"hidden-register": {
+            "kind": "delay", "delay": "1 st", "initial_source": {"kind": "value", "value": 0},
+        }}},
+    }
+    return model
+
+
 def _task():
     return {
         "id": "drive",
@@ -89,10 +107,10 @@ def _output(name):
     return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
 
 
-def _evaluate(tmp_path, *selections):
+def _evaluate(tmp_path, *selections, model=None):
     registry = new_application_registry_bundle()
     store = ImmutableArtifactBlobProvider(tmp_path)
-    model = StoredModelDocument.model_validate(_model()).lower(registry.components)
+    model = StoredModelDocument.model_validate(model or _model()).lower(registry.components)
     task = StoredTaskDocument.model_validate(_task()).lower()
     objective = StoredObjectiveDocument.model_validate({
         "id": "last-speed",
@@ -376,3 +394,52 @@ def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):
             step = json.loads((tmp_path / "kept" / "steps" / "rollout.json").read_text())
             assert step["base"]["inline"]["params"].get("retention") == expected
             revision = saved.json()["revision"]
+
+
+def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
+    """Catches a carry that a retention list cannot name, that Studio cannot offer by label, or that is kept with
+    values other than those a raw-states Evaluate records."""
+    from fastapi.testclient import TestClient
+
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+
+    registry = new_application_registry_bundle()
+    registry.seal()
+    raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _recurrent_model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    params = raw["steps"]["rollout"]["base"]["inline"]["params"]
+    params["trial_set"] = {"kind": "sample", "count": 1}
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
+    kept = [_HIDDEN, _output("velocity")]
+
+    def plan(retention):
+        params["retention"] = retention
+        return compile_project(Project.model_validate(raw), operations=registry.operations)
+
+    full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
+    narrowed = plan(kept)
+    assert not narrowed.diagnostics
+    per_trial = {key for key, field in full.items() if not {"transition", "state_time"} & set(field.dims)}
+    assert next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables.keys() == (
+        per_trial | set(kept)
+    )
+
+    write_project(tmp_path / "kept", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get("/api/projects/kept").json()["revision"]
+        shown = client.post("/api/projects/kept/authoring/train/rollout", json={"revision": revision})
+        assert shown.is_success, shown.text
+        listed = next(field for field in shown.json()["fields"] if field["id"] == "/params/retention/fields")
+        options = {option["value"]: option["label"] for option in listed["control"]["options"]}
+        assert options[_HIDDEN].startswith("Network · ")
+        assert not any(label.startswith("/") or "hidden-register" in label for label in options.values())
+
+    (_, _, raw_states), (_, _, observed), (_, _, selected) = _evaluate(tmp_path / "store", kept, model=_recurrent_model())
+    recorded = {
+        key for key, field in observed.descriptor.variables.items() if not {"transition", "state_time"} & set(field.dims)
+    }
+    assert selected.descriptor.variables.keys() == recorded | set(kept)
+    np.testing.assert_allclose(selected.data(_HIDDEN), raw_states.data(_HIDDEN), rtol=1e-6)
+    assert np.abs(selected.data(_HIDDEN)).max() > 0

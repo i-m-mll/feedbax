@@ -8,6 +8,7 @@ from feedbax.application.stored_regions import compose_document
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.component_registry import ComponentRegistry
+from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument, DatasetSource, FigureElement, OperationDataset, StepInput, TableElement
 from feedbax.contracts.dataset import FieldDescriptor
 from feedbax.contracts.figure_document import FigureDocument, FigureTemplateRef, StoredFigureDocument, StoredSpanLayer, VariableBinding, validate_figure_bindings
@@ -738,6 +739,7 @@ def analyze_authoring(
         choices = setting_choices(
             analysis, registry, row,
             _state_models(project, plan, row, service.folders.components),
+            ModelRegistryPorts(service.folders.components),
         ) if analysis is not None and row is not None else {}
     except (JobConflict, JobNotFound, KeyError, ValueError) as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
