@@ -203,7 +203,7 @@ def quote_saved_run(
 
     def quote() -> StudioMachineQuote:
         reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
-        return remote.quote(reviewed, body)
+        return remote.quote(reviewed, body, _jobs(request))
 
     try:
         return _project_response(response, quote)

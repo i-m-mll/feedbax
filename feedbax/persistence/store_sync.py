@@ -88,7 +88,7 @@ class _RefUpdate(StrictModel):
 class _PublishRequest(StrictModel):
     inventory: _Inventory
     ref: _RefUpdate
-    admit: _SuccessSource | None = None
+    admit: _SuccessSource | _TrainSource | None = None
 
 
 def _directory_identity(path: Path | str) -> tuple[int, int]:
@@ -361,14 +361,14 @@ def sync_store(
 
 
 def _push(
-    source: ImmutableArtifactBlobProvider, destination: RemoteStore, selection: _ClosureSource | _SuccessSource,
+    source: ImmutableArtifactBlobProvider, destination: RemoteStore, selection: _Selection,
     update: _RefUpdate,
 ) -> tuple[_Inventory, int]:
     with _locked_store(source, create=False):
         inventory = _inventory(source, selection)
         _verify_source(source, inventory)
     request = _PublishRequest(
-        inventory=inventory, ref=update, admit=selection if isinstance(selection, _SuccessSource) else None,
+        inventory=inventory, ref=update, admit=selection if not isinstance(selection, _ClosureSource) else None,
     )
     missing = TypeAdapter(tuple[ContentObjectRef, ...]).validate_json(destination.call("missing", request))
     object_refs = {ref.sha256: ref for ref in inventory.objects}
@@ -389,6 +389,16 @@ def deliver_success(
     """Push a committed result with its ancestry and admit it at ``destination`` with its original receipt identity."""
     selection = _SuccessSource(receipt=receipt, attempt=attempt, request_id=request_id)
     inventory, transferred = _push(source, destination, selection, _RefUpdate(name=f"packets/{receipt.sha256}"))
+    return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
+
+
+def deliver_train_job(
+    source: ImmutableArtifactBlobProvider, destination: RemoteStore, entry: ContentObjectRef,
+    *, attempt: str, request_id: RequestId,
+) -> StoreSyncResult:
+    """Push an attempt's exact entry, with what it was bound to, and admit it at ``destination`` for Resume there."""
+    selection = _TrainSource(attempt=attempt, request_id=request_id, expected=entry)
+    inventory, transferred = _push(source, destination, selection, _RefUpdate(name=_job_ref(attempt)))
     return StoreSyncResult(inventory.closure, transferred, len(inventory.objects) - transferred)
 
 
@@ -485,19 +495,28 @@ def _collect_train_job(
         if ref == held_train_job_ref(destination, attempt):
             return _selected_train(destination, inventory.closure, selection)[0]
         _bring_objects(source, destination, inventory, progress=progress)
-        entry, previous = _selected_train(destination, inventory.closure, selection)
-        if previous is None:
-            receipts = ReceiptClosure(destination)
-            for origin in _origins(entry):
-                receipt = receipts.receipt_at(origin)
-                SuccessView(destination).admit_collected(
-                    origin, attempt=receipt.attempt, request_id=receipt.request.id,
-                    supersession_times=inventory.supersession_times, promote=False,
-                )
-        if advance_train_job(destination, entry) != ref:
+        entry = _admit_train_entry(destination, inventory, selection)
+        if entry.object_ref != ref:
             raise ValueError("Collected Train entry differs from its source closure")
         hold_train_job(destination, entry)
         return entry
+
+
+def _admit_train_entry(
+    store: ImmutableArtifactBlobProvider, inventory: _Inventory, selection: _TrainSource,
+) -> TrainJobEntry:
+    """Admit the results a transferred entry was bound to, unless it extends a held entry, then advance to it."""
+    entry, previous = _selected_train(store, inventory.closure, selection)
+    if previous is None:
+        receipts = ReceiptClosure(store)
+        for origin in _origins(entry):
+            receipt = receipts.receipt_at(origin)
+            SuccessView(store).admit_collected(
+                origin, attempt=receipt.attempt, request_id=receipt.request.id,
+                supersession_times=inventory.supersession_times, promote=False,
+            )
+    advance_train_job(store, entry)
+    return entry
 
 
 def _serve(operation: str, root: Path, raw: bytes) -> bytes:
@@ -520,6 +539,9 @@ def _serve(operation: str, root: Path, raw: bytes) -> bytes:
         _receive(request.inventory, store, prepare=False)
         if (admitted := request.admit) is None:
             _verify_closure(store, request.inventory)
+        elif isinstance(admitted, _TrainSource):
+            _admit_train_entry(store, request.inventory, admitted)
+            return b""
         else:
             SuccessView(store).admit_collected(
                 admitted.receipt, attempt=admitted.attempt, request_id=admitted.request_id,

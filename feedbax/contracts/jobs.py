@@ -688,6 +688,8 @@ class StudioSavedMachineQuoteRequest(StrictModel):
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     run_keys: list[StudioSavedTrainKey] = Field(min_length=1)
     target: TargetId = LOCAL_TARGET_ID
+    continues: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """A Resume: the attempt of the one Train row in ``run_keys`` that the machine continues."""
 
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
@@ -841,6 +843,8 @@ class RemoteOpening(StrictModel):
     project: str
     store: str
     rows: list[RemoteOpeningRow]
+    continues: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The attempt this opening resumes, if it is a Resume."""
 
 
 class RemoteHeldAttempt(StrictModel):
@@ -873,6 +877,7 @@ class RemoteQuoteRequest(StrictModel):
     target: TargetId
     rows: list[StudioMachineQuoteRow] = Field(min_length=1)
     environment: str | None
+    continues: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StudioUnreadableJob(StrictModel):

@@ -464,6 +464,7 @@ export interface StudioSavedTrainRunRequest {
   revision: string;
   run_keys: StudioSavedTrainKey[];
   target?: string;
+  continues?: string | null;
   token: string;
   start_trains?: StudioSavedTrainKey[];
 }
@@ -472,6 +473,7 @@ export interface StudioSavedMachineQuoteRequest {
   revision: string;
   run_keys: StudioSavedTrainKey[];
   target?: string;
+  continues?: string | null;
 }
 
 export interface StudioRunRefusal {
@@ -8420,6 +8422,7 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
+      "continues": z.string().nullable().optional(),
       "token": z.string().min(1).max(128),
       "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
     })
@@ -8432,6 +8435,7 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
+      "continues": z.string().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedMachineQuoteRequest>;
