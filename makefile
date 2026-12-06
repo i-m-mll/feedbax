@@ -40,3 +40,6 @@ ci:
 	uv lock --check
 	scripts/full_suite.sh --no-memo
 	$(MAKE) lint-fatal typecheck
+
+test-record:
+	uv run python -m scripts.suite_record $(ARGS)
