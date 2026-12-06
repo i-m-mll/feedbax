@@ -4641,29 +4641,7 @@ class _Compiler:
         if kind == "analyze":
             return self.compile_analyze_step(variant, name, template, active)
         if kind == "synthesize":
-            if template.inputs:
-                self.diagnostics.append(ProjectDiagnostic(
-                    ResolutionCode.BAD_REFERENCE, "inputs", "Synthesize reads Model, Task and Objective documents.",
-                    name, variant=variant,
-                ))
-                return ()
-            rows = self.expand_rows(variant, name, template, {})
-            if isinstance(rows, ProjectDiagnostic):
-                self.diagnostics.append(rows)
-                return ()
-            result = []
-            for row in rows:
-                key = RunKey(variant, name, row.id)
-                self.rows[key] = PlannedRow(
-                    key, kind, row.label, MappingProxyType(deepcopy(dict(row.coordinates))),
-                    axis_keys=MappingProxyType(dict(row.axis_value_ids)), input_axes=MappingProxyType(dict(row.input_axes)),
-                    set_entries=MappingProxyType(dict(row.set_entries)),
-                )
-                self.remember_definition(key, row, {})
-                lowered = self.lower_row(template, key, row, kind, {}, template.row_basis)
-                if (run := self.record_run(key, lowered, {}, {}, template.requires)) is not None:
-                    result.append(run)
-            return tuple(result)
+            return self.compile_synthesize_step(variant, name, template, active)
         assert role is not None
         initial = "model" in role.documents and isinstance(
             template.inputs.get(role.name), (InitialModelReference, LoadedModelReference),
@@ -5140,6 +5118,75 @@ class _Compiler:
                 if (run := self.record_run(key, lowered, inputs, {}, template.requires)) is not None:
                     runs.append(run)
         return tuple(runs)
+
+    def synthesis_inputs(self, variant: str, template: StepComposition) -> tuple[str, ...]:
+        """The Dataset input roles the step's method declares; none when the method is not known."""
+        try:
+            method = template.bind(self.variants[variant]).authored_payload().get("method")
+        except ValueError:
+            return ()
+        if not isinstance(method, str) or self.synthesis_methods is None:
+            return ()
+        try:
+            return tuple(self.synthesis_methods.resolve(method).declaration.inputs)
+        except UnknownDeclaration:
+            return ()
+
+    def compile_synthesize_step(
+        self, variant: str, name: str, template: StepComposition, active: tuple[tuple[str, str], ...],
+    ) -> tuple[_CompiledRun, ...]:
+        def problem(path: str, detail: str, row: str | None = None) -> None:
+            self.diagnostics.append(ProjectDiagnostic(
+                ResolutionCode.BAD_REFERENCE, path, detail, name, variant=variant, row=row,
+            ))
+
+        roles = self.synthesis_inputs(variant, template)
+        for unknown in sorted(template.inputs.keys() - set(roles)):
+            problem(f"inputs.{unknown}", "The method does not read this input.")
+        selected = {}
+        for role_name in roles:
+            if role_name not in template.inputs:
+                problem(f"inputs.{role_name}", "Select the dataset this input reads.")
+                continue
+            role = _Role(role_name, True, "evaluate", "states", operation_outputs=True)
+            resolved = self.select_input(variant, name, template, role, active)
+            if isinstance(resolved, ProjectDiagnostic):
+                self.diagnostics.append(replace(resolved, variant=variant))
+                continue
+            members, _, subsets = resolved
+            self.record_subsets(variant, name, subsets)
+            selected[role_name] = members
+        if selected.keys() != set(roles) or template.inputs.keys() - set(roles):
+            return ()
+        rows = self.expand_rows(variant, name, template, selected)
+        if isinstance(rows, ProjectDiagnostic):
+            self.diagnostics.append(rows)
+            return ()
+        result = []
+        for row in rows:
+            key = RunKey(variant, name, row.id)
+            self.rows[key] = PlannedRow(
+                key, "synthesize", row.label, MappingProxyType(deepcopy(dict(row.coordinates))),
+                axis_keys=MappingProxyType(dict(row.axis_value_ids)), input_axes=MappingProxyType(dict(row.input_axes)),
+                set_entries=MappingProxyType(dict(row.set_entries)),
+            )
+            inputs = {}
+            for role_name, members in selected.items():
+                chosen = row.input_keys.get(role_name)
+                matching = [binding for binding, _ in members if chosen is None or binding.member.key == chosen]
+                if len(matching) != 1:
+                    candidates = ", ".join(binding.member.key for binding in matching)
+                    problem(f"inputs.{role_name}", f"Select one member from {candidates}.", row.id)
+                    break
+                inputs[role_name] = matching[0]
+            else:
+                if self.block_row(key, template, row, {role: (binding,) for role, binding in inputs.items()}):
+                    continue
+                self.remember_definition(key, row, {role: (binding,) for role, binding in inputs.items()})
+                lowered = self.lower_row(template, key, row, "synthesize", inputs, template.row_basis)
+                if (run := self.record_run(key, lowered, inputs, {}, template.requires)) is not None:
+                    result.append(run)
+        return tuple(result)
 
     def compile_analyze_step(
         self, variant: str, name: str, template: StepComposition, active: tuple[tuple[str, str], ...],

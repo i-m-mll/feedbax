@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 import equinox as eqx
 from equinox.nn import State
-from functools import cache
+from functools import cache, partial
 from itertools import batched, chain
 from math import prod
 from typing import Literal
@@ -155,6 +155,37 @@ class LinearProblem:
     @property
     def reference_rank(self) -> int:
         return self.reference_basis.shape[1]
+
+
+@dataclass(frozen=True)
+class SampledTrials:
+    """Trials sampled from a synthesis step's Task, in the lowered problem's coordinates.
+
+    Every array has a leading trial axis. ``states`` (pre-step states and the final state) and
+    ``measurements`` (the measurement read during each step) are the response to the trial's additive
+    terms alone: the command is held at zero, noise is off, and the free evolution from ``x0`` about the
+    trial's centre ``X @ reference`` is subtracted.
+    """
+
+    reference: np.ndarray
+    variables: Mapping[str, np.ndarray]
+    states: np.ndarray
+    measurements: np.ndarray
+
+
+@dataclass(frozen=True)
+class TrialSampler:
+    """Samples a synthesis step's trials on request, so that only a method that reads them pays for them."""
+
+    _sample: Callable[[int, int], SampledTrials]
+
+    def sample(self, count: int, seed: int = 0) -> SampledTrials | tuple[Problem, ...]:
+        """Sample ``count`` trials. A trial that changes the plant or moves its reference is refused, on the
+        Set entry it selects when it selects exactly one."""
+        try:
+            return self._sample(count, seed)
+        except _Refused as error:
+            return (error.problem(),)
 
 
 @dataclass(frozen=True)
@@ -1139,9 +1170,24 @@ def _centre_constraints(cost: QuadraticCost) -> jax.Array:
 
 
 def lower(model: PreparedTrialExecution, controller: ModelAddress) -> LinearProblem | tuple[Problem, ...]:
-    """Extract an affine, time-invariant plant and its quadratic synthesis problem."""
+    """Extract an affine, time-invariant plant and its quadratic synthesis problem.
+
+    Every trial must rest at its reference's equilibrium when the command is zero.
+    """
+    lowered = _lowered(model, controller, additive=False)
+    return lowered[0] if isinstance(lowered[0], LinearProblem) else lowered
+
+
+def lower_with_trials(
+    model: PreparedTrialExecution, controller: ModelAddress,
+) -> tuple[LinearProblem, TrialSampler] | tuple[Problem, ...]:
+    """Lower as ``lower`` does, admitting trials that differ from the nominal one by additive terms."""
+    return _lowered(model, controller, additive=True)
+
+
+def _lowered(model: PreparedTrialExecution, controller: ModelAddress, *, additive: bool):
     try:
-        return _lower(model, controller)
+        return _lower(model, controller, additive)
     except _Refused as error:
         return (error.problem(),)
     except ModelResetError as error:
@@ -1152,7 +1198,7 @@ def lower(model: PreparedTrialExecution, controller: ModelAddress) -> LinearProb
         return (Problem(code=ProblemCode.STRUCTURE, reason=str(error), path=tuple(error.path.strip("/").split("/"))),)
 
 
-def _lower(model: PreparedTrialExecution, controller: ModelAddress):
+def _lower(model: PreparedTrialExecution, controller: ModelAddress, additive: bool):
     graph, execution, objective = model.executable.graph, model.execution, model.objective
     if objective is None:
         raise _Refused("Linear synthesis needs an Objective.", controller)
@@ -1160,7 +1206,8 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
     if not steps:
         raise _Refused("Linear synthesis needs a nonempty Task.", controller)
     cut = _cut_controller(model, controller, graph)
-    origin = sample_trial(execution.task, TaskParameters(), key, key)
+    nominal = _nominal_parameters(execution.task)
+    origin = sample_trial(execution.task, nominal, key, key)
     if isinstance(origin, PendingTrial):
         raise _Refused("Linear synthesis needs a model-independent Task.", controller)
 
@@ -1304,14 +1351,17 @@ def _lower(model: PreparedTrialExecution, controller: ModelAddress):
         return cost
 
     X, Y, identified, centred = _reference_maps(
-        model, cut, origin, key, A, H, cost, observe, sample_steps, trial_bases, xs, us, values, time,
+        model, cut, origin, nominal, key, A, H, cost, observe, sample_steps, trial_bases, xs, us, values, time,
     )
     _verify_synthesis_trials(
         model, cut, reset, bases, capture, sample_steps, jacobians, observe, x0, (A, B, H, D),
-        X, Y, centred, xs, us, values, time, layout, holders,
+        X, Y, centred, xs, us, values, time, layout, holders, additive=additive,
     )
     inputs = _linear_inputs(cut, dynamics, trial_bases, external, time, key, xs, values, As, Bs, Hs, Ds, f0, y0)
-    return LinearProblem(A, B, H, D, centred, inputs, x0, X, Y, identified, steps, execution.task.period, layout)
+    problem = LinearProblem(A, B, H, D, centred, inputs, x0, X, Y, identified, steps, execution.task.period, layout)
+    return problem, TrialSampler(partial(
+        _sample_trials, model, cut, reset, bases, capture, sample_steps, problem, xs, values, time,
+    ))
 
 
 def _apply_linear(matrix, vector):
@@ -1319,7 +1369,7 @@ def _apply_linear(matrix, vector):
 
 
 def _reference_maps(
-    model, cut, origin, key, A, H, cost, observe, sample_steps, baseline, xs, us, values, time,
+    model, cut, origin, nominal, key, A, H, cost, observe, sample_steps, baseline, xs, us, values, time,
 ):
     objective, source = model.objective, model.execution.task
     assert objective is not None
@@ -1346,7 +1396,7 @@ def _reference_maps(
 
     def pinned(g):
         pins = variables(g)
-        trial = sample_trial(source, TaskParameters(variables=pins), key, key)
+        trial = sample_trial(source, nominal._replace(variables={**(nominal.variables or {}), **pins}), key, key)
         if isinstance(trial, PendingTrial):
             raise _Refused("Linear synthesis needs a model-independent Task.", cut.reference_address)
         return (*at_trial(trial), ravel_pytree({name: trial.variables[name] for name in pins})[0])
@@ -1420,9 +1470,39 @@ def _reference_maps(
     return X, H @ X, basis, shifted
 
 
+def _nominal_parameters(source) -> TaskParameters:
+    """Pin each Set choice to no entry, so that the trial is the step's Task without its Sets."""
+    types = {variable.id: variable.type for variable in source.interface.variables}
+    pins = {
+        id: jnp.asarray(False if types[id].base == "bool" else 0) for id, _ in source.interface.set_choices
+    }
+    return TaskParameters(variables=pins) if pins else TaskParameters()
+
+
+def _entry_place(source, variables: Mapping[str, jax.Array]) -> tuple[str, ...] | None:
+    """The authored place of the one Set entry a trial selects, when it selects exactly one by a Set's choice."""
+    types = {variable.id: variable.type for variable in source.interface.variables}
+    selected = []
+    for id, choices in source.interface.set_choices:
+        entry = choices.entries[int(np.asarray(variables[id]))]
+        if entry is not None:
+            member = choices.members.get(entry)
+            selected.append((id, member.entry if member is not None else entry, types[id].base))
+    if len(selected) != 1:
+        return None
+    (axis, entry, base), = selected
+    # A switched (co-occurring) Set names its choice by a digest of its axis, so only a chosen entry has a place.
+    return ("set_fields", axis, "entries", entry) if base != "bool" else None
+
+
+def _at_entry(source, variables, refusal: _Refused) -> _Refused:
+    place = _entry_place(source, variables)
+    return refusal if place is None else _Refused(str(refusal), path=place)
+
+
 def _verify_synthesis_trials(
     model, cut, reset, bases, capture, sample_steps, jacobians, observe, x0, matrices,
-    X, Y, cost, xs, us, values, time, layout, holders,
+    X, Y, cost, xs, us, values, time, layout, holders, *, additive: bool,
 ):
     objective, source = model.objective, model.execution.task
     assert objective is not None
@@ -1445,9 +1525,7 @@ def _verify_synthesis_trials(
     px, pu = jax.random.split(jax.random.key(524))
     test_states = jax.random.normal(px, (len(time) + 1, len(x0)), dtype=xs.dtype)
     test_commands = jax.random.normal(pu, us.shape, dtype=us.dtype)
-    for trial, trial_key in candidates:
-        if isinstance(trial, PendingTrial):
-            raise _Refused("Linear synthesis needs a model-independent Task.", cut.reference_address)
+    def verify(trial, trial_key):
         initial = reset(trial, trial_key)
         if not _agree(capture(initial.state, initial.cycle_init), x0):
             raise _Refused("The plant's initial state varies between trials.", cut.reference_address)
@@ -1463,10 +1541,13 @@ def _verify_synthesis_trials(
         centre = X @ ref[0]
         if not _agree(ref, ref[0]):
             raise _Refused("Linear synthesis needs a reference fixed within each trial.", cut.reference_address)
-        next_x, outputs = sample_steps(*baseline, external, time, trial_key, jnp.broadcast_to(centre, xs.shape), values)
-        measurement = outputs[_MEASUREMENT].reshape((len(time), -1))
-        if not _agree(next_x, centre) or not _agree(measurement, Y @ ref[0]):
-            raise _Refused("The reference is not an equilibrium of the plant.", cut.reference_address)
+        if not additive:
+            next_x, outputs = sample_steps(
+                *baseline, external, time, trial_key, jnp.broadcast_to(centre, xs.shape), values,
+            )
+            measurement = outputs[_MEASUREMENT].reshape((len(time), -1))
+            if not _agree(next_x, centre) or not _agree(measurement, Y @ ref[0]):
+                raise _Refused("The reference is not an equilibrium of the plant.", cut.reference_address)
         for x, u in ((jnp.zeros_like(test_states), us), (test_states, test_commands)):
             value, gradient = value_and_gradient(trial, baseline, trial_key, x + centre, u)
             expected, prediction = jax.value_and_grad(cost.evaluate, argnums=(0, 1))(x, u)
@@ -1474,6 +1555,79 @@ def _verify_synthesis_trials(
                 gradient, prediction, scale=gradient_scale,
             ):
                 raise _Refused("The shifted Objective changes between trials or has a linear term.", path=("objective",))
+
+    for trial, trial_key in candidates:
+        if isinstance(trial, PendingTrial):
+            raise _Refused("Linear synthesis needs a model-independent Task.", cut.reference_address)
+        try:
+            verify(trial, trial_key)
+        except _Refused as refusal:
+            raise _at_entry(source, trial.variables, refusal) from refusal
+
+
+def _sample_trials(
+    model, cut, reset, bases, capture, sample_steps, problem: LinearProblem, xs, values, time, count: int, seed: int,
+) -> SampledTrials:
+    source = model.execution.task
+    key = jax.random.key(seed)
+    trials, keys = model.execution.sample_trials(TaskParameters(), run_key=key, update_key=key, count=count)
+    if isinstance(trials, PendingTrial):
+        raise _Refused("Linear synthesis needs a model-independent Task.", cut.reference_address)
+    m = problem.B.shape[1]
+    px, pu = jax.random.split(jax.random.key(seed + 977))
+    x_probe = jax.random.normal(px, xs.shape, dtype=xs.dtype)
+    u_probe = jnp.zeros_like(values).at[:, :m].set(jax.random.normal(pu, (len(time), m), dtype=values.dtype))
+
+    @jax.jit
+    @jax.vmap
+    def trajectories(trial, trial_key):
+        initial = reset(trial, trial_key)
+        external = _external(model, trial)
+        baseline = bases(initial, external, trial_key)
+        states = jax.vmap(capture)(*baseline)
+        next_x, samples = sample_steps(*baseline, external, time, trial_key, states, values)
+        probed_x, probed = sample_steps(*baseline, external, time, trial_key, states + x_probe, values + u_probe)
+        return (
+            capture(initial.state, initial.cycle_init), jnp.concatenate((states, next_x[-1:])),
+            samples[_REFERENCE].reshape((len(time), -1)), samples[_MEASUREMENT].reshape((len(time), -1)),
+            probed_x - next_x, probed[_MEASUREMENT].reshape((len(time), -1)) - samples[_MEASUREMENT].reshape((len(time), -1)),
+        )
+
+    initial, states, references, measurements, state_change, measurement_change = map(
+        np.asarray, trajectories(trials, keys),
+    )
+    A, B, H, D, X, x0 = (np.asarray(value) for value in (problem.A, problem.B, problem.H, problem.D, problem.X, problem.x0))
+    u = np.asarray(u_probe[:, :m])
+    x_dir = np.asarray(x_probe)
+    predicted_state = x_dir @ A.T + u @ B.T
+    predicted_measurement = x_dir @ H.T + u @ D.T
+    scale = _magnitude(A, B, H, D) * (_magnitude(x_dir, u) + 1)
+    variables = {name: np.asarray(value) for name, value in trials.variables.items()}
+    for index in range(count):
+        refusal = None
+        if not _agree(initial[index], x0):
+            refusal = _Refused("The plant's initial state varies between trials.", cut.reference_address)
+        elif not _agree(references[index], references[index, :1]):
+            refusal = _Refused("Linear synthesis needs a reference fixed within each trial.", cut.reference_address)
+        elif not (
+            _agree(state_change[index], predicted_state, scale=scale)
+            and _agree(measurement_change[index], predicted_measurement, scale=scale)
+        ):
+            refusal = _Refused("The open-loop plant matrices vary between trials.", cut.reference_address)
+        if refusal is not None:
+            raise _at_entry(source, {name: value[index] for name, value in variables.items()}, refusal)
+    reference = references[:, 0]
+    centre = reference @ X.T
+    free = np.empty_like(states)
+    free[:, 0] = x0 - centre
+    for step in range(1, states.shape[1]):
+        free[:, step] = free[:, step - 1] @ A.T
+    free_measurements = free[:, :-1] @ H.T
+    free += centre[:, None]
+    return SampledTrials(
+        reference=reference, variables=variables, states=states - free,
+        measurements=measurements - free_measurements - (reference @ np.asarray(problem.Y).T)[:, None],
+    )
 
 
 def _linear_inputs(cut, dynamics, baseline, external, time, key, xs, values, As, Bs, Hs, Ds, f0, y0):

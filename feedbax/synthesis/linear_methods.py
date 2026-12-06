@@ -17,9 +17,16 @@ from feedbax.contracts.model_address import ComponentElement, FieldElement, Mode
 from feedbax.contracts.operation import DatasetPort, JaxOperation
 from feedbax.synthesis.methods import Synthesis, SynthesisMethod, SynthesisProblem, synthesis_method
 
+from feedbax.linear import SampledTrials, TrialSampler
+
 if TYPE_CHECKING:
     from feedbax.dataset import Dataset
     from feedbax.linear import LinearProblem
+
+__all__ = [
+    "ControllerGains", "HistoryGains", "LinearSynthesisResult", "ObserverGains", "SampledTrials", "TrialSampler",
+    "linear_synthesis_method",
+]
 
 
 @dataclass(frozen=True)
@@ -107,24 +114,37 @@ def _locate_input(problem: Problem, lowered: LinearProblem) -> Problem:
 def linear_synthesis_method[S: BaseModel, G: ControllerGains](
     *, settings: type[S], gains: type[G], numerical: JaxOperation, key: str | None = None,
     label: str | None = None, outputs: Mapping[str, DatasetPort] | None = None,
-) -> Callable[[Callable[[LinearProblem, S], LinearSynthesisResult[G]]], SynthesisMethod[S]]:
+    trials: bool = False, inputs: Mapping[str, DatasetPort] | None = None,
+) -> Callable[[Callable[..., LinearSynthesisResult[G]]], SynthesisMethod[S]]:
     """Lower and bind a numerical method whose inputs contain no Model addresses.
 
     The method's gains type names the controller template it fills: each field of ``gains`` is the
-    gain parameter of the component with that id in one composite.
+    gain parameter of the component with that id in one composite. The method is called as
+    ``method(problem, settings)``, with the keyword ``trials`` (a ``TrialSampler`` of the step's Task and its
+    Sets used in trials) when ``trials`` is declared, and ``datasets`` (by role) when ``inputs`` is declared.
+    A method that reads trials admits trials that differ from the nominal one by additive terms.
     """
-    def declare(method: Callable[[LinearProblem, S], LinearSynthesisResult[G]]) -> SynthesisMethod[S]:
+    def declare(method: Callable[..., LinearSynthesisResult[G]]) -> SynthesisMethod[S]:
         @wraps(method)
         def synthesize(problem: SynthesisProblem, options: S) -> Synthesis | tuple[Problem, ...]:
-            from feedbax.linear import lower
+            from feedbax.linear import lower, lower_with_trials
 
             binding = _controller_slots(problem, gains)
             if isinstance(binding, tuple):
                 return binding
-            lowered = lower(problem.prepared, binding.controller)
-            if isinstance(lowered, tuple):
-                return lowered
-            result = method(lowered, options)
+            extra = {}
+            if trials:
+                lowered = lower_with_trials(problem.prepared, binding.controller)
+                if isinstance(lowered[0], Problem):
+                    return lowered
+                lowered, extra["trials"] = lowered
+            else:
+                lowered = lower(problem.prepared, binding.controller)
+                if isinstance(lowered, tuple):
+                    return lowered
+            if inputs:
+                extra["datasets"] = problem.datasets
+            result = method(lowered, options, **extra)
             datasets = {}
             match result:
                 case gains() as values:
@@ -145,6 +165,8 @@ def linear_synthesis_method[S: BaseModel, G: ControllerGains](
                 parameters[address] = jnp.asarray(value, dtype=slot.dtype)
             return Synthesis(parameters, datasets)
 
-        return synthesis_method(settings=settings, numerical=numerical, key=key, label=label, outputs=outputs)(synthesize)
+        return synthesis_method(
+            settings=settings, numerical=numerical, key=key, label=label, outputs=outputs, inputs=inputs,
+        )(synthesize)
 
     return declare
