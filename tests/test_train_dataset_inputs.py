@@ -1,10 +1,14 @@
 """A Train step binds an upstream Analyze product its training method declares, as a Synthesize step does."""
 
+from pathlib import Path
+import sys
+
 from feedbax.cli import main
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.train_metrics import read_final_train_metrics
+from feedbax.host.client import HostClient
 from feedbax.jobs import JobService
 from feedbax.validity.project_admission import current_input_differences
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -162,3 +166,17 @@ def test_each_train_run_waits_for_and_trains_with_its_own_calibration(
                 difference.role for difference in current_input_differences(SuccessView(store), published.receipt)
             ]
     assert stale == {"a-high": ["budget"], "a-low": []}
+
+
+def test_a_new_host_trains_with_a_calibration_an_earlier_host_made(budget_bundle, private_hosts, tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(
+        projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
+    )
+    _save_project(folders, "budgets", Project.model_validate(budget_project(arms={"a-low": "low", "a-high": "high"})))
+    for name, steps in (("earlier", ["calibration-low", "calibration-high"]), ("later", ["campaign"])):
+        host = HostClient(private_hosts / name, interpreter=Path(sys.executable))
+        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+        assert main(["run", str(projects / "budgets"), *steps, "--start-trains"]) == 0
+        jobs = wait_until(lambda: (jobs if (jobs := host.jobs()) and all(job["outcome"] for job in jobs) else None))
+        assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
