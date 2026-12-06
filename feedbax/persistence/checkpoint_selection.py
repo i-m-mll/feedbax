@@ -12,7 +12,7 @@ from feedbax.checkpoint_coordinates import cadence_coordinates, finite_coordinat
 from feedbax.contracts.effective_success import (
     RequestObject, exact_model_checkpoint_input, read_success_request,
 )
-from feedbax.contracts.request_refs import BatchMember, RequestId
+from feedbax.contracts.request_refs import RequestId, UpdateSeriesMember
 from feedbax.persistence.completion import CompletionFileError, completion_checkpoint, verify_completion_files
 
 
@@ -50,9 +50,10 @@ def requested_checkpoint_selection(request: str, launch: dict) -> CheckpointSele
         exact = exact_model_checkpoint_input(read_success_request(reference, store.get_object))
         if exact is not None:
             role, _, model = exact
-            assert isinstance(model.select, BatchMember)
+            series = isinstance(model.select, UpdateSeriesMember)
+            updates = model.select.updates if isinstance(model.select, UpdateSeriesMember) else (model.select.batch,)
             return CheckpointSelection(
-                finite_coordinates((model.select.batch,)), False,
+                finite_coordinates(updates), False, allows_gaps=series,
                 role=role, producer_request=model.request_id,
             )
         return None

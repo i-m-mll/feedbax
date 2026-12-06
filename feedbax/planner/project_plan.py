@@ -982,7 +982,8 @@ class _Role:
     documents: tuple[Literal["model", "task", "loaded_model"], ...] = ()
     """The documents the role may read instead of a step's rows."""
     checkpoint_sets: bool = False
-    """Whether a selection's checkpoint may name a finite set of updates, each a row of the reading step."""
+    """Whether a selection's checkpoint may name a series of updates, read as one member with an ``update``
+    dimension."""
 
     @property
     def producers(self) -> tuple[InputProducer, ...]:
@@ -1018,7 +1019,7 @@ def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
     """The role an Analyze document's input declares; a Task input reads only a Task document and has none."""
     match declaration:
         case AnalyzeModelInput():
-            return _Role(name, True, "train", "checkpoint", documents=("model", "loaded_model"))
+            return _Role(name, True, "train", "checkpoint", documents=("model", "loaded_model"), checkpoint_sets=True)
         case AnalyzeDatasetInput():
             return _Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
         case AnalyzeTaskInput():
@@ -5180,9 +5181,10 @@ class _Compiler:
                 continue
             if isinstance(declaration, AnalyzeModelInput):
                 if not isinstance(reference, StepReference) or (
-                    reference.checkpoint not in (None, "last") and not isinstance(reference.checkpoint, BatchCheckpoint)
+                    reference.checkpoint not in (None, "last")
+                    and not isinstance(reference.checkpoint, (BatchCheckpoint, tuple))
                 ):
-                    problem(path, "Select an initial Model document or a Train row's terminal or exact-update checkpoint.")
+                    problem(path, "Select an initial Model document or a Train row's terminal checkpoint or updates.")
                     continue
                 if isinstance(reference.checkpoint, BatchCheckpoint) and not (
                     0 <= reference.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
@@ -5997,7 +5999,9 @@ class _Compiler:
                 name,
             )
         rule = None if role.name == "subject" else reference.checkpoint
-        if isinstance(rule, (CheckpointBatches, CheckpointCadence, tuple)) and not role.checkpoint_sets:
+        if isinstance(rule, (CheckpointBatches, CheckpointCadence)) or (
+            isinstance(rule, tuple) and not role.checkpoint_sets
+        ):
             return ProjectDiagnostic(
                 ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint",
                 "finite checkpoint sets require an Evaluate subject", name,
@@ -6005,7 +6009,21 @@ class _Compiler:
         members = []
         for key, run in keyed_runs:
             try:
-                selector = _checkpoint(rule)
+                facts = run.train
+                if (
+                    isinstance(rule, tuple) and facts is not None
+                    and facts.origin is not None and facts.target_total is not None
+                ):
+                    first = first_update(facts.origin)
+                    if (outside := _update_outside_run(rule, first, facts.target_total)) is not None:
+                        producer_name = member_name(self.variants[run.key.variant].steps, run.key.step)
+                        raise ValueError(
+                            f"Update {outside} is outside {producer_name!r}, "
+                            f"which runs updates {first} to {facts.target_total}.",
+                        )
+                    selector = _checkpoint(rule, first=first, horizon=facts.target_total)
+                else:
+                    selector = _checkpoint(rule)
             except ValueError as error:
                 return ProjectDiagnostic(
                     ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint", diagnostic_detail(error), name,
