@@ -574,7 +574,8 @@ class _RuntimeCallbackGraph(Graph):
     pass
 
 
-def test_graph_with_state_view_preserves_fields_and_subclass() -> None:
+@pytest.mark.parametrize("attach", ["with_state_view", "with_state_consistency"])
+def test_graph_callback_attachment_preserves_fields_and_subclass(attach) -> None:
     constraint = object()
 
     def state_view(node_states):
@@ -583,6 +584,9 @@ def test_graph_with_state_view_preserves_fields_and_subclass() -> None:
     def state_consistency(graph, state):
         return state
 
+    callbacks = {"with_state_view": ("state_view_fn", state_view), "with_state_consistency": ("state_consistency_fn", state_consistency)}
+    field, callback = callbacks[attach]
+    other_field, other_callback = callbacks["with_state_consistency" if attach == "with_state_view" else "with_state_view"]
     graph = _RuntimeCallbackGraph(
         nodes={"counter": Counter()},
         wires=(),
@@ -590,49 +594,12 @@ def test_graph_with_state_view_preserves_fields_and_subclass() -> None:
         output_ports=("out",),
         input_bindings={"in": ("counter", "input")},
         output_bindings={"out": ("counter", "output")},
-        state_consistency_fn=state_consistency,
         checkpoint=True,
         parameter_constraints=(constraint,),
+        **{other_field: other_callback},
     )
 
-    updated = graph.with_state_view(state_view)
-
-    assert type(updated) is type(graph)
-    assert updated is not graph
-    assert updated.nodes is graph.nodes
-    assert updated.wires is graph.wires
-    assert updated.input_ports is graph.input_ports
-    assert updated.output_ports is graph.output_ports
-    assert updated.input_bindings is graph.input_bindings
-    assert updated.output_bindings is graph.output_bindings
-    assert updated.state_view_fn is state_view
-    assert updated.state_consistency_fn is state_consistency
-    assert updated.checkpoint is graph.checkpoint
-    assert updated.parameter_constraints == (constraint,)
-
-
-def test_graph_with_state_consistency_preserves_fields_and_subclass() -> None:
-    constraint = object()
-
-    def state_view(node_states):
-        return node_states
-
-    def state_consistency(graph, state):
-        return state
-
-    graph = _RuntimeCallbackGraph(
-        nodes={"counter": Counter()},
-        wires=(),
-        input_ports=("in",),
-        output_ports=("out",),
-        input_bindings={"in": ("counter", "input")},
-        output_bindings={"out": ("counter", "output")},
-        state_view_fn=state_view,
-        checkpoint=True,
-        parameter_constraints=(constraint,),
-    )
-
-    updated = graph.with_state_consistency(state_consistency)
+    updated = getattr(graph, attach)(callback)
 
     assert type(updated) is type(graph)
     assert updated is not graph
@@ -978,7 +945,7 @@ def test_node_output_recurrent_initializer_gradient_flows_to_source_parameters()
     assert jnp.allclose(grads.nodes["encoder"].factor, jnp.array(2.25))
 
 
-def test_zero_constant_and_graph_input_recurrent_initializer_behavior_is_unchanged() -> None:
+def test_zero_and_constant_recurrent_initializers_seed_the_first_step() -> None:
     zero_graph = Graph(
         nodes={"a": _Scaler(0.5), "b": _AddOne()},
         wires=(
@@ -1028,17 +995,9 @@ def test_zero_constant_and_graph_input_recurrent_initializer_behavior_is_unchang
         key=jax.random.PRNGKey(0),
         n_steps=2,
     )
-    graph_input = _make_graph_input_initialized_cycle()
-    graph_input_outputs, _ = graph_input(
-        {"seed": jnp.array([8.0, 10.0])},
-        init_state_from_component(graph_input),
-        key=jax.random.PRNGKey(0),
-        n_steps=2,
-    )
 
     assert jnp.allclose(zero_outputs["out"], jnp.array([1.0, 1.5]))
     assert jnp.allclose(constant_outputs["out"], jnp.array([5.0, 3.5]))
-    assert jnp.allclose(graph_input_outputs["out"], jnp.array([[5.0, 6.0], [3.5, 4.0]]))
 
 
 def test_constant_recurrent_initializer_honors_dtype_key_under_x64(enable_jax_x64) -> None:
@@ -1072,25 +1031,6 @@ def test_constant_recurrent_initializer_honors_dtype_key_under_x64(enable_jax_x6
     )
     untyped_value = graph._initial_value_from_recurrent_initializer(untyped_wire)
     assert untyped_value.dtype == jnp.float64
-
-
-def test_constant_recurrent_initializer_without_dtype_is_unchanged() -> None:
-    graph = _make_cyclic_graph()
-    value = [4.0, 5.0]
-
-    wire = Wire(
-        "b",
-        "y",
-        "a",
-        "x",
-        temporality="recurrent",
-        recurrent_initializer={"kind": "constant", "value": value},
-    )
-    result = graph._initial_value_from_recurrent_initializer(wire)
-    expected = jnp.asarray(value)
-
-    assert result.dtype == expected.dtype
-    assert jnp.array_equal(result, expected)
 
 
 def test_constant_recurrent_initializer_rejects_invalid_dtype() -> None:

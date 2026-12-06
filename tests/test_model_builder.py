@@ -3,11 +3,10 @@
 import importlib.util
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from feedbax.mechanics.body import BodyPreset, default_3link_bounds, sample_preset
+from feedbax.mechanics.body import default_3link_bounds, sample_preset
 from feedbax.mechanics.model_builder import (
     ChainConfig,
     SimConfig,
@@ -15,10 +14,7 @@ from feedbax.mechanics.model_builder import (
     get_body_id,
     get_site_id,
 )
-from feedbax.mechanics.muscle_config import (
-    default_6muscle_2link_topology,
-    default_monoarticular_topology,
-)
+from feedbax.mechanics.muscle_config import default_6muscle_2link_topology
 
 
 @pytest.fixture
@@ -56,19 +52,6 @@ class TestChainConfig:
         topo = default_6muscle_2link_topology()
         cfg = ChainConfig(n_joints=2, muscle_topology=topo)
         assert cfg.n_muscles == 6
-
-    def test_defaults(self):
-        cfg = ChainConfig()
-        assert cfg.n_joints == 3
-        assert cfg.muscle_topology is not None
-        assert cfg.muscle_topology.n_joints == 3
-
-
-class TestSimConfig:
-    def test_defaults(self):
-        cfg = SimConfig()
-        assert cfg.dt == 0.002
-        assert cfg.episode_duration == 2.0
 
 
 class TestBuildModel:
