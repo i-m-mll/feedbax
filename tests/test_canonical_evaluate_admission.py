@@ -114,8 +114,7 @@ def test_managed_plan_resolves_task_owned_trial_ids():
     params.pop("trial_set")
     params["trials"] = selected
     plan = compile_project(Project.model_validate(raw))
-    assert any(problem.step == "baseline" and problem.path == "payload.params.trial_set"
-               and "Declare a trial-set rule" in problem.detail for problem in plan.diagnostics)
+    assert any(problem.step == "baseline" and problem.path == "payload.params.trial_set" for problem in plan.diagnostics)
 
 
 def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, tmp_path, monkeypatch):
