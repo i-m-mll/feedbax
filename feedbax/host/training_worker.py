@@ -54,7 +54,6 @@ class _Result:
     completion: Mapping[str, Any] | None = None
     model_product: Mapping[str, Any] | None = None
     store_publication_error: Mapping[str, str] | None = None
-    stopped_checkpoints: ContentObjectRef | None = None
 
 
 @dataclass
@@ -146,8 +145,6 @@ class _Events:
             data["model_product"] = result.model_product
         if result.store_publication_error is not None:
             data["store_publication_error"] = result.store_publication_error
-        if result.stopped_checkpoints is not None:
-            data["stopped_checkpoints"] = result.stopped_checkpoints.model_dump(mode="json")
         self.append("result", data, sync=True)
         return int(result.outcome == "failed")
 
@@ -468,6 +465,7 @@ def _run(
         training_run_manifest_id,
     )
     from feedbax.persistence.manifest_index import write_manifest
+    from feedbax.persistence.train_job import TrainJobCheckpoint
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.strict_json import strict_json_loads
@@ -607,7 +605,6 @@ def _run(
     manifest_id = training_run_manifest_id(job_id)
     manifest_path = canonical_manifest_path("TrainingRunManifest", manifest_id, root=manifest_root)
     checkpoints = []
-    checkpoint_proofs: dict[str, tuple[ContentTreeRef | None, ContentObjectRef | None]] = {}
     latest_metric_arrays: MetricArrays = {}
     dimensioned: set[tuple[str, ...]] = set()
 
@@ -775,7 +772,6 @@ def _run(
                 model_store=store, evidence=evidence,
             )
             inherited_refs = ()
-            checkpoint_proofs[write.latest_pointer.transaction_id] = validity, metric_prefix
             checkpoint = PublishedTrainingCheckpoint(
                 checkpoint_root=write.root, completed_updates=completed, pointer=write.latest_pointer,
             )
@@ -785,6 +781,10 @@ def _run(
                 "checkpoint_product": attest_checkpoint_publication(
                     launch=launch, binding_sha256=binding_sha256, checkpoint=checkpoint,
                 ),
+                "checkpoint_custody": TrainJobCheckpoint(
+                    pointer=write.latest_pointer, validity=validity, metrics_prefix=metric_prefix,
+                    content=bind_method_checkpoint_content(write.root, write.latest_pointer, store, model_store=store),
+                ).model_dump(mode="json"),
             }
             events.append("publication", publication, sync=True)
             events.checkpoint = checkpoint
@@ -841,23 +841,7 @@ def _run(
         if progress.rejected:
             raise FloatingPointError("A training update produced non-finite state and was not committed.")
         if progress.stopped:
-            stopped_receipt = finish_manifest("cancelled")
-            try:
-                from feedbax.persistence.train_job import TrainJobCheckpoint
-
-                custody = []
-                for checkpoint in checkpoints:
-                    validity, saved_metric_prefix = checkpoint_proofs[checkpoint.pointer.transaction_id]
-                    custody.append(TrainJobCheckpoint(
-                        pointer=checkpoint.pointer, validity=validity, metrics_prefix=saved_metric_prefix,
-                        content=bind_method_checkpoint_content(checkpoint.checkpoint_root, checkpoint.pointer, store, model_store=store),
-                    ).model_dump(mode="json"))
-                staged = store.store_object(canonical_json_v2_bytes(custody))
-            except (OSError, ValueError) as error:
-                return _Result("stopped", receipt=stopped_receipt, store_publication_error={
-                    "code": "publication_failed", "message": str(error),
-                })
-            return _Result("stopped", receipt=stopped_receipt, stopped_checkpoints=staged)
+            return _Result("stopped", receipt=finish_manifest("cancelled"))
 
         receipt = finish_manifest("completed")
         completion = verify_training_completion(

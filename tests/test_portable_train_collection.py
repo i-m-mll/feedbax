@@ -102,7 +102,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         stopped = terminal(venue, stopped_id, "stopped")
         assert stopped["outcome"].get("store_publication_error") is None, stopped["outcome"]
         assert "store_success" not in stopped["outcome"]
-        observed_entry = ContentObjectRef.model_validate(stopped["outcome"]["store_job_entry"])
+        observed_entry = ContentObjectRef.model_validate(stopped["train_entry"])
         exact = read_train_job(source, stopped_id)
         assert exact.object_ref == observed_entry
         assert exact.recovery.pointer.completed_updates == 3
@@ -170,7 +170,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         assert retry.evidence_sha256 == original_producer.ref.sha256
         assert SuccessView(destination).authored(original_producer.receipt.request.id) == advanced
 
-        wrong = stopped | {"outcome": stopped["outcome"] | {"store_job_entry": producer["outcome"]["store_success"]}}
+        wrong = stopped | {"train_entry": producer["outcome"]["store_success"]}
         with pytest.raises(ValueError, match="observed Store reference"):
             collect(wrong)
         assert not host.jobs(job_id=stopped_id)
@@ -246,6 +246,7 @@ def test_collect_train_and_resume_a_stopped_successor_after_venue_removal(host, 
         result = observed_success(terminal(host, resumed.job_id, "succeeded"), destination).receipt
         assert read_result_evidence(destination, result) is not None
         assert result.request == exact.request and result.inputs == exact.inputs
+        assert read_train_job(destination, resumed.job_id).inputs == exact.inputs
         recovered = exact.recovery.pointer
         assert result.recovery == CheckpointOccurrenceRef(
             run_id=recovered.run_id, transaction_id=recovered.transaction_id, manifest_sha256=recovered.manifest_sha256,
