@@ -5,15 +5,15 @@ from typing import Literal
 from dataclasses import dataclass
 
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
-from feedbax.contracts.expression_units import canonical_unit
-from feedbax.contracts.expression_values import LENGTH, Level, ScopedValue, ValueBase, ValueType
+from feedbax.contracts.expression_units import UNITS, canonical_unit
+from feedbax.contracts.expression_values import LENGTH, Level, LiteralValue, ScopedValue, ValueBase, ValueType
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import BestRank, ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.contracts.model_values import SignalLeafPath
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.retained_state import sampled_quantity
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.task_document import SetInterventionKey, Signal, TaskDocument
+from feedbax.contracts.task_document import SetInterventionKey, SetVariableChoices, Signal, TaskDocument
 
 
 type UpdateAxis = Literal["checkpoint", "update"]
@@ -151,6 +151,47 @@ def listed_set_entry_key(axis: str) -> str:
 
 def listed_set_family_key(axis: str, variable: str) -> str:
     return pointer(("v1", "task", "variable", axis, "family", variable))
+
+
+type FamilyCoordinateValue = str | bool | int | float
+_FAMILY_DTYPES: dict[frozenset[type], FieldDType] = {
+    frozenset({str}): "text", frozenset({bool}): "bool", frozenset({int}): "int",
+    frozenset({float}): "float", frozenset({int, float}): "float",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ListedFamilyColumn:
+    """One family index of a listed Set, as its trial coordinate holds it."""
+
+    dtype: FieldDType | None
+    units: str | None
+    values: tuple[FamilyCoordinateValue | None, ...]
+    """Each listed member's value in the listed order; None for a member whose family lacks the index."""
+
+
+def _family_value(index: str | LiteralValue) -> tuple[FamilyCoordinateValue, str | None]:
+    if isinstance(index, str) or index.unit is None:
+        return (index, None) if isinstance(index, str) else (index.value, None)
+    unit = UNITS[index.unit]
+    return index.value * unit.scale, canonical_unit(unit.dimensions)
+
+
+def listed_family_columns(choices: SetVariableChoices, ordered: tuple[str, ...]) -> dict[str, ListedFamilyColumn]:
+    """The family indices of the listed members ``ordered``: a key where an index has no scalar values."""
+    found: dict[str, dict[str, tuple[FamilyCoordinateValue, str | None]]] = {}
+    for key, member in choices.members.items():
+        for name, index in member.family.items():
+            found.setdefault(name, {})[key] = _family_value(index)
+    columns = {}
+    for name, values in found.items():
+        dtype = _FAMILY_DTYPES.get(frozenset(type(value) for value, _ in values.values()))
+        units = {unit for _, unit in values.values()}
+        cast = float if dtype == "float" else None
+        columns[name] = ListedFamilyColumn(dtype, next(iter(units)) if len(units) == 1 else None, tuple(
+            None if key not in values else cast(values[key][0]) if cast else values[key][0] for key in ordered
+        ))
+    return columns
 
 
 def is_listed_set_family_key(key: str) -> bool:
