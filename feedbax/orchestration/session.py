@@ -235,6 +235,14 @@ def _now_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def session_records(root: Path) -> tuple[SessionRecord, ...]:
+    """The sessions a driver rooted at ``root`` holds, read without taking ownership of them."""
+    with closing(sqlite3.connect(root / "sessions.sqlite3")) as db, db:
+        return tuple(strict_model_validate_json(SessionRecord, state) for (state,) in db.execute(
+            "SELECT state FROM sessions ORDER BY rowid",
+        ))
+
+
 class SessionDriver:
     """Own one target's venues. Jobs go through the attached, ordinary Host."""
 
@@ -290,10 +298,7 @@ class SessionDriver:
         return control.session if control is not None else None
 
     def records(self) -> tuple[SessionRecord, ...]:
-        with self.connection() as db:
-            return tuple(strict_model_validate_json(SessionRecord, state) for (state,) in db.execute(
-                "SELECT state FROM sessions ORDER BY rowid",
-            ))
+        return session_records(self.root)
 
     def _write(self, state: SessionRecord, token: str) -> None:
         with self.connection() as db:
