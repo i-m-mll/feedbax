@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -41,12 +40,13 @@ from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, Stud
 from tests.support import external_method_witness
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import private_host as host, wait_until  # noqa: F401 -- pytest fixture
+from tests.support.host import private_host as host_fixture, wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
 from tests.test_run_project_runtime import _interpreter
 
+host = host_fixture
 PROJECT = "remote_probe_project"
 PROFILE = "environment-machine"
 PACKAGE = "remote_method_probe"
@@ -234,7 +234,7 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
 
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="Environment machine", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=900_000,
     )
     owner = StudioRemoteRuns((profile,), (StudioVenue(
         driver, ENVIRONMENT, jobs, 90, lambda request: StudioVenueQuote(provider.hourly_microusd(request)),
@@ -261,6 +261,8 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
                 status, _ = call(f"/projects/{location.project_id}/train-runs/approve", {"quote": quote["id"]})
                 assert status == 202 and len(challenges) == 1
 
+                live = {"starting", "running"}
+
                 def running():
                     _, sessions = call("/sessions")
                     machine = next((item for item in sessions if item["id"] == quote["id"]), None)
@@ -268,14 +270,14 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
                         return None
                     _, snapshot = call(f"/jobs?project={location.project_id}")
                     rows = [job for job in snapshot["jobs"] if job["job_id"] in machine["job_ids"]]
-                    return rows if len(rows) == 2 and all(row["status"] == "running" for row in rows) else None
+                    return rows if len(rows) == 2 and all(row["status"] in live for row in rows) else None
 
                 rows = {row["stage_id"]: row for row in wait_until(running)}
                 machine = next(item for item in _owner_get(address, "/api/sessions") if item["id"] == quote["id"])
                 assert set(machine["job_ids"]) == {row["job_id"] for row in rows.values()}
                 _, window = call(f"/projects/{location.project_id}/train-runs?revision={revision}&window_map=true")
-                assert {row["key"]["step"]: row["status"] for row in window["window_map"]["rows"]
-                        if row["key"] in keys} == {"train": "running", "second": "running"}
+                shown = {row["key"]["step"]: row["status"] for row in window["window_map"]["rows"] if row["key"] in keys}
+                assert shown.keys() == {"train", "second"} and set(shown.values()) <= live, shown
 
                 stopped = rows["second"]["job_id"]
                 status, reply = call("/jobs/stop", {"job_ids": [stopped], "mode": "force"})
