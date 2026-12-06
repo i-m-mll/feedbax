@@ -2,11 +2,8 @@
 
 from contextlib import ExitStack
 from functools import partial
-import json
-import os
 from pathlib import Path
 import secrets
-import signal
 import sys
 import time
 from uuid import uuid4
@@ -137,9 +134,7 @@ def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
             and read_train_job(destination, cut, expected=ref).recovery.pointer.completed_updates == 32
         ))
         held = read_train_job(destination, cut)
-        venue_host = json.loads((provider.directory(opened.venue) / "host-process.json").read_bytes())["pid"]
-        os.killpg(venue_host, signal.SIGKILL)  # The machine goes with everything on it.
-        provider.remove(opened.venue)
+        provider.lose(opened.venue)
         (gate / "hold-32").unlink()
         lost = wait_until(lambda: observe() or host.jobs(job_id=cut))
         assert [row["state"] for row in lost] == ["interrupted"]

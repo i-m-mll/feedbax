@@ -37,6 +37,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.remote_runs import _OPENING_STALLED as OPENING_STALLED
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.runpod_session import FakeRunPod, runpod_resources
@@ -209,6 +210,40 @@ def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, mo
         assert len(set(challenges)) == 3
         assert client.post(f"{API}/approve", json={"quote": quote_id}).status_code == 409
         assert len(challenges) == 3
+
+
+def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatch, host):
+    """Mistake: delivery errors are only logged, so the runs read as being sent while nothing is admitted."""
+    folders, _ = _local_project(tmp_path, monkeypatch, host)
+    reviewed = folders.read_plan(PROJECT, revision=None)
+    app, _ = _app(tmp_path, "recover", lambda _launcher, challenge, _reason: challenge)
+    failures = iter(())
+
+    def resume(folders, session_id, **kwargs):
+        if next(failures, None):
+            raise OSError("Connection reset by peer")
+        raise SessionError("The approved machine is closing.")
+
+    with TestClient(app) as client:
+        remote = app.state.remote_runs.owner
+        (openings,) = remote._openings.values()
+        monkeypatch.setattr(openings, "resume", resume)
+        quote = client.post(f"{API}/quote", json={
+            "revision": reviewed.revision, "target": PROFILE, "run_keys": [asdict(key) for key in RUNS],
+        })
+        quote.raise_for_status()
+        assert client.post(f"{API}/approve", json={"quote": quote.json()["id"]}).status_code == 202
+
+        def reasons():
+            remote.advance_openings(folders)
+            return [row.reason for opening in remote.state().openings for row in opening.rows]
+
+        stalled = [OPENING_STALLED] * len(RUNS)
+        wait_until(lambda: reasons() == stalled)
+        failures = iter((True,))
+        assert reasons() == stalled, "a different error on the same opening keeps one stated reason"
+        monkeypatch.setattr(openings, "resume", lambda *args, **kwargs: None)
+        assert OPENING_STALLED not in reasons(), "a delivered opening drops the reason"
 
 
 def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(

@@ -207,6 +207,9 @@ def remote_opening_rows(state: RemoteRunsState, reviewed: SettledProjectPlan) ->
     return rows
 
 
+_OPENING_STALLED = "The machine has not taken the runs yet. Retrying."
+
+
 def _advanced_entries(rows: Sequence[JsonObject], custody: dict[str, str]) -> dict[str, str]:
     """The Train entry digest of each attempt whose published entry differs from what is held."""
     advanced = {}
@@ -448,17 +451,27 @@ class StudioRemoteRuns:
                 try:
                     openings.resume(folders, session_id)
                 except ApprovedRunClosed as error:
-                    self._opening_errors.pop(session_id, None)
+                    self._opening_error(session_id, None)
                     log.warning("Approved runs %s were not confirmed: %s", session_id, error)
                     self.acknowledge_opening(session_id)
                 except (HostError, OSError, SessionError) as error:
-                    message = str(error)
-                    if self._opening_errors.get(session_id) != message:
-                        self._opening_errors[session_id] = message
+                    if self._opening_error(session_id, str(error)):
                         log.warning("Approved runs %s await recovery: %s", session_id, error)
                 else:
-                    self._opening_errors.pop(session_id, None)
+                    self._opening_error(session_id, None)
                     self.acknowledge_opening(session_id)
+
+    def _opening_error(self, session_id: UUID, message: str | None) -> bool:
+        """Record why an approved opening has not delivered its runs; returns whether the reason changed."""
+        with self._lock:
+            if self._opening_errors.get(session_id) == message:
+                return False
+            if message is None:
+                self._opening_errors.pop(session_id)
+            else:
+                self._opening_errors[session_id] = message
+            self._version += 1
+            return True
 
     def stop_collection(self) -> None:
         with self._lock:
@@ -634,6 +647,7 @@ class StudioRemoteRuns:
                 return self._document
             observations = tuple(replace(value, jobs=self._project_jobs(value)) for value in self._observations.values())
             openings = self._visible_openings
+            stalled = set(self._opening_errors)
             refused = {target: outage.reason for target, outage in self._unreachable.items()}
             catalog_version = self._catalog_version
         document = RemoteRunsState(
@@ -653,7 +667,8 @@ class StudioRemoteRuns:
                 store=str(opening.store), continues=opening.continues, rows=[
                     RemoteOpeningRow(
                         key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
-                        request_id=row.request_id, status=row.status, reason=row.reason,
+                        request_id=row.request_id, status=row.status,
+                        reason=_OPENING_STALLED if request.id in stalled and row.status != JobStatus.FAILED else row.reason,
                         opening_step=row.opening_step, job_id=row.job_id,
                     )
                     for row in opening.rows
