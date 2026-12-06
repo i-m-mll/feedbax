@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -13,8 +13,9 @@ import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/pl
 import { emptyPipelineSelection, type PipelineSelectionState } from '@/features/pipeline/selection';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
+import { mapGroups } from './mapGroups';
 import {
-  fullMapFits, layoutPipelineMap, mapCardWidth, mapMarkSize, placePipelineMap, type PipelineCardPresentation,
+  layoutPipelineMap, mapCardWidth, mapMarkSize, type PipelineCardPresentation,
 } from './pipelineMapLayout';
 
 beforeEach(() => {
@@ -67,7 +68,7 @@ const train: PlanStepView = {
   statusCounts: { not_run: 6 },
 };
 
-function mapWithState(
+async function mapWithState(
   plan: PlanView,
   props: Pick<StudioPipelineMapProps, 'mode' | 'drawerOpen' | 'newStepCommand' | 'cardMenuCommands'> = {},
 ) {
@@ -93,16 +94,19 @@ function mapWithState(
       />
     );
   }
-  return { ...render(<View />), selectionChanged, presentationChanged };
+  const view = render(<View />);
+  // The cards are drawn once they are placed.
+  await waitFor(() => expect(view.container.querySelector('[data-map-place][style*="hidden"]')).toBeNull());
+  return { ...view, selectionChanged, presentationChanged };
 }
 
 const select = (label: string) => studioAccessibleName('select', label);
 const mark = (coordinates: string) => select(`${coordinates} · ${studioRunStatus('not_run')}`);
 
-it('keeps the step, sweep-value, and individual-run handles distinct', () => {
+it('keeps the step, sweep-value, and individual-run handles distinct', async () => {
   const onNewStep = vi.fn();
   const onNewSweep = vi.fn();
-  const { selectionChanged } = mapWithState({ steps: [train], edges: [] }, {
+  const { selectionChanged } = await mapWithState({ steps: [train], edges: [] }, {
     newStepCommand: (source, subject) => bindStudioCommand('newStep', () => onNewStep(source), { subject }),
     cardMenuCommands: (id, subject) => [bindStudioCommand('newSweep', () => onNewSweep(id), { subject })],
   });
@@ -161,7 +165,7 @@ it('folds the sweeps after the first two into one mark per cell, named after the
     }))),
     statusCounts: { not_run: 12 },
   };
-  const { selectionChanged, presentationChanged } = mapWithState({ steps: [step], edges: [] });
+  const { selectionChanged, presentationChanged } = await mapWithState({ steps: [step], edges: [] });
   const card = within(screen.getByRole('article'));
   const labels = card.getAllByRole('button', { name: /^Sweep / });
   expect(labels.map((label) => label.textContent)).toEqual(['↓\u00a0seed', '→\u00a0rate', '(curl\u00a0×2)']);
@@ -213,7 +217,7 @@ it('shrinks marks to the largest of three sizes at which both directions fit, an
   expect(mapMarkSize(60, 60).id).toBe('smallest');
 });
 
-it('draws the input subset and follows only linked runs into the drawer and direct step neighbors', () => {
+it('draws the input subset and follows only linked runs into the drawer and direct step neighbors', async () => {
   const evalStep: PlanStepView = {
     id: 'eval',
     label: 'perturbations',
@@ -222,7 +226,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     runs: [{ id: 'eval-1', label: 'perturbation', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
     inputs: [{
       id: 'model',
-      label: 'Trained model',
+      sourceLabel: train.label,
       sourceStepId: train.id,
       subset: { terms: ['rate 0.003'], count: { chosen: 2, total: 6 } },
     }],
@@ -234,7 +238,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     label: 'summary',
     kind: 'report',
     runs: [{ id: 'report-1', label: 'summary', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
-    inputs: [{ id: 'results', label: 'Results', sourceStepId: evalStep.id }],
+    inputs: [{ id: 'results', sourceStepId: evalStep.id }],
   };
   const unrelated: PlanStepView = { ...train, id: 'unrelated', label: 'baseline' };
   const plan = {
@@ -244,7 +248,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
       { from: { stepId: evalStep.id, runId: 'eval-1' }, to: { stepId: report.id, runId: 'report-1' } },
     ],
   };
-  const view = mapWithState(plan, { drawerOpen: true });
+  const view = await mapWithState(plan, { drawerOpen: true });
   const card = within(screen.getByRole('article', { name: studioAccessibleName('train', train.label) }));
   const evaluation = within(screen.getByRole('article', { name: studioAccessibleName('evaluate', evalStep.label) }));
   expect(evaluation.getByText('rate 0.003')).toBeTruthy();
@@ -277,39 +281,6 @@ it('draws the input subset and follows only linked runs into the drawer and dire
   expect(onSelectionChange).toHaveBeenCalledWith({
     selection: { kind: 'steps', stepIds: [report.id] }, focus: null,
   });
-});
-
-it('uses the region at natural scale to decide when full cards fit', () => {
-  const columns = Array.from({ length: 3 }, (_, depth) =>
-    Array.from({ length: 12 }, (_, row) => ({ ...train, id: `${depth}-${row}` })));
-  const placed = (rows: number) => placePipelineMap(
-    { columns: columns.map((column) => column.slice(0, rows)), upstream: new Map() },
-    () => ({ width: mapCardWidth, height: 96 }),
-  );
-  expect(fullMapFits(placed(12), 1440, 900)).toBe(false);
-  expect(fullMapFits(placed(2), 1440, 900)).toBe(true);
-  expect(fullMapFits(placed(2), 580, 900)).toBe(false);
-});
-
-it('moves the cards downstream of a changed subject together, and none upstream of it', () => {
-  const step = (id: string, kind: PlanStepView['kind'], source?: string): PlanStepView => ({
-    id, label: id, kind, sweeps: [], runs: [], statusCounts: {},
-    inputs: source ? [{ id: 'subject', label: 'subject', sourceStepId: source }] : [],
-  });
-  const heights: Record<string, number> = { train: 200, 'train-2': 120, evaluate: 80, report: 60 };
-  const place = (subject: string) => {
-    const plan = { edges: [], steps: [step('evaluate', 'evaluate', subject), step('report', 'report', 'evaluate'),
-      step('train-2', 'train'), step('train', 'train')] };
-    return placePipelineMap(layoutPipelineMap(plan), ({ id }) => ({ width: mapCardWidth, height: heights[id] })).cards;
-  };
-  const before = place('train-2');
-  const after = place('train');
-  expect(after.get('train')).toEqual(before.get('train'));
-  expect(after.get('train-2')).toEqual(before.get('train-2'));
-  const offset = after.get('evaluate')!.y - before.get('evaluate')!.y;
-  expect(offset).not.toBe(0);
-  expect(after.get('report')!.y - before.get('report')!.y).toBe(offset);
-  expect(after.get('evaluate')!.y).toBe(after.get('train')!.y);
 });
 
 it('ends the drawer of an empty project with its add row', () => {
@@ -355,17 +326,17 @@ it.each([
   expect(container.querySelectorAll('[data-status-mark]')).toHaveLength(0);
 });
 
-it('lights the lineage of every selected run, not only the last one clicked', () => {
+it('lights the lineage of every selected run, not only the last one clicked', async () => {
   const probe = { id: 'probe', label: 'probe', values: [{ id: 'x', label: 'probe x', valueLabel: 'x' }, { id: 'y', label: 'probe y', valueLabel: 'y' }] };
   const evaluate: PlanStepView = {
     id: 'probes', label: 'probes', kind: 'evaluate', sweeps: [probe],
     runs: probe.values.map((value): PlanRunView => ({
       id: `probe-${value.id}`, label: value.label, values: { probe: value.id }, status: 'not_run', state: 'not_run', results: [], onRun: 'submit',
     })),
-    inputs: [{ id: 'model', label: 'Model', sourceStepId: train.id }],
+    inputs: [{ id: 'model', sourceStepId: train.id }],
     statusCounts: { not_run: 2 },
   };
-  mapWithState({
+  await mapWithState({
     steps: [train, evaluate],
     edges: [
       { from: { stepId: train.id, runId: 'mid-first' }, to: { stepId: evaluate.id, runId: 'probe-x' } },
@@ -381,12 +352,12 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
   }
 });
 
-it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', () => {
+it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', async () => {
   const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
   const reader: PlanStepView = { ...train, id: 'reader', kind: 'evaluate', sweeps: [], runs: [run('r')], statusCounts: {},
-    inputs: [{ id: 'subject', label: 'Subject', sourceStepId: train.id }] };
+    inputs: [{ id: 'subject', sourceStepId: train.id }] };
   const after: PlanStepView = { ...reader, id: 'after', kind: 'analyze', runs: [run('a')], inputs: [] };
-  const view = mapWithState({ steps: [train, reader, after], edges: [
+  const view = await mapWithState({ steps: [train, reader, after], edges: [
     { from: { stepId: reader.id, runId: 'r' }, to: { stepId: after.id, runId: 'a' } },
   ] });
   const hits = [...view.container.querySelectorAll<SVGPathElement>('path[data-map-wire-hit]')];
@@ -401,4 +372,63 @@ it('selects a wire by the input it fills, draws it selected, and selects a wire 
   expect(selectedEdges()).toHaveLength(1);
   fireEvent.click(view.container.querySelector(`[data-map-step="${train.id}"] button[data-canvas-focus]`)!);
   expect(selectedEdges()).toHaveLength(0);
+});
+
+// Catches: grouped steps listed outside their heading, a heading whose counts are not its steps', or choosing a
+// heading selecting nothing.
+it('lists a group\'s steps under its heading, after the ungrouped steps, and choosing the heading selects them', () => {
+  const grouped = (id: string, failed: number): PlanStepView => ({
+    ...train, id, label: id, group: 'Imported ensembles', statusCounts: { failed, not_run: 6 - failed },
+  });
+  const steps = [grouped('fit', 1), { ...train, group: null }, grouped('score', 2)];
+  const onSelectionChange = vi.fn();
+  const groups = {
+    groups: mapGroups(steps), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn(),
+  };
+  render(<StudioPipelineMapDrawer plan={{ steps, edges: [] }} state={emptyPipelineSelection}
+    onSelectionChange={onSelectionChange} groups={groups} />);
+  const drawer = screen.getByRole('navigation', { name: studioName('steps') });
+  const rows = within(drawer).getAllByRole('treeitem');
+  expect(rows.map((row) => row.getAttribute('aria-level'))).toEqual(['1', '1', '2', '2']);
+  const heading = rows[1];
+  expect(within(heading).getByLabelText(studioRunStatus('failed')).parentElement!.textContent).toBe('3');
+  fireEvent.click(within(heading).getByText('Imported ensembles'));
+  expect(onSelectionChange).toHaveBeenLastCalledWith({ selection: { kind: 'steps', stepIds: ['fit', 'score'] }, focus: null });
+});
+
+it('isolates a step with what it reads and what reads it, and not the other readers of its sources', () => {
+  const step = (id: string, kind: PlanStepView['kind'], source?: string): PlanStepView => ({
+    id, label: id, kind, sweeps: [], runs: [], statusCounts: {},
+    inputs: source ? [{ id: 'subject', sourceStepId: source, sourceLabel: source }] : [],
+  });
+  const plan = { edges: [], steps: [step('train', 'train'), step('evaluate', 'evaluate', 'train'),
+    step('report', 'report', 'evaluate'), step('probe', 'evaluate', 'train'), step('train-2', 'train')] };
+  const leave = bindStudioCommand('showAllSteps', () => {});
+  const drawn = (reach: 'lineage' | 'upstream' | 'downstream') => {
+    const { container, unmount } = render(<StudioPipelineMap plan={plan} state={emptyPipelineSelection}
+      onSelectionChange={() => {}} isolation={{ view: { stepId: 'evaluate', reach }, leave }} />);
+    const ids = [...container.querySelectorAll<HTMLElement>('[data-map-step]')].map((card) => card.dataset.mapStep).sort();
+    unmount();
+    return ids;
+  };
+  expect(drawn('lineage')).toEqual(['evaluate', 'report', 'train']);
+  expect(drawn('upstream')).toEqual(['evaluate', 'train']);
+  expect(drawn('downstream')).toEqual(['evaluate', 'report']);
+});
+
+// Catches: hiding a group leaving a visible reader with no sign of what it reads.
+it('names a hidden step on the card of a visible step that reads it', () => {
+  const step = (id: string, group: string | null, source?: string): PlanStepView => ({
+    id, label: id, kind: 'evaluate', sweeps: [], runs: [], statusCounts: {}, group,
+    inputs: source ? [{ id: 'subject', sourceStepId: source, sourceLabel: source }] : [],
+  });
+  const steps = [step('fit', 'Imported'), step('score', null, 'fit')];
+  const groups = {
+    groups: mapGroups(steps, [{ name: 'Imported', hidden: true }]), commands: () => [], rename: vi.fn(), renaming: null, renamed: vi.fn(),
+  };
+  const { container } = render(<StudioPipelineMap plan={{ steps, edges: [] }} state={emptyPipelineSelection}
+    onSelectionChange={() => {}} groups={groups} />);
+  expect(container.querySelector('[data-map-step="fit"]')).toBeNull();
+  const reader = container.querySelector<HTMLElement>('[data-map-step="score"]')!;
+  expect(within(reader).getByLabelText(studioName('hiddenStep')).parentElement!.textContent).toBe('fit');
 });

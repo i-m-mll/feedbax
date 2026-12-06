@@ -85,8 +85,9 @@ export interface PlanEvaluationRecord {
 
 export interface PlanInputView {
   readonly id: string;
-  readonly label: string;
   readonly sourceStepId?: string;
+  /** The name of the step it reads. */
+  readonly sourceLabel?: string;
   readonly subset?: {
     readonly terms: readonly string[];
     /** How many of the producer's runs it chooses; absent until the plan, or the results that decide it, are read. */
@@ -127,6 +128,7 @@ export interface PlanStepView {
 // Presentation input for the regions. IDs, values, status and edges are supplied
 // by the plan reader. These types do not describe an HTTP response.
 export interface PlanView {
+  /** In dependency order: each step after the steps it reads. */
   readonly steps: readonly PlanStepView[];
   readonly edges: readonly PlanRunEdge[];
 }

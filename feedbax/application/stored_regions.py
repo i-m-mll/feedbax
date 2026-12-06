@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -43,7 +44,11 @@ class StoredRegionRegistries:
         supplied = getattr(self, family)
         if supplied is not None:
             return supplied
-        return getattr(load_application().bundle, family)
+        return getattr(self._bundle, family)
+
+    @cached_property
+    def _bundle(self):
+        return load_application().bundle
 
     def region(self, owner: BaseModel, field: str) -> StoredRegion | None:
         """Find the declaration owning an open value field, if there is one."""
