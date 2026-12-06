@@ -362,7 +362,8 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
         "feedbax.validity.recording.resolve_feedbax_provenance",
         lambda: FeedbaxProvenance(Path("/example/feedbax"), "a" * 40, False),
     )
-    monkeypatch.setattr(worker, "_redirect", lambda paths: None)
+    monkeypatch.setattr(worker.Process, "enter", lambda self, delivery, startup_log: None)
+    monkeypatch.setattr(worker.Process, "leave", lambda self: None)
     monkeypatch.setattr(worker.os, "environ", {**os.environ, TOKEN_ENV: "worker-token"})
     monkeypatch.setattr(worker.resource, "getrusage", lambda who: SimpleNamespace(ru_maxrss=0))
 
@@ -408,9 +409,9 @@ def test_reusable_worker_retires_after_edit_to_source_loaded_by_failed_delivery(
         roster.enable()
         recorder = WorkerRecorder(roster, boot_ns=time.time_ns())
         with recorder.monitor():
-            assert worker._serve(
+            assert worker.serve(
                 {"preload": [], "warm_entrypoint": entrypoint, "light_affinity": ["project", "store"]},
-                control, reports.fileno(), recorder,
+                control, worker.Process(reports.fileno()), recorder,
             ) == 0
     assert not Path(next_job["paths"]["event_log"]).exists()
 

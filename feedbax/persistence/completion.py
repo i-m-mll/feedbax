@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
+from feedbax.host.delivery import current_delivery
 from feedbax.host.protocol import TRAINING_ENTRYPOINT
 from feedbax._secure_fs import (
     SecurePathRigor,
@@ -27,9 +28,11 @@ class CompletionFileError(ValueError):
 
 def read_completion_bindings() -> dict:
     """Read the binding sidecar authenticated by this Host delivery."""
-    path = Path(os.environ["FEEDBAX_HOST_COMPLETION_BINDINGS"])
-    raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != os.environ["FEEDBAX_HOST_COMPLETION_BINDINGS_SHA256"]:
+    pinned = current_delivery().completion_bindings
+    if pinned is None:
+        raise CompletionFileError("This Host delivery has no completion bindings.")
+    raw = pinned.path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pinned.sha256:
         raise CompletionFileError("Host completion binding changed after assignment.")
     return strict_json_loads(raw)
 
