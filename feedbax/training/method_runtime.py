@@ -127,6 +127,11 @@ class TrainingContext[S: BaseModel]:
         """Maximum number of transitions in each trial of this Train."""
         return self._execution.task.n_steps
 
+    @property
+    def period(self) -> float:
+        """Seconds between consecutive steps of this Train's Task."""
+        return self._execution.task.period
+
     def sample_trials(
         self, count: int | None = None, *, key: jax.Array | None = None, set_fields: bool = True,
     ) -> tuple[Trial | PendingTrial, jax.Array]:

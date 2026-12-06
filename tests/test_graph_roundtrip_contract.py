@@ -232,7 +232,7 @@ def _single_node_spec(
             )
         }
     )
-    if component_type == "feedbax.MatrixGain":
+    if component_type in ("feedbax.MatrixGain", "feedbax.HistoryGain"):
         input_shape = jnp.asarray(params["gain"]).shape[-1:]
         return spec, {("node", "input"): jnp.zeros(input_shape)}
     prototype_shape = (2,)

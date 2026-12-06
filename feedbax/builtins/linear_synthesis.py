@@ -21,7 +21,7 @@ class LqgSettings(StrictModel):
 
 
 @linear_synthesis_method(
-    settings=LqgSettings, label="Linear-quadratic Gaussian",
+    settings=LqgSettings, gains=ObserverGains, label="Linear-quadratic Gaussian",
     numerical=JaxOperation(backend="cpu", floating_point_bits=64),
 )
 def lqg(problem: LinearProblem, settings: LqgSettings) -> ObserverGains | tuple[Problem, ...]:
