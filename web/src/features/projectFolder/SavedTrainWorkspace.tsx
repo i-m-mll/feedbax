@@ -1960,13 +1960,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const groupEditing: GroupEditing = {
     steps: plan.steps, groups, editable: documentEditable,
     regroup: (name, members, list) => {
-      const files: StudioProjectFilePatch[] = [...members].map(([id, group]) => ({
-        address: { kind: 'step', id }, patches: [group === null ? { op: 'remove', path: '/group' } : { op: 'add', path: '/group', value: group }],
-      }));
       void perform(async (current) => {
+        const files: StudioProjectFilePatch[] = [...members].map(([id, group]) => ({
+          address: { kind: 'step', id }, patches: [group === null ? { op: 'remove', path: '/group' }
+            : { op: current.project.steps?.[id]?.group ? 'replace' : 'add', path: '/group', value: group }],
+        }));
         const stored = !!current.presentation?.groups?.length;
         if (list && (stored || list.length)) files.push({ address: presentationAddress, patches: [list.length
-          ? { op: 'add', path: '/groups', value: [...list] } : { op: 'remove', path: '/groups' }] });
+          ? { op: stored ? 'replace' : 'add', path: '/groups', value: [...list] } : { op: 'remove', path: '/groups' }] });
         editor.editFiles(name, files, {
           reviewedRevision: current.revision, reviewedPresentationRevision: current.presentation_revision,
         });
