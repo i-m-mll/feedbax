@@ -62,6 +62,10 @@ from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
 
 def _prepare_request(request, registry) -> PreparedTrialExecution:
     documents = request.trial_documents

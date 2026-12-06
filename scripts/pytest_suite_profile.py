@@ -1,14 +1,18 @@
 """Opt-in, local pytest timing diagnostics; no public artifact contract.
 
-CPU and resident memory are counted for each pytest process and for every process that inherits
-its `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree.
+CPU and memory are counted for each pytest process, for every process that inherits its
+`TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
+descendant of those, which includes children started with an environment that drops the tag. Each
+Host and Studio server a test not marked `round` spawned is listed under the test's `servers`.
 """
 
 from collections import Counter, defaultdict
+import ctypes
 import json
 import os
 from pathlib import Path
 import resource
+import sys
 import threading
 import time
 import uuid
@@ -22,14 +26,55 @@ TAG_ENV = "FEEDBAX_SUITE_PROFILE_TAG"
 POLL_SECONDS = 0.1
 
 
+def _memory_reader():
+    """A function of a pid that returns the memory it charges the machine, in bytes.
+
+    On macOS that is the physical footprint (what `/usr/bin/time -l` reports as memory footprint),
+    which keeps counting pages the kernel has compressed or swapped out; resident memory drops
+    them, so under memory pressure it misses most of a process that holds memory without touching it.
+    Elsewhere it is resident memory.
+    """
+    if sys.platform != "darwin":
+        return lambda pid: psutil.Process(pid).memory_info().rss
+    proc_pid_rusage = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
+    # `struct rusage_info_v2`: a 16-byte uuid, then `uint64_t` fields; `ri_phys_footprint` is the eighth.
+    buffer = (ctypes.c_uint64 * 20)()
+
+    def footprint(pid: int) -> int:
+        if proc_pid_rusage(pid, 2, buffer) != 0:
+            raise OSError(ctypes.get_errno(), f"proc_pid_rusage({pid})")
+        return buffer[2 + 7]
+
+    return footprint
+
+
+SERVER_MODULES = {
+    "feedbax.host": "Host",
+    "feedbax.web.serve": "Studio server",
+    "feedbax.desktop.serve": "Studio server",
+    "scripts.studio_dev": "Studio server",
+}
+
+
+def server_role(argv: list[str]) -> str | None:
+    """`Host` or `Studio server` when `argv` runs one, from the module it runs with `-m`."""
+    if "-m" not in argv[:-1]:
+        return None
+    module, *rest = argv[argv.index("-m") + 1:]
+    if module == "feedbax.host" and {"attach", "init-session"} & set(rest):
+        return None
+    return SERVER_MODULES.get(module)
+
+
 def _rusage_seconds(who: int) -> float:
     usage = resource.getrusage(who)
     return usage.ru_utime + usage.ru_stime
 
 
 class TaggedProcesses:
-    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it,
-    and the peak resident memory of this process and those together.
+    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it
+    or that descend from this process or one of those, and the peak memory (`_memory_reader`) of this
+    process and those together.
 
     The environment read is the one a process was started with, so an xdist worker carries its
     controller's tag, and a nested pytest session's tag lies under the tag of the test that ran it.
@@ -40,13 +85,15 @@ class TaggedProcesses:
     def __init__(self, tag: str):
         self.tag = tag
         self.me = os.getpid()
-        self.own = psutil.Process()
-        self.peak_rss = 0
+        self.memory = _memory_reader()
+        self.peak_memory = 0
         self.untagged: set[int] = set()
         self.tracked: dict[int, psutil.Process] = {}
         self.cpu: dict[int, float] = {}
         self.ended_cpu = 0.0
         self.seen = 0
+        self.test: str | None = None
+        self.servers: dict[str, list[str]] = defaultdict(list)
         self.lock = threading.Lock()
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._poll, name="feedbax-suite-profile", daemon=True)
@@ -64,38 +111,55 @@ class TaggedProcesses:
         while not self.stopped.wait(POLL_SECONDS):
             self.sample()
 
-    def _carries_tag(self, pid: int) -> psutil.Process | None:
+    def _carries_tag(self, process: psutil.Process) -> bool:
         try:
-            process = psutil.Process(pid)
             tag = process.environ().get(TAG_ENV, "")
         except (psutil.Error, OSError):
+            return False
+        return tag == self.tag or tag.startswith((f"{self.tag}:", f"{self.tag}/"))
+
+    @staticmethod
+    def _role(process: psutil.Process) -> str | None:
+        try:
+            return server_role(process.cmdline())
+        except (psutil.Error, OSError):
             return None
-        if tag == self.tag or tag.startswith((f"{self.tag}:", f"{self.tag}/")):
-            return process
-        return None
 
     def sample(self) -> None:
         with self.lock:
             live = set(psutil.pids())
             live.discard(self.me)
             self.untagged &= live
+            new = {}
             for pid in live - self.untagged - self.tracked.keys():
-                if (process := self._carries_tag(pid)) is None:
-                    self.untagged.add(pid)
-                else:
-                    self.tracked[pid] = process
+                try:
+                    process = psutil.Process(pid)
+                    new[pid] = process, process.ppid()
+                except (psutil.Error, OSError):
+                    continue
+            # Descendants of this process or of a tracked one, whatever order their pids come in.
+            owners = self.tracked.keys() | {self.me}
+            found = {pid for pid, (process, ppid) in new.items() if ppid in owners or self._carries_tag(process)}
+            while found:
+                for pid in found:
+                    self.tracked[pid] = new.pop(pid)[0]
                     self.seen += 1
-            rss = self.own.memory_info().rss
+                    process = self.tracked[pid]
+                    if self.test is not None and (role := self._role(process)) is not None:
+                        self.servers[self.test].append(role)
+                owners |= found
+                found = {pid for pid, (_, ppid) in new.items() if ppid in owners}
+            self.untagged |= new.keys()
+            memory = self.memory(self.me)
             for pid, process in list(self.tracked.items()):
                 try:
-                    with process.oneshot():
-                        times = process.cpu_times()
-                        rss += process.memory_info().rss
+                    times = process.cpu_times()
+                    memory += self.memory(pid)
                     self.cpu[pid] = times.user + times.system
                 except (psutil.Error, OSError):
                     self.ended_cpu += self.cpu.pop(pid, 0.0)
                     del self.tracked[pid]
-            self.peak_rss = max(self.peak_rss, rss)
+            self.peak_memory = max(self.peak_memory, memory)
 
     def total(self) -> float:
         with self.lock:
@@ -142,7 +206,7 @@ class SuiteProfiler:
         self.workers = set()
         self.worker_ids = set()
         self.worker_cpu = {}
-        self.worker_peak_rss = {}
+        self.worker_peak_memory = {}
         self.collected = 0
         self.collection_errors = 0
         self.collection_cpu_seconds = None
@@ -177,6 +241,15 @@ class SuiteProfiler:
     def pytest_collectreport(self, report):
         self.collection_errors += int(report.failed)
 
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_protocol(self, item, nextitem):
+        if self.runs_tests and item.get_closest_marker("round") is None:
+            self.tagged.test = item.nodeid
+        try:
+            return (yield)
+        finally:
+            self.tagged.test = None
+
     def pytest_runtest_logstart(self, nodeid, location):
         if self.runs_tests:
             self.test_start = self.meter.read()
@@ -185,7 +258,10 @@ class SuiteProfiler:
     def pytest_runtest_makereport(self, item, call):
         outcome = yield
         if call.when == "teardown" and self.test_start is not None:
-            outcome.get_result().feedbax_cpu = Meter.between(self.test_start, self.meter.read())
+            report = outcome.get_result()
+            report.feedbax_cpu = Meter.between(self.test_start, self.meter.read())
+            if servers := self.tagged.servers.pop(item.nodeid, None):
+                report.feedbax_servers = servers
             self.test_start = None
 
     def pytest_runtest_logreport(self, report):
@@ -216,6 +292,8 @@ class SuiteProfiler:
             test["outcome"] = report.outcome
         if cpu := getattr(report, "feedbax_cpu", None):
             test.update(cpu)
+        if servers := getattr(report, "feedbax_servers", None):
+            test["servers"] = servers
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):
@@ -226,8 +304,8 @@ class SuiteProfiler:
         self.worker_errors += int(error is not None)
         if "cpu" in output:
             self.worker_cpu[node.gateway.id] = output["cpu"]
-        if "peak_rss_bytes" in output:
-            self.worker_peak_rss[node.gateway.id] = output["peak_rss_bytes"]
+        if "peak_memory_bytes" in output:
+            self.worker_peak_memory[node.gateway.id] = output["peak_memory_bytes"]
         for key, value in output.get("fixtures", {}).items():
             self.fixtures[key]["count"] += value["count"]
             self.fixtures[key]["seconds"] += value["seconds"]
@@ -253,7 +331,7 @@ class SuiteProfiler:
             self.config.workeroutput["feedbax_profile"] = {
                 **common,
                 "cpu": own,
-                "peak_rss_bytes": self.tagged.peak_rss,
+                "peak_memory_bytes": self.tagged.peak_memory,
             }
             return
         files = defaultdict(
@@ -288,11 +366,11 @@ class SuiteProfiler:
             **common,
             "cpu": {**own, "workers": dict(sorted(self.worker_cpu.items()))},
             "memory": {
-                "session_peak_rss_bytes": self.tagged.peak_rss,
-                "worker_peak_rss_bytes": (
-                    dict(sorted(self.worker_peak_rss.items()))
+                "session_peak_memory_bytes": self.tagged.peak_memory,
+                "worker_peak_memory_bytes": (
+                    dict(sorted(self.worker_peak_memory.items()))
                     if self.worker_ids
-                    else {"main": self.tagged.peak_rss}
+                    else {"main": self.tagged.peak_memory}
                 ),
             },
             "worker_count": len(self.worker_ids),

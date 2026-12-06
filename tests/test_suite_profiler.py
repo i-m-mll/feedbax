@@ -106,7 +106,7 @@ def test_profiler_retains_worker_crash_without_worker_output(tmp_path):
 
 
 @pytest.mark.parametrize("workers", ["0", "1"])
-def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree(tmp_path, workers):
+def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree_or_drop_its_tag(tmp_path, workers):
     root = Path(__file__).resolve().parents[1]
     tests = tmp_path / "tests"
     tests.mkdir()
@@ -121,6 +121,15 @@ def test_detached(tmp_path):
     os.mkfifo(done)
     read, write = os.pipe()
     subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], stdin=read, check=True)
+    os.close(read)
+    RELEASE.append(write)
+    done.read_bytes()
+def test_untagged(tmp_path):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("FEEDBAX_")}
+    done = tmp_path / "done"
+    os.mkfifo(done)
+    read, write = os.pipe()
+    subprocess.Popen([sys.executable, "-c", BURN, str(done)], env=env, stdin=read)
     os.close(read)
     RELEASE.append(write)
     done.read_bytes()
@@ -155,7 +164,9 @@ def test_idle():
     data = json.loads(output.read_text())
     detached = data["tests"]["tests/test_detached.py::test_detached"]
     idle = data["tests"]["tests/test_detached.py::test_idle"]
+    untagged = data["tests"]["tests/test_detached.py::test_untagged"]
     assert 0.9 < detached["spawned_cpu_seconds"] < 2.0
+    assert 0.9 < untagged["spawned_cpu_seconds"] < 2.0
     assert idle["cpu_seconds"] < 0.5
     assert data["cpu"]["cpu_seconds"] > detached["cpu_seconds"]
 
@@ -206,6 +217,6 @@ def test_resident(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     memory = json.loads(output.read_text())["memory"]
-    assert set(memory["worker_peak_rss_bytes"]) == {worker}
-    assert memory["worker_peak_rss_bytes"][worker] > 200 * 2**20
-    assert memory["session_peak_rss_bytes"] >= memory["worker_peak_rss_bytes"][worker]
+    assert set(memory["worker_peak_memory_bytes"]) == {worker}
+    assert memory["worker_peak_memory_bytes"][worker] > 200 * 2**20
+    assert memory["session_peak_memory_bytes"] >= memory["worker_peak_memory_bytes"][worker]

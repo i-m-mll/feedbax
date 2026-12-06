@@ -30,6 +30,11 @@ from tests.support.hang import HANG_SECONDS
 from tests.test_linearize import _port
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def _component(name, label, *, revision=None, **fields):
     declaration = {"kind": "leaf", "label": label, "type": f"feedbax.{name}", "fields": fields}
     return declaration if revision is None else declaration | {"revision": revision}
@@ -252,6 +257,7 @@ def _measure_gain_memory(width, steps):
         return peak_bytes() - before, int(np.count_nonzero(np.isfinite(result.data("gamma"))))
 
 
+@pytest.mark.round("A fresh process must compute 64 trial gains of 256-wide members, so its peak memory is measured.")
 def test_trial_gain_keeps_peak_memory_bounded_over_64_noisy_members():
     width, steps = 256, 12
     completed = subprocess.run(

@@ -7,13 +7,15 @@ is restored. A test that finds a different Host answering, or none, fails and th
 `FEEDBAX_TEST_PRIVATE_HOSTS=1` gives every test its own Host through the same fixture. Every Host a test starts,
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
-A test starts a Host only where it has said it will. Every start by a `HostClient` in this process is
-recorded, and a test that is not marked `round` fails for each start at a root outside its `private_hosts`
-directory. `private_hosts` is where a test whose subject is a Host's start, life, pool, Host-wide state or
-environment starts its own Hosts, and it ends them afterwards; `private_host` is a started Host there. The
-support's own starts (the shared Host, its restart and replacement, and every Host under
-`FEEDBAX_TEST_PRIVATE_HOSTS=1`) are not client starts. A Host started by a child process of the test is the
-product's own and is not recorded; the session-end sweep fails the run if one is left.
+The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
+`round` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
+test that is not marked `round` at the call. Starts by a child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
+Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
+`private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
+
+`inline_host` is a Host in the pytest process whose jobs run in it too (`tests/support/inline_host.py`); it starts
+no process and is shared and cleaned up like `host`. `local_host` is a Host of the test's own in the pytest
+process whose workers are real processes; it starts no Host process.
 
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
@@ -34,7 +36,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import TypeVar
+from typing import TYPE_CHECKING, TypeVar
 
 import pytest
 
@@ -43,11 +45,15 @@ from feedbax.host import client as _client_module
 from feedbax.host.io import OWNER_ENV
 from tests.support.hang import HANG_SECONDS
 
+if TYPE_CHECKING:
+    from tests.support.inline_host import InlineHost
+
 T = TypeVar("T")
 
 PRIVATE_HOSTS_ENV = "FEEDBAX_TEST_PRIVATE_HOSTS"
 FRESH_WORKERS_ENV = "FEEDBAX_HOST_FRESH_WORKERS"
 FOLLOWER_THREAD = "studio-job-activity"
+HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
 
@@ -64,7 +70,7 @@ class _Started:
 _started: dict[Path, _Started] = {}
 _launch_host = _client_module.launch_host
 _client_starts: list[Path] = []
-_declared: Path | None = None
+_running: pytest.Item | None = None
 _listening: HostClient | None = None
 _namespace = ""
 _tests = itertools.count()
@@ -85,9 +91,31 @@ def _answering(root: Path) -> int | None:
         return None
 
 
+_NOT_ROUND = (
+    "{nodeid} starts a Host and is not marked `round`. The fast tier starts no Host process: run it in process,"
+    " or mark it `round` with one sentence saying what must really happen."
+)
+
+
+def _require_round(item: pytest.Item | None) -> None:
+    if item is None or item.get_closest_marker("round") is None:
+        pytest.fail(_NOT_ROUND.format(nodeid=item.nodeid if item is not None else "A fixture outside any test"))
+
+
 def _recorded_launch(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+    _require_round(_running)
     _client_starts.append(root.resolve())
     return _launch_host(root, interpreter, env)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    global _running
+    _running = item
+    try:
+        return (yield)
+    finally:
+        _running = None
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -141,9 +169,16 @@ def worker_environment(service, env: Mapping[str, str]) -> None:
 def restart(host: HostClient) -> None:
     """Kill the Host at `host.root` and wait until a new Host answers there.
 
+    A Host served in this process (`inline_host`, `local_host`) is ended and served again here; a delivery running
+    in an inline worker finishes in its thread.
     A Host started by `host` comes back with its fixed environment and its Train worker warmed again; a
     `private_host` comes back through the client, with the environment of the moment.
     """
+    from tests.support.inline_host import serving_at
+
+    if (inline := serving_at(host.root)) is not None:
+        inline.restart()
+        return
     before = host.ping()["pid"]
     started = _started.get(host.root)
     os.kill(before, signal.SIGKILL)
@@ -265,6 +300,18 @@ def run_job(name, source, *, project=None, request=None, edges=(), slot="compute
     )
 
 
+INLINE_SOURCE = "tests.support.inline_host:run_source"
+
+
+def inline_job(name, source, **kwargs):
+    """`run_job` for an `inline_host`, whose worker runs `source` in this process and then succeeds.
+
+    The job cannot be stopped while `source` runs; a held job must be released.
+    """
+    job = run_job(name, source, **kwargs)
+    return replace(job, launch=Launch((sys.executable, source), cwd=os.getcwd(), warm_entrypoint=INLINE_SOURCE))
+
+
 def admit(host, token, *jobs):
     return host.admit(token, [AdmissionItem(job.id, job) for job in jobs], record={})
 
@@ -343,6 +390,7 @@ def _shared_host(tmp_path_factory, _host_environment) -> Iterator[_Served]:
 @pytest.fixture
 def host(request, tmp_path, _host_environment) -> Iterator[HostClient]:
     """The pytest process's shared Host, or with `FEEDBAX_TEST_PRIVATE_HOSTS=1` one Host per test."""
+    _require_round(request.node)
     namespace = f"t{next(_tests)}-"
     if os.environ.get(PRIVATE_HOSTS_ENV) != "1":
         yield from _serve(request.getfixturevalue("_shared_host"), namespace)
@@ -370,17 +418,57 @@ def _serve(served: _Served, namespace: str) -> Iterator[HostClient]:
         admin.policy(**served.policy)
 
 
+@pytest.fixture(scope="session")
+def _shared_inline_host(tmp_path_factory) -> Iterator["InlineHost"]:
+    from tests.support.inline_host import InlineHost
+
+    inline = InlineHost(tmp_path_factory.mktemp("inline-host"))
+    try:
+        yield inline
+    finally:
+        inline.stop()
+
+
+@pytest.fixture
+def inline_host(_shared_inline_host) -> Iterator[HostClient]:
+    """The pytest process's Host that runs in this process and runs its jobs' deliveries here; see `inline_host`.
+
+    It is shared like `host`: each test's keys are namespaced, its live jobs are stopped when it ends, and the
+    policy is restored.
+    """
+    inline = _shared_inline_host
+    if not inline.running():
+        pytest.fail(f"The inline Host at {inline.root} has stopped.")
+    admin = _client(inline.root)
+    policy = admin.policy()
+    with _following(inline.root, f"t{next(_tests)}-"):
+        yield _client(inline.root)
+        _stop_live(admin)
+        admin.policy(**policy)
+
+
+@pytest.fixture
+def local_host(tmp_path) -> Iterator[HostClient]:
+    """A Host of the test's own, served in this process, whose workers are real processes; see `inline_host_at`.
+
+    `restart` ends it and serves its root with a new one, as a signal ends a Host process and a client starts another.
+    """
+    from tests.support.inline_host import inline_host_at
+
+    with inline_host_at(tmp_path / "local-host", executor=None) as client, _following(client.root, ""):
+        yield client
+
+
 @pytest.fixture
 def private_hosts(tmp_path) -> Iterator[Path]:
     """The directory under which this test starts Hosts of its own; each is ended when the test ends."""
-    global _declared
     directory = (tmp_path / "hosts").resolve()
     directory.mkdir()
-    _declared = directory
     yield directory
     for root in dict.fromkeys(_client_starts):
         if root.is_relative_to(directory):
             _client(root).shutdown()
+    _client_starts.clear()
 
 
 @pytest.fixture
@@ -397,32 +485,6 @@ def reusing_host(monkeypatch, request) -> HostClient:
     """A `private_host` whose workers serve deliveries one after another in every run of `make test-round`."""
     monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
     return request.getfixturevalue("private_host")
-
-
-_UNDECLARED = (
-    "This test started a Host at {root} that it did not declare. Take the `host` fixture to run on the shared"
-    " Host. If a Host of its own is part of what the test is about (its start, life, pool, Host-wide state or"
-    " environment), take `private_host`, or take `private_hosts` and start it under that directory. If it"
-    " needs cold real workers or a real clock, mark it `round`."
-)
-
-
-@pytest.fixture(autouse=True)
-def _hosts_declared(request) -> Iterator[None]:
-    """Fail a fast-tier test for each Host its clients started outside its `private_hosts` directory.
-
-    Starts made between tests (by a fixture of a wider scope) count for the next test.
-    """
-    global _declared
-    yield
-    starts, declared = list(dict.fromkeys(_client_starts)), _declared
-    _client_starts.clear()
-    _declared = None
-    if request.node.get_closest_marker("round") is not None:
-        return
-    undeclared = [root for root in starts if declared is None or not root.is_relative_to(declared)]
-    if undeclared:
-        pytest.fail("\n".join(_UNDECLARED.format(root=root) for root in undeclared))
 
 
 @pytest.fixture(autouse=True)
@@ -558,12 +620,53 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Refuse a `round` mark that does not say, in one sentence, what must really happen."""
-    for item in items:
-        for mark in item.iter_markers("round"):
-            if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
-                raise pytest.UsageError(
-                    f"{item.nodeid}: `round` takes one sentence saying what must really happen."
-                )
+def takes_host(item: pytest.Item) -> bool:
+    """Whether `item` can reach a Host fixture of this module.
+
+    It can when a definition it runs is one, or when one is in its module's namespace, from which a test can take
+    it through `request.getfixturevalue` without the closure showing it. A Host fixture overridden by one that does
+    not request it (a module's `host` that returns `inline_host`) is not reached.
+    """
+    fixtures = [globals()[name] for name in HOST_FIXTURES]
+    module = getattr(item, "module", None)
+    return any(
+        definition.func.__module__ == __name__ and definition.func.__name__ in HOST_FIXTURES
+        for definition in _reached(item)
+    ) or (module is not None and any(value is fixture for value in vars(module).values() for fixture in fixtures))
+
+
+def _reached(item: pytest.Item) -> Iterator:
+    """The fixture definitions `item` runs: the closest of each name, and each one it overrides and requests."""
+    for name, chain in getattr(item, "_fixtureinfo").name2fixturedefs.items():
+        for definition in reversed(chain):
+            yield definition
+            if name not in definition.argnames:
+                break
+
+
+def _refusal(item: pytest.Item) -> str | None:
+    """Why `item`'s marks refuse it, if they do."""
+    if item.get_closest_marker("round") is None and takes_host(item):
+        return (
+            f"{item.nodeid} takes a Host fixture and is not marked `round`. The fast tier starts no Host"
+            " process: run it in process, or mark it `round` with one sentence saying what must really happen."
+        )
+    for mark in item.iter_markers("round"):
+        if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
+            return f"{item.nodeid}: `round` takes one sentence saying what must really happen."
+    return None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[pytest.CollectReport]:
+    """Fail the collection of a test whose marks `_refusal` refuses.
+
+    A refused test does not run, and the session fails.
+    """
+    report = yield
+    if report.passed:
+        refusals = [refusal for item in report.result if isinstance(item, pytest.Item) if (refusal := _refusal(item))]
+        if refusals:
+            report.outcome = "failed"
+            report.longrepr = "\n".join(refusals)
+    return report

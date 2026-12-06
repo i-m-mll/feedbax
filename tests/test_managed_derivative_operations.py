@@ -30,9 +30,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import read_settled_project_plan
 from tests.support import derivative_witness as witness
 from tests.test_canonical_evaluate_admission import _save_project
-from tests.support.host import private_host as host_fixture, restart, wait_until
-
-host = host_fixture
+from tests.support.host import restart, wait_until
 _CAPTURE = Path(__file__).parent / "fixtures" / "derivative_fixed_points.json"
 _CALIBRATION_PLUGIN = "feedbax_witness_calibration"
 
@@ -248,7 +246,12 @@ def _assert_fixed_point_products(dataset):
         np.testing.assert_allclose(value, expected, rtol=1e-6, atol=1e-8, err_msg=name)
 
 
-def test_saved_derivative_operations_use_exact_model_task_and_rollout(host, tmp_path, monkeypatch):
+@pytest.mark.round(
+    "A worker process with JAX's 64-bit mode, which a test process cannot switch per job, must run an installed"
+    " plugin's derivative operations and record the plugin source their validity reads."
+)
+def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_host, tmp_path, monkeypatch):
+    host = private_host
     plugin_packages()
     _install_external_package(tmp_path / "installed", monkeypatch)
     restart(host)
@@ -476,7 +479,8 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(host, tmp_
     assert {(reason.kind, reason.path.path) for reason in file_change.reasons} == {("file", data_file.name)}
 
 
-def test_the_library_of_an_analyze_step_without_states_lists_the_operations(host, tmp_path, monkeypatch):
+def test_the_library_of_an_analyze_step_without_states_lists_the_operations(inline_host, tmp_path, monkeypatch):
+    host = inline_host
     from fastapi.testclient import TestClient
     from feedbax.web.app import create_app
 

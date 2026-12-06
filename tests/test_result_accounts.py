@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -36,11 +37,20 @@ from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
 _OBSERVED: list[Counter[str]] = []
 
 
 def _observe_open(event: str, args: tuple) -> None:
-    if _OBSERVED and event == "open" and isinstance(args[0], str):
+    """Count an open by this process's own code; the threads of an `inline_host` stand for the Host's process."""
+    if (
+        _OBSERVED and event == "open" and isinstance(args[0], str)
+        and not threading.current_thread().name.startswith("inline-")
+    ):
         _OBSERVED[-1][Path(args[0]).name] += 1
 
 

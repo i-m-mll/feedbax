@@ -87,7 +87,7 @@ def test_an_axis_on_an_input_is_refused_at_its_path(path):
     assert {(problem.step, problem.path) for problem in plan.diagnostics} == {("baseline", path)}
 
 
-def test_a_task_field_value_reaches_the_evaluated_states(private_host, tmp_path, monkeypatch):
+def test_a_task_field_value_reaches_the_evaluated_states(inline_host, tmp_path, monkeypatch):
     """Catches a planned Task axis whose value the Host never applies to the rollout."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -96,7 +96,7 @@ def test_a_task_field_value_reaches_the_evaluated_states(private_host, tmp_path,
     plan = folders.read_plan("own-sweeps", revision=None)
     train = next(run for run in plan.plan.runs if run.kind == "train")
     row = next(run for run in plan.plan.runs if run.kind == "evaluate" and run.key.row.endswith("x=v1"))
-    host = private_host
+    host = inline_host
     jobs = JobService(host, load_application().bundle)
     started = jobs.admit_plan(folders, plan, run_keys=(train.key, row.key), token=token("own-sweeps")).items
     assert all(item.disposition == "admitted" for item in started)

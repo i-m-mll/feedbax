@@ -30,9 +30,11 @@ from feedbax.planner.project_analyze import lower_analyze
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.support.populated_project import LARGE, NAME, SMALL, saved_project
+from tests.support.populated_project import NAME, SMALL, saved_project
 
 _URL = f"/api/projects/{NAME}"
+LARGE = 2 * SMALL
+"""The larger size compared: a cost that grows with the project doubles between the two."""
 
 
 @contextmanager

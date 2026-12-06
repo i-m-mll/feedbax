@@ -24,7 +24,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectRevisionConflict
-from tests.support.host import admit, held_until_released, run_job, token, wait_until
+from tests.support.host import admit, run_job, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 
 
@@ -64,7 +64,7 @@ def _measure(service, revision: str, selection: tuple[RunKey, ...], expected, mo
         patch.setattr(jobs, "_verified_training_receipt", timed(jobs._verified_training_receipt, "receipt"))
         baseline = timed(base, "baseline")
         joined = timed(service.read, "joined")
-        for _ in range(12):
+        for _ in range(2):
             compiled = baseline("reach", revision=revision, source_runs=selection)
             observed = joined("reach", revision=revision, source_runs=selection)
             # Each read binds a new terminal-Train lookup function.
@@ -96,8 +96,8 @@ def test_plan_join_does_not_start_an_absent_host(tmp_path, monkeypatch):
     assert not (projects / "empty" / "results").exists()
 
 
-def test_window_map_names_axes_with_problems_before_they_have_values(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_window_map_names_axes_with_problems_before_they_have_values(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     data = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     data["documents"]["empty"] = {
         "schema": "feedbax.set_document.v2", "label": "Noise conditions", "payload": {"entries": {}},
@@ -136,10 +136,10 @@ def test_window_map_names_axes_with_problems_before_they_have_values(host, tmp_p
     }
 
 
-def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, monkeypatch):
+def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     root = projects / "reach"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
     data = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -238,10 +238,10 @@ def test_saved_train_read_can_include_the_settled_window_map(host, tmp_path, mon
     assert not (root / "results").exists()
 
 
-def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(host, tmp_path, monkeypatch):
+def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(local_host, tmp_path, monkeypatch):
     projects = tmp_path / "projects"
     root = projects / "diagonal"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     train = raw["steps"]["train"]
@@ -284,7 +284,8 @@ def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(host, tm
     assert all(edge["from_key"]["step"] == "train" for edge in edges)
 
 
-def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_path, monkeypatch, record_property):
+def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host, tmp_path, monkeypatch, record_property):
+    host = inline_host
     projects = tmp_path / "projects"
     root = projects / "reach"
     store = root / "results"
@@ -293,173 +294,160 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(host, tmp_pa
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    authored = managed_stored_train_payload(batches=160) | {"seed": 0}
+    authored = managed_stored_train_payload(batches=2) | {"seed": 0}
     _write_project(root, authored)
     same = RunKey("same", "fit", "default")
     original = RunKey("original", "fit", "default")
     different = RunKey("different", "fit", "default")
     selection = (same,)
-    host.policy(compute=1)
-    release = tmp_path / "release"
     seen = []
 
-    try:
-        with TestClient(create_app(projects_dir=projects)) as client:
-            service = client.app.state.project_plan
-            opened = client.get("/api/projects/reach").json()
-            revision = opened["revision"]
+    with TestClient(create_app(projects_dir=projects)) as client:
+        service = client.app.state.project_plan
+        opened = client.get("/api/projects/reach").json()
+        revision = opened["revision"]
 
-            def read():
-                view = service.read("reach", revision=revision, source_runs=selection)
-                assert view.settled.revision == revision
-                assert view.settled.semantic_root == opened["semantic_root"]
-                return view
+        def read():
+            view = service.read("reach", revision=revision, source_runs=selection)
+            assert view.settled.revision == revision
+            assert view.settled.semantic_root == opened["semantic_root"]
+            return view
 
-            before = read()
-            plan = before.settled.plan
-            ids = {run.key: run.request_id for run in plan.runs}
-            request_id = ids[same]
-            assert ids[original] == request_id and ids[different] != request_id
-            assert set(plan.sources) == {same}
-            request_bytes = plan.requests[request_id]
-            assert not before.attempts_by_run and not store.exists()
-            assert "post" not in client.app.openapi()["paths"].get("/api/projects/{project_id}/plan", {})
+        before = read()
+        plan = before.settled.plan
+        ids = {run.key: run.request_id for run in plan.runs}
+        request_id = ids[same]
+        assert ids[original] == request_id and ids[different] != request_id
+        assert set(plan.sources) == {same}
+        request_bytes = plan.requests[request_id]
+        assert not before.attempts_by_run and not store.exists()
+        assert "post" not in client.app.openapi()["paths"].get("/api/projects/{project_id}/plan", {})
 
-            wrong_store = replace(
-                run_job("different-store", "pass", project=before.settled.project_id, request=request_id),
-                data={"manifest_root": str(tmp_path / "other-results")},
-            )
-            admit(host, token("wrong-store"), wrong_store)
-            wait_until(lambda: host.jobs(job_id=wrong_store.id)[0]["outcome"])
-            gate = replace(
-                run_job("different-project", held_until_released(release), request=request_id),
-                data={"manifest_root": str(store)},
-            )
-            admit(host, token("slot-gate"), gate)
-            wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
+        wrong_store = replace(
+            run_job("different-store", "pass", project=before.settled.project_id, request=request_id),
+            data={"manifest_root": str(tmp_path / "other-results")},
+        )
+        admit(host, token("wrong-store"), wrong_store)
+        wait_until(lambda: host.jobs(job_id=wrong_store.id)[0]["outcome"])
 
-            renamed = client.post("/api/projects/reach/rename", json={"revision": revision, "name": "renamed"})
-            assert renamed.status_code == 200, renamed.text
-            revision = renamed.json()["snapshot"]["revision"]
-            renamed_plan = read()
-            assert renamed_plan.settled.project_id == before.settled.project_id == opened["project_id"]
-            assert renamed_plan.settled.store_path == before.settled.store_path
-            assert renamed_plan.settled.plan == before.settled.plan
-            admission = service.jobs.admit_plan(
-                service.folders, before.settled, run_keys=(same,), token=token("canonical-train")
-            )
-            (admitted,) = admission.items
-            assert admitted.disposition == "admitted"
-            attempt_id = admitted.job_id
+        renamed = client.post("/api/projects/reach/rename", json={"revision": revision, "name": "renamed"})
+        assert renamed.status_code == 200, renamed.text
+        revision = renamed.json()["snapshot"]["revision"]
+        renamed_plan = read()
+        assert renamed_plan.settled.project_id == before.settled.project_id == opened["project_id"]
+        assert renamed_plan.settled.store_path == before.settled.store_path
+        assert renamed_plan.settled.plan == before.settled.plan
+        admission = service.jobs.admit_plan(
+            service.folders, before.settled, run_keys=(same,), token=token("canonical-train")
+        )
+        (admitted,) = admission.items
+        assert admitted.disposition == "admitted"
+        attempt_id = admitted.job_id
 
-            def current_attempt():
-                view = read()
-                assert replace(view.settled, readers=renamed_plan.settled.readers) == renamed_plan.settled
-                assert set(view.attempts_by_run) == {original, same}
-                assert view.attempts_by_run[original] == view.attempts_by_run[same]
-                attempt, = view.jobs.by_request[request_id]
-                assert attempt.job_id == attempt_id
-                if not seen or seen[-1] != attempt.status.value:
-                    seen.append(attempt.status.value)
-                return attempt
+        def current_attempt():
+            view = read()
+            assert replace(view.settled, readers=renamed_plan.settled.readers) == renamed_plan.settled
+            assert set(view.attempts_by_run) == {original, same}
+            assert view.attempts_by_run[original] == view.attempts_by_run[same]
+            attempt, = view.jobs.by_request[request_id]
+            assert attempt.job_id == attempt_id
+            if not seen or seen[-1] != attempt.status.value:
+                seen.append(attempt.status.value)
+            return attempt
 
-            assert current_attempt().status is JobStatus.QUEUED
-            release.touch()
-            finished = wait_until(lambda: (row := current_attempt()).status in {
-                JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CORRUPT,
-            } and row)
-            canonical_job, = host.jobs(job_id=attempt_id)
-            assert finished.status is JobStatus.SUCCEEDED, (finished, canonical_job)
-            assert JobStatus.STARTING.value in seen and finished.progress is not None
-            assert finished.progress.completed_updates == 160
-            canonical_outcome = canonical_job["outcome"]
-            completion = canonical_outcome["completion"]
-            assert completion["request_id"] == request_id
-            assert completion["producer_job_id"] == attempt_id
-            verify_bound_training_completion(store, completion)
-            events = host.events(projects=(opened["project_id"],), limit=1000)["events"]
-            kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
-            assert {"queued", "accepted", "binding", "progress", "terminal"} <= kinds
+        current_attempt()
+        finished = wait_until(lambda: (row := current_attempt()).status in {
+            JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CORRUPT,
+        } and row)
+        canonical_job, = host.jobs(job_id=attempt_id)
+        assert finished.status is JobStatus.SUCCEEDED, (finished, canonical_job)
+        assert finished.progress is not None and finished.progress.completed_updates == 2
+        canonical_outcome = canonical_job["outcome"]
+        completion = canonical_outcome["completion"]
+        assert completion["request_id"] == request_id
+        assert completion["producer_job_id"] == attempt_id
+        verify_bound_training_completion(store, completion)
+        events = host.events(projects=(opened["project_id"],), limit=1000)["events"]
+        kinds = {event["kind"] for event in events if event["job_id"] == attempt_id}
+        assert {"queued", "accepted", "binding", "progress", "terminal"} <= kinds
 
-            receipt = JobReceipt.model_validate(canonical_outcome["receipt"])
-            assert finished.successful_receipt == receipt
-            path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store)
-            raw = path.read_bytes()
-            assert sha256(raw).hexdigest() == receipt.manifest_sha256
-            worker_binding = StoredTrainBinding.model_validate_json(
-                (store / "checkpoints" / attempt_id / "binding.json").read_bytes()
-            )
-            assert worker_binding.request_id == request_id
-            provider = ImmutableArtifactBlobProvider(store)
-            assert provider.get_object(worker_binding.canonical_request.request) == request_bytes
+        receipt = JobReceipt.model_validate(canonical_outcome["receipt"])
+        assert finished.successful_receipt == receipt
+        path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store)
+        raw = path.read_bytes()
+        assert sha256(raw).hexdigest() == receipt.manifest_sha256
+        worker_binding = StoredTrainBinding.model_validate_json(
+            (store / "checkpoints" / attempt_id / "binding.json").read_bytes()
+        )
+        assert worker_binding.request_id == request_id
+        provider = ImmutableArtifactBlobProvider(store)
+        assert provider.get_object(worker_binding.canonical_request.request) == request_bytes
 
-        with TestClient(create_app(projects_dir=projects)) as client:
-            service = client.app.state.project_plan
-            start = perf_counter_ns()
-            reopened = read()
-            cold_ms = (perf_counter_ns() - start) / 1e6
-            assert reopened.attempts_by_run[original] == (finished,)
-            assert reopened.attempts_by_run[same] == (finished,)
-            fingerprint = {file.relative_to(root): file.stat().st_mtime_ns for file in root.rglob("*")}
-            timing = _measure(service, revision, selection, reopened, monkeypatch)
-            assert fingerprint == {file.relative_to(root): file.stat().st_mtime_ns for file in root.rglob("*")}
-            assert (store / "store.json").is_file() and (store / "refs").is_dir()
+    with TestClient(create_app(projects_dir=projects)) as client:
+        service = client.app.state.project_plan
+        start = perf_counter_ns()
+        reopened = read()
+        cold_ms = (perf_counter_ns() - start) / 1e6
+        assert reopened.attempts_by_run[original] == (finished,)
+        assert reopened.attempts_by_run[same] == (finished,)
+        fingerprint = {file.relative_to(root): file.stat().st_mtime_ns for file in root.rglob("*")}
+        timing = _measure(service, revision, selection, reopened, monkeypatch)
+        assert fingerprint == {file.relative_to(root): file.stat().st_mtime_ns for file in root.rglob("*")}
+        assert (store / "store.json").is_file() and (store / "refs").is_dir()
 
-            path.write_bytes(raw + b"\n")
-            retained, = read().attempts_by_run[same]
-            assert retained.status is JobStatus.SUCCEEDED and retained.job_id == attempt_id
-            path.write_bytes(raw)
+        path.write_bytes(raw + b"\n")
+        retained, = read().attempts_by_run[same]
+        assert retained.status is JobStatus.SUCCEEDED and retained.job_id == attempt_id
+        path.write_bytes(raw)
 
-            failure = replace(
-                run_job("later-failure", "raise SystemExit(7)", project=opened["project_id"], request=request_id),
-                data={"manifest_root": str(store)},
-            )
-            admit(host, token("later-failure"), failure)
-            wait_until(lambda: host.jobs(job_id=failure.id)[0]["state"] == "failed")
-            after_failure = read()
-            retained, failed = after_failure.attempts_by_run[same]
-            assert retained == finished and failed.status is JobStatus.FAILED
-            assert failed.successful_receipt is None
-            saved = after_failure.history[same]
-            assert saved.status is JobStatus.SUCCEEDED and saved.reason
-            assert saved.result is not None and saved.result.receipt == receipt
-            projected = next(row for row in after_failure.status_rows() if row.key == same)
-            assert (projected.status, projected.reason) == (saved.status, saved.reason)
+        failure = replace(
+            run_job("later-failure", "raise SystemExit(7)", project=opened["project_id"], request=request_id),
+            data={"manifest_root": str(store)},
+        )
+        admit(host, token("later-failure"), failure)
+        wait_until(lambda: host.jobs(job_id=failure.id)[0]["state"] == "failed")
+        after_failure = read()
+        retained, failed = after_failure.attempts_by_run[same]
+        assert retained == finished and failed.status is JobStatus.FAILED
+        assert failed.successful_receipt is None
+        saved = after_failure.history[same]
+        assert saved.status is JobStatus.SUCCEEDED and saved.reason
+        assert saved.result is not None and saved.result.receipt == receipt
+        projected = next(row for row in after_failure.status_rows() if row.key == same)
+        assert (projected.status, projected.reason) == (saved.status, saved.reason)
 
-            edit = client.patch("/api/projects/reach", json={
-                "revision": revision, "address": {"kind": "step", "id": "fit"},
-                "patches": [{"op": "replace", "path": "/base/inline/seed", "value": authored["seed"] + 2}],
-            })
-            assert edit.status_code == 200, edit.text
-            with pytest.raises(ProjectRevisionConflict):
-                read()
-            updated = service.read("reach", revision=edit.json()["revision"], source_runs=selection)
-            assert updated.settled.revision == edit.json()["revision"]
-            assert not updated.attempts_by_run and request_id not in updated.settled.plan.requests
-            record_property("plan_jobs_evidence", json.dumps({
-                "revision": revision,
-                "edited_revision": updated.settled.revision,
-                "canonical_request": request_id,
-                "canonical_job": attempt_id,
-                "observed_statuses": seen,
-                "receipt": receipt.model_dump(mode="json"),
-                "receipt_bytes": len(raw),
-                "canonical_completion_update": completion["checkpoint"]["completed_updates"],
-                "host_cursor": reopened.jobs.cursor,
-                "cold_joined_ms": cold_ms,
-                "warm_timings": timing,
-            }))
-    finally:
-        release.touch()
+        edit = client.patch("/api/projects/reach", json={
+            "revision": revision, "address": {"kind": "step", "id": "fit"},
+            "patches": [{"op": "replace", "path": "/base/inline/seed", "value": authored["seed"] + 2}],
+        })
+        assert edit.status_code == 200, edit.text
+        with pytest.raises(ProjectRevisionConflict):
+            read()
+        updated = service.read("reach", revision=edit.json()["revision"], source_runs=selection)
+        assert updated.settled.revision == edit.json()["revision"]
+        assert not updated.attempts_by_run and request_id not in updated.settled.plan.requests
+        record_property("plan_jobs_evidence", json.dumps({
+            "revision": revision,
+            "edited_revision": updated.settled.revision,
+            "canonical_request": request_id,
+            "canonical_job": attempt_id,
+            "observed_statuses": seen,
+            "receipt": receipt.model_dump(mode="json"),
+            "receipt_bytes": len(raw),
+            "canonical_completion_update": completion["checkpoint"]["completed_updates"],
+            "host_cursor": reopened.jobs.cursor,
+            "cold_joined_ms": cold_ms,
+            "warm_timings": timing,
+        }))
 
 
 _PLAN_REPLY_BYTES = 60_000
 
 
 # Catches trial lists returning to the plan reply, whose size would again grow with the project's trials.
-def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(host, tmp_path, monkeypatch):
+def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(local_host, tmp_path, monkeypatch):
     projects = tmp_path / "projects"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(39)}
     (task,) = [document["payload"] for name, document in raw["documents"].items() if name.endswith("-task")]

@@ -50,6 +50,11 @@ from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_task_parity import _model_payload, _pair_model, example, expression
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def authored_documents():
     functions = FunctionRegistry()
     register_builtins(functions)

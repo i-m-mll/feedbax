@@ -45,6 +45,11 @@ from tests.test_document_train_pair import authored_documents
 from tests.test_trial_set_fields import _conditioned_project
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def test_evaluate_driver_transcript():
     cases = (
         (None, (("0", 4),), 37, 2),

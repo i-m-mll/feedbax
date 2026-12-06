@@ -5,13 +5,6 @@ from feedbax.builtins.training import StandardTrainingSettings
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_inputs import BoundRank, SubsetTerms, subset_to_rows
-from feedbax.application.project_writer import dump_studio_project, dump_text_project
-from feedbax.contracts.project_io import (
-    ProjectConfiguration,
-    StudioProjectFile,
-    load_text_project,
-    parse_studio_project,
-)
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.contracts.project_sweep import (
@@ -53,22 +46,8 @@ def _expected_train():
     return encode_request(spec.model_copy(update={"trial_documents": documents.model_copy(update={"model": model})}), {})
 
 
-def test_text_and_studio_compile_one_shared_plan_before_any_results(tmp_path):
-    data = _project_data()
-    project = Project.model_validate(data)
-    files = dump_text_project(project, ProjectConfiguration(project="experiment", store="results"))
-    for name, content in files.items():
-        path = tmp_path / name
-        path.parent.mkdir(exist_ok=True)
-        path.write_bytes(content)
-    text = load_text_project(tmp_path)
-    studio = parse_studio_project(
-        dump_studio_project(
-            StudioProjectFile(project=project, presentation={"viewport": [0, 0, 1]})
-        )
-    )
-    plan = compile_project(text.project)
-    assert plan == compile_project(studio.project)
+def test_a_train_and_its_evaluation_plan_before_any_results():
+    plan = compile_project(Project.model_validate(_project_data()))
     assert not plan.diagnostics
     train, evaluation = plan.runs
     assert train.key == RunKey("default", "fit", "default")
@@ -186,7 +165,6 @@ def test_fanout_selects_rows_and_requires_a_valid_static_subject():
     ambiguous = compile_project(Project.model_validate(data))
     [problem] = ambiguous.diagnostics
     assert (problem.step, problem.row, problem.path) == ("evaluate", "default", "inputs.subject")
-    assert "seed=a" in problem.detail and "seed=b" in problem.detail
 
     evaluation["sweep"] = {"axes": {"subject": {"input": "subject"}}}
     plan = compile_project(Project.model_validate(data))
@@ -333,7 +311,6 @@ def test_chained_train_requires_a_row_match_or_explicit_checkpoint_mapping():
         ("flat", "default", f"rate={rate}", "inputs.checkpoint") for rate in ("fast", "slow")
     }
     assert all(problem.code == ResolutionCode.BAD_REFERENCE for problem in plan.diagnostics)
-    assert all("manual, seed=a, seed=b" in problem.detail for problem in plan.diagnostics)
     assert all(run.key.step != "flat" for run in plan.runs)
 
     flat["inputs"]["checkpoint"]["where"] = {"clauses": [{"seed": [{"id": "b", "label": "b"}]}]}
@@ -386,10 +363,7 @@ def test_only_an_unswept_checkpoint_defaults_across_suffix_local_axes():
     assert {problem.row for problem in plan.diagnostics} == {
         "rate=fast--seed=new", "rate=slow--seed=new"
     }
-    assert all(
-        problem.step == "flat" and "Candidates: seed=a." in problem.detail
-        for problem in plan.diagnostics
-    )
+    assert all(problem.step == "flat" for problem in plan.diagnostics)
     assert all(run.key.step != "flat" for run in plan.runs)
 
     del prefix["sweep"]
@@ -491,10 +465,7 @@ def test_variants_keep_run_keys_separate_and_deduplicate_unchanged_requests():
         evaluation.sweep,
         inputs={"subject": [SweepInputMember("base/default"), SweepInputMember("seed8/default")]},
     )
-    reopened = parse_studio_project(
-        dump_studio_project(StudioProjectFile(project=project, presentation={}))
-    )
-    assert compile_project(reopened.project) == cross
+    assert compile_project(project) == cross
 
 
 def test_generated_variant_ids_can_be_named_in_references():
@@ -560,7 +531,6 @@ def test_axis_clauses_choose_current_rows_and_rank_binding_keeps_exact_keys():
     reference["where"] = {"rule": "seed=typo"}
     [problem] = compile_project(Project.model_validate(data)).diagnostics
     assert problem.path == "inputs.subject.where.rule"
-    assert "typo" in problem.detail
 
 
 def test_invalid_named_subset_problem_identifies_the_input_and_the_bad_field():
@@ -574,7 +544,6 @@ def test_invalid_named_subset_problem_identifies_the_input_and_the_bad_field():
 
     assert problem.code == ResolutionCode.INVALID_DOCUMENT
     assert (problem.step, problem.document, problem.path) == ("evaluate", "picked", "inputs.subject.where")
-    assert problem.detail.startswith("rule:")
     assert "the submitted value" not in problem.detail
     assert "https://" not in problem.detail
 

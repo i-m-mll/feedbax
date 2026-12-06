@@ -5,10 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from feedbax.host.delivery import current_delivery
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.live_evaluate import (
     LIVE_EVALUATE_POINT, FailedEvaluationPoint, LiveEvaluationPoint, ScoredEvaluationPoint, live_point_root_id,
@@ -42,11 +42,11 @@ def live_evaluation_callback(
     launch: BoundStudioTrainingJobInput, events: _Events, *, registry: ApplicationRegistryBundle,
     source_driver: InputDriver | None = None,
 ) -> Callable[[PublishedTrainingCheckpoint, tuple[Graph, ...]], None] | None:
-    sidecar = os.environ.get("FEEDBAX_HOST_LIVE_EVALUATE")
-    if sidecar is None:
+    delivery = current_delivery()
+    if delivery.live_evaluate is None:
         return None
-    raw = Path(sidecar).read_bytes()
-    if sha256(raw).hexdigest() != os.environ.get("FEEDBAX_HOST_LIVE_EVALUATE_SHA256"):
+    raw = delivery.live_evaluate.path.read_bytes()
+    if sha256(raw).hexdigest() != delivery.live_evaluate.sha256:
         raise ValueError("Live Evaluate assignment changed after delivery.")
     assignment = strict_json_loads(raw)
     request = BoundEvaluationJobInput.model_validate(assignment["launch"])
@@ -56,12 +56,12 @@ def live_evaluation_callback(
     if (
         request.project_id != launch.project_id or request.manifest_root != launch.manifest_root
         or subject != request.canonical_request.checkpoint or subject.request_id != launch.request_id
-        or params.variation or assignment["producer_job_id"] != os.environ["FEEDBAX_HOST_JOB_ID"]
+        or params.variation or assignment["producer_job_id"] != delivery.job_id
     ):
         raise ValueError("Live Evaluate assignment differs from its admitted Train.")
     coordinates = frozenset(assignment["updates"])
     evaluation_job_id = assignment["evaluation_job_id"]
-    train_stop = Path(os.environ["FEEDBAX_HOST_STOP_FILE"])
+    train_stop = delivery.stop_file
     objective_override = read_evaluation_objective(decode_evaluation_request(raw_request), store)
     evaluation_stop = Path(assignment["stop_file"])
 

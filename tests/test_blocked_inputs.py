@@ -23,6 +23,12 @@ from tests.test_studio_trial_authoring import _python_project
 from tests.support.host import token
 from tests.support.python_task import reaching_python_task  # noqa: F401
 
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 BAD_LINEAR = {"kind": "leaf", "label": "Left", "type": "feedbax.equinox.Linear", "fields": {}}
 
 

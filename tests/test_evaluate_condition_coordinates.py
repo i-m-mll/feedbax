@@ -45,6 +45,11 @@ from tests.test_project_analyze_plan import _operations
 from tests.support.trial_replay import trial_rows
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 DISTANCE = "/v1/task/variable/distance"
 BEARING = "/v1/task/variable/bearing"
 HELD_OUT = "/v1/task/variable/held_out"
@@ -351,12 +356,11 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
 
         current_request = after.plan.row(report).request_id
         published = SuccessView(store).read_attempt(regenerated[current_request])
-        monkeypatch.setenv("FEEDBAX_HOST_JOB_ID", "trial-coordinate-report-quick-replay")
         checked = _check_light(ValidityCheckDelivery(
             project_root=tmp_path / "trials", store_root=store.root,
             request_id=current_request, receipt=published.ref,
             checks=("environment",), conditions=CheckConditions(code=(), environment=()),
-        ))
+        ), "trial-coordinate-report-quick-replay")
         assert checked.environment.outcome == "equal", checked
 
 

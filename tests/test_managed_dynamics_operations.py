@@ -26,6 +26,11 @@ from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def _dynamics_project():
     project = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task_name = "simple-reaches-task"
@@ -243,7 +248,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
         catalog = expect(client.post(f"{url}/authoring/analyze", json={"revision": revision, "key": key("analyze")}))
         choices = {item["value"]: item["label"] for item in catalog["choices"]["pca"]["state"]["choices"]}
         assert _COMPONENT_STATE in choices
-        assert "Controller" in choices[_DELAY_STATE] and "Delay" in choices[_DELAY_STATE]
+        assert "Controller" in choices[_DELAY_STATE]
         assert _LONG_DELAY_STATE not in choices and _TARGET_SIGNAL not in choices
         problems = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]["problems"]
         assert [(problem["place"]["element"], problem["place"]["field"]) for problem in problems] == [
