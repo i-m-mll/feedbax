@@ -153,6 +153,19 @@ class LocalVenueProvider:
             return None
         return (resource,)
 
+    def lose(self, resource: ProviderResource) -> None:
+        """The machine goes with everything on it, without Stop, Close or a graceful Host exit."""
+        process = json.loads((self.directory(resource) / "host-process.json").read_bytes())
+        try:
+            os.killpg(process["pid"], signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # Darwin refuses to signal a group whose only members are exited, unreaped processes.
+            if verify(process["pid"], process["token"])[0] != "gone":
+                raise
+        self.remove(resource)
+
     def remove(self, resource: ProviderResource) -> None:
         directory = self.directory(resource)
         try:

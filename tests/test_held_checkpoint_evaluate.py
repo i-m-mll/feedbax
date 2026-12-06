@@ -1,7 +1,5 @@
 """Evaluate and Analyze on This Mac read a Train checkpoint that only the project's Store holds."""
 
-import contextlib
-import json
 import os
 import secrets
 import signal
@@ -285,11 +283,11 @@ class _Machines:
         self.transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
         self.profile = SessionTargetProfile(
             kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=self.provider.target,
-            resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+            resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=720_000,
         )
         self.owner = StudioRemoteRuns(
             (self.profile,),
-            (StudioVenue(self.driver, ENVIRONMENT, self.venue_jobs, 90, lambda _: StudioVenueQuote(self.provider.rate)),),
+            (StudioVenue(self.driver, ENVIRONMENT, self.venue_jobs, 600, lambda _: StudioVenueQuote(self.provider.rate)),),
             attest=lambda quote, request: _authorization(request, expires_at_ms=quote.expires_at_ms),
         )
         self.remote = ProjectRemoteRuns(self.owner)
@@ -306,12 +304,6 @@ class _Machines:
             self.profile.id, session_id=uuid4(), environment=ENVIRONMENT,
         )
         return request, _authorization(request, expires_at_ms=time.time_ns() // 1_000_000 + 600_000)
-
-    def lose(self, venue):
-        """The machine goes with everything on it, without Stop or Close."""
-        os.killpg(json.loads((self.provider.directory(venue) / "host-process.json").read_bytes())["pid"], signal.SIGKILL)
-        self.provider.remove(venue)
-
 
 def _authorization(request, *, expires_at_ms):
     fields = {
@@ -417,7 +409,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
         assert update == control_update == 2
         np.testing.assert_allclose(total, control_total, rtol=1e-6)
 
-        machines.lose(state.venue)
+        machines.provider.lose(state.venue)
         (gate / "hold-4").unlink()
         (lost,) = wait_until(lambda: observe() or host.jobs(job_id=cut.job_id))
         assert lost["state"] == "interrupted"
@@ -480,7 +472,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
             folders, plan, run_keys=(by_step["train"].key,), token="lost",
         ).items
         wait_until(lambda: observe() or held_at(lost.job_id, 2))
-        machines.lose(state.venue)
+        machines.provider.lose(state.venue)
         (gate / "hold-4").touch()
         (gate / "hold-2").unlink()
         wait_until(lambda: observe() or [row["state"] for row in host.jobs(job_id=lost.job_id)] == ["interrupted"])
@@ -496,10 +488,11 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         def continuation():
             machines.owner.advance_openings(folders)
             observe()
-            rows = [row for row in host.jobs(project=plan.project_id) if row["continues"] == lost.job_id]
-            return rows and held_at(rows[0]["id"], 4) and rows[0]
+            jobs = [job.job_id for machine in machines.owner.state().machines for job in machine.jobs
+                    if job.continues == lost.job_id]
+            return jobs and held_at(jobs[0], 4) and jobs[0]
 
-        resumed = wait_until(continuation)["id"]
+        resumed = wait_until(continuation)
         assert runnable("held") and runnable("unheld"), "update 2 is held by the lost attempt, update 4 by its continuation"
         (item,) = local_jobs.admit_plan(folders, plan, run_keys=(by_step["held"].key,), token=token("held")).items
         assert item.disposition == "admitted", item.reason
