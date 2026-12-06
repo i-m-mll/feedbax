@@ -120,9 +120,10 @@ export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, groups: rea
       edges.set(edge.id, { ...edge, count: 1 });
       continue;
     }
-    const id = JSON.stringify([from, to, null]);
+    const row = to === edge.to ? edge.row : null;
+    const id = JSON.stringify([from, to, row]);
     const merged = edges.get(id);
-    edges.set(id, { id, from, to, inputId: null, atInput: false, count: (merged?.count ?? 0) + 1 });
+    edges.set(id, { id, from, to, inputId: null, row, count: (merged?.count ?? 0) + 1 });
   }
   const shown = groups.filter(({ hidden }) => !hidden);
   return {

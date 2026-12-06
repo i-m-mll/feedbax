@@ -7,7 +7,7 @@ import { mapEdgePath, placePipelineMap, type MapCardFrame } from './pipelineMapP
 function step(id: string, ...sources: string[]): PlanStepView {
   return {
     id, label: id, kind: 'evaluate', sweeps: [], runs: [], group: null,
-    inputs: sources.map((source, index) => ({ id: `in-${index}`, label: `in-${index}`, sourceStepId: source })),
+    inputs: sources.map((source, index) => ({ id: `in-${index}`, sourceStepId: source, sourceLabel: source })),
   };
 }
 
@@ -55,17 +55,20 @@ it('keeps the author order between steps nothing else orders', async () => {
 });
 
 it('ends an edge into an input with a row at that row, and others at the card', async () => {
-  const steps = [step('train'), step('evaluate', 'train')];
+  const reader = step('evaluate', 'train');
+  const subset = { ...reader, inputs: [{ ...reader.inputs[0], subset: { terms: ['seed 1'] } }] };
+  const steps = [step('train'), subset];
   const layout = layoutPipelineMap({ steps, edges: [] });
+  const [edge] = layout.edges;
   const drawn = frames(steps);
-  const reader = drawn.get('evaluate')!;
   const row = { x: 0, y: 64 };
-  const withRow = new Map(drawn).set('evaluate', { ...reader, anchors: new Map([...reader.anchors, [mapAnchor('evaluate', 'in', 'in-0'), row]]) });
+  const card = drawn.get('evaluate')!;
+  const withRow = new Map(drawn).set('evaluate', { ...card, anchors: new Map([...card.anchors, [mapAnchor('evaluate', 'in', edge.row!), row]]) });
   const cards = (await placePipelineMap(mapScene(layout, []), withRow)).cards;
-  const end = (edge: (typeof layout.edges)[number]) => mapEdgePath(edge, cards, withRow)!.split(' ').slice(-2).map(Number);
+  const end = (shown: typeof edge) => mapEdgePath(shown, cards, withRow)!.split(' ').slice(-2).map(Number);
   const target = cards.get('evaluate')!;
-  expect(end({ ...layout.edges[0], atInput: true })).toEqual([target.x + row.x, target.y + row.y]);
-  expect(end({ ...layout.edges[0], atInput: false })).toEqual([target.x, target.y + 20]);
+  expect(end(edge)).toEqual([target.x + row.x, target.y + row.y]);
+  expect(end({ ...edge, row: null })).toEqual([target.x, target.y + 20]);
 });
 
 it('draws a group\'s cards inside its frame, apart from the cards of the other chain it is laid out with', async () => {

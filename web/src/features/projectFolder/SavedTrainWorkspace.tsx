@@ -39,6 +39,7 @@ import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
 import { mapGroups, type MapGroup } from '@/components/pipeline/mapGroups';
 import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
+import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
@@ -261,6 +262,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }, [armedPick, elements]);
   const selectedElements = useStore(elements, (current) => current.selection);
   const mapViewport = useRef<CanvasViewport>(null);
+  const mapIsolation = useMapIsolation();
   const plans = useSavedPlan(editor);
   useKeptStepReads(saved.revision, connected);
   const namedDocuments = shownDocuments(snapshot.draft, plans.project.documents);
@@ -1465,7 +1467,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return step && <section aria-label={studioName('wire')} className="grid min-w-0 content-start gap-3 text-sm">
       <h3 className="min-w-0 break-words font-semibold">{wireLabel({ source, reader: step.id, inputId })}</h3>
       {edits ? inputEditorOf(position === undefined ? 0 : Number(position))
-        : input && <FieldRow label={input.label}>{inputDetail(input)}</FieldRow>}
+        : input && <FieldRow label={input.id}>{inputDetail(input)}</FieldRow>}
     </section>;
   }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
@@ -1995,6 +1997,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
     ...mergeCommand(target),
     ...stepGroupCommands(groupEditing, groupedWith(target)),
+    ...mapIsolation.commands(target),
   ];
   /** A wire dragged on the map from `source` to `target` adds a selection of `source` to an input of `target`. */
   function connectSteps(source: string, target: string) {
@@ -2111,6 +2114,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...current, [slot]: current[slot] === step.id ? undefined : step.id,
     })), { instance: slot });
   }
+  const clearFocus = bindStudioCommand('clearFocus', () => selection.select({ ...state, focus: null }), { enabled: !!state.focus });
   const commands = [
     bindStudioCommand('rename', () => {
       void perform(async () => {
@@ -2142,7 +2146,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       enabled: !!snapshot.redoName && !outside,
       subject: snapshot.redoName ?? undefined,
     }),
-    bindStudioCommand('clearFocus', () => selection.select({ ...state, focus: null }), { enabled: !!state.focus }),
+    // Escape takes the focus off a run first, then leaves an isolated map.
+    ...(state.focus ? [clearFocus, mapIsolation.leave] : [mapIsolation.leave, clearFocus]),
     activity, problemCommand,
     (failure && !isStudioDefect(failureCause) || plans.resultsError && !isStudioDefect(plans.resultsError)) && retryCommand,
   ].filter((command): command is StudioCommand => !!command);
@@ -2164,7 +2169,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         focusRequest={focusRequest}
         onBack={setShown.back ?? selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
-          activeStepId={selection.stepId} viewportRef={mapViewport} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
+          activeStepId={selection.stepId} viewportRef={mapViewport} isolation={mapIsolation.shown} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
@@ -2505,7 +2510,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
                         {/* A space holds the row's line until the input's name is read. */
                         step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id) || '\u00a0') : <>
-                          <span className="text-shell-muted">{input.label}</span>
+                          <span className="text-shell-muted">{input.id}</span>
                           {source && <>{' · '}{source.label}</>}
                         </>}
                       </InspectorRow>

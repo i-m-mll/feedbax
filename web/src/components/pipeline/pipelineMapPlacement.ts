@@ -1,6 +1,7 @@
 import ELK, { type ElkNode } from 'elkjs/lib/elk-api.js';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { mapGroupId, type MapScene } from './mapGroups';
+import { mapInputRows } from './mapInputRows';
 import { mapAnchor, mapCardWidth, type MapEdge, type MapPoint } from './pipelineMapLayout';
 
 /** A drawn card's size, and where each of its anchors sits within it. */
@@ -52,9 +53,9 @@ const frameOptions = {
 };
 
 /** The anchor at which an edge ends on its reader: its input's row when the card draws one, else the card's own. */
-function readerAnchor({ to, inputId, atInput }: MapEdge, frame: MapCardFrame | undefined) {
-  const row = atInput ? mapAnchor(to, 'in', inputId!) : undefined;
-  return row && frame?.anchors.has(row) ? row : mapAnchor(to, 'in');
+function readerAnchor({ to, row }: MapEdge, frame: MapCardFrame | undefined) {
+  const anchor = row === null ? undefined : mapAnchor(to, 'in', row);
+  return anchor && frame?.anchors.has(anchor) ? anchor : mapAnchor(to, 'in');
 }
 
 /** A card's frame before it is measured. */
@@ -66,16 +67,14 @@ export type MapPlacementInput = Pick<MapScene, 'order' | 'edges'>;
 /**
  * The layout's input: one node per card in the author's order, an expanded group's cards inside a node of their own,
  * and one edge per map edge from its source's output port to its reader's input port. A card's ports are its output,
- * its own input and one per input with a row, in a fixed order whether or not the card draws the rows, so that a
- * card's density changes the space it takes and not the order of the cards.
+ * its own input and one per input row, in a fixed order whether or not the card draws the rows, so that a card's
+ * density changes the space it takes and not the order of the cards.
  */
 export function mapElkGraph(scene: MapPlacementInput, sizes: Sizes): ElkNode {
-  const rows = new Map<string, Set<string>>();
-  for (const { to, inputId, atInput } of scene.edges) if (atInput) (rows.get(to) ?? rows.set(to, new Set()).get(to)!).add(inputId!);
-  const card = (id: string, inputs: readonly string[]): ElkNode => {
+  const card = (id: string, rows: readonly string[]): ElkNode => {
     const { width, height } = sizes.get(id) ?? unmeasuredFrame;
     // Ports are ordered clockwise from the top left, so the west side's run from the bottom up.
-    const west = [mapAnchor(id, 'in'), ...inputs.map((input) => mapAnchor(id, 'in', input))].reverse();
+    const west = [mapAnchor(id, 'in'), ...rows.map((row) => mapAnchor(id, 'in', row))].reverse();
     return {
       id,
       width: Math.round(width),
@@ -87,7 +86,7 @@ export function mapElkGraph(scene: MapPlacementInput, sizes: Sizes): ElkNode {
       ],
     };
   };
-  const step = ({ id, inputs }: MapScene['steps'][number]) => card(id, inputs.map((input) => input.id).filter((input) => rows.get(id)?.has(input)));
+  const step = (shown: MapScene['steps'][number]) => card(shown.id, mapInputRows(shown).map(({ id }) => id));
   return {
     id: 'map',
     layoutOptions,
@@ -96,10 +95,10 @@ export function mapElkGraph(scene: MapPlacementInput, sizes: Sizes): ElkNode {
       const id = mapGroupId(item.group.name);
       return item.group.collapsed ? card(id, []) : { id, layoutOptions: frameOptions, children: item.group.steps.map(step) };
     }),
-    edges: scene.edges.map(({ id, from, to, inputId, atInput }) => ({
+    edges: scene.edges.map(({ id, from, to, row }) => ({
       id,
       sources: [mapAnchor(from, 'out')],
-      targets: [mapAnchor(to, 'in', atInput ? inputId! : undefined)],
+      targets: [mapAnchor(to, 'in', row ?? undefined)],
     })),
   };
 }
