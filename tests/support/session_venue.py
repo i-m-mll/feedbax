@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -179,7 +180,39 @@ def remove_directory(directory: Path) -> None:
                     raise TimeoutError("Venue Host did not exit.")
                 time.sleep(.02)
         socket_path((directory / "host").resolve()).unlink(missing_ok=True)
+    _kill_workers(directory)
     shutil.rmtree(directory, ignore_errors=False)
+
+
+def _kill_workers(directory: Path) -> None:
+    """End the Host's workers, each in its own session, as a deleted machine ends them: their command names a
+    file under the venue's Host."""
+    marker = str(directory.resolve() / "host")
+    listing = subprocess.run(
+        ["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True, timeout=HANG_SECONDS,
+    )
+    workers = [
+        int(pid) for pid, _, command in (line.strip().partition(" ") for line in listing.stdout.splitlines())
+        if marker in command and int(pid) != os.getpid()
+    ]
+    for worker in workers:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(worker, signal.SIGKILL)
+    deadline = time.monotonic() + HANG_SECONDS
+    for worker in workers:
+        while _alive(worker):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Venue worker {worker} did not exit.")
+            time.sleep(.02)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+                          timeout=HANG_SECONDS).stdout.strip()[:1] not in {"", "Z"}
 
 
 if __name__ == "__main__":
