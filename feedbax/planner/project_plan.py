@@ -199,6 +199,7 @@ from feedbax.planner.trial_names import (
 
 if TYPE_CHECKING:
     from feedbax.compiler.set_fields import TaskFieldLabels
+    from feedbax.execution.evaluation_fields import KeptSize
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair, TrialPairs
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
@@ -551,6 +552,8 @@ class PlannedRun(PlannedRow):
     dataset_port: DatasetPort | None = None
     retainable: Mapping[str, str] = field(default_factory=dict)
     """The labels of the per-step fields an Evaluate's retention list may name, by key."""
+    kept_size: KeptSize | None = None
+    """The bytes an Evaluate run will store: each retainable field's, were it kept, and the run's."""
     metric_names: frozenset[str] = frozenset()
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
@@ -1585,6 +1588,7 @@ class _LoweredRow:
     followed_documents: frozenset[str] = frozenset()
     dataset_port: DatasetPort | None = None
     retainable: Mapping[str, str] = field(default_factory=dict)
+    kept_size: KeptSize | None = None
     metric_names: frozenset[str] = frozenset()
     trial_names: TrialNameParts | None = None
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
@@ -1669,6 +1673,7 @@ class _EvaluatePayload:
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
     retainable: Mapping[str, str] = field(default_factory=dict)
+    kept_size: KeptSize | None = None
 
 
 def _task_variable_labels(
@@ -1705,14 +1710,17 @@ def _evaluation_field_port(
     components: ComponentRegistry, functions: FunctionRegistry, objective: ObjectiveDocument | None,
     inherited: bool, trials: tuple[str, ...], task: TaskDocument | PythonTaskSelection,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
-    value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None,
-) -> tuple[DatasetPort, Mapping[str, str]]:
-    """The Evaluate's planned dataset port, and the labels of the per-step fields its retention list may name."""
+    value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None, copies: int,
+) -> tuple[DatasetPort, Mapping[str, str], KeptSize]:
+    """The Evaluate's planned dataset port, the labels of the per-step fields its retention list may name, and the
+    bytes the run stores for its ``copies`` Models (replicates times updates)."""
     from feedbax.compiler.model_ports import ModelRegistryPorts
     from feedbax.compiler.model_signals import model_measure_scope
     from feedbax.planner.model_state import state_name
     from feedbax.contracts.expression_units import canonical_unit
-    from feedbax.execution.evaluation_fields import UnkeepableFields, declare_evaluation_fields, rollout_places
+    from feedbax.execution.evaluation_fields import (
+        KeptSize, UnkeepableFields, declare_evaluation_fields, rollout_places,
+    )
     from feedbax.execution.trial_resolution import compile_trial_objective
     from feedbax.objectives.document import ObjectiveUse
 
@@ -1752,16 +1760,15 @@ def _evaluation_field_port(
         fields = declare(settings)
     except UnkeepableFields as error:
         raise CannotRun(pointer(("params", "retention", str(error.index))), str(error)) from error
-    retainable = (fields if settings.kept_fields is not None else declare(
-        settings.model_copy(update={"retention": ()}),
-    )).retainable
+    offered = fields if settings.kept_fields is not None else declare(settings.model_copy(update={"retention": ()}))
+    retainable = offered.retainable
     authority = ModelRegistryPorts(components)
     names = {
         key: name for key, field in retainable.items()
         if (name := state_name(model, key, authority) or field.label) is not None
     }
     port = fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
-    return port, names
+    return port, names, KeptSize(offered.size.fields, fields.size.total).times(copies)
 
 
 def _map_problem[T](
@@ -3629,11 +3636,13 @@ class _Compiler:
             refusals: tuple[RunProblem, ...] = ()
             dataset_port = None
             retainable: Mapping[str, str] = {}
+            kept_size = None
             task_variable_labels = {}
             evaluation_trials = ()
             if isinstance(payload, _EvaluatePayload):
                 dataset_port = payload.dataset_port
                 retainable = payload.retainable
+                kept_size = payload.kept_size
                 task_variable_labels = payload.task_variable_labels
                 trial_names = payload.trial_names
                 evaluation_trials = payload.evaluation_trials
@@ -3673,7 +3682,7 @@ class _Compiler:
                 problems=self.locate_sweep_run_problems(
                     (*refusals, *_set_problems(lowered.problems, set_origins)), composition, key, row,
                 ),
-                dataset_port=dataset_port, retainable=retainable, trial_names=trial_names,
+                dataset_port=dataset_port, retainable=retainable, kept_size=kept_size, trial_names=trial_names,
                 task_variable_labels=task_variable_labels,
                 document_inputs=document_inputs, input_objects=input_objects, evaluation_trials=evaluation_trials,
             )
@@ -4200,15 +4209,16 @@ class _Compiler:
                 trial_name_parts(authored_task, task_document, documents.get)
                 if task_document is not None else numbered_trial_parts(conditions)
             )
-            port, retainable = _evaluation_field_port(
+            port, retainable, kept_size = _evaluation_field_port(
                 paired, effective_model, settings, None, components=components, functions=functions,
                 objective=objective.lowered if objective is not None else None, inherited=False,
                 trials=trials, task=effective_task, task_labels=task_labels,
                 variable_labels=labels, replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
+                copies=max(len(replica_ids), 1),
                 value_labels=trial_coordinate_value_names(
                     authored_task, task_document, documents.get, dimension="trial", ids=trials, parts=trial_names,
                 ),
-            ) if not isinstance(paired, tuple) and not paired.problems and not refusals else (None, {})
+            ) if not isinstance(paired, tuple) and not paired.problems and not refusals else (None, {}, None)
             return replace(
                 narrowed, document_ids=document_ids, document_uses=document_uses,
                 problems=self.locate_sweep_run_problems(problems, template, key, row),
@@ -4218,6 +4228,7 @@ class _Compiler:
                 trial_names=trial_names,
                 dataset_port=port,
                 retainable=retainable,
+                kept_size=kept_size,
                 task_variable_labels=labels,
             ), inputs
         except SetFieldProblem as error:
@@ -4279,6 +4290,7 @@ class _Compiler:
         evaluation_trials = None
         variable_labels: set[tuple[str, str]] | None = None
         retainable: set[tuple[str, str]] | None = None
+        kept_size: KeptSize | None = None
         ports = []
         candidate_tasks = {}
         for producer, candidate in zip(subject.candidates, rank.candidates, strict=True):
@@ -4305,6 +4317,8 @@ class _Compiler:
                 variable_labels = labels if variable_labels is None else variable_labels & labels
                 fields = set(lowered.retainable.items())
                 retainable = fields if retainable is None else retainable & fields
+                if lowered.kept_size is not None:
+                    kept_size = lowered.kept_size if kept_size is None else kept_size.most(lowered.kept_size)
                 if lowered.problems:
                     unpaired = unpaired or replace(
                         lowered, problems=tuple(
@@ -4348,6 +4362,7 @@ class _Compiler:
             dict(variable_labels or ()),
             evaluation_trials or (),
             dict(retainable or ()),
+            kept_size,
         )
 
     def lower_evaluate_trials(
@@ -4469,16 +4484,20 @@ class _Compiler:
                 trial_name_parts(authored_task, task_document, read)
                 if task_document is not None else numbered_trial_parts(conditions)
             )
-            port, retainable = _evaluation_field_port(
+            replicates = source.training_config.replicates if isinstance(source, DocumentTrainingRequestSpec) else 1
+            updates = len(reference.select.updates) if (
+                isinstance(reference, ProductRef) and isinstance(reference.select, UpdateSeriesMember)
+            ) else 1
+            port, retainable, kept_size = _evaluation_field_port(
                 pairing, documents.model, settings, update_axis,
                 components=self.components or _builtin_model_registry(), functions=functions,
                 objective=objective.lowered if objective is not None else source_documents.objective,
                 inherited=objective is None, trials=trials, task=variant.task, task_labels=task_labels,
-                variable_labels=labels, replicate=replicate,
+                variable_labels=labels, replicate=replicate, copies=replicates * updates,
                 value_labels=trial_coordinate_value_names(
                     authored_task, task_document, read, dimension="trial", ids=trials, parts=trial_names,
                 ),
-            ) if not isinstance(pairing, tuple) and not refusals else (None, {})
+            ) if not isinstance(pairing, tuple) and not refusals else (None, {}, None)
             return _EvaluatePayload(
                 lowered, refusals,
                 port,
@@ -4486,6 +4505,7 @@ class _Compiler:
                 labels,
                 trials,
                 retainable,
+                kept_size,
             )
         except ValueError as error:
             return ProjectDiagnostic(
@@ -5092,6 +5112,7 @@ class _Compiler:
             train=lowered.train,
             dataset_port=lowered.dataset_port,
             retainable=lowered.retainable,
+            kept_size=lowered.kept_size,
             metric_names=lowered.metric_names,
             task_variable_labels=lowered.task_variable_labels,
             trial_names=lowered.trial_names,

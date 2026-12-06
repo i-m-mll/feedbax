@@ -27,11 +27,11 @@ const gutter = "pl-1 pr-2 text-right";
 const rowControls = "button, a, input, select, textarea, [role=button], [role=menuitem], [contenteditable=true]";
 
 /** What an Evaluate's run table shows of each run's retained result, after its status. */
-const recordColumns = ["trials", "replicates", "duration", "finished", "size"] as const;
-const columnNames = { trials: "trials", replicates: "replicates", duration: "duration", finished: "finished", size: "recordSize", progress: "progress" } as const satisfies Record<typeof recordColumns[number] | "progress", StudioNameId>;
+const recordColumns = ["trials", "replicates", "duration", "finished", "expected", "size"] as const;
+const columnNames = { trials: "trials", replicates: "replicates", duration: "duration", finished: "finished", expected: "expectedSize", size: "recordSize", progress: "progress" } as const satisfies Record<typeof recordColumns[number] | "progress", StudioNameId>;
 const count = new Intl.NumberFormat();
 
-function recordCell({ trials, replicates, span, sizeBytes }: PlanEvaluationRecord, column: typeof recordColumns[number]) {
+function recordCell({ trials, replicates, span, sizeBytes }: PlanEvaluationRecord, column: Exclude<typeof recordColumns[number], "expected">) {
   switch (column) {
     case "trials": return trials === undefined ? null : count.format(trials);
     case "replicates": return replicates === undefined ? null : count.format(replicates);
@@ -256,9 +256,10 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                 </TableCell>
                 {evaluates ? recordColumns.map((column) => (
                   <TableCell key={column} tabIndex={-1} className={`${cellFocus} tabular-nums`} data-run-record={column}>
-                    {column === "size" && run.status === "collecting"
-                      ? <StudioCollectionProgress progress={run.collectionProgress} />
-                      : run.record && recordCell(run.record, column)}
+                    {column === "expected" ? run.keptBytes !== undefined && studioBytes(run.keptBytes)
+                      : column === "size" && run.status === "collecting"
+                        ? <StudioCollectionProgress progress={run.collectionProgress} />
+                        : run.record && recordCell(run.record, column)}
                   </TableCell>
                 )) : <TableCell tabIndex={-1} className={cellFocus}>
                   {(run.status === "running" || run.status === "stopped") && run.progress &&

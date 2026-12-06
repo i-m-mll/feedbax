@@ -19,6 +19,8 @@ export interface FieldOption {
   readonly value: JsonValue;
   readonly label: string;
   readonly help?: HelpId;
+  /** A quantity drawn after the label, such as the bytes keeping a field stores. */
+  readonly detail?: string;
 }
 
 /**

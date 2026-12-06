@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -716,6 +717,7 @@ class JobService(PlanJobReader):
             current_catalogs = _planned_checkpoint_catalogs(current.plan) if train else {}
             view = ResultView(current.store_path)
             store = view.store
+            free = None
             heavy_selection = {
                 name: key for name, key in selected.items()
                 if key not in refused and key not in light_rows and key not in light
@@ -768,6 +770,12 @@ class JobService(PlanJobReader):
                     except (ValueError, KeyError, OSError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
+                    if run.kept_size is not None:
+                        free = store_free_space(current.store_path) if free is None else free
+                        if run.kept_size.total > free:
+                            items[name] = _rejected(name, f"cannot_run /params/retention: {_too_large(run.kept_size.total, free)}")
+                            continue
+                        free -= run.kept_size.total
                     if is_synthesized_model_product(checkpoint):
                         synthesized[name] = planned.producer, checkpoint.request_id
                     elif terminal is None and not isinstance(checkpoint, ContentRef):
@@ -2443,6 +2451,25 @@ def _changed_request_path(before: ProjectPlan, old: str, after: ProjectPlan, new
     earlier = decode_request(before.requests[old], before.documents.__getitem__)
     current = decode_request(after.requests[new], after.documents.__getitem__)
     return first_request_change(earlier, current).path
+
+
+def store_free_space(store: Path) -> int:
+    """The bytes free on the volume that holds ``store``, or would hold it once it is made."""
+    path = store
+    while not path.exists():
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def _byte_text(count: int) -> str:
+    scale = 0
+    while scale < 4 and float(f"{count:.3g}") >= 1000 ** (scale + 1):
+        scale += 1
+    return f"{count / 1000 ** scale:.3g} {('B', 'kB', 'MB', 'GB', 'TB')[scale]}"
+
+
+def _too_large(expected: int, free: int) -> str:
+    return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
 
 
 def _rejected(run_key: str, reason: str) -> AdmissionItem:

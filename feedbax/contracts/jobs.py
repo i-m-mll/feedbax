@@ -179,6 +179,8 @@ class StudioPlanEvaluationRow(StrictModel):
     request_id: str
     trials: int = Field(ge=0)
     """How many trials the run evaluates."""
+    kept_bytes: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """The bytes the run's result will store, as Plan expects them."""
     subject_rank_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_series: StudioEvaluationCheckpointSeries | None = Field(
         default=None, exclude_if=lambda value: value is None,
