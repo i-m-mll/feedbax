@@ -218,8 +218,13 @@ class SyncLog:
     interval: int
     published: dict[int, float] = field(default_factory=dict)
     held: dict[int, float] = field(default_factory=dict)
+    progressed: int = -1
+    advanced: float = -math.inf
+    """When the observed progress last changed."""
 
     def observe(self, now: float, progressed: int, held: tuple[int, ...]) -> None:
+        if progressed != self.progressed:
+            self.progressed, self.advanced = progressed, now
         first = 0 if self.origin == 0 else self.origin + self.interval
         for update in (*range(first, progressed + 1, self.interval), *held):
             self.published.setdefault(update, now)
@@ -368,6 +373,8 @@ class Smoke:
     bounds: Bounds = field(default_factory=Bounds)
     sync_bound_seconds: float = 30.0
     """A checkpoint the machine published longer than this before it was deleted must be held on This Mac."""
+    progress_seconds: float = 5.0
+    """A cut is judged only if the Train's observed progress advanced this recently before the deletion."""
     log: Callable[[str], None] = print
     sessions: list[UUID] = field(default_factory=list)
 
@@ -422,6 +429,11 @@ class Smoke:
         held, progressed = self.studio.wait(f"a held checkpoint at {after} or later", ready)
         self.machines.end(session)
         deleted = time.monotonic()
+        if deleted - sync.advanced > self.progress_seconds:
+            raise Inconclusive(
+                f"{name}: the Train's progress was last seen to advance {deleted - sync.advanced:.1f} s before the "
+                "deletion, so later publications may not have been observed.",
+            )
         self.log(f"{name}: ended the machine at the provider, holding {held} of {progressed} updates.")
 
         def interrupted() -> dict | None:
@@ -572,7 +584,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         for check in checks:
             print(check.line())
-        print("not exercised  a continuation that succeeds on a pod and is collected (the loopback rehearsal covers it)")
+        print("not exercised  a continuation that succeeds on a pod and is collected (lane D's loopback test covers it)")
+        print("note  sync lags are measured on This Mac from observed progress; they exclude venue-to-observation time (about 1 s)")
         return 0 if all(check.passed for check in checks) else 1
 
 
