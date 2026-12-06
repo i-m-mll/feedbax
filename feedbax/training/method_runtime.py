@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from jaxtyping import PyTree
     from pydantic import BaseModel
 
+    from feedbax.dataset import Dataset
     from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult
     from feedbax.execution.trial_execution import TrialExecution
     from feedbax.tasks.document import Trial
@@ -121,6 +122,8 @@ class TrainingContext[S: BaseModel]:
     _objective: ObjectiveExecutor
     _parameters: TaskParameters
     _batch_size: int
+    datasets: Mapping[str, Dataset] = field(default_factory=dict)
+    """The Dataset bound to each input role the method declares."""
 
     @property
     def n_steps(self) -> int:
@@ -237,6 +240,7 @@ class TrainingLoop:
         self, method: RegisteredTrainingMethod, settings: BaseModel, *, execution: TrialExecution,
         objective: ObjectiveExecutor, batch_size: int, seed: int, replica_ids: tuple[str, ...],
         start_step: int = 0, parameters: TaskParameters = TaskParameters(), sample_at: int = 0,
+        datasets: Mapping[str, Dataset] | None = None,
     ) -> None:
         _check_replicas(replica_ids)
         if batch_size < 1 or not 0 <= start_step < 2**32:
@@ -251,7 +255,7 @@ class TrainingLoop:
             def single_update(replica_arrays, key_root, run_key, step):
                 key = derive_key(key_root, "step", index=step)
                 ctx = TrainingContext(settings, step, start_step, key, run_key,
-                                      execution, objective, parameters, batch_size)
+                                      execution, objective, parameters, batch_size, dict(datasets or {}))
                 candidate, metrics = method.update(eqx.combine(replica_arrays, static), ctx)
                 _check_state(candidate)
                 dynamic, new_static = eqx.partition(candidate, eqx.is_array)

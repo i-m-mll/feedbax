@@ -1,5 +1,6 @@
 """Commit typed checkpoint evidence for an accepted managed Train attempt."""
 
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
@@ -32,8 +33,9 @@ def publish_train_success(
     predecessor: tuple[dict, dict] | None, *, collected: TrainJobEntry | None = None,
     target: AttemptTarget = LOCAL_TARGET,
     execution_evidence: ContentObjectRef | None = None,
+    origins: Mapping[str, ContentObjectRef] | None = None,
 ) -> list[str | int]:
-    """Use only the accepted completion and the producer pinned at Host delivery."""
+    """Use only the accepted completion, the producer pinned at Host delivery, and the dataset producers ``origins``."""
     completion = outcome["completion"]
     checkpoint = completion["checkpoint"]
     decoded = completion_checkpoint(store_root, checkpoint)
@@ -71,8 +73,14 @@ def publish_train_success(
         products["metrics"] = (train_metric_product(metrics),)
     with store._exclusive_lock():
         view = SuccessView(store)
+        read = {
+            role: bound for role, bound in bind_train_inputs(
+                view, request, predecessor, synthesized=synthesized, origins=origins,
+            ).items() if role != "checkpoint"
+        } if collected is None and origins else {}
         if existing := view.attempt_ref(attempt):
             committed = view.read_owned_success(existing).receipt
+            start = {role: bound for role, bound in committed.inputs.items() if role not in read}
             if (
                 committed.attempt != attempt or committed.request != request or committed.target != target
                 or committed.products != products or committed.provider != provider
@@ -80,9 +88,9 @@ def publish_train_success(
                 or committed.continuation.provenance != _occurrence(pointer)
                 or committed.recovery != recovery
                 or (collected is not None and committed.inputs != collected.inputs)
-                or (collected is None and bool(committed.inputs) != (
+                or (collected is None and (bool(start) != (
                     predecessor is not None or binding.get("imported_model") is not None or synthesized is not None
-                ))
+                ) or any(committed.inputs.get(role) != bound for role, bound in read.items())))
             ):
                 raise ValueError("Published Train attempt differs from the accepted result")
             if predecessor is not None:
@@ -96,13 +104,13 @@ def publish_train_success(
                 ):
                     raise ValueError("Published Train inputs differ from the delivered checkpoint")
             elif (binding.get("imported_model") is not None or synthesized is not None) and committed.inputs != bind_train_inputs(
-                view, request, None, synthesized=synthesized,
+                view, request, None, synthesized=synthesized, origins=origins,
             ):
                 raise ValueError("Published Train inputs differ from the delivered model source")
             view.ensure_published_run_ref(existing, committed)
             return existing.model_dump(mode="json")
         bindings = collected.inputs if collected is not None else bind_train_inputs(
-            view, request, predecessor, synthesized=synthesized,
+            view, request, predecessor, synthesized=synthesized, origins=origins,
         )
         files = {file["path"]: (file["sha256"], file["size_bytes"]) for file in completion["files"]}
         manifest_path = checkpoint_root / relative
@@ -167,12 +175,28 @@ def _check_model_slot(
 
 def bind_train_inputs(
     view: SuccessView, request: RequestObject, predecessor: tuple[dict, dict] | None,
-    *, synthesized: ContentObjectRef | None = None,
+    *, synthesized: ContentObjectRef | None = None, origins: Mapping[str, ContentObjectRef] | None = None,
 ) -> Bindings:
+    """The receipt inputs of a Train: its starting model, and each dataset its method read, from ``origins``."""
+    from feedbax.persistence.canonical_train import train_dataset_inputs
+
     decoded = view.read_request(request)
-    if not decoded.inputs and predecessor is None:
+    datasets = train_dataset_inputs(decoded)
+    if datasets.keys() and (origins or {}).keys() != {reference.request_id for reference in datasets.values()}:
+        raise ValueError("Train result lacks the exact producers of its dataset inputs")
+    read = {
+        role: (view.resolve(decoded, decoded.inputs[role][0], origins[reference.request_id]),)
+        for role, reference in datasets.items()
+    } if origins else {}
+    return read | _bind_train_start(view, decoded, predecessor, synthesized=synthesized)
+
+
+def _bind_train_start(
+    view: SuccessView, decoded, predecessor: tuple[dict, dict] | None, *, synthesized: ContentObjectRef | None,
+) -> Bindings:
+    if "checkpoint" not in decoded.inputs and predecessor is None:
         return {}
-    if decoded.inputs.keys() != {"checkpoint"}:
+    if "checkpoint" not in decoded.inputs:
         raise ValueError("Train result lacks its exact predecessor binding")
     (member,) = decoded.inputs["checkpoint"]
     reference = member.reference

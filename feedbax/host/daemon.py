@@ -441,6 +441,8 @@ class Host:
                     return
             elif row["request"].startswith("evaluate:") and (launch["payload"].get("canonical_request") or {}).get("model") is not None:
                 model_subject = self.store.synthesized_subject(row, launch["payload"])
+            elif row["request"].startswith("train:"):
+                origins = self.store.train_dataset_origins(row, launch["payload"])
             self.store.verify_completion_bindings(row, launch, bindings)
         except CompletionFileError as error:
             with self.store.db:

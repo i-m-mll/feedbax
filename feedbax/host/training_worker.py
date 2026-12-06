@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from feedbax.host.model_checkpoint import SemanticModelWriter
     from feedbax.training.train_driver import TrainSchedule
     from feedbax.persistence.train_metrics import MetricArrays
+    from feedbax.dataset import Dataset
 
 
 _warm_registries: ApplicationRegistryBundle | None = None
@@ -220,7 +221,7 @@ def _prepare_train(
     launch: BoundStudioTrainingJobInput, *, binding: VerifiedTrainBinding,
     registries: ApplicationRegistryBundle, producer: PublishedTrainingCheckpoint | None,
     resumed: bool, source_spec: DocumentTrainingRequestSpec | None, phase: Callable[[str], None],
-    producer_model_store: ImmutableArtifactBlobProvider | None = None,
+    producer_model_store: ImmutableArtifactBlobProvider | None = None, datasets: Mapping[str, Dataset] | None = None,
 ) -> _PreparedTrain:
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_model_document
@@ -404,6 +405,7 @@ def _prepare_train(
         loop = TrainingLoop(
             method, settings, execution=execution, objective=objective, batch_size=config.batch_size,
             seed=clock.seed, replica_ids=replica_ids, start_step=clock.schedule_origin, sample_at=schedule.prefix_end,
+            datasets=datasets,
         )
 
     return _PreparedTrain(
@@ -435,6 +437,7 @@ def _run(
         training_run_manifest_id,
     )
     from feedbax.persistence.manifest_index import write_manifest
+    from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.strict_json import strict_json_loads
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -454,7 +457,7 @@ def _run(
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.training.methods import labelled_metrics, undeclared_metrics
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
+        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, bind_train_datasets, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
     )
     from feedbax.execution.trial_execution import sample_trial
@@ -492,9 +495,11 @@ def _run(
     if launch.checkpoint_input is not None:
         raise ValueError("The Host delivery owns the resolved Train checkpoint input.")
 
-    dependencies = (
-        read_completion_bindings()["bindings"] if "FEEDBAX_HOST_COMPLETION_BINDINGS" in os.environ else []
-    )
+    delivered = read_completion_bindings() if "FEEDBAX_HOST_COMPLETION_BINDINGS" in os.environ else {}
+    dependencies = delivered.get("bindings", [])
+    launch = launch.model_copy(update={"dataset_inputs": {
+        request: ContentObjectRef.model_validate(receipt) for request, receipt in delivered.get("origins", {}).items()
+    }})
     resume = launch.resume
     source_launch = None
     collected = None
@@ -600,6 +605,7 @@ def _run(
             launch, binding=trial_binding, registries=registries, producer=producer, resumed=resume is not None,
             source_spec=source_launch.spec if source_launch is not None else None, phase=events.phase,
             producer_model_store=store if collected is None else None,
+            datasets=bind_train_datasets(launch, recovery_views, ports=method.inputs),
         )
         state, loop = prepared.state, prepared.loop
         execution, writer, templates = prepared.execution, prepared.model_writer, prepared.templates

@@ -4648,6 +4648,16 @@ class _Compiler:
         roles = {"subject", "task", "objective"} if initial else (
             {role.name, "objective"} if kind == "evaluate" else {role.name}
         )
+        dataset_roles = self.training_inputs(variant, template) if kind == "train" else ()
+        if dataset_roles:
+            roles |= set(dataset_roles)
+            missing = [name_ for name_ in dataset_roles if name_ not in template.inputs]
+            if missing:
+                self.diagnostics.extend(ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, f"inputs.{name_}", "Select the dataset this input reads.",
+                    name, variant=variant,
+                ) for name_ in missing)
+                return ()
         extra_roles = sorted(template.inputs.keys() - roles)
         if extra_roles:
             self.diagnostics.extend(
@@ -4675,6 +4685,17 @@ class _Compiler:
             return ()
         members, omissions, subsets = selected
         self.record_subsets(variant, name, subsets)
+        datasets: dict[str, _Members] = {}
+        for dataset_role in dataset_roles:
+            chosen_dataset = self.select_input(
+                variant, name, template, _Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True),
+                active,
+            )
+            if isinstance(chosen_dataset, ProjectDiagnostic):
+                self.diagnostics.append(replace(chosen_dataset, variant=variant))
+                return ()
+            datasets[dataset_role], _, dataset_subsets = chosen_dataset
+            self.record_subsets(variant, name, dataset_subsets)
         by_key = {item.member.key: item for item, _ in members}
         subject = template.inputs.get("subject") if kind == "evaluate" else None
         has_checkpoint_axis = kind == "evaluate" and sweep is not None and any(
@@ -4690,7 +4711,7 @@ class _Compiler:
                 )
                 sweep = sweep.model_copy(update={"axes": sweep.axes | {axis: InputAxis(input=role.name)}})
                 self.swept_step_axes[variant, name] = tuple(sweep.axes)
-        rows = self.expand_rows(variant, name, template, {role.name: members}, sweep=sweep)
+        rows = self.expand_rows(variant, name, template, {role.name: members, **datasets}, sweep=sweep)
         if isinstance(rows, ProjectDiagnostic):
             self.diagnostics.append(rows)
             return ()
@@ -4759,7 +4780,14 @@ class _Compiler:
                 continue
             if chosen is None and members:
                 chosen = members[0][0]
-            if chosen is not None and self.block_row(run_key, template, row, {role.name: (chosen,)}):
+            bound_datasets = self.row_datasets(variant, name, row, datasets)
+            if bound_datasets is None:
+                continue
+            if (chosen is not None or bound_datasets) and self.block_row(
+                run_key, template, row,
+                {role_: (binding,) for role_, binding in ({role.name: chosen} if chosen else {}).items()}
+                | {role_: (binding,) for role_, binding in bound_datasets.items()},
+            ):
                 if kind == "evaluate" and isinstance(
                     problem := self.checkpoint_selector(variant, name, row, chosen, subject, has_checkpoint_axis),
                     ProjectDiagnostic,
@@ -4789,6 +4817,7 @@ class _Compiler:
                     "reference": reference.model_copy(update={"select": selector}),
                 }))
             inputs = {role.name: chosen} if chosen is not None else {}
+            inputs.update(bound_datasets)
             definition_inputs = {role: (binding,) for role, binding in inputs.items()}
             self.remember_definition(run_key, row, definition_inputs)
             lowered = self.lower_row(template, run_key, row, kind, inputs, basis, train_rows)
@@ -5117,6 +5146,42 @@ class _Compiler:
                 if (run := self.record_run(key, lowered, inputs, {})) is not None:
                     runs.append(run)
         return tuple(runs)
+
+    def row_datasets(
+        self, variant: str, name: str, row: ExpandedRow, datasets: Mapping[str, _Members],
+    ) -> dict[str, PlannedInput] | None:
+        """The member a row reads for each Dataset role: its input axis's member, or the one member of the role.
+
+        None, with one Problem, when a role has several members and no axis chooses among them."""
+        bound = {}
+        for role, candidates in datasets.items():
+            by_key = {item.member.key: item for item, _ in candidates}
+            key = row.input_keys.get(role)
+            if key is None and len(by_key) == 1:
+                (key,) = by_key
+            if key is None:
+                self.diagnostics.append(ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, f"inputs.{role}",
+                    f"role requires one row; candidates are {', '.join(by_key) or 'none'}. "
+                    f"Select one row or use a {role} input axis.",
+                    name, row=row.id, variant=variant,
+                ))
+                return None
+            bound[role] = by_key[key]
+        return bound
+
+    def training_inputs(self, variant: str, template: StepComposition) -> tuple[str, ...]:
+        """The Dataset input roles the Train step's method declares; none when the method is not known."""
+        try:
+            method = template.bind(self.variants[variant]).authored_payload().get("method")
+        except ValueError:
+            return ()
+        if not isinstance(method, str) or self.training_methods is None:
+            return ()
+        try:
+            return tuple(self.training_methods.resolve(method).inputs)
+        except UnknownDeclaration:
+            return ()
 
     def synthesis_inputs(self, variant: str, template: StepComposition) -> tuple[str, ...]:
         """The Dataset input roles the step's method declares; none when the method is not known."""
@@ -5780,8 +5845,10 @@ class _Compiler:
     ) -> tuple[_Members, dict[str, str], dict[str, PlannedSubset]] | ProjectDiagnostic:
         """Gather the members of several selections.
 
-        Each selection is named by its source: its step's key, or the key of the operation output it reads. A second
-        source of one name, or a second measured selection of one step, takes the next suffix (``train-2``). A ranked
+        Each selection is named by its source: its step's key, or the key of the operation output it reads. Outputs of
+        one key read from different steps are named by their steps, so a member keeps its name, and anything that names
+        it its member, when another selection is removed or moved. A second selection of one step takes the next suffix
+        (``train-2``). A ranked
         member is qualified by its selection's name (``train/rank-1``), and a key two selections share is qualified the
         same way, so no edit of one selection renames another's members.
         """
@@ -5794,13 +5861,18 @@ class _Compiler:
         subsets = {}
         owners: dict[str, list[object]] = {}
         qualifiers = {}
+        element_steps: dict[str, set[str]] = {}
+        for reference in references:
+            if reference.element is not None:
+                element_steps.setdefault(reference.element, set()).add(reference.step)
         for index, reference in enumerate(references):
             item = f"{path}.{index}"
             selected = self.select_reference(variant, name, template, role, active, reference, item)
             if isinstance(selected, ProjectDiagnostic):
                 return selected
             members, _, subset = selected
-            source = reference.element or reference.step
+            source = reference.element if reference.element is not None and len(element_steps[reference.element]) == 1 \
+                else reference.step
             card = next((binding.producer.step for binding, _ in members if binding.producer is not None), reference.step)
             owner = index if subset is not None and subset.ranks else card
             named = owners.setdefault(source, [])
