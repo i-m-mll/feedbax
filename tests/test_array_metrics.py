@@ -55,7 +55,7 @@ def recorded_method(tmp_path, monkeypatch):
 def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and_the_chart(
     tmp_path, recorded_method, request,
 ):
-    host = request.getfixturevalue("private_host")
+    host = request.getfixturevalue("inline_host")
     registries = recorded_method
     folders = ProjectFolder(
         tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
@@ -130,7 +130,7 @@ def test_a_record_whose_coordinates_disagree_with_its_shape_is_refused(tmp_path)
 def test_an_analyze_draws_train_metrics_against_update_and_overlays_two_train_steps(tmp_path, recorded_method, request):
     """A figure reads a declared record of one Train step against update, and another overlays the losses of two
     Train steps, one line per step and run."""
-    host = request.getfixturevalue("private_host")
+    host = request.getfixturevalue("inline_host")
     host.policy(compute=2, light=1)
     registries = recorded_method
     folders = ProjectFolder(

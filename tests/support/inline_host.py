@@ -8,7 +8,9 @@ it does starts a process.
 Deliveries run one at a time in the process, each in its worker's thread. A delivery reads its delivery from its
 context, records only the source its own thread runs, and leaves the process's environment and stdio alone: what
 it prints reaches the test's own output, not the job's log. A worker runs only a warm entrypoint, in this
-interpreter, working directory and JAX configuration; any other profile is refused at start, which fails the job.
+interpreter, working directory and JAX backend, with the JAX precision its environment sets held for its own thread;
+any other profile is refused at start, which fails the job. Once the process's recorder holds a project's code or
+sees a loaded source change, the next worker records with a new recorder, as a new worker process would.
 A delivery cannot be signalled: a stopped job ends when its delivery returns.
 """
 
@@ -58,8 +60,10 @@ _recording: _Recording | None = None
 
 
 def _shared_recording() -> _Recording:
+    """The process's recorder, replaced as a new worker process's would be once it holds a project or a source it
+    loaded has changed."""
     global _recording
-    if _recording is None:
+    if _recording is None or _recording.recorder.held_project is not None or _recording.recorder.changed():
         _recording = _Recording()
     return _recording
 
@@ -112,12 +116,40 @@ def _unmet(profile: dict) -> str | None:
         if key == "JAX_PLATFORMS":
             met = jax.default_backend() in value.split(",")
         elif key == "JAX_ENABLE_X64":
-            met = (value.lower() in ("1", "true")) == bool(jax.config.jax_enable_x64)
+            met = True
         else:
             met = os.environ.get(key) == value
         if not met:
             return f"the worker's environment sets {key}={value}"
     return None
+
+
+def _compose_registries() -> None:
+    """Compose the registries a worker process composes once at its start, from the plugins installed now."""
+    from feedbax.host import light_worker, training_worker
+
+    light_worker.operation_application.cache_clear()
+    light_worker.operation_application()
+    training_worker.prewarm()
+
+
+def _start_worker(profile: dict, control: socket.socket, site: _Site, managed: bool) -> int:
+    """Start as a new worker process would, then serve as `serve` does with the JAX precision the worker's
+    environment sets, which is local to this thread.
+
+    The worker takes the process's recorder and composes its registries while no delivery runs.
+    """
+    import jax
+
+    with _deliveries:
+        site.recording = _shared_recording() if managed else None
+    with site.exclusive():
+        _compose_registries()
+    recorder = site.recording and site.recording.recorder
+    if (setting := profile["env"].get("JAX_ENABLE_X64")) is None:
+        return serve(profile, control, site, recorder)
+    with jax.enable_x64(setting.lower() in ("1", "true")):
+        return serve(profile, control, site, recorder)
 
 
 class InlineExecutor:
@@ -131,11 +163,10 @@ class InlineExecutor:
             control.close()
             raise OSError(f"This test process cannot run the job inline: {reason}.")
         managed = profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS | {VALIDITY_CHECK_ENTRYPOINT}
-        site = _Site(token, _shared_recording() if managed else None)
+        site = _Site(token, None)
         worker = next(_ids)
         thread = threading.Thread(
-            target=serve, args=(profile, control, site, site.recording and site.recording.recorder),
-            name=f"inline-worker-{worker}", daemon=True,
+            target=_start_worker, args=(profile, control, site, managed), name=f"inline-worker-{worker}", daemon=True,
         )
         thread.start()
         self.threads[worker] = thread, token
@@ -212,3 +243,15 @@ class InlineHost:
         if self._loop is not None and self._task is not None and self.running():
             self._loop.call_soon_threadsafe(self._task.cancel)
         self._thread.join()
+
+
+@contextmanager
+def inline_host_at(root: Path) -> Iterator[HostClient]:
+    """A client of an `InlineHost` of the test's own at `root`, which is stopped when the block ends."""
+    inline = InlineHost(root)
+    try:
+        client = HostClient(root, interpreter=None)
+        client.prohibit_start()
+        yield client
+    finally:
+        inline.stop()

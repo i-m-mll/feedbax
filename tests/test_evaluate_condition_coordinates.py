@@ -45,6 +45,11 @@ from tests.test_project_analyze_plan import _operations
 from tests.support.trial_replay import trial_rows
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 DISTANCE = "/v1/task/variable/distance"
 BEARING = "/v1/task/variable/bearing"
 HELD_OUT = "/v1/task/variable/held_out"

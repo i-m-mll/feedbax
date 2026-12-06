@@ -56,10 +56,8 @@ FOLLOWER_THREAD = "studio-job-activity"
 HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
 PENDING_SENTENCE = "Awaits its in-process form."
 PENDING = (
-    "tests/test_analyze_choices.py",
     "tests/test_analyze_objective.py",
     "tests/test_approved_session_recovery.py",
-    "tests/test_blocked_inputs.py",
     "tests/test_canonical_evaluate_admission.py",
     "tests/test_canonical_train_admission.py",
     "tests/test_checkpoint_placement.py",
@@ -67,20 +65,13 @@ PENDING = (
     "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
     "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
     "tests/test_document_evaluate_variations.py",
-    "tests/test_document_train_pair.py",
-    "tests/test_effective_model_sweeps.py",
-    "tests/test_evaluate_computation.py",
-    "tests/test_evaluate_condition_coordinates.py",
     "tests/test_evaluate_field_port.py",
     "tests/test_evaluate_observations.py",
-    "tests/test_evaluate_own_sweeps.py",
     "tests/test_exact_operation_checkpoint.py",
     "tests/test_external_model_owner.py",
     "tests/test_host_load_limits.py",
     "tests/test_host_session_attachment.py::test_real_attachments_share_host_and_adoption_fences_old_controller",
     "tests/test_list_inputs.py",
-    "tests/test_list_subsets.py",
-    "tests/test_listed_set_noise.py",
     "tests/test_live_evaluate.py",
     "tests/test_live_evaluate_qualification.py",
     "tests/test_loaded_model_execution.py",
@@ -90,10 +81,7 @@ PENDING = (
     "tests/test_managed_evaluate_store.py",
     "tests/test_managed_project_cli_contract.py",
     "tests/test_map_dims.py::test_mapped_and_listed_outputs_stack_by_their_labels_when_run",
-    "tests/test_model_archive.py",
-    "tests/test_model_document_plan.py",
     "tests/test_plan_jobs_read.py",
-    "tests/test_portable_loaded_model.py",
     "tests/test_progressive_plan.py::test_a_windows_first_plan_requests_join_the_early_read",
     "tests/test_progressive_plan.py::test_the_early_read_reads_the_results_and_writes_nothing",
     "tests/test_progressive_plan.py::test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_one",
@@ -111,7 +99,6 @@ PENDING = (
     "tests/test_saved_light_run.py",
     "tests/test_saved_metric_condition.py",
     "tests/test_saved_update_series.py",
-    "tests/test_select_operation.py",
     "tests/test_session_rehearsal.py",
     "tests/test_shipped_linear_controller.py",
     "tests/test_stability_operations.py",
@@ -126,10 +113,7 @@ PENDING = (
     "tests/test_studio_launcher.py::test_a_test_launcher_and_its_host_exit_with_the_test_runner",
     "tests/test_studio_trial_authoring.py",
     "tests/test_submission_actor.py",
-    "tests/test_synthesis_runtime.py",
-    "tests/test_target_profiles.py",
     "tests/test_text_project_status_cli.py",
-    "tests/test_trial_gain.py",
     "tests/test_venue_watchdog.py::test_detached_watchdog_restarts_a_killed_host_before_cutoff",
     "tests/test_worker_reuse.py",
 )
@@ -678,16 +662,23 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 def takes_host(item: pytest.Item) -> bool:
     """Whether `item` can reach a Host fixture of this module.
 
-    It can when the fixture is in its fixture closure, or in its module's namespace, from which a test can take it
+    It can when the fixture is in its fixture closure and not overridden there, or in its module's namespace, from which a test can take it
     through `request.getfixturevalue` without the closure showing it.
     """
-    closure = getattr(item, "_fixtureinfo").name2fixturedefs.values()
     fixtures = [globals()[name] for name in HOST_FIXTURES]
     module = getattr(item, "module", None)
     return any(
         definition.func.__module__ == __name__ and definition.func.__name__ in HOST_FIXTURES
-        for chain in closure for definition in chain
+        for name, chain in getattr(item, "_fixtureinfo").name2fixturedefs.items() for definition in _used(name, chain)
     ) or (module is not None and any(value is fixture for value in vars(module).values() for fixture in fixtures))
+
+
+def _used(name: str, chain) -> Iterator:
+    """The definitions of fixture `name` that run: the innermost, and each one an overriding definition requests."""
+    for definition in reversed(chain):
+        yield definition
+        if name not in definition.argnames:
+            return
 
 
 def _refusal(item: pytest.Item) -> str | None:

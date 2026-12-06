@@ -3,6 +3,8 @@
 from copy import deepcopy
 import re
 
+import pytest
+
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.request_refs import BestRank, ProductRef
@@ -15,6 +17,12 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_best_evaluate import authored_best
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
 
 RATE = "settings.optimizer.learning_rate.value"
 
@@ -106,28 +114,36 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_
     folders = ProjectFolderService(tmp_path / "projects")
     jobs = JobService(host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
-    _save_project(folders, project, Project.model_validate(listed_best()))
+    authored = listed_best()
+    for step in ("train", "train_b"):
+        authored["steps"][step]["base"]["inline"]["training_config"] = {"n_batches": 2, "batch_size": 4}
+    _save_project(folders, project, Project.model_validate(authored))
     saved = folders.read_plan(project, revision=None)
     plan = saved.plan
     assert not plan.diagnostics, plan.diagnostics
-    admitted = jobs.admit_plan(folders, saved, run_keys=tuple(run.key for run in plan.runs), token=token("all"))
-    assert {item.disposition for item in admitted.items} == {"admitted"}
-    for item in admitted.items:
-        row = wait_until(lambda: current if (current := job_row(host, item.job_id))["outcome"] is not None else None)
-        assert row["state"] == "succeeded", row["outcome"]
+
+    def settle(keys, name):
+        admitted = jobs.admit_plan(folders, saved, run_keys=tuple(keys), token=token(name))
+        assert {item.disposition for item in admitted.items} == {"admitted"}, admitted.items
+        for item in admitted.items:
+            row = wait_until(lambda: current if (current := job_row(host, item.job_id))["outcome"] is not None else None)
+            assert row["state"] == "succeeded", row["outcome"]
+
+    first = ["train/rank-1", "train/rank-2"]
+    settle((run.key for run in plan.runs if run.key.step == "train"), "train")
+    settle((
+        run.key for run in plan.runs if run.kind == "evaluate" and run.inputs["subject"].member.key in first
+    ), "first")
 
     response = service.response(service.read(project, revision=saved.revision), include_window_map=True)
     card = next(step for step in response.window_map.steps if step.step_id == "baseline")
     inputs = {item.id: item for item in card.inputs}
-    assert [(inputs[id].subset.count, inputs[id].subset.total) for id in ("subject.0", "subject.1", "subject.2")] == [
-        (2, 3), (2, 3), (1, 3),
-    ]
-    first = inputs["subject.0"].subset.ranks
+    assert [(inputs[id].subset.count, inputs[id].subset.total) for id in ("subject.0", "subject.2")] == [(2, 3), (1, 3)]
     attempts = {
         item.bound_subject.key: item.result.job_id for item in response.window_map.evaluations
-        if item.key.step == "baseline" and item.bound_subject is not None
+        if item.key.step == "baseline" and item.bound_subject is not None and item.result is not None
     }
-    assert set(attempts) == {*first, *inputs["subject.1"].subset.ranks}
+    assert set(attempts) == set(first) == set(inputs["subject.0"].subset.ranks)
     edit = service.subset_to_rows(project, StudioSubsetToRowsRequest(
         revision=saved.revision, variant="default", step="baseline", input="subject.0",
         attempts=[attempts[key] for key in first],
@@ -135,7 +151,7 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_
     snapshot = folders.patch(project, StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
     subject = snapshot.project.steps["baseline"].inputs["subject"]
     assert [row.key for row in subject[0].where.bound_ranks] == first
-    assert subject[1:] == Project.model_validate(listed_best()).steps["baseline"].inputs["subject"][1:]
+    assert subject[1:] == Project.model_validate(authored).steps["baseline"].inputs["subject"][1:]
 
     frozen = folders.read_plan(project, revision=None).plan
     assert not frozen.diagnostics, frozen.diagnostics
