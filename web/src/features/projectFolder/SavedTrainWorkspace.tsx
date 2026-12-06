@@ -37,6 +37,7 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
+import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
@@ -259,6 +260,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }, [armedPick, elements]);
   const selectedElements = useStore(elements, (current) => current.selection);
   const mapViewport = useRef<CanvasViewport>(null);
+  const mapIsolation = useMapIsolation();
   const plans = useSavedPlan(editor);
   useKeptStepReads(saved.revision, connected);
   const namedDocuments = shownDocuments(snapshot.draft, plans.project.documents);
@@ -1962,6 +1964,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }),
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
     ...mergeCommand(target),
+    ...mapIsolation.commands(target),
   ];
   /** A wire dragged on the map from `source` to `target` adds a selection of `source` to an input of `target`. */
   function connectSteps(source: string, target: string) {
@@ -2073,6 +2076,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...current, [slot]: current[slot] === step.id ? undefined : step.id,
     })), { instance: slot });
   }
+  const clearFocus = bindStudioCommand('clearFocus', () => selection.select({ ...state, focus: null }), { enabled: !!state.focus });
   const commands = [
     bindStudioCommand('rename', () => {
       void perform(async () => {
@@ -2104,7 +2108,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       enabled: !!snapshot.redoName && !outside,
       subject: snapshot.redoName ?? undefined,
     }),
-    bindStudioCommand('clearFocus', () => selection.select({ ...state, focus: null }), { enabled: !!state.focus }),
+    // Escape takes the focus off a run first, then leaves an isolated map.
+    ...(state.focus ? [clearFocus, mapIsolation.leave] : [mapIsolation.leave, clearFocus]),
     activity, problemCommand,
     (failure && !isStudioDefect(failureCause) || plans.resultsError && !isStudioDefect(plans.resultsError)) && retryCommand,
   ].filter((command): command is StudioCommand => !!command);
@@ -2126,7 +2131,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         focusRequest={focusRequest}
         onBack={setShown.back ?? selection.back} onForward={selection.forward}
         map={renderMap(<StudioPipelineMap {...mapProps}
-          activeStepId={selection.stepId} viewportRef={mapViewport} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
+          activeStepId={selection.stepId} viewportRef={mapViewport} isolation={mapIsolation.shown} cardMenu={cardMenu} pick={mapPick} choosing={choosing}
           presentation={presentation} onPresentationChange={changePresentation} />)}
         mapDrawer={renderMap(<StudioPipelineMapDrawer {...mapProps} />)}
         compactMap={renderMap(<StudioPipelineMap {...mapProps} mode="line" />)}
