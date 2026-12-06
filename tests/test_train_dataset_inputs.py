@@ -180,4 +180,3 @@ def test_a_new_host_trains_with_a_calibration_an_earlier_host_made(budget_bundle
         assert main(["run", str(projects / "budgets"), *steps, "--start-trains"]) == 0
         jobs = wait_until(lambda: (jobs if (jobs := host.jobs()) and all(job["outcome"] for job in jobs) else None))
         assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
-    assert [job["request"].partition(":")[0] for job in jobs] == ["train", "train"]

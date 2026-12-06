@@ -1614,15 +1614,11 @@ class JobService(PlanJobReader):
                         }),
                         edges=tuple(edge for edge in job.edges if edge.authenticated_completion or edge.job_id not in reused),
                     )
-                if any(
+                foreign = any(
                     not edge.authenticated_completion and edge.job_id in reused
                     and reused[edge.job_id].receipt.attempt not in attempts
                     for edge in job.edges
-                ):
-                    chosen.append(_rejected(
-                        item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
-                    ))
-                    continue
+                )
                 job = replace(job, edges=tuple(
                     replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
                             if edge.authenticated_completion
@@ -1684,6 +1680,10 @@ class JobService(PlanJobReader):
                     ))
                     runs[item.run_key]["reused_job_id"] = retained
                     runs[item.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
+                elif foreign:
+                    chosen.append(_rejected(
+                        item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
+                    ))
                 else:
                     if (
                         unconfirmed_trains is not None and item.run_key in unconfirmed_trains
