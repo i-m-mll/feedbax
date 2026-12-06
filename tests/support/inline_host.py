@@ -8,7 +8,8 @@ it does starts a process.
 Deliveries run one at a time in the process, each in its worker's thread. A delivery reads its delivery from its
 context, records only the source its own thread runs, and leaves the process's environment and stdio alone: what
 it prints reaches the test's own output, not the job's log. A worker runs only a warm entrypoint, in this
-interpreter, working directory and JAX configuration; any other profile is refused at start, which fails the job.
+interpreter, working directory and JAX backend, with its own JAX_ENABLE_X64 for its thread; any other profile is
+refused at start, which fails the job.
 A delivery cannot be signalled: a stopped job ends when its delivery returns.
 """
 
@@ -26,7 +27,8 @@ import time
 
 from feedbax.host import HostClient, HostError
 from feedbax.host.daemon import Host
-from feedbax.host.delivery import Delivery, delivering
+from feedbax.host.delivery import Delivery, current_delivery, delivering
+from feedbax.host.io import append
 from feedbax.host.launcher import record_terminal
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS, VALIDITY_CHECK_ENTRYPOINT
 from feedbax.host.source_roster import SourceRoster
@@ -34,6 +36,7 @@ from feedbax.host.worker import serve
 from tests.support.hang import HANG_SECONDS
 
 _deliveries = threading.Lock()
+_hosts: dict[Path, "InlineHost"] = {}
 _ids = itertools.count(1)
 
 
@@ -112,12 +115,23 @@ def _unmet(profile: dict) -> str | None:
         if key == "JAX_PLATFORMS":
             met = jax.default_backend() in value.split(",")
         elif key == "JAX_ENABLE_X64":
-            met = (value.lower() in ("1", "true")) == bool(jax.config.jax_enable_x64)
+            met = True
         else:
             met = os.environ.get(key) == value
         if not met:
             return f"the worker's environment sets {key}={value}"
     return None
+
+
+def _serve(profile: dict, control: socket.socket, site: _Site, recorder) -> int:
+    """`serve` with the worker's JAX_ENABLE_X64, which JAX holds for this thread alone."""
+    import jax
+
+    x64 = profile["env"].get("JAX_ENABLE_X64")
+    if x64 is None:
+        return serve(profile, control, site, recorder)
+    with jax.enable_x64(x64.lower() in ("1", "true")):
+        return serve(profile, control, site, recorder)
 
 
 class InlineExecutor:
@@ -134,7 +148,7 @@ class InlineExecutor:
         site = _Site(token, _shared_recording() if managed else None)
         worker = next(_ids)
         thread = threading.Thread(
-            target=serve, args=(profile, control, site, site.recording and site.recording.recorder),
+            target=_serve, args=(profile, control, site, site.recording and site.recording.recorder),
             name=f"inline-worker-{worker}", daemon=True,
         )
         thread.start()
@@ -163,11 +177,20 @@ class InlineExecutor:
         pass
 
 
+def inline_host_at(root: Path) -> "InlineHost | None":
+    """The `InlineHost` of this process serving at `root`, if there is one."""
+    return _hosts.get(root.resolve())
+
+
 class InlineHost:
     """The product's Host at `root`, served on an event loop in a thread of this process until `stop`."""
 
     def __init__(self, root: Path):
         self.root = root
+        _hosts[root.resolve()] = self
+        self._start()
+
+    def _start(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._started = threading.Event()
@@ -177,7 +200,7 @@ class InlineHost:
         self._started.wait()
         if self._error is not None:
             raise self._error
-        client = HostClient(root, interpreter=None)
+        client = HostClient(self.root, interpreter=None)
         client.prohibit_start()
         deadline = time.monotonic() + HANG_SECONDS
         while True:
@@ -212,3 +235,15 @@ class InlineHost:
         if self._loop is not None and self._task is not None and self.running():
             self._loop.call_soon_threadsafe(self._task.cancel)
         self._thread.join()
+
+    def restart(self) -> None:
+        """End the Host and serve a new one at the same root, which reads only what the first one stored."""
+        self.stop()
+        self._start()
+
+
+def run_source(argv: list[str]) -> int:
+    """The warm entrypoint of `inline_job`: run the job's source, then report success."""
+    exec(compile(argv[0], "<inline job>", "exec"), {})
+    append(current_delivery().event_log, "result", {"outcome": "succeeded"}, sync=True)
+    return 0

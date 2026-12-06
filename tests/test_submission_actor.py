@@ -1,13 +1,11 @@
 """Saved CLI and Studio submissions retain their admitting clients."""
 
-import os
-from pathlib import Path
-import subprocess
-import sys
 from dataclasses import asdict, replace
 
 from fastapi.testclient import TestClient
+import pytest
 
+from feedbax.cli import main
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.studio_project import StudioProjectPatch
@@ -20,11 +18,15 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
-from tests.support.hang import HANG_SECONDS
+from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 
 
-def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, monkeypatch):
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
+def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
@@ -45,7 +47,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
 
     release = tmp_path / "release"
     host.policy(compute=1)
-    gate = run_job(
+    gate = inline_job(
         "actor-gate",
         held_until_released(release),
     )
@@ -53,15 +55,12 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     wait_until(lambda: job_row(host, gate.id, "running"))
 
     def cli(*flags, env_label=None):
-        env = {key: value for key, value in os.environ.items() if key != "FEEDBAX_ACTOR_LABEL"}
-        if env_label is not None:
-            env["FEEDBAX_ACTOR_LABEL"] = env_label
-        result = subprocess.run(
-            [sys.executable, "-m", "feedbax.cli", "run", str(projects / project), "train", *flags],
-            cwd=Path(__file__).resolve().parents[1], env=env, text=True, capture_output=True, timeout=HANG_SECONDS,
-        )
-        assert result.returncode == 0, result.stderr
-        return result.stdout.splitlines()[0].removeprefix("Submission ")
+        with monkeypatch.context() as env:
+            env.delenv("FEEDBAX_ACTOR_LABEL", raising=False)
+            if env_label is not None:
+                env.setenv("FEEDBAX_ACTOR_LABEL", env_label)
+            assert main(["run", str(projects / project), "train", *flags]) == 0
+        return capsys.readouterr().out.splitlines()[0].removeprefix("Submission ")
 
     labelled_id = cli("--label", "explicit actor", env_label="environment actor")
     env_id = cli(env_label="environment actor")
@@ -88,8 +87,8 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     assert before["request"] == planned.request_id
 
     legacy_project = token("legacy")
-    legacy = run_job("actor-legacy", "pass", project=legacy_project, request=planned.request_id)
-    later = run_job("actor-later", "pass", project=legacy_project, request=planned.request_id)
+    legacy = inline_job("actor-legacy", "pass", project=legacy_project, request=planned.request_id)
+    later = inline_job("actor-later", "pass", project=legacy_project, request=planned.request_id)
     legacy_record = {"project": legacy_project, "continues": None, "runs": {}}
     legacy_data = {
         "run_key": "old", "stage_id": "old", "scenario_id": "default",

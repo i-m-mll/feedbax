@@ -13,6 +13,7 @@ import sysconfig
 
 import numpy as np
 import psutil
+import pytest
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.cli import main
@@ -25,7 +26,6 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
-from feedbax.project_folder import ProjectFolderLocation
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project, write_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -85,9 +85,10 @@ def _install_package(repository: Path) -> None:
     (metadata / "direct_url.json").write_text(json.dumps({"url": repository.as_uri(), "dir_info": {"editable": True}}))
 
 
-def test_a_submitter_of_another_feedbax_is_refused_before_anything_is_admitted(host, tmp_path, monkeypatch, capsys):
+def test_a_submitter_of_another_feedbax_is_refused_before_a_host_is_started(tmp_path, monkeypatch, capsys):
     """Caught: the plan compiled by the submitter's Feedbax and computed by the environment's, which differs."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    root = tmp_path / "host"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(root))
     folder = _uv_project(tmp_path / "repository")
     other = tmp_path / "other"
     shutil.copytree(REPO / "feedbax", other / "feedbax", ignore=shutil.ignore_patterns("__pycache__"))
@@ -99,35 +100,18 @@ def test_a_submitter_of_another_feedbax_is_refused_before_anything_is_admitted(h
     captured = capsys.readouterr()
     assert captured.out == ""
     assert [json.loads(line)["code"] for line in captured.err.splitlines()] == ["environment_feedbax_differs"]
-    assert host.jobs(project=ProjectFolderLocation.selected(folder).project_id) == []
+    assert not root.exists()
 
 
-def test_a_run_submitted_from_a_temporary_interpreter_leaves_a_host_and_job_that_outlive_it(private_hosts, tmp_path):
-    """Caught: the Host or the Job started with the submitter's `uv run --with` interpreter, which uv deletes when the
-    submitter exits, so the Host dies with it or the Job fails with "No such file or directory"."""
-    folder = _uv_project(tmp_path / "repository")
-    interpreter = _interpreter(folder.parent / ".venv")
-    path = _fake_uv(tmp_path / "bin", interpreter)
-    temporary = _interpreter(tmp_path / "temporary")
-    root = private_hosts / "host"
-    submitted = subprocess.run(
-        [str(temporary), "-B", "-m", "feedbax.cli", "run", str(folder / "managed.feedbax"), "train", "--json"],
-        capture_output=True, text=True, timeout=HANG_SECONDS, cwd=tmp_path,
-        env=os.environ | {"FEEDBAX_HOST_ROOT": str(root), "PATH": f"{path}{os.pathsep}{os.environ['PATH']}"},
-    )
-    shutil.rmtree(tmp_path / "temporary")
-    host = HostClient(root, interpreter=None)
-    try:
-        assert submitted.returncode == 0, submitted.stderr
-        (item,) = StudioJobSubmission.model_validate_json(submitted.stdout).items
-        settled = wait_until(lambda: (rows := host.jobs(job_id=item.job_id)) and rows[0]["state"] in {"succeeded", "failed"} and rows[0])
-        assert settled["state"] == "succeeded", settled
-        assert Path(psutil.Process(host.ping()["pid"]).cmdline()[0]) == interpreter
-    finally:
-        host.shutdown()
-
-
-def test_a_project_job_executes_and_records_current_editable_source(host, tmp_path):
+@pytest.mark.round(
+    "`feedbax run` from an interpreter that is deleted after it exits must start a Host and a warm worker that outlive"
+    " it, and each run must compute and record the project's current editable source."
+)
+def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them_and_current_source(
+    private_hosts, tmp_path,
+):
+    """Caught: the Host or its worker started with the submitter's `uv run --with` interpreter, which uv deletes when
+    the submitter exits; or the warm worker computing with stale bytecode or recording another source."""
     repository = tmp_path / "repository"
     folder = write_project(repository / "project", rollout_project(OPERATION))
     (repository / "pyproject.toml").write_text('[project]\nname = "bytecode-fixture"\nversion = "1"\n')
@@ -159,28 +143,36 @@ def test_a_project_job_executes_and_records_current_editable_source(host, tmp_pa
     uv = _fake_uv(tmp_path / "bin", interpreter)
     store = ImmutableArtifactBlobProvider(folder / "results")
     speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
+    root = private_hosts / "host"
+    host = HostClient(root, interpreter=None)
 
-    for current in (1, 2):
-        data = f"def value(): return {current}\n".encode()
-        source.write_bytes(data)
-        os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        run = subprocess.run(
-            [sys.executable, "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--json"],
-            env=os.environ | {"FEEDBAX_HOST_ROOT": str(host.root), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
-            cwd=repository, capture_output=True, text=True, timeout=HANG_SECONDS,
-        )
-        assert run.returncode == 0, run.stderr
-        submission = StudioJobSubmission.model_validate_json(run.stdout)
-        (item,) = [item for item in submission.items if item.run_key == speed_key]
-        settled = wait_until(lambda: (rows := host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows[0])
-        assert settled["state"] == "succeeded", settled
-        published = SuccessView(store).read_attempt(item.job_id)
-        assert published is not None
-        receipt = published.receipt
-        (speed,) = receipt.products["speed"]
-        with open_stored_dataset(store, dataset_member(speed)) as result:
-            assert np.all(result.data("speed") == current)
-        evidence = read_result_evidence(store, receipt)
-        assert evidence is not None
-        (recorded,) = [entry for entry in evidence.trace.sources if entry.path.path == source.name]
-        assert recorded.content.sha256 == sha256(data).hexdigest()
+    try:
+        for current in (1, 2):
+            data = f"def value(): return {current}\n".encode()
+            source.write_bytes(data)
+            os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            temporary = _interpreter(tmp_path / "temporary")
+            run = subprocess.run(
+                [str(temporary), "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--json"],
+                env=os.environ | {"FEEDBAX_HOST_ROOT": str(root), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
+                cwd=repository, capture_output=True, text=True, timeout=HANG_SECONDS,
+            )
+            shutil.rmtree(tmp_path / "temporary")
+            assert run.returncode == 0, run.stderr
+            submission = StudioJobSubmission.model_validate_json(run.stdout)
+            (item,) = [item for item in submission.items if item.run_key == speed_key]
+            settled = wait_until(lambda: (rows := host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows[0])
+            assert settled["state"] == "succeeded", settled
+            assert Path(psutil.Process(host.ping()["pid"]).cmdline()[0]) == interpreter
+            published = SuccessView(store).read_attempt(item.job_id)
+            assert published is not None
+            receipt = published.receipt
+            (speed,) = receipt.products["speed"]
+            with open_stored_dataset(store, dataset_member(speed)) as result:
+                assert np.all(result.data("speed") == current)
+            evidence = read_result_evidence(store, receipt)
+            assert evidence is not None
+            (recorded,) = [entry for entry in evidence.trace.sources if entry.path.path == source.name]
+            assert recorded.content.sha256 == sha256(data).hexdigest()
+    finally:
+        host.shutdown()
