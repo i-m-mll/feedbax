@@ -1044,3 +1044,14 @@ def test_operation_cycle_keeps_independent_elements_plannable():
     cycle = [item for item in plan.diagnostics if "dependency cycle" in item.detail]
     assert {item.element for item in cycle} == {"align", "summarize"}
     assert all(item.document == "velocity-analysis" for item in cycle)
+
+
+def test_plan_refuses_a_set_in_trials_on_an_analyze_step_rather_than_dropping_it():
+    from tests.test_evaluate_condition_coordinates import _project as _set_project
+
+    raw = _set_project()
+    raw["steps"]["analyze"]["set_fields"] = raw["steps"]["rollout"]["set_fields"]
+    plan = compile_project(Project.model_validate(raw), operations=_operations())
+    (problem,) = [problem for problem in plan.diagnostics if problem.step == "analyze"]
+    assert problem.path == "/set_fields/load"
+    assert not [run for run in plan.runs if run.key.step == "analyze"]

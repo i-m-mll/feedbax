@@ -7,7 +7,9 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.graph import ExecutableGraph, GraphCompilationError, GraphDocument, GraphResolution, realize_graph, resolve_graph
-from feedbax.compiler.model_document import ModelCompilationProblem, lower_model_document, model_input_relay
+from feedbax.compiler.model_document import (
+    ModelCompilationProblem, graph_at_model_precision, lower_model_document, model_input_relay,
+)
 from feedbax.execution.trial_resolution import PreparedTrialExecution, declared_model_input_prototypes, resolve_trial_execution
 from feedbax.contracts.expression_values import Problem, ProblemCode
 from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource, ModelSource, SynthesizedModelSource
@@ -132,8 +134,13 @@ def reconstruct_model(
                     variant = variant or template
                     template = None
                     break
+        stored = graph_at_model_precision(slot.graph) if template is None else slot.graph
+        if template is None and variant is not None and not isinstance(source, ImportedModelWeights):
+            paired = variant.resolved.graph if isinstance(variant, ExecutableGraph) else variant.graph
+            if paired == stored:
+                template, variant = variant, None
         if template is None:
-            graph = slot.graph
+            graph = stored
             if isinstance(source, ImportedModelWeights):
                 graph = lower_model_document(
                     definition.document, registry.components, supplied_inputs=frozenset(graph.input_bindings),
@@ -202,8 +209,8 @@ def prepare_model_task(
 ) -> PreparedModelTask | tuple[Problem, ...]:
     """Pair a source with task-derived prototypes and its optional objective.
 
-    Saved values restore onto the paired graph directly, except under ``input_driver``: the inputs it drives may have
-    been constants of the graph that produced them, so they restore onto that graph and carry to the paired one.
+    Saved values restore onto the graph that produced them and carry to the paired one: an input that either pairing
+    drives may be a constant of the other.
     """
     definition = source if isinstance(source, InitialModelSource) else source.initial
     resolved = resolve_trial_execution(
@@ -213,7 +220,7 @@ def prepare_model_task(
     )
     if isinstance(resolved, tuple):
         return resolved
-    carried = input_driver is not None and not isinstance(source, InitialModelSource)
+    carried = not isinstance(source, InitialModelSource)
     model = reconstruct_model(
         source, registry=registry, artifacts=artifacts,
         template=None if carried else resolved.graph, variant=resolved.graph if carried else None,

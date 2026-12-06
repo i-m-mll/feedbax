@@ -120,6 +120,42 @@ def _model_float_dtype(dtype: str | None = None) -> str:
     return jnp.result_type(float).name if dtype in (None, "float32", "float64") else dtype
 
 
+_PRECISION_FIELDS = ("dtype", "input_dtype", "payload_dtype")
+
+
+def graph_at_model_precision(graph: GraphSpec) -> GraphSpec:
+    """A lowered graph with its standard real dtypes at this process's precision, as lowering here gives them.
+
+    A checkpoint's graph records the precision of the process that trained it; restoring it in another precision
+    widens or narrows its values onto this graph.
+    """
+    def precise(values: Mapping[str, object]) -> dict[str, object]:
+        return {
+            name: _model_float_dtype(value) if name in _PRECISION_FIELDS and isinstance(value, str) else value
+            for name, value in values.items()
+        }
+
+    nodes = {name: node.model_copy(update={"params": precise(node.params)}) for name, node in graph.nodes.items()}
+    wires = [
+        wire if wire.recurrent_initializer is None
+        else wire.model_copy(update={"recurrent_initializer": precise(wire.recurrent_initializer)})
+        for wire in graph.wires
+    ]
+    adapters = [
+        adapter if adapter.payload_dtype is None
+        else adapter.model_copy(update={"payload_dtype": _model_float_dtype(adapter.payload_dtype)})
+        for adapter in graph.additive_channel_adapters
+    ]
+    subgraphs = graph.subgraphs and {
+        name: graph_at_model_precision(subgraph) if isinstance(subgraph, GraphSpec) else subgraph
+        for name, subgraph in graph.subgraphs.items()
+    }
+    converted = graph.model_copy(update={
+        "nodes": nodes, "wires": wires, "additive_channel_adapters": adapters, "subgraphs": subgraphs,
+    })
+    return graph if converted == graph else converted
+
+
 def _constant_dtype(value: object) -> str | None:
     if not isinstance(value, (bool, int, float, list)):
         return None

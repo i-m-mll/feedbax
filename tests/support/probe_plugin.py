@@ -22,7 +22,7 @@ def _install(module, tmp_path, monkeypatch):
     (metadata / "entry_points.txt").write_text(f"[feedbax.plugins]\n{name} = {name}\n")
     monkeypatch.syspath_prepend(str(plugins))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(plugins), os.environ.get("PYTHONPATH")))))
-    yield load_application().bundle.operations
+    yield load_application().bundle
     for loaded in [loaded for loaded in sys.modules if loaded == name or loaded.startswith(f"{name}.")]:
         del sys.modules[loaded]
 
@@ -30,10 +30,11 @@ def _install(module, tmp_path, monkeypatch):
 @pytest.fixture
 def probe_operations(tmp_path, monkeypatch):
     """The operations of `tests.support.map_probe`."""
-    yield from _install(map_probe, tmp_path, monkeypatch)
+    for bundle in _install(map_probe, tmp_path, monkeypatch):
+        yield bundle.operations
 
 
 @pytest.fixture
-def driven_probe_operations(tmp_path, monkeypatch):
-    """The operations of `tests.support.driven_probe`."""
+def driven_probe_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.driven_probe`'s training method and operations."""
     yield from _install(driven_probe, tmp_path, monkeypatch)
