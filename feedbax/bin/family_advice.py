@@ -1,14 +1,20 @@
-"""Find authored sibling members that share a shape after abstracting expression literals."""
+"""Find authored siblings that one rule could state: document members sharing a shape after abstracting
+expression literals, and steps that differ in one place."""
 
+import json
 from collections.abc import Hashable, Mapping
+from dataclasses import dataclass
 
 from pydantic import BaseModel, ValidationError
+from pydantic_core import to_jsonable_python
 
 from feedbax.contracts.expression_values import LiteralValue, UnresolvedValue
 from feedbax.contracts.member_family import StoredFamilyMember
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
-from feedbax.contracts.project import BasedDocument, OrderDocumentMembers, Project, RootDocument, json_pointer_parts
-from feedbax.contracts.project_resolution import compose_document
+from feedbax.contracts.project import (
+    BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts,
+)
+from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument
 from feedbax.contracts.store_check import UnrolledFamilyAdvice
@@ -97,4 +103,127 @@ def unrolled_family_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]
                 code="unrolled_member_family", address=f"documents/{name}.json", path=path, members=group, count=count,
                 detail=f"{count} {plural} share an expression and structure. Consider one family for {', '.join(group)}.",
             ))
+    return tuple(advice)
+
+
+
+type _Unit = tuple[str, ...]
+type _Shape = dict[_Unit, str]
+
+
+def _units(value: object, path: _Unit = ()) -> _Shape:
+    """Split a step into the places it can differ: each input whole, and each leaf of everything else."""
+    if path[:1] == ("inputs",) and len(path) == 2 or not isinstance(value, (dict, list)) or not value:
+        return {path: json.dumps(value, sort_keys=True, ensure_ascii=False)}
+    items = value.items() if isinstance(value, dict) else enumerate(value)
+    return {unit: text for key, child in items for unit, text in _units(child, (*path, str(key))).items()}
+
+
+def _composed_shapes(project: Project) -> dict[str, _Shape]:
+    """Each step as its base composition leaves it, without what only names or places it."""
+    shapes = {}
+    for name, step in project.steps.items():
+        template = compose_step(project, name)
+        if isinstance(template, ProjectDiagnostic):
+            continue
+        try:
+            payload = template.authored_payload()
+        except ValueError:
+            continue
+        shapes[name] = _units(to_jsonable_python({
+            "kind": step.kind, "base": payload, "sweep": template.sweep, "requires": template.requires,
+            "set_fields": step.set_fields, "inputs": dict(template.inputs),
+        }, exclude_none=True))
+    return shapes
+
+
+@dataclass(frozen=True)
+class _SiblingSteps:
+    unit: _Unit
+    members: tuple[str, ...]
+    values: tuple[str | None, ...]
+    following: tuple[str, ...]
+
+
+def _sibling_groups(project: Project, shapes: dict[str, _Shape]) -> list[_SiblingSteps]:
+    """Group steps of one kind that differ in one unit. An input reading a step of another such group, chosen by the
+    same value, follows that unit and is no second difference; groups are found again until none is new."""
+    found: dict[tuple[_Unit, tuple[str, ...]], _SiblingSteps] = {}
+    while True:
+        varies = {name: group.values[i] for group in found.values() for i, name in enumerate(group.members)}
+        new = False
+        for kind in dict.fromkeys(project.steps[name].kind for name in shapes):
+            names = [name for name in shapes if project.steps[name].kind == kind]
+            for unit in dict.fromkeys(unit for name in names for unit in shapes[name]):
+                groups: dict[frozenset[tuple[_Unit, str]], list[str]] = {}
+                follows: dict[str, set[_Unit]] = {}
+                for name in names:
+                    own = shapes[name].get(unit)
+                    rest = []
+                    for other, text in shapes[name].items():
+                        if other == unit:
+                            continue
+                        read = json.loads(text) if other[0] == "inputs" else None
+                        if isinstance(read, dict) and own is not None and varies.get(read.get("step")) == own:
+                            text = json.dumps({**read, "step": None}, sort_keys=True)
+                            follows.setdefault(name, set()).add(other)
+                        rest.append((other, text))
+                    groups.setdefault(frozenset(rest), []).append(name)
+                for group in groups.values():
+                    values = tuple(shapes[name].get(unit) for name in group)
+                    key = (unit, tuple(group))
+                    if len(group) < 2 or len(set(values)) < 2 or key in found:
+                        continue
+                    following = tuple(sorted({"/".join(u[1:]) for name in group for u in follows.get(name, ())}))
+                    found[key] = _SiblingSteps(unit, tuple(group), values, following)
+                    new = True
+        if not new:
+            return list(found.values())
+
+
+def _authored_pointer(step: Step, unit: _Unit) -> str | None:
+    """Locate a unit in the step's own file, where the step writes it rather than inherits it."""
+    parts = ("base", "inline", *unit[1:]) if unit[0] == "base" else unit
+    value: object = step.model_dump(mode="json")
+    for part in parts:
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return None
+    return pointer(parts)
+
+
+def _describe(project: Project, text: str | None) -> str:
+    if text is None:
+        return "default"
+    value = json.loads(text)
+    if isinstance(value, dict) and (step := project.steps.get(value.get("step"))) is not None:
+        return step.label
+    if isinstance(value, dict) and isinstance(source := value.get("source", value), dict) and "document" in source:
+        return str(source["document"])
+    return text
+
+
+def sibling_step_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]:
+    """Steps of one kind that differ in exactly one input or one field: one step across runs could replace them."""
+    advice = []
+    for group in _sibling_groups(project, _composed_shapes(project)):
+        unit, kind = group.unit, project.steps[group.members[0]].kind
+        owner, path = next(
+            ((name, path) for name in group.members if (path := _authored_pointer(project.steps[name], unit)) is not None),
+            (group.members[0], ""),
+        )
+        where = f"input {unit[1]}" if unit[0] == "inputs" else ".".join(unit[1:] if unit[0] == "base" else unit)
+        if group.following:
+            where += f", which {' and '.join(f'input {name}' for name in group.following)} follows"
+        listed = ", ".join(
+            f"{project.steps[name].label} ({_describe(project, value)})" for name, value in zip(group.members, group.values)
+        )
+        advice.append(UnrolledFamilyAdvice(
+            code="sibling_steps", address=f"steps/{owner}.json", path=path,
+            members=group.members, count=len(group.members),
+            detail=f"{len(group.members)} {kind} steps differ only in {where}: {listed}. Consider one step across runs.",
+        ))
     return tuple(advice)
