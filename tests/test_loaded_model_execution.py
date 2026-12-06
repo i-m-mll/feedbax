@@ -248,7 +248,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
         assert (next_result.continuation.clock.segment_start, next_result.continuation.clock.schedule_origin) == (0, 0)
         assert next_result.inputs["checkpoint"][0].selection is None
         window = expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
-        assert any("a Loaded Model supports only initialize_from" in item["detail"] for item in window["problems"])
+        assert any(item["step"] == "invalid-continue" for item in window["problems"])
         (selected,) = [row for row in window["evaluations"] if row["key"]["step"] == "baseline"]
         assert selected["result"]["loaded_model"]["kind"] == "imported"
         assert selected["result"].get("checkpoint_source") is None

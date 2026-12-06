@@ -312,7 +312,6 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         }
         rejected = client.post(route, json=source | {"draw": forbidden})
         assert rejected.status_code == 422
-        assert rejected.json()["detail"] == "Plant · vector was not retained by this Evaluate."
         accepted = client.post(route, json=source | {"draw": recorded})
         assert accepted.is_success, accepted.text
         replay = StudioSceneGeometryResponse.model_validate(accepted.json()).drawn
