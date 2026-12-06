@@ -58,8 +58,12 @@ _recording: _Recording | None = None
 
 
 def _shared_recording() -> _Recording:
+    """The recorder of a new worker: the process's one, or a new one once what it recorded has changed.
+
+    A test that installs a plugin changes the installed distributions, which would retire every later worker.
+    """
     global _recording
-    if _recording is None:
+    if _recording is None or _recording.recorder.changed():
         _recording = _Recording()
     return _recording
 

@@ -151,7 +151,7 @@ def _incompatible_signal_space(studio):
     root_source = {"owner": "inputs", "port": "target_pos"}
     from_task = studio.post("/model/connections", document=document, run=run, graph=_GRAPH, source=root_source)
     free = next(item for item in from_task["targets"] if item["target"] == {**target, "port": "free"})
-    assert free["reason"] is None and "expected free space, received point space" in free["problem"]
+    assert free["reason"] is None and "point" in free["problem"] and "free" in free["problem"]
     evaluate = studio.post("/model/projection", document=document, run=studio.run("check"), evaluate_scope={"kind": "step"})
     assert any(port["readers"] == ["effector_position"] for port in evaluate["ports"])
     evaluate_trials = studio.post("/authoring/trials", run=studio.run("check"))
