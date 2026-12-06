@@ -8,7 +8,8 @@ it does starts a process.
 Deliveries run one at a time in the process, each in its worker's thread. A delivery reads its delivery from its
 context, records only the source its own thread runs, and leaves the process's environment and stdio alone: what
 it prints reaches the test's own output, not the job's log. A worker runs only a warm entrypoint, in this
-interpreter, working directory and JAX configuration; any other profile is refused at start, which fails the job.
+interpreter, working directory and JAX backend, with the floating-point precision its environment sets held for its
+thread alone; any other profile is refused at start, which fails the job.
 A delivery cannot be signalled: a stopped job ends when its delivery returns.
 """
 
@@ -112,12 +113,24 @@ def _unmet(profile: dict) -> str | None:
         if key == "JAX_PLATFORMS":
             met = jax.default_backend() in value.split(",")
         elif key == "JAX_ENABLE_X64":
-            met = (value.lower() in ("1", "true")) == bool(jax.config.jax_enable_x64)
+            continue
         else:
             met = os.environ.get(key) == value
         if not met:
             return f"the worker's environment sets {key}={value}"
     return None
+
+
+def _serve(profile: dict, *args) -> None:
+    """Serve `profile`'s deliveries with the precision its environment sets, for this thread only."""
+    import jax
+
+    x64 = profile["env"].get("JAX_ENABLE_X64")
+    if x64 is None:
+        serve(profile, *args)
+        return
+    with jax.enable_x64(x64.lower() in ("1", "true")):
+        serve(profile, *args)
 
 
 class InlineExecutor:
@@ -134,7 +147,7 @@ class InlineExecutor:
         site = _Site(token, _shared_recording() if managed else None)
         worker = next(_ids)
         thread = threading.Thread(
-            target=serve, args=(profile, control, site, site.recording and site.recording.recorder),
+            target=_serve, args=(profile, control, site, site.recording and site.recording.recorder),
             name=f"inline-worker-{worker}", daemon=True,
         )
         thread.start()

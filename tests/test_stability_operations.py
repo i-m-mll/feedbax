@@ -2,6 +2,7 @@
 
 import jax
 import numpy as np
+import pytest
 
 from feedbax.analysis.linear_dataset import linearization_dataset
 from feedbax.analysis.operation_inputs import sample_operation_task
@@ -19,6 +20,11 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.linear import Linearization, StateCoordinates
 from tests.test_linearize import _port
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def _model():

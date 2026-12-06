@@ -163,7 +163,7 @@ def test_text_and_studio_compile_the_same_saved_evaluate_element_plan(tmp_path):
     )
 
 
-def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(host, tmp_path, monkeypatch):
+def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(tmp_path, monkeypatch):
     project = _project()
     project.documents["heavy-model"] = BasedDocument.model_validate({
         "label": "Heavy model",
@@ -208,7 +208,7 @@ def test_speed_template_plans_in_studio_and_labels_evaluate_conditions(host, tmp
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         snapshot = client.get("/api/projects/reach").json()
         assert snapshot["project"]["documents"]["velocity-analysis"]["label"] == "Movement analysis"
@@ -287,7 +287,7 @@ def fitting(catalog: dict, element: str, role: str) -> list:
     return [verdict["source"] for verdict in catalog["sources"][element][role] if "refused" not in verdict]
 
 
-def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(host, tmp_path, monkeypatch):
+def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tmp_path, monkeypatch):
     project = _project()
     analysis = project.documents["velocity-analysis"].payload
     velocity = analysis["operations"]["align"]["params"]["velocity"]
@@ -303,7 +303,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         path = tmp_path / "reach" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).json()["revision"]
@@ -354,7 +354,7 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(ho
         assert client.get(url).json()["revision"] == revision
 
 
-def test_add_figure_layer_allocates_a_key_across_based_analyses(host, tmp_path, monkeypatch):
+def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkeypatch):
     project = _project()
     profile = project.documents["velocity-analysis"].payload["views"]["profile"]
     profile["figure"] = deepcopy(project.documents["velocity-figure"].payload)
@@ -371,7 +371,7 @@ def test_add_figure_layer_allocates_a_key_across_based_analyses(host, tmp_path, 
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).json()["revision"]
@@ -392,7 +392,7 @@ def test_add_figure_layer_allocates_a_key_across_based_analyses(host, tmp_path, 
     assert [item.name for item in runtime.spec.document.layers] == ["bounds", "line-2"]
 
 
-def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(host, tmp_path, monkeypatch):
+def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(tmp_path, monkeypatch):
     project = _project()
     figure = deepcopy(project.documents["velocity-figure"].payload)
     span = {"mark": "span", "role": "summary", "panel": "velocity", "encode": {"axis": "x", "start": 0, "end": 1}}
@@ -404,7 +404,7 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(hos
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         opened = client.get(url).json()
@@ -720,7 +720,7 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
     assert set(refused.elements) == {ElementKey(_KEY, "align"), ElementKey(_KEY, "alias")}
 
 
-def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selection(host, tmp_path, monkeypatch):
+def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selection(tmp_path, monkeypatch):
     project = _project()
     project.steps["other"] = Step.model_validate(managed_evaluation_step("train") | {"label": "Other rollout"})
     project.steps["analyze"].inputs["states"] = [StepReference(step="baseline"), StepReference(step="other")]
@@ -754,7 +754,7 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         path = tmp_path / "reach" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).json()["revision"]
@@ -782,7 +782,7 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
         assert refusal["place"]["field"] == "/figure/layers/bounds/select/member"
 
 
-def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(host, tmp_path, monkeypatch):
+def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path, monkeypatch):
     project = _project()
     project.steps["conditions"] = _conditions()
     project.steps["conditions"].sweep.axes["mass"].label = "Arm mass"
@@ -813,7 +813,7 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(host, tm
         path = tmp_path / "reach" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     url = "/api/projects/reach"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).json()["revision"]

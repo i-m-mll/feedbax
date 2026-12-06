@@ -4,6 +4,7 @@ from copy import deepcopy
 from itertools import product
 
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -20,6 +21,11 @@ from tests.support.host import wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_analyze_plan import _operations
 from tests.test_saved_light_run import _saved_light_definition
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def _two_model_definition(masses=None):

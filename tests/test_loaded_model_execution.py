@@ -5,6 +5,7 @@ from shutil import rmtree
 
 import numpy as np
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.model_address import ModelAddress
@@ -21,6 +22,11 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_light_run import _saved_light_definition
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp_path, monkeypatch):

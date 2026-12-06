@@ -3,6 +3,7 @@
 import json
 
 import numpy as np
+import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
@@ -22,6 +23,11 @@ from feedbax.persistence.evaluation_trial_records import read_trial_layout
 from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
 from tests.support.environment_project import rollout_project
 from tests.test_model_input_defaults import _wire
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 _STATE = semantic_key("model", "state", ("plant",), "vector")

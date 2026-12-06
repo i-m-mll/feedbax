@@ -328,9 +328,9 @@ def test_train_sequence_rule_runs_as_the_same_typed_values_as_a_list(sequence_me
     np.testing.assert_array_equal(initialized.extra, [4.25])
 
 
-def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(tmp_path, monkeypatch, host, sequence_method):
+def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(tmp_path, monkeypatch, sequence_method):
     key, _ = sequence_method
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     root = tmp_path / "sequence-fixture"
     project = _sequence_project(key, "geomspace(0.25, 1, 3)")
     config = ProjectConfiguration(project="sequence-fixture", store="results")

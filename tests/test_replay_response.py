@@ -19,6 +19,11 @@ from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 @pytest.fixture(params=["simple-reaches"])
 def shipped_replay(host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
