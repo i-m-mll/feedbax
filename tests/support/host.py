@@ -65,7 +65,6 @@ PENDING = (
     "tests/test_checkpoint_placement.py",
     "tests/test_desktop_background_activity.py",
     "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
-    "tests/test_desktop_environment_open.py::test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_through_reload",
     "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
     "tests/test_document_evaluate_variations.py",
     "tests/test_document_train_pair.py",
