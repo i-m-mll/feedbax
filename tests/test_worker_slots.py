@@ -9,7 +9,7 @@ import sys
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
 HOLDER = """
-import importlib.util, sys, time
+import importlib.util, sys
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("full_suite", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
@@ -17,7 +17,7 @@ sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 held = module.admit_workers(int(sys.argv[3]), slots=14, directory=Path(sys.argv[2]), minimum=1)
 print(len(held), flush=True)
-time.sleep(600)
+sys.stdin.read()
 """
 
 
@@ -33,6 +33,7 @@ def load_full_suite():
 def hold_slots(directory: Path, count: int) -> subprocess.Popen[str]:
     holder = subprocess.Popen(
         [sys.executable, "-c", HOLDER, str(SCRIPT), str(directory), str(count)],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )

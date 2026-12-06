@@ -110,15 +110,14 @@ def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree(tmp_path, w
     root = Path(__file__).resolve().parents[1]
     tests = tmp_path / "tests"
     tests.mkdir()
-    (tests / "test_detached.py").write_text("""import subprocess, sys, time
-from pathlib import Path
-BURN = "import time, pathlib, sys\\nwhile time.process_time() < 1.0: pass\\npathlib.Path(sys.argv[1]).touch()"
+    (tests / "test_detached.py").write_text("""import os, subprocess, sys
+BURN = "import time, sys\\nwhile time.process_time() < 1.0: pass\\nopen(sys.argv[1], 'w').close()"
 LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
 def test_detached(tmp_path):
     done = tmp_path / "done"
+    os.mkfifo(done)
     subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], check=True)
-    while not done.exists():
-        time.sleep(0.05)
+    done.read_bytes()
 def test_idle():
     pass
 """)
