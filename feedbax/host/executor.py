@@ -91,13 +91,10 @@ class ProcessExecutor:
             return False, error
         try:
             os.killpg(worker, signal.SIGKILL if escalate else signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # macOS refuses to signal a process group whose members are all exiting or exited and not yet reaped,
+            # and the leader cannot be reaped until its exit completes; the group was verified as this worker's.
             return False, None
-        except PermissionError:
-            # macOS refuses to signal a process group whose members have all exited and are not yet reaped.
-            if self.exited(worker):
-                return False, None
-            raise
         return True, None
 
     def hold_awake(self, active: bool) -> None:

@@ -1104,20 +1104,23 @@ class Host:
                     for connection in tuple(self.connections):
                         connection.transport.abort()
         finally:
-            self.file_changes.close()
-            for worker in self.workers.values():
-                self._close_control(worker)
-                if worker.job_id is None:
-                    # An idle or still-importing pool worker holds no job; it would otherwise
-                    # outlive this Host until its import finished.
-                    self.executor.signal(worker.pid, worker.token, escalate=True)
-            if self.owner_exit is not None:
-                self.loop.remove_reader(self.owner_exit.fileno())
-                self.owner_exit.close()
-            if self._abandonment() is not None:
-                # Nothing will recover the jobs of an abandoned Host.
-                self._end_all_workers()
-            self.executor.hold_awake(False)
-            self.address.unlink(missing_ok=True)
-            self.store.db.close()
-            self.lock.close()
+            try:
+                self.file_changes.close()
+                for worker in self.workers.values():
+                    self._close_control(worker)
+                    if worker.job_id is None:
+                        # An idle or still-importing pool worker holds no job; it would otherwise
+                        # outlive this Host until its import finished.
+                        self.executor.signal(worker.pid, worker.token, escalate=True)
+                if self.owner_exit is not None:
+                    self.loop.remove_reader(self.owner_exit.fileno())
+                    self.owner_exit.close()
+                if self._abandonment() is not None:
+                    # Nothing will recover the jobs of an abandoned Host.
+                    self._end_all_workers()
+                self.executor.hold_awake(False)
+                self.address.unlink(missing_ok=True)
+            finally:
+                # A failed shutdown step must not leave the root held against the next Host.
+                self.store.db.close()
+                self.lock.close()
