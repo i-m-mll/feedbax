@@ -12,7 +12,7 @@ examples2md:
 BASE ?= $(shell git merge-base HEAD develop)
 
 test:
-	scripts/full_suite.sh --wait --affected-base $(BASE)
+	scripts/full_suite.sh --affected-base $(BASE)
 
 test-all:
 	uv run pytest

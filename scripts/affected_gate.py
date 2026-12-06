@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,6 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAVY_LOCK = Path.home() / ".cache" / "agent-full-suite.lock"
 
 
 def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str], timeout: int = 60) -> None:
@@ -78,7 +76,7 @@ def reference(env: dict[str, str], profile_json: Path | None, python_junit: Path
         ["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"],
         env=env,
     )
-    python = ["scripts/full_suite.sh", "--no-memo", "--wait"]
+    python = ["scripts/full_suite.sh", "--no-memo"]
     if profile_json is not None:
         python.extend(["--profile-json", str(profile_json)])
     if python_junit is not None:
@@ -101,7 +99,7 @@ def affected(
     python_gate = report["python"]
     studio_gate = report["studio"]
     if python_gate["scope"] != "none":
-        python = ["scripts/full_suite.sh", "--no-memo", "--wait"]
+        python = ["scripts/full_suite.sh", "--no-memo"]
         if include_capabilities and report["capabilities"]:
             python.append("--include-optional")
         if python_gate["scope"] == "selected":
@@ -163,7 +161,6 @@ def main() -> int:
             "--include-capabilities applies to --base; use full_suite.sh --include-optional for the complete optional suite"
         )
     env = os.environ.copy()
-    env.setdefault("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "10")
     env.setdefault("FEEDBAX_TEST_NATIVE_THREADS", "1")
     if args.plan:
         report = (
@@ -173,27 +170,20 @@ def main() -> int:
         )
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
-    HEAVY_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with HEAVY_LOCK.open("a+") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"Waiting for the heavy-suite lock: {HEAVY_LOCK}", file=sys.stderr, flush=True)
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            if args.reference:
-                reference(env, args.profile_json, args.python_junit)
-            else:
-                affected(
-                    args.base,
-                    env,
-                    args.profile_json,
-                    args.python_junit,
-                    args.include_capabilities,
-                )
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            print(f"affected gate failed: {exc}", file=sys.stderr)
-            return 1
+    try:
+        if args.reference:
+            reference(env, args.profile_json, args.python_junit)
+        else:
+            affected(
+                args.base,
+                env,
+                args.profile_json,
+                args.python_junit,
+                args.include_capabilities,
+            )
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        print(f"affected gate failed: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
