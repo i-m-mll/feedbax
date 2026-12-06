@@ -13,7 +13,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
+from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.contracts.project_inputs import ProjectName
@@ -22,7 +22,7 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import Event, EventPage, HostError, JsonObject, StopMode
+from feedbax.host.protocol import LIVE_STATES, Event, EventPage, HostError, JsonObject, StopMode
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
 from feedbax.orchestration.session import (
@@ -629,7 +629,8 @@ class SessionJobs:
                 source, attempt, project=project, store=store,
                 progress=transferred if progress is not None else None,
             )
-            self.history.record_custody(self.session_id, attempt, store=store, sha256=ref.sha256)
+            taken = attempt if attempt["state"] == "succeeded" else attempt | {"train_entry": ref.model_dump(mode="json")}
+            self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)
             return CollectedAttempt(str(attempt["id"]), ref.sha256)
 
         if pending is not None:
@@ -667,19 +668,17 @@ class SessionJobs:
         for attempt in snapshot["jobs"]:
             if project is not None and attempt["project"] != project:
                 continue
-            outcome = attempt["outcome"]
-            if not isinstance(outcome, dict):
+            try:
+                _, state, observed_ref = attempt_evidence(attempt, project=attempt["project"])
+            except JobConflict:
                 continue
-            raw_ref = attempt_evidence(attempt)
-            if raw_ref is None:
-                continue
-            observed_ref = ContentObjectRef.model_validate(raw_ref)
             if pending is not None and pending.get(str(attempt["id"])) != observed_ref.sha256:
                 continue
             result = collector(attempt)
-            if (result.attempt_id, result.sha256) != (attempt["id"], observed_ref.sha256):
-                raise SessionError("Local custody differs from the observed terminal attempt.")
-            if acknowledge:
+            live = state in LIVE_STATES
+            if result.attempt_id != attempt["id"] or not live and result.sha256 != observed_ref.sha256:
+                raise SessionError("Local custody differs from the observed attempt.")
+            if acknowledge and not live:
                 self.host.acknowledge_collection(result.attempt_id, result.sha256)
             collected.append(result)
         return tuple(collected)

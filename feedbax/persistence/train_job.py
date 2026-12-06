@@ -279,15 +279,23 @@ def _read_entry(
     return entry
 
 
+def held_train_job_ref(store: ImmutableArtifactBlobProvider, attempt: str) -> ContentObjectRef | None:
+    """The entry ``store`` holds for ``attempt``, without verifying its content."""
+    raw = store.read_ref(_job_ref(attempt))
+    return _entry_ref(read_store_closure_ref(raw), None) if raw is not None else None
+
+
 def collect_train_job(
     source: StoreEndpoint, destination: ImmutableArtifactBlobProvider,
-    *, attempt: str, request_id: str, pointer: CheckpointLatestPointer,
-    expected: ContentObjectRef | None = None,
+    *, attempt: str, request_id: str, expected: ContentObjectRef | None = None,
     progress: Callable[[StoreTransferProgress], None] | None = None,
 ) -> TrainJobEntry:
-    """Collect an attempt's exact binding, checkpoints, and producer provenance."""
+    """Advance ``destination``'s entry for ``attempt`` to the source's current one, or to exactly ``expected``.
+
+    Only what the held entry does not already name is transferred and verified.
+    """
     from feedbax.persistence.store_sync import _collect_train_job
 
     return _collect_train_job(
-        source, destination, attempt=attempt, request_id=request_id, pointer=pointer, expected=expected, progress=progress,
+        source, destination, attempt=attempt, request_id=request_id, expected=expected, progress=progress,
     )

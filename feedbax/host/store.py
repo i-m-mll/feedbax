@@ -577,10 +577,10 @@ class Store:
         return TrainJobEntry(attempt=row["id"], request=request, inputs=inputs, binding=stored, checkpoints=checkpoints)
 
     def mirror_collected_train(
-        self, job: dict, state: str, receipt: list[str | int] | None, progress: dict | None, delivery: int,
-        submitted_at_ms: int, ended_at_ms: int,
+        self, job: dict, state: str, receipt: list[str | int], error: dict | None, progress: dict | None,
+        delivery: int, submitted_at_ms: int, ended_at_ms: int,
     ) -> None:
-        """Acknowledge terminal Train custody only after it is committed to this Host."""
+        """Record an ended Train attempt only after its receipt or entry is committed to this Host's Store."""
         from feedbax.persistence.train_job import read_train_job
 
         self._validate_job(job)
@@ -588,7 +588,9 @@ class Store:
         data = job["data"]
         root = payload["manifest_root"]
         if (
-            state not in {"succeeded", "stopped"} or not TRAIN_REQUEST_ID.fullmatch(job["request"])
+            state not in {"succeeded", "stopped", "failed", "interrupted"}
+            or (error is not None) != (state in {"failed", "interrupted"})
+            or not TRAIN_REQUEST_ID.fullmatch(job["request"])
             or type(delivery) is not int or delivery < 1 or job["edges"] or job["slot"] != "compute"
             or job["launch"]["warm_entrypoint"] != TRAINING_ENTRYPOINT
             or job["launch"].get("project_root") is None
@@ -614,11 +616,14 @@ class Store:
                 raise HostError("invalid_request", "Collected Train success differs from its admitted Store receipt.")
             outcome.update(store_success=receipt, receipt={"manifest_id": job["id"], "manifest_sha256": ref.sha256})
         else:
-            ref = ContentObjectRef.model_validate(receipt) if receipt is not None else None
+            ref = ContentObjectRef.model_validate(receipt)
             entry = read_train_job(view.store, job["id"], expected=ref)
             if entry.request != request:
-                raise HostError("invalid_request", "Collected Train Stop differs from its stored binding.")
-            train_entry = ref.model_dump(mode="json") if ref is not None else None
+                raise HostError("invalid_request", "Collected Train entry differs from its stored binding.")
+            train_entry = ref.model_dump(mode="json")
+            if error is not None:
+                outcome["error"] = {"code": require_text(error.get("code"), "error code"),
+                                    "message": require_text(error.get("message"), "error message")}
             checkpoint = {"completed_updates": entry.recovery.pointer.completed_updates}
         self._mirror_collected_terminal(
             job, state, outcome, progress, checkpoint, delivery, submitted_at_ms, ended_at_ms,
