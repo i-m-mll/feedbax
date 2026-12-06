@@ -1,9 +1,11 @@
 """A Host that runs in the test process, with workers that run their deliveries in it.
 
 `InlineHost` is the product's `Host` on an event loop in a thread of its own, listening at its root like any
-Host, so a `HostClient`, `JobService` or Studio reaches it unchanged. Its executor, `InlineExecutor`, starts each
-worker as a thread that runs the product's worker loop (`feedbax.host.worker.serve`) on its control socket. Nothing
-it does starts a process.
+Host, so a `HostClient`, `JobService` or Studio reaches it unchanged. Its executor, `InlineExecutor` unless it is
+given another, starts each worker as a thread that runs the product's worker loop (`feedbax.host.worker.serve`) on
+its control socket, so nothing it does starts a process. Given `executor=None` it runs its workers as the product
+does, each a process group of its own: the Host's protocol, admission and recovery run in this process, and its
+workers are real.
 
 Deliveries run one at a time in the process, each in its worker's thread. A delivery reads its delivery from its
 context, records only the source its own thread runs, and leaves the process's environment and stdio alone: what
@@ -13,7 +15,7 @@ A delivery cannot be signalled: a stopped job ends when its delivery returns.
 """
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 import itertools
 import math
@@ -27,6 +29,7 @@ import time
 from feedbax.host import HostClient, HostError
 from feedbax.host.daemon import Host
 from feedbax.host.delivery import Delivery, delivering
+from feedbax.host.executor import Executor
 from feedbax.host.launcher import record_terminal
 from feedbax.host.protocol import MANAGED_ENTRYPOINTS, VALIDITY_CHECK_ENTRYPOINT
 from feedbax.host.source_roster import SourceRoster
@@ -166,8 +169,9 @@ class InlineExecutor:
 class InlineHost:
     """The product's Host at `root`, served on an event loop in a thread of this process until `stop`."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, executor: Callable[[], Executor] | None = InlineExecutor):
         self.root = root
+        self._executor = executor
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._started = threading.Event()
@@ -185,7 +189,9 @@ class InlineHost:
                 client.ping()
                 return
             except HostError as error:
-                if error.code != "disconnected" or not self.running() or time.monotonic() >= deadline:
+                if error.code != "disconnected":
+                    return
+                if not self.running() or time.monotonic() >= deadline:
                     raise
             time.sleep(0.005)
 
@@ -193,7 +199,8 @@ class InlineHost:
         self._loop = asyncio.get_running_loop()
         self._task = asyncio.current_task()
         try:
-            host = Host(self.root, idle_exit_seconds=math.inf, executor=InlineExecutor())
+            executor = self._executor() if self._executor is not None else None
+            host = Host(self.root, idle_exit_seconds=math.inf, executor=executor)
         except BaseException as error:
             self._error = error
             raise
@@ -212,3 +219,48 @@ class InlineHost:
         if self._loop is not None and self._task is not None and self.running():
             self._loop.call_soon_threadsafe(self._task.cancel)
         self._thread.join()
+
+
+_local: dict[Path, InlineHost] = {}
+
+
+@contextmanager
+def serving_locally(root: Path) -> Iterator[HostClient]:
+    """A client of a Host served at `root` in this process, with process workers, until the block exits.
+
+    Its live jobs are stopped when the block exits, unless it serves a venue session, whose controller ends its own.
+    `restart_local` ends it and serves the root with a new one.
+    """
+    from tests.support.host import job_row, wait_until
+
+    client = HostClient(root, interpreter=None)
+    client.prohibit_start()
+    _local[client.root] = InlineHost(client.root, executor=None)
+    try:
+        yield client
+    finally:
+        served = _local.pop(client.root)
+        if served.running():
+            try:
+                rows = client.jobs()
+            except HostError as error:
+                if error.code not in ("session_fenced", "session_closing"):
+                    raise
+                rows = []
+            live = [job["id"] for job in rows if job["outcome"] is None]
+            if live:
+                client.stop(live, "force")
+                wait_until(lambda: all(job_row(client, job_id)["outcome"] is not None for job_id in live))
+        served.stop()
+        client.close()
+
+
+def served_locally(root: Path) -> InlineHost | None:
+    """The Host `serving_locally` serves at `root`, if it serves one there."""
+    return _local.get(root)
+
+
+def restart_local(root: Path) -> None:
+    """End the Host served locally at `root` as a signal ends one, and serve the root with a new one."""
+    _local[root].stop()
+    _local[root] = InlineHost(root, executor=None)

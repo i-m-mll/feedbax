@@ -92,24 +92,6 @@ def stop_host(client: HostClient, ping) -> None:
         wait_until(lambda: not client.address.exists())
 
 
-def test_detached_watchdog_restarts_a_killed_host_before_cutoff(tmp_path):
-    bootstrap = tmp_path / "venue"
-    client, ping, calls, _ = start_venue(bootstrap, ends_at_ms=int(time.time() * 1000) + 3_600_000)
-    pid, stream_id = wait_until(ping)
-    supervisor = psutil.Process(pid).ppid()
-    assert str(bootstrap / "watchdog.py") in psutil.Process(supervisor).cmdline()
-    try:
-        os.kill(pid, signal.SIGKILL)
-        replacement, replacement_stream = wait_until(replacement_of(ping, pid))
-        assert replacement_stream == stream_id
-        assert psutil.Process(replacement).ppid() == supervisor
-        assert not calls.exists()
-    finally:
-        os.kill(supervisor, signal.SIGKILL)
-        wait_until(lambda: not psutil.pid_exists(supervisor))
-        stop_host(client, ping)
-
-
 @pytest.mark.round(
     "The watchdog restarts a killed venue Host and, at a real cutoff some seconds later, retries"
     " termination until it is confirmed."
@@ -121,9 +103,12 @@ def test_detached_watchdog_recovers_host_then_retries_termination(tmp_path):
     client, ping, calls, confirmation = start_venue(tmp_path / "venue", ends_at_ms=ends_at_ms)
     try:
         pid, stream_id = wait_until(ping)
+        supervisor = psutil.Process(pid).ppid()
+        assert str(tmp_path / "venue" / "watchdog.py") in psutil.Process(supervisor).cmdline()
         os.kill(pid, signal.SIGKILL)
-        _, replacement_stream = wait_until(replacement_of(ping, pid))
+        replacement, replacement_stream = wait_until(replacement_of(ping, pid))
         assert replacement_stream == stream_id
+        assert psutil.Process(replacement).ppid() == supervisor
         assert not calls.exists()
         wait_until(confirmation.exists)
         timestamps = [int(line) for line in calls.read_text().splitlines()]

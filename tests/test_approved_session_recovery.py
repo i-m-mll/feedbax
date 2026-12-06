@@ -170,8 +170,8 @@ def _approval_row(driver, quote_id):
         ).fetchone()
 
 
-def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, monkeypatch, host):
-    folders, foreign = _local_project(tmp_path, monkeypatch, host)
+def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, monkeypatch, local_host):
+    folders, foreign = _local_project(tmp_path, monkeypatch, local_host)
     reviewed = folders.read_plan(PROJECT, revision=None)
     challenges = []
 
@@ -212,9 +212,9 @@ def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, mo
 
 
 def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
-    tmp_path, monkeypatch, host, record_property,
+    tmp_path, monkeypatch, local_host, record_property,
 ):
-    folders, foreign = _local_project(tmp_path, monkeypatch, host)
+    folders, foreign = _local_project(tmp_path, monkeypatch, local_host)
     raw = document_project(authored_documents())
     base = raw["steps"].pop("train")
     for index in range(100):
@@ -271,8 +271,8 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
 
 
 @pytest.fixture
-def installed_runpod(tmp_path, monkeypatch, host):
-    folders, _ = _local_project(tmp_path, monkeypatch, host)
+def installed_runpod(tmp_path, monkeypatch, local_host):
+    folders, _ = _local_project(tmp_path, monkeypatch, local_host)
     source = tmp_path / "source"
     package = source / "feedbax"
     package.mkdir(parents=True)
@@ -420,7 +420,8 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
     "A controller process is killed after approval, and its restart delivers the selection to a"
     " venue Host with real workers."
 )
-def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_path, monkeypatch, host):
+def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_path, monkeypatch, private_host):
+    host = private_host
     from feedbax.contracts.studio_project import StudioProjectRename
 
     folders, foreign = _local_project(tmp_path, monkeypatch, host)
@@ -494,8 +495,11 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
     assert restarted.inventory() == (foreign,)
 
 
-def test_recovered_opening_failure_closes_the_original_machine(tmp_path, monkeypatch, host):
-    folders, foreign = _local_project(tmp_path, monkeypatch, host)
+@pytest.mark.round(
+    "A controller process is killed after it acquires a machine, and its restart closes that machine when opening fails."
+)
+def test_recovered_opening_failure_closes_the_original_machine(tmp_path, monkeypatch, private_host):
+    folders, foreign = _local_project(tmp_path, monkeypatch, private_host)
     quote_id = _kill_controller(tmp_path, "after-acquisition")
     challenges = []
 

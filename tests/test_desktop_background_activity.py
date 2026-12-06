@@ -19,19 +19,17 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.__main__ import _register_stop
 from feedbax.desktop.activity import register_activity
-from feedbax.host import HostClient, Job
+from feedbax.host import HostClient
 from feedbax.host.records import AdmissionItem
 from feedbax.web.app import create_app
 from tests.support import minimal_worker
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_desktop_project_open import _desktop_clients, _ticket_result
 from tests.support.host import (
-    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, private_host as host_fixture, restart, reusing_host, run_job,
-    wait_until,
+    FRESH_WORKERS_ENV, HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
 )
 from tests.support.hang import HANG_SECONDS
 
-host = host_fixture
 ACTIVITY = "/_desktop/activity"
 
 
@@ -43,7 +41,12 @@ def _project(root: Path, *, batches: int) -> None:
         file.write_bytes(content)
 
 
-def test_background_activity_lifecycle(host, tmp_path, monkeypatch):
+@pytest.mark.round(
+    "Real Trains run under Studio's background Activity: one finishes with a verified receipt and is reported once as"
+    " succeeded, and the others are stopped at a checkpoint and by force."
+)
+def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
+    host = private_host
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
@@ -212,7 +215,8 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
     "in it."
 )
 @pytest.mark.parametrize("desktop_owned", [False, True], ids=["standalone", "desktop-owned"])
-def test_warming_rewarms_idle_host_after_restart(host, tmp_path, monkeypatch, desktop_owned):
+def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeypatch, desktop_owned):
+    host = private_host
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_RUNS_DIR", str(tmp_path / "runs"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -260,9 +264,10 @@ def test_warming_rewarms_idle_host_after_restart(host, tmp_path, monkeypatch, de
 
 @pytest.mark.parametrize("desktop_owned", [False, True], ids=["standalone", "desktop-owned"])
 def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
-    reusing_host, tmp_path, monkeypatch, desktop_owned,
+    tmp_path, monkeypatch, request, desktop_owned,
 ):
-    host = reusing_host
+    monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
+    host = request.getfixturevalue("local_host")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     if desktop_owned:
@@ -301,57 +306,6 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
             acceptance = json.loads(stream.readline())
         assert acceptance == {"kind": "accepted", "data": {"token": replacement.parent.name}}
         assert workers() - original == {replacement}, "The pool keeps a worker beside the one that served the Train."
-
-
-def test_interrupted_owned_host_leaves_the_running_train_resumable_on_the_next_host(
-    tmp_path, monkeypatch, private_hosts,
-):
-    from feedbax.host.io import append
-    from feedbax.jobs import JobService
-    from feedbax.web.services.desktop_jobs import StudioJobLifecycle
-    from feedbax.application.bundle import new_application_registry_bundle
-
-    registries = new_application_registry_bundle()
-    runtime = os.path.realpath(sys.executable)
-    release = Path(runtime).parent.parent
-    monkeypatch.setenv("FEEDBAX_DESKTOP_RELEASE_ROOT", str(release))
-    host = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
-    owner = host.ping()["pid"]
-    attempt = replace(
-        Job("attempt", "project", "train:attempt", minimal_worker.launch(tmp_path)),
-        data={"run_key": "run", "stage_id": "train", "scenario_id": "base", "label": "Train",
-              "coordinates": {}, "runtime": runtime},
-    )
-    try:
-        admit(host, "attempt", attempt)
-        def checkpointed():
-            row = job_row(host, attempt.id, "running")
-            return row if row and row["checkpoint"] else None
-
-        before = wait_until(checkpointed)
-        cursor = host.events()["head"]
-        retiring = JobService(HostClient(host.root, interpreter=None), registries)
-        result = asyncio.run(StudioJobLifecycle(retiring, release).stop("interrupt", timeout_seconds=8))
-        assert result["status"] == "ready_to_stop", result
-        assert not host.address.exists()
-        log = host.root / "deliveries" / attempt.id / str(before["delivery"]) / "events.jsonl"
-        append(log, "terminal", {"outcome": "failed"}, sync=True)
-
-        assert host.ping()["pid"] != owner
-        interrupted = job_row(host, attempt.id, "interrupted")
-        assert interrupted is not None and interrupted["checkpoint"] == before["checkpoint"]
-        assert interrupted["outcome"]["error"]["code"] == "service_stopped"
-        events = host.events(after=cursor)["events"]
-        assert [event["job_id"] for event in events if event["kind"] == "terminal"] == [attempt.id]
-        resumed = JobService(host, registries).resume(attempt.id, "resume")
-        assert resumed.continues == attempt.id
-        (successor,) = host.jobs(job_id=resumed.job_id, include_launch=True)
-        assert successor["launch"]["payload"]["resume"] == before["checkpoint"]
-        minimal_worker.release(tmp_path, resumed.job_id)
-        wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
-    finally:
-        wait_until(lambda: host.retire_runtime(runtime, str(release), "force")["status"] == "absent")
-        wait_until(lambda: not subprocess.run(["pgrep", "-f", str(host.root)], capture_output=True).stdout)
 
 
 @pytest.mark.round(

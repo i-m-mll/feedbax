@@ -275,6 +275,7 @@ def _project_backend(root: Path, *command: str):
         end_group(process)
 
 
+@pytest.mark.round("A desktop backend's parent process starts its worker before it has imported Studio's application.")
 def test_project_backend_parent_starts_workers_without_importing_their_applications(studio_root):
     code = """
 import runpy
@@ -295,6 +296,10 @@ runpy.run_module("feedbax.desktop.serve", run_name="__main__", alter_sys=True)
         pass
 
 
+@pytest.mark.round(
+    "A project's desktop backend is started twice in a real environment, and its second start compiles only the"
+    " module edited between them."
+)
 def test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code(tmp_path, studio_root):
     """Caught: opening an unchanged project compiles Feedbax, its package or the standard library from source again, or
     runs a module's old code after a save of the same length and time."""

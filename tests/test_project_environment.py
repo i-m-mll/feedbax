@@ -10,12 +10,12 @@ from fastapi.testclient import TestClient
 
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
+from scripts.studio_dev import backend_runtime
 from tests.support.environment_project import (
     OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project, write_project,
 )
 from tests.support.hang import HANG_SECONDS
 
-REPO = Path(__file__).resolve().parents[1]
 
 
 def _window_map(client: TestClient, project_id: str) -> dict:
@@ -26,9 +26,9 @@ def _window_map(client: TestClient, project_id: str) -> dict:
     return response.json()
 
 
-def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_run(host, tmp_path, monkeypatch):
+def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_run(local_host, tmp_path, monkeypatch):
     """Caught: one "Unknown operation" per step that needs the package, or the steps planning as if it were there."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     projects = tmp_path / "projects"
     write_project(projects / "absent", rollout_project(OPERATION, OPERATION, "feedbax.no_such_operation"))
     with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
@@ -48,9 +48,9 @@ def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_ru
     assert status["analysis-0"] == status["analysis-1"] == "cannot_run"
 
 
-def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem(host, tmp_path, monkeypatch):
+def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem(local_host, tmp_path, monkeypatch):
     """Caught: an absent component reading "unknown leaf type" on each Train row instead of naming its package."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     write_project(tmp_path / "projects" / "component", trained_project())
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         plan = _window_map(client, "component")
@@ -61,9 +61,9 @@ def test_a_model_component_from_a_package_it_cannot_load_is_the_same_one_problem
     assert {problem["step"] for problem in problems if problem["code"] == "missing_package"} == {"train"}
 
 
-def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_problem(host, tmp_path, monkeypatch):
+def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_problem(local_host, tmp_path, monkeypatch):
     """Caught: an Evaluate of an untrained Model reading "unknown leaf type" instead of naming the component's package."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     write_project(tmp_path / "projects" / "authored", authored_model_project())
     with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
         plan = _window_map(client, "authored")
@@ -79,9 +79,9 @@ def test_an_authored_model_with_a_component_it_cannot_load_is_the_same_one_probl
     assert {row["status"] for row in plan["window_map"]["rows"]} == {"cannot_run"}
 
 
-def test_a_project_without_an_environment_is_told_so(host, tmp_path, monkeypatch):
+def test_a_project_without_an_environment_is_told_so(local_host, tmp_path, monkeypatch):
     """Caught: a project outside any uv project is told to install a package, which nothing would ever load."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     folder = write_project(tmp_path / "loose", rollout_project(OPERATION))
     assert not any((directory / "pyproject.toml").exists() for directory in (folder, *folder.parents))
     with TestClient(create_app(
@@ -101,15 +101,10 @@ def test_a_stale_lock_stops_the_launch_with_uvs_reason(tmp_path):
     pyproject = tmp_path / "repository" / "pyproject.toml"
     pyproject.write_text(pyproject.read_text().replace('dependencies = ["feedbax[web]"]', 'dependencies = ["feedbax[web]", "idna"]'))
     lock = (tmp_path / "repository" / "uv.lock").read_bytes()
-    launched = subprocess.run(
-        [sys.executable, "-B", "-m", "scripts.studio_dev", "--home", str(tmp_path / "home"), "--project", str(folder)],
-        cwd=REPO, capture_output=True, text=True, timeout=HANG_SECONDS,
-    )
-    assert launched.returncode != 0
-    assert "--check" in launched.stderr and "uv lock" in launched.stderr, launched.stderr
+    refusal = backend_runtime(folder)
+    assert isinstance(refusal, str) and "--check" in refusal and "uv lock" in refusal, refusal
     assert (tmp_path / "repository" / "uv.lock").read_bytes() == lock
     assert not (tmp_path / "repository" / ".venv").exists()
-    assert not (tmp_path / "home").exists()
 
 
 def test_a_package_module_that_fails_to_import_is_reported_not_fatal(tmp_path):
@@ -127,19 +122,25 @@ def test_a_package_module_that_fails_to_import_is_reported_not_fatal(tmp_path):
         "[feedbax.plugins]\nenvironment_fixture = environment_fixture\n",
     )
     shutil.copytree(repository / PACKAGE_SOURCE, site / "environment_fixture")
-    probe = (
-        "from feedbax.application.composition import compose_application, load_application; import asyncio; "
-        "state = asyncio.run(compose_application()); (failure,) = state.failures; "
-        "print(failure.source.distribution, failure.module, failure.error)"
-    )
+    # Tolerating a package's failure is a mode of the whole process, so the strict and tolerant loads run in one
+    # fresh interpreter, strict first.
+    probe = """
+import asyncio
+from feedbax.application.composition import compose_application, load_application
+try:
+    load_application()
+except Exception as error:
+    print("strict", error)
+else:
+    raise SystemExit("A package that fails to import loaded strictly.")
+(failure,) = asyncio.run(compose_application()).failures
+print("tolerant", failure.source.distribution, failure.module, failure.error)
+"""
     served = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, timeout=HANG_SECONDS,
         env=os.environ | {"PYTHONPATH": str(site)},
     )
     assert served.returncode == 0, served.stderr
-    assert served.stdout.startswith("environment-fixture environment_fixture ") and "line" in served.stdout
-    strict = subprocess.run(
-        [sys.executable, "-c", "from feedbax.application.composition import load_application; load_application()"],
-        capture_output=True, text=True, timeout=HANG_SECONDS, env=os.environ | {"PYTHONPATH": str(site)},
-    )
-    assert strict.returncode != 0 and "environment_fixture" in strict.stderr
+    strict, tolerant = served.stdout.splitlines()
+    assert strict.startswith("strict ") and "environment_fixture" in strict
+    assert tolerant.startswith("tolerant environment-fixture environment_fixture ") and "line" in tolerant

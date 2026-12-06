@@ -15,7 +15,8 @@ Studio server. `private_hosts` is where a test starts Hosts of its own, and it e
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
 
 `inline_host` is a Host in the pytest process whose jobs run in it too (`tests/support/inline_host.py`); it starts
-no process and is shared and cleaned up like `host`.
+no process and is shared and cleaned up like `host`. `local_host` is a Host of the test's own in the pytest
+process whose workers are real processes; it starts no Host process.
 
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
@@ -58,14 +59,10 @@ PENDING_SENTENCE = "Awaits its in-process form."
 PENDING = (
     "tests/test_analyze_choices.py",
     "tests/test_analyze_objective.py",
-    "tests/test_approved_session_recovery.py",
     "tests/test_blocked_inputs.py",
     "tests/test_canonical_evaluate_admission.py",
     "tests/test_canonical_train_admission.py",
     "tests/test_checkpoint_placement.py",
-    "tests/test_desktop_background_activity.py",
-    "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
-    "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
     "tests/test_document_evaluate_variations.py",
     "tests/test_document_train_pair.py",
     "tests/test_effective_model_sweeps.py",
@@ -76,15 +73,12 @@ PENDING = (
     "tests/test_evaluate_own_sweeps.py",
     "tests/test_exact_operation_checkpoint.py",
     "tests/test_external_model_owner.py",
-    "tests/test_host_load_limits.py",
-    "tests/test_host_session_attachment.py::test_real_attachments_share_host_and_adoption_fences_old_controller",
     "tests/test_list_inputs.py",
     "tests/test_list_subsets.py",
     "tests/test_listed_set_noise.py",
     "tests/test_live_evaluate.py",
     "tests/test_live_evaluate_qualification.py",
     "tests/test_loaded_model_execution.py",
-    "tests/test_local_job_host.py",
     "tests/test_managed_derivative_operations.py",
     "tests/test_managed_dynamics_operations.py",
     "tests/test_managed_evaluate_store.py",
@@ -92,14 +86,11 @@ PENDING = (
     "tests/test_map_dims.py::test_mapped_and_listed_outputs_stack_by_their_labels_when_run",
     "tests/test_model_archive.py",
     "tests/test_model_document_plan.py",
-    "tests/test_plan_jobs_read.py",
     "tests/test_portable_loaded_model.py",
     "tests/test_progressive_plan.py::test_a_windows_first_plan_requests_join_the_early_read",
     "tests/test_progressive_plan.py::test_the_early_read_reads_the_results_and_writes_nothing",
     "tests/test_progressive_plan.py::test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_one",
     "tests/test_project_analyze_plan.py",
-    "tests/test_project_environment.py",
-    "tests/test_project_environment.py::test_a_stale_lock_stops_the_launch_with_uvs_reason",
     "tests/test_project_parsimony.py",
     "tests/test_replay_response.py",
     "tests/test_report_table_run.py",
@@ -112,26 +103,18 @@ PENDING = (
     "tests/test_saved_metric_condition.py",
     "tests/test_saved_update_series.py",
     "tests/test_select_operation.py",
-    "tests/test_session_rehearsal.py",
     "tests/test_shipped_linear_controller.py",
     "tests/test_stability_operations.py",
     "tests/test_studio_costs.py::test_a_field_edit_reads_the_saved_plan_once",
     "tests/test_studio_costs.py::test_a_repeated_plan_read_compiles_nothing_and_opens_no_object",
     "tests/test_studio_costs.py::test_the_first_figure_read_opens_only_that_figures_result_at_either_size",
     "tests/test_studio_costs.py::test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size",
-    "tests/test_studio_folder_launcher.py::test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket",
-    "tests/test_studio_folder_launcher.py::test_a_backend_that_exits_by_itself_ends_the_launcher_with_its_code",
-    "tests/test_studio_job_activity.py",
-    "tests/test_studio_launcher.py",
-    "tests/test_studio_launcher.py::test_a_test_launcher_and_its_host_exit_with_the_test_runner",
     "tests/test_studio_trial_authoring.py",
     "tests/test_submission_actor.py",
     "tests/test_synthesis_runtime.py",
     "tests/test_target_profiles.py",
     "tests/test_text_project_status_cli.py",
     "tests/test_trial_gain.py",
-    "tests/test_venue_watchdog.py::test_detached_watchdog_restarts_a_killed_host_before_cutoff",
-    "tests/test_worker_reuse.py",
 )
 """Tests in the round tier until they are converted to run in process.
 
@@ -254,8 +237,14 @@ def restart(host: HostClient) -> None:
     """Kill the Host at `host.root` and wait until a new Host answers there.
 
     A Host started by `host` comes back with its fixed environment and its Train worker warmed again; a
-    `private_host` comes back through the client, with the environment of the moment.
+    `private_host` comes back through the client, with the environment of the moment; a `local_host` is ended and
+    its root served by a new one in this process.
     """
+    from tests.support.inline_host import restart_local, served_locally
+
+    if served_locally(host.root) is not None:
+        restart_local(host.root)
+        return
     before = host.ping()["pid"]
     if before == os.getpid():
         raise AssertionError("An `inline_host` runs in the test process and cannot be restarted; mark the test `round`.")
@@ -512,6 +501,18 @@ def inline_host(_shared_inline_host) -> Iterator[HostClient]:
         yield _client(inline.root)
         _stop_live(admin)
         admin.policy(**policy)
+
+
+@pytest.fixture
+def local_host(tmp_path) -> Iterator[HostClient]:
+    """A Host of the test's own, served in this process, whose workers are real processes; see `serving_locally`.
+
+    `restart` ends it and serves its root with a new one, as a signal ends a Host process and a client starts another.
+    """
+    from tests.support.inline_host import serving_locally
+
+    with serving_locally(tmp_path / "local-host") as client, _following(client.root, ""):
+        yield client
 
 
 @pytest.fixture
