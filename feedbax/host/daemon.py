@@ -32,7 +32,7 @@ from feedbax.host.protocol import (
 )
 from feedbax.host.session import SessionFence
 from feedbax.host.source import host_source
-from feedbax.host.store import Store, StorePublicationPending
+from feedbax.host.store import TERMINAL, Store, StorePublicationPending
 
 LOG_LINE_LIMIT = 8192
 EVENT_LINE_LIMIT = 2 * 1024 * 1024
@@ -941,20 +941,15 @@ class Host:
                     return self.store.events(after, projects, limit)
 
     def _collection_receipts(self, job_id: str | None = None) -> dict[str, str]:
-        query = """SELECT id, state, outcome FROM jobs
-                   WHERE state IN ('succeeded', 'stopped') AND outcome IS NOT NULL"""
+        """Each terminal attempt's evidence: its success receipt, or else its Train entry."""
+        query = f"""SELECT id, CASE WHEN state='succeeded' THEN json_extract(outcome, '$.store_success')
+                          ELSE train_entry END AS evidence
+                   FROM jobs WHERE state IN {TERMINAL} AND evidence IS NOT NULL"""
         rows = (
             self.store.db.execute(query + " ORDER BY seq") if job_id is None
             else self.store.db.execute(query + " AND id=?", (job_id,))
         )
-        receipts = {}
-        for row in rows:
-            outcome = json.loads(row["outcome"])
-            key = "store_success" if row["state"] == "succeeded" else "store_job_entry"
-            ref = outcome.get(key)
-            if ref is not None:
-                receipts[row["id"]] = ContentObjectRef.model_validate(ref).sha256
-        return receipts
+        return {row["id"]: ContentObjectRef.model_validate(json.loads(row["evidence"])).sha256 for row in rows}
 
     def _session_status(self, fence: SessionFence) -> SessionStatus:
         state = fence.state

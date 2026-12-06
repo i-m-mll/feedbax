@@ -266,6 +266,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         assert read_result_evidence(destination, result) is not None
         exact = read_train_job(destination, cut)
         assert result.request == exact.request and result.inputs == exact.inputs
+        assert read_train_job(destination, resumed.job_id).inputs == exact.inputs
         recovered = exact.recovery.pointer
         assert result.recovery == CheckpointOccurrenceRef(
             run_id=recovered.run_id, transaction_id=recovered.transaction_id, manifest_sha256=recovered.manifest_sha256,

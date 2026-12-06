@@ -33,7 +33,8 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
 from feedbax.persistence.train_job import (
-    TrainJobEntry, _closure, _entry_ref, _job_ref, _origins, _read_entry, _verify_checkpoints, _verify_entry, extends,
+    TrainJobEntry, _closure, _entry_ref, _job_ref, _origins, _read_entry, _verify_added, _verify_entry,
+    advance_train_job, extends, held_train_job_ref,
 )
 
 type StoreEndpoint = ImmutableArtifactBlobProvider | RemoteStore
@@ -196,7 +197,7 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
             objects = receipts.walk(closure)
         else:
             assert selection.held is not None
-            _verify_checkpoints(store, entry, held=len(held.checkpoints))
+            _verify_added(store, entry, entry.checkpoints[len(held.checkpoints):], held=held.recovery.metrics_prefix)
             origins = ()
             known = {ref.sha256 for ref in receipts.walk(_closure(store, selection.held, held))}
             objects = tuple(ref for ref in receipts.walk(closure) if ref.sha256 not in known)
@@ -477,20 +478,14 @@ def _collect_train_job(
     progress: Callable[[StoreTransferProgress], None] | None = None,
 ) -> TrainJobEntry:
     """Advance a Train attempt's Resume custody from the entry ``destination`` holds."""
-    name = _job_ref(attempt)
-    raw = destination.read_ref(name)
-    held_closure = read_store_closure_ref(raw) if raw is not None else None
-    held = _entry_ref(held_closure, None) if held_closure is not None else None
+    held = held_train_job_ref(destination, attempt)
     selection = _TrainSource(attempt=attempt, request_id=request_id, expected=expected, held=held)
     with _transfer_inventory(source, destination, selection) as inventory:
-        _entry_ref(inventory.closure, selection.expected)
-        update = _RefUpdate(name=name, expected=held_closure)
-        current = _ref_before(destination, inventory.closure, update)
-        if current == inventory.closure.model_dump(mode="json"):
+        ref = _entry_ref(inventory.closure, selection.expected)
+        if ref == held_train_job_ref(destination, attempt):
             return _selected_train(destination, inventory.closure, selection)[0]
         _bring_objects(source, destination, inventory, progress=progress)
         entry, previous = _selected_train(destination, inventory.closure, selection)
-        _verify_checkpoints(destination, entry, held=len(previous.checkpoints) if previous is not None else 0)
         if previous is None:
             receipts = ReceiptClosure(destination)
             for origin in _origins(entry):
@@ -499,8 +494,8 @@ def _collect_train_job(
                     origin, attempt=receipt.attempt, request_id=receipt.request.id,
                     supersession_times=inventory.supersession_times, promote=False,
                 )
-            SuccessView(destination).verify_bindings(entry.request, entry.inputs)
-        _publish(destination, inventory, update, current)
+        if advance_train_job(destination, entry) != ref:
+            raise ValueError("Collected Train entry differs from its source closure")
         return entry
 
 
