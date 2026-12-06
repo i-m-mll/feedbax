@@ -1609,6 +1609,14 @@ class ProjectFolder:
                 documents[file.id] = file.document
             else:
                 steps[file.id] = file.step
+        for file in files:
+            if isinstance(file, CreateNamedDocument) and isinstance(file.document, BasedDocument):
+                composed = compose_document(documents.get, file.id, regions=self._stored_regions)
+                if (
+                    isinstance(composed, ProjectDiagnostic) and composed.code is ResolutionCode.INVALID_DELTA
+                    and composed.document == file.id
+                ):
+                    raise ProjectFolderInvalid(f"{composed.document_path}: {composed.detail}")
         project = Project(documents=documents, steps=steps, sweep=text.project.sweep)
         try:
             encoded = dump_text_project(project, text.configuration, registries=self._stored_regions, only=additions)
