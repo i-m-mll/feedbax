@@ -280,8 +280,8 @@ def test_root_rename_keeps_different_bindings_in_the_same_variant(tmp_path):
         assert selections(folders.read("rename-variant").revision) == before
 
 
-def test_revision_bound_task_and_objective_edits_run_on_host(private_host, tmp_path, monkeypatch):
-    host = private_host
+def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_path, monkeypatch):
+    host = inline_host
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     app = create_app(projects_dir=tmp_path / "projects")
     with TestClient(app) as client:

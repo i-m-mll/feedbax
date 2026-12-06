@@ -40,17 +40,24 @@ class _Gate:
 
     def __init__(self) -> None:
         self.reached, self.opened = Event(), Event()
+        self.held: list[Thread] = []
 
     def wait(self) -> None:
+        self.held.append(current_thread())
         self.reached.set()
         assert self.opened.wait(HANG_SECONDS)
 
 
 @pytest.fixture
 def gate():
+    """A gate, opened when the test ends; a read ahead that it held is then waited for, so that it ends in its test."""
     gate = _Gate()
     yield gate
     gate.opened.set()
+    for thread in gate.held:
+        if thread.name == "plan-read-ahead":
+            thread.join(HANG_SECONDS)
+            assert not thread.is_alive()
 
 
 def _hold(monkeypatch, gate: _Gate, owner, name: str) -> None:

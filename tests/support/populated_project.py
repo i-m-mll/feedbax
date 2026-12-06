@@ -2,8 +2,8 @@
 
 `populated_project` has the five kinds of step a project grows by, repeated. Its Evaluates run a Model that
 no Train makes, so every Evaluate, analysis, figure and Report has a real saved result and nothing trains;
-its Trains are never run. `saved_project` runs it on a Host of its own and keeps the folder, by what it was
-built from, for every later test run and for the browser tests.
+its Trains are never run. `saved_project` runs it in a process of its own, on an inline Host whose jobs run in
+that process, and keeps the folder, by what it was built from, for every later test run and for the browser tests.
 """
 
 from copy import deepcopy
@@ -142,22 +142,23 @@ def _kept(steps: int) -> Path:
 
 
 def _run_everything(root: Path, steps: int) -> None:
-    """Write the project in `root`, and run every step but the Trains on a Host that ends with this process."""
+    """Write the project in `root`, and run every step but the Trains on an inline Host in this process."""
     from fastapi.testclient import TestClient
 
     from feedbax.desktop.release import AppPaths
     from feedbax.host import HostClient
-    from feedbax.host.client import owned_host
     from feedbax.web.app import create_app
+    from tests.support.inline_host import InlineHost
 
     write_project(root / NAME, steps)
     with tempfile.TemporaryDirectory(prefix="feedbax-populated-") as home:
-        paths = AppPaths.resolve(instance_root=Path(home))
+        paths = AppPaths.resolve(instance_root=Path(home).resolve())
         paths.configure_studio(desktop=False)
-        interpreter = Path(sys.executable)
+        inline = InlineHost(paths.host)
+        host = HostClient(paths.host, interpreter=None)
         # Studio closes the Host client it is given when it stops, so it gets its own.
-        with owned_host(paths.host, interpreter) as host, TestClient(create_app(
-            projects_dir=root, host=HostClient(paths.host, interpreter=interpreter), automatic_run="off",
+        with TestClient(create_app(
+            projects_dir=root, host=HostClient(paths.host, interpreter=None), automatic_run="off",
         )) as client:
             url = f"/api/projects/{NAME}"
             revision = client.get(url).json()["revision"]
@@ -175,6 +176,7 @@ def _run_everything(root: Path, steps: int) -> None:
             failed = [job["outcome"] for job in host.jobs() if job["state"] != "succeeded"]
             if failed:
                 raise RuntimeError(json.dumps(failed, default=str))
+        inline.stop()
 
 
 if __name__ == "__main__":
