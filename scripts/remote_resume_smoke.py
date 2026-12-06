@@ -427,8 +427,8 @@ class Smoke:
             return (max(reached), progressed) if reached else None
 
         held, progressed = self.studio.wait(f"a held checkpoint at {after} or later", ready)
-        self.machines.end(session)
         deleted = time.monotonic()
+        self.machines.end(session)
         if deleted - sync.advanced > self.progress_seconds:
             raise Inconclusive(
                 f"{name}: the Train's progress was last seen to advance {deleted - sync.advanced:.1f} s before the "
