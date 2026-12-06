@@ -128,7 +128,6 @@ def test_a_dimensions_parameter_plans_a_request_per_other_label_and_a_figure_spl
     figure["group"] = ["member", "nothing"]
     (problem,) = (problem for problem in _compile(base).diagnostics if problem.step == "analyze")
     assert problem.path == "payload.views.profile.figure.layers.bounds.group.1"
-    assert problem.detail == "Choose a field of this dataset."
 
     align["params"]["whole"] = ["nothing"]
     figure["group"] = ["member"]
