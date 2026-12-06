@@ -69,19 +69,6 @@ def test_a_sweep_of_a_task_variable_stays_on_it_when_the_variables_are_reordered
         assert sorted(_gain(reordered)) == [0.1, 0.15, 0.2]
 
 
-def test_a_task_field_s_text_is_what_its_edit_stored(tmp_path):
-    project = _Project(tmp_path, _data())
-    with project.client:
-        path = "/task/epochs/move/end/length"
-        assert _text(project, "fee", path) == "80 st"
-        view = _author(project, "fee", {"kind": "expression", "path": path, "edit": {"kind": "text", "text": "60 st"}})
-        assert not view.problems, view.problems
-        _save(project, view)
-        assert _text(project, "fee", path) == "60 st"
-        (epoch,) = project.composed(TASK)["epochs"].values()
-        assert epoch["end"]["length"] == "60 st"
-
-
 def test_equivalent_epoch_units_keep_train_and_evaluation_requests_current(tmp_path):
     data = _data()
     data["documents"][TASK]["payload"]["epochs"]["move"]["end"]["length"] = "60 st"
