@@ -3,6 +3,7 @@
 The 1-minute load average at the start and end is recorded to read the wall time by; it gates nothing.
 `reaped_cpu_seconds` is the exact CPU of the pytest process tree that
 was waited for; the profile's `cpu` adds the Hosts and job workers that left it.
+It fails when a test not marked `round` spawned a Host or a Studio server, naming the test.
 Records go to the shared test cache unless `--out` names a directory.
 Arguments after `--` are passed to pytest, which is how a small selection is recorded.
 """
@@ -98,6 +99,12 @@ def main(argv=None) -> int:
         "profile": str(profile),
     }
     print(json.dumps(summary))
+    servers = {name: test["servers"] for name, test in data.get("tests", {}).items() if test.get("servers")}
+    if servers:
+        print("Fast-tier tests spawned a Host or a Studio server:", file=sys.stderr)
+        for name, roles in sorted(servers.items()):
+            print(f"  {name}: {', '.join(roles)}", file=sys.stderr)
+        return result.returncode or 1
     return result.returncode
 
 

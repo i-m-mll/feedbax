@@ -560,8 +560,12 @@ def pytest_command(
     suite_profile: str = "core",
     runner_args: Sequence[str] | None = None,
     collection_roots: Sequence[str] = ("tests",),
+    fast_tier: bool = False,
 ) -> list[str]:
+    """The pytest command of a profile; `fast_tier` leaves out the `slow` and `round` tests."""
     marker_expression = SUITE_MARKER_EXPRESSIONS[suite_profile]
+    if fast_tier:
+        marker_expression = f"({marker_expression}) and not slow and not round"
     resolved_runner_args = xdist_args() if runner_args is None else runner_args
     return [
         sys.executable,
@@ -702,6 +706,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         suite_profile=args.suite_profile,
         runner_args=runner_args,
         collection_roots=collection_roots,
+        fast_tier=selection is not None and scope == "all",
     )
     if args.print_fingerprint:
         fingerprint = build_fingerprint(
