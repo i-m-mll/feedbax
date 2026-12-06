@@ -15,7 +15,8 @@ Studio server. `private_hosts` is where a test starts Hosts of its own, and it e
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
 
 `inline_host` is a Host in the pytest process whose jobs run in it too (`tests/support/inline_host.py`); it starts
-no process and is shared and cleaned up like `host`.
+no process and is shared and cleaned up like `host`. `local_host` is a Host of the test's own in the pytest
+process whose workers are real processes; it starts no Host process.
 
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
@@ -56,24 +57,6 @@ FOLLOWER_THREAD = "studio-job-activity"
 HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
 PENDING_SENTENCE = "Awaits its in-process form."
 PENDING = (
-    "tests/test_approved_session_recovery.py",
-    "tests/test_desktop_background_activity.py",
-    "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
-    "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
-    "tests/test_host_load_limits.py",
-    "tests/test_host_session_attachment.py::test_real_attachments_share_host_and_adoption_fences_old_controller",
-    "tests/test_local_job_host.py",
-    "tests/test_plan_jobs_read.py",
-    "tests/test_project_environment.py",
-    "tests/test_project_environment.py::test_a_stale_lock_stops_the_launch_with_uvs_reason",
-    "tests/test_session_rehearsal.py",
-    "tests/test_studio_folder_launcher.py::test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket",
-    "tests/test_studio_folder_launcher.py::test_a_backend_that_exits_by_itself_ends_the_launcher_with_its_code",
-    "tests/test_studio_job_activity.py",
-    "tests/test_studio_launcher.py",
-    "tests/test_studio_launcher.py::test_a_test_launcher_and_its_host_exit_with_the_test_runner",
-    "tests/test_venue_watchdog.py::test_detached_watchdog_restarts_a_killed_host_before_cutoff",
-    "tests/test_worker_reuse.py",
 )
 """Tests in the round tier until they are converted to run in process.
 
@@ -471,6 +454,18 @@ def inline_host(_shared_inline_host) -> Iterator[HostClient]:
         yield _client(inline.root)
         _stop_live(admin)
         admin.policy(**policy)
+
+
+@pytest.fixture
+def local_host(tmp_path) -> Iterator[HostClient]:
+    """A Host of the test's own, served in this process, whose workers are real processes; see `inline_host_at`.
+
+    `restart` ends it and serves its root with a new one, as a signal ends a Host process and a client starts another.
+    """
+    from tests.support.inline_host import inline_host_at
+
+    with inline_host_at(tmp_path / "local-host", executor=None) as client, _following(client.root, ""):
+        yield client
 
 
 @pytest.fixture

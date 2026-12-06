@@ -26,8 +26,9 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_a_host_of_different_source_bytes_is_refused(host, monkeypatch):
+def test_a_host_of_different_source_bytes_is_refused(local_host, monkeypatch):
     """Caught: a client planning with one Feedbax while a Host of another computes."""
+    host = local_host
     launched = host.ping()
     assert launched["source"] == host_source()
     require_matching_host(host)
@@ -39,6 +40,9 @@ def test_a_host_of_different_source_bytes_is_refused(host, monkeypatch):
     assert host.ping() == launched
 
 
+@pytest.mark.round(
+    "A Studio launcher process, its Host and its backend all exit when the test runner that owns them is killed."
+)
 def test_a_test_launcher_and_its_host_exit_with_the_test_runner(tmp_path):
     """The Studio e2e fixture's launch, whose runner is killed once it serves: no process it started survives."""
     home = tmp_path / "home"

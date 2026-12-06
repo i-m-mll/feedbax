@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import secrets
+import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
@@ -24,10 +25,11 @@ from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration, project_declaration_name
 from feedbax.planner.project_plan import RunKey
-from feedbax.host import HostError
+from feedbax.host import HostClient, HostError
+from feedbax.host.session import initialize_session
 from feedbax.jobs import JobService, take_custody
 from feedbax.orchestration.session import (
-    KeepOpen, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionRequest,
+    KeepOpen, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionRealization, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import CollectedAttempt, SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
@@ -41,6 +43,7 @@ from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
 from tests.test_canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, until_exists, wait_until
+from tests.support.inline_host import inline_host_at
 from tests.support.hang import HANG_SECONDS
 
 
@@ -55,6 +58,44 @@ class _LostAcquisitionReply(LocalVenueProvider):
     def acquire(self, launch):
         super().acquire(launch)
         raise ConnectionError("provider reply lost")
+
+
+class _VenueInProcess(LocalVenueProvider):
+    """A local venue whose Host is served in this process, with process workers, and reached over its socket."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.served = ExitStack()
+
+    def acquire(self, launch):
+        resource = ProviderResource(id=launch.request.id.hex, intent=launch.intent, kind="venue")
+        self._write_resource(resource)
+        return resource
+
+    def realize(self, resource, launch, *, adoption_token, controller_token, opening):
+        directory = self.directory(resource)
+        if (directory / "realization.json").exists():
+            return self.realization(resource)
+        opening("starting_host")
+        initialize_session(
+            directory / "host", session_id=str(launch.request.id), operator=launch.authorization.operator,
+            expires_at=launch.ends_at_ms / 1000, adoption_token=adoption_token, controller_token=controller_token,
+        )
+        self.served.enter_context(inline_host_at(directory / "host", executor=None))
+        realized = SessionRealization(
+            launch=launch, environment=ENVIRONMENT, probe={"python": sys.executable, "placement": {"device": "cpu"}},
+        )
+        (directory / "realization.json").write_text(realized.model_dump_json())
+        return realized
+
+    def client(self, resource, access):
+        client = HostClient(self.directory(resource) / "host", interpreter=None, session=access)
+        client.prohibit_start()
+        return client
+
+    def remove(self, resource):
+        self.served.close()
+        shutil.rmtree(self.directory(resource))
 
 
 def _driver(root, provider):
@@ -121,9 +162,9 @@ def _terminal_without_rpc(database: Path, *, count: int = 2):
     return rows if len(rows) == count and all(row[2] is not None for row in rows) else None
 
 
-def test_remote_stop_accepts_before_contacting_the_venue(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    provider = LocalVenueProvider(tmp_path / "provider")
+def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
+    provider = _VenueInProcess(tmp_path / "provider")
     driver = _driver(tmp_path / "controller", provider)
     profile = SessionTargetProfile(
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,

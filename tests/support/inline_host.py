@@ -294,11 +294,10 @@ def inline_host_at(root: Path, *, executor: Callable[[], Executor] | None = Inli
 
     client = HostClient(root, interpreter=None)
     client.prohibit_start()
-    InlineHost(client.root, executor=executor)
+    served = InlineHost(client.root, executor=executor)
     try:
         yield client
     finally:
-        served = serving_at(client.root)
         if served.running():
             try:
                 rows = client.jobs()

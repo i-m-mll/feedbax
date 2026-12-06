@@ -1,7 +1,14 @@
-"""The Unix-socket client exercises the detached host and real command workers."""
+"""The Host's protocol, dependencies, completions and recovery, with real command workers.
+
+A test's Host is the product's `Host` in this process (`local_host`), so its workers
+are real processes and restarting it is ending this Host object and serving its root with a new one. The tests
+marked `round` are about a Host process itself.
+"""
 
 import asyncio
+from collections.abc import Iterator
 import contextlib
+from contextlib import contextmanager
 import json
 import os
 import shutil
@@ -15,19 +22,29 @@ from pathlib import Path
 import psutil
 import pytest
 
-from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch, owned_host
+from feedbax.host import AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from tests.support import minimal_worker
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import (
-    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, private_host, restart, run_job, until_exists, wait_until,
+    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, until_exists, wait_until,
     wait_until_async,
 )
+from tests.support.inline_host import inline_host_at, serving_at
 
 
-host = private_host
+def _exited(client: HostClient) -> bool:
+    return not serving_at(client.root).running()
 
 
-def test_host_keeps_attempt_and_cursor_across_daemon_restart(host, tmp_path):
+def _ended(pid: int) -> bool:
+    # A worker of a Host in this process is a child of this process, and stays a zombie of it once ended.
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return True
+
+
+def test_host_keeps_attempt_and_cursor_across_daemon_restart(local_host, tmp_path):
     executions = tmp_path / "executions"
     release = tmp_path / "release"
     source = f"""
@@ -41,34 +58,34 @@ print("live", flush=True)
     main = run_job("main", source)
     alias = run_job("alias", source, request=main.request)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(admit, host, "same-token", main)
-        second = pool.submit(admit, host, "same-token", main)
+        first = pool.submit(admit, local_host, "same-token", main)
+        second = pool.submit(admit, local_host, "same-token", main)
         assert first.result() == second.result()
-    attached = admit(host, "attach", alias)
+    attached = admit(local_host, "attach", alias)
     assert attached["items"][0]["job_id"] == main.id
     assert attached["items"][0]["disposition"] == "attached"
-    wait_until(lambda: executions.exists() and job_row(host, main.id, "running"))
-    before = host.jobs_snapshot()
+    wait_until(lambda: executions.exists() and job_row(local_host, main.id, "running"))
+    before = local_host.jobs_snapshot()
     assert before["jobs"][0]["state"] == "running"
-    restart(host)
+    restart(local_host)
     release.touch()
-    finished = wait_until(lambda: job_row(host, main.id, "succeeded"))
+    finished = wait_until(lambda: job_row(local_host, main.id, "succeeded"))
     assert finished["worker_pid"] == before["jobs"][0]["worker_pid"]
     assert finished["delivery"] == 1
     assert executions.read_text().splitlines() == ["started"]
-    assert admit(host, "same-token", main) == first.result()
-    assert host.submissions(token="same-token") == [first.result()]
-    assert admit(host, "repeat-job-id", main)["items"][0]["job_id"] == main.id
-    assert len(host.jobs()) == 1
-    tail = host.events(before["cursor"], projects=["project"])
+    assert admit(local_host, "same-token", main) == first.result()
+    assert local_host.submissions(token="same-token") == [first.result()]
+    assert admit(local_host, "repeat-job-id", main)["items"][0]["job_id"] == main.id
+    assert len(local_host.jobs()) == 1
+    tail = local_host.events(before["cursor"], projects=["project"])
     assert sum(event["kind"] == "terminal" for event in tail["events"]) == 1
     assert any(event["data"].get("line") == "completed" for event in tail["events"])
-    other = host.events(before["cursor"], projects=["other"])
+    other = local_host.events(before["cursor"], projects=["other"])
     assert other["events"] == []
     assert other["cursor"] == tail["head"]
 
 
-def test_publication_releases_one_dependent_without_client(host, tmp_path):
+def test_publication_releases_one_dependent_without_client(local_host, tmp_path):
     release = tmp_path / "release"
     side_effect = tmp_path / "dependent"
     parent = run_job(
@@ -90,17 +107,17 @@ with open(os.environ["FEEDBAX_HOST_EVENT_LOG"], "a") as stream:
         slot="light",
     )
     blocked = run_job("blocked", "", edges=(Edge(parent.id, "checkpoint:8"),))
-    admit(host, "dag", blocked, dependent, parent)
+    admit(local_host, "dag", blocked, dependent, parent)
     wait_until(side_effect.exists)
-    assert job_row(host, parent.id)["state"] == "running"
-    assert job_row(host, parent.id)["checkpoint"] == {"step": 7}
+    assert job_row(local_host, parent.id)["state"] == "running"
+    assert job_row(local_host, parent.id)["checkpoint"] == {"step": 7}
     release.touch()
-    wait_until(lambda: job_row(host, dependent.id, "succeeded"))
-    wait_until(lambda: job_row(host, blocked.id, "blocked"))
+    wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))
+    wait_until(lambda: job_row(local_host, blocked.id, "blocked"))
 
 
 @pytest.mark.parametrize("stop_first", [False, True])
-def test_completion_edges_are_bound_to_one_attempt(host, tmp_path, stop_first):
+def test_completion_edges_are_bound_to_one_attempt(local_host, tmp_path, stop_first):
     """Exercise real daemon scheduling with controlled worker events."""
     deliveries = tmp_path / "deliveries"
     launch = minimal_worker.launch(tmp_path)
@@ -111,53 +128,53 @@ def test_completion_edges_are_bound_to_one_attempt(host, tmp_path, stop_first):
         edges=(Edge(prefix.id),),
         slot="light",
     )
-    submission = admit(host, "phases", successor, prefix)
-    wait_until(lambda: job_row(host, prefix.id)["checkpoint"] == minimal_worker.CHECKPOINT)
-    assert job_row(host, successor.id)["state"] == "queued"
+    submission = admit(local_host, "phases", successor, prefix)
+    wait_until(lambda: job_row(local_host, prefix.id)["checkpoint"] == minimal_worker.CHECKPOINT)
+    assert job_row(local_host, successor.id)["state"] == "queued"
     assert not deliveries.exists()
     if stop_first:
-        assert host.stop([prefix.id], "checkpoint")[0]["state"] == "stopping"
-        assert wait_until(lambda: job_row(host, prefix.id, "stopped"))["checkpoint"]
-        blocked = wait_until(lambda: job_row(host, successor.id, "blocked"))
+        assert local_host.stop([prefix.id], "checkpoint")[0]["state"] == "stopping"
+        assert wait_until(lambda: job_row(local_host, prefix.id, "stopped"))["checkpoint"]
+        blocked = wait_until(lambda: job_row(local_host, successor.id, "blocked"))
         assert blocked["outcome"]["error"]["code"] == "dependency_ended"
         continued = Job("continued", prefix.project, prefix.request, launch, continues=prefix.id)
-        admit(host, "continuation", continued)
+        admit(local_host, "continuation", continued)
         minimal_worker.release(tmp_path, continued.id)
-        wait_until(lambda: job_row(host, continued.id, "succeeded"))
-        assert job_row(host, successor.id)["state"] == "blocked"
+        wait_until(lambda: job_row(local_host, continued.id, "succeeded"))
+        assert job_row(local_host, successor.id)["state"] == "blocked"
         assert not deliveries.exists()
     else:
         minimal_worker.release(tmp_path, prefix.id)
-        finished = wait_until(lambda: job_row(host, successor.id, "succeeded"))
+        finished = wait_until(lambda: job_row(local_host, successor.id, "succeeded"))
         assert finished["delivery"] == 1
-        assert admit(host, "phases", successor, prefix) == submission
+        assert admit(local_host, "phases", successor, prefix) == submission
         assert deliveries.read_text().splitlines() == ["started"]
 
 
-def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(host, tmp_path):
-    host.warm(minimal_worker.launch(tmp_path))
+def test_warm_entrypoint_reports_checkpoint_stop_and_typed_error(local_host, tmp_path):
+    local_host.warm(minimal_worker.launch(tmp_path))
     first = Job("first", "project", "request", minimal_worker.launch(tmp_path))
-    admit(host, "stop", first)
-    wait_until(lambda: job_row(host, first.id, "running"))
-    assert host.stop([first.id], "checkpoint")[0]["state"] == "stopping"
-    stopped = wait_until(lambda: job_row(host, first.id, "stopped"))
+    admit(local_host, "stop", first)
+    wait_until(lambda: job_row(local_host, first.id, "running"))
+    assert local_host.stop([first.id], "checkpoint")[0]["state"] == "stopping"
+    stopped = wait_until(lambda: job_row(local_host, first.id, "stopped"))
     assert stopped["checkpoint"] == minimal_worker.CHECKPOINT
     continued = Job("continued", "project", "request", minimal_worker.launch(tmp_path, fail=True), continues=first.id)
     independent = Job("independent", "project", "request", minimal_worker.launch(tmp_path))
-    admit(host, "rerun", independent)
-    wait_until(lambda: job_row(host, independent.id, "running"))
+    admit(local_host, "rerun", independent)
+    wait_until(lambda: job_row(local_host, independent.id, "running"))
     with pytest.raises(HostError) as refusal:
-        admit(host, "resume", continued)
+        admit(local_host, "resume", continued)
     assert refusal.value.code == "invalid_resume"
-    host.stop([independent.id], "checkpoint")
-    wait_until(lambda: job_row(host, independent.id, "stopped"))
-    admit(host, "resume", continued)
-    failed = wait_until(lambda: job_row(host, continued.id, "failed"))
+    local_host.stop([independent.id], "checkpoint")
+    wait_until(lambda: job_row(local_host, independent.id, "stopped"))
+    admit(local_host, "resume", continued)
+    failed = wait_until(lambda: job_row(local_host, continued.id, "failed"))
     assert failed["continues"] == first.id
     assert failed["outcome"]["error"]["code"] == "update_failed"
 
 
-def test_studio_resume_retires_only_the_continued_attempt(host):
+def test_studio_resume_retires_only_the_continued_attempt(local_host):
     from feedbax.jobs import JobService
     from feedbax.application.bundle import new_application_registry_bundle
 
@@ -175,13 +192,13 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
         data={"run_key": "run", "stage_id": "train", "scenario_id": "base",
               "label": "Train", "coordinates": {}},
     )
-    admit(host, "first", job)
-    service = JobService(host, new_application_registry_bundle())
+    admit(local_host, "first", job)
+    service = JobService(local_host, new_application_registry_bundle())
 
     def stop(job_id):
-        wait_until(lambda: job_row(host, job_id, "running"))
+        wait_until(lambda: job_row(local_host, job_id, "running"))
         service.stop([job_id], "checkpoint")
-        wait_until(lambda: job_row(host, job_id, "stopped"))
+        wait_until(lambda: job_row(local_host, job_id, "stopped"))
 
     def eligible():
         return {row.job_id for row in service.jobs().jobs if "resume" in row.allowed_actions}
@@ -201,7 +218,7 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     )
 
     stop(successor.job_id)
-    restart(host)
+    restart(local_host)
     assert eligible() == {successor.job_id}
     with pytest.raises(HostError) as refusal:
         service.resume(job.id, "retired")
@@ -211,7 +228,7 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     assert newest.continues == successor.job_id
 
 
-def test_force_escalates_and_separates_interruption_from_worker_fault(host, tmp_path):
+def test_force_escalates_and_separates_interruption_from_worker_fault(local_host, tmp_path):
     child_pid = tmp_path / "child-pid"
     ignores_term = run_job(
         "ignores-term",
@@ -224,99 +241,82 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 Path({str(child_pid)!r}).write_text(str(os.getpid()))
 {HELD_UNTIL_STOPPED}""",
     )
-    admit(host, "force", ignores_term)
+    admit(local_host, "force", ignores_term)
     wait_until(lambda: child_pid.exists() and child_pid.read_text())
-    host.stop([ignores_term.id], "force")
+    local_host.stop([ignores_term.id], "force")
     # The worker ignores the stop's SIGTERM and holds until killed, so it ends only by the Host's escalation.
-    stopped = wait_until(lambda: job_row(host, ignores_term.id, "stopped"))
+    stopped = wait_until(lambda: job_row(local_host, ignores_term.id, "stopped"))
     assert stopped["stop_mode"] == "force"
     assert not psutil.pid_exists(int(child_pid.read_text()))
 
     crash = run_job("crash", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
-    admit(host, "crash", crash)
-    outcome = wait_until(lambda: job_row(host, crash.id, "interrupted"))["outcome"]
+    admit(local_host, "crash", crash)
+    outcome = wait_until(lambda: job_row(local_host, crash.id, "interrupted"))["outcome"]
     assert outcome["signal"] == signal.SIGKILL
     assert outcome["error"]["code"] == "worker_interrupted"
 
     fault = run_job("fault", "import os, signal; os.kill(os.getpid(), signal.SIGABRT)")
-    admit(host, "fault", fault)
-    outcome = wait_until(lambda: job_row(host, fault.id, "failed"))["outcome"]
+    admit(local_host, "fault", fault)
+    outcome = wait_until(lambda: job_row(local_host, fault.id, "failed"))["outcome"]
     assert outcome["signal"] == signal.SIGABRT
     assert outcome["error"]["code"] == "worker_signal"
 
 
-def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(host, tmp_path, monkeypatch):
-    probe = tmp_path / "probe"
-    probe.mkdir()
-    marker = probe / "died"
+def test_host_that_dies_committing_a_terminal_commits_it_on_the_next_host(local_host, tmp_path, monkeypatch):
+    from feedbax.host.store import Store
+
     job = Job("attempt", "project", "request", minimal_worker.launch(tmp_path))
-    (probe / "sitecustomize.py").write_text(f"""
-import os
-from pathlib import Path
-from feedbax.host.store import Store
+    finished = Store.finished
+    died = []
 
-finished = Store.finished
+    def die_once(self, row, outcome):
+        if row["id"] == job.id and not died:
+            died.append(row["id"])
+            # The Host ends here, before the terminal is committed, as a Host process killed here would.
+            raise asyncio.CancelledError
+        return finished(self, row, outcome)
 
-def die_once(self, row, outcome):
-    marker = Path({str(marker)!r})
-    if row["id"] == {job.id!r} and not marker.exists():
-        marker.touch()
-        os._exit(81)
-    return finished(self, row, outcome)
-
-Store.finished = die_once
-""")
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(probe), os.environ.get("PYTHONPATH", ""))))
-    restart(host)
-    admit(host, "attempt", job)
-    wait_until(lambda: job_row(host, job.id, "running"))
+    monkeypatch.setattr(Store, "finished", die_once)
+    admit(local_host, "attempt", job)
+    wait_until(lambda: job_row(local_host, job.id, "running"))
     minimal_worker.release(tmp_path, job.id)
-    wait_until(marker.exists)
-
-    def ended():
-        try:
-            row = job_row(host, job.id)
-        except HostError as error:
-            if error.code != "disconnected":
-                raise
-            return None
-        return row if row["outcome"] is not None else None
-
-    row = wait_until(ended)
+    wait_until(lambda: died and _exited(local_host))
+    restart(local_host)
+    row = wait_until(lambda: (row := job_row(local_host, job.id))["outcome"] is not None and row)
     assert (row["state"], row["delivery"]) == ("succeeded", 1), row
-    terminals = [event for event in host.events()["events"] if event["kind"] == "terminal"]
+    terminals = [event for event in local_host.events()["events"] if event["kind"] == "terminal"]
     assert [event["job_id"] for event in terminals] == [job.id]
 
 
-def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(host):
+def test_admission_of_cyclic_dependencies_leaves_no_partial_jobs(local_host):
     a = run_job("a", "", edges=(Edge("b"),))
     b = run_job("b", "", edges=(Edge("a"),))
     with pytest.raises(HostError, match="cyclic dependency"):
-        admit(host, "cycle", a, b)
-    assert host.jobs() == []
-    assert host.submissions(token="cycle") == []
-    assert host.events()["events"] == []
+        admit(local_host, "cycle", a, b)
+    assert local_host.jobs() == []
+    assert local_host.submissions(token="cycle") == []
+    assert local_host.events()["events"] == []
 
 
-def test_admit_rechecks_success_after_service_snapshot(host):
+def test_admit_rechecks_success_after_service_snapshot(local_host):
     first = run_job("first", "", request="request")
     followup = run_job("followup", "", request=first.request)
-    initial_cursor = host.jobs_snapshot()["cursor"]
-    admit(host, "first", first)
-    wait_until(lambda: job_row(host, first.id, "succeeded"))
+    initial_cursor = local_host.jobs_snapshot()["cursor"]
+    admit(local_host, "first", first)
+    wait_until(lambda: job_row(local_host, first.id, "succeeded"))
     unrelated = run_job("unrelated", "")
     items = [
         AdmissionItem("unrelated", unrelated),
         AdmissionItem("followup", followup, checked_through=initial_cursor),
     ]
     with pytest.raises(HostError) as changed:
-        host.admit("followup", items, record={})
+        local_host.admit("followup", items, record={})
     assert changed.value.code == "admission_changed"
-    assert job_row(host, "unrelated") is None
-    assert host.submissions(token="followup") == []
+    assert job_row(local_host, "unrelated") is None
+    assert local_host.submissions(token="followup") == []
     # Explicit rerun is independent of the service's previously observed success.
-    admit(host, "followup", followup)
-    wait_until(lambda: job_row(host, followup.id, "succeeded"))
+    admit(local_host, "followup", followup)
+    wait_until(lambda: job_row(local_host, followup.id, "succeeded"))
 
 
 @pytest.fixture
@@ -417,64 +417,64 @@ def _bound_edge(host, job_id="consumer"):
 
 
 def test_authenticated_completion_pins_the_explicit_attempt_across_restart(
-    host,
+    local_host,
     tmp_path,
     completion_worker,
 ):
     original = completion_worker("original")
     consumer = _completion_consumer(tmp_path, original.id)
     gate = _completion_gate(tmp_path)
-    submission = admit(host, "authenticated-phases", consumer, original, gate)
+    submission = admit(local_host, "authenticated-phases", consumer, original, gate)
     with pytest.raises(HostError, match="has no such dependency"):
-        host.mark_satisfied(consumer.id, Edge(original.id))
-    wait_until(lambda: job_row(host, original.id)["checkpoint"])
-    assert job_row(host, consumer.id)["state"] == "queued"
+        local_host.mark_satisfied(consumer.id, Edge(original.id))
+    wait_until(lambda: job_row(local_host, original.id)["checkpoint"])
+    assert job_row(local_host, consumer.id)["state"] == "queued"
 
-    host.stop([original.id], "checkpoint")
-    stopped = wait_until(lambda: job_row(host, original.id, "stopped"))
-    restart(host)
-    assert job_row(host, consumer.id)["state"] == "queued"
-    assert _bound_edge(host) is None
+    local_host.stop([original.id], "checkpoint")
+    stopped = wait_until(lambda: job_row(local_host, original.id, "stopped"))
+    restart(local_host)
+    assert job_row(local_host, consumer.id)["state"] == "queued"
+    assert _bound_edge(local_host) is None
 
     rerun = completion_worker("unrelated-rerun")
-    admit(host, "unrelated", rerun)
+    admit(local_host, "unrelated", rerun)
     (tmp_path / "release-unrelated-rerun").touch()
-    wait_until(lambda: job_row(host, rerun.id, "succeeded"))
-    assert _bound_edge(host) is None
+    wait_until(lambda: job_row(local_host, rerun.id, "succeeded"))
+    assert _bound_edge(local_host) is None
 
     continued = completion_worker("explicit", continues=original.id, resume=stopped["checkpoint"])
-    admit(host, "explicit", continued)
+    admit(local_host, "explicit", continued)
     (tmp_path / "release-explicit").touch()
-    pinned = wait_until(lambda: _bound_edge(host))
+    pinned = wait_until(lambda: _bound_edge(local_host))
     assert pinned["dependency_job_id"] == original.id
     assert pinned["completion"]["producer_job_id"] == continued.id
     assert pinned["completion"]["checkpoint"]["completed_updates"] == 2
-    restart(host)
-    assert _bound_edge(host) == pinned
-    assert admit(host, "authenticated-phases", consumer, original, gate) == submission
+    restart(local_host)
+    assert _bound_edge(local_host) == pinned
+    assert admit(local_host, "authenticated-phases", consumer, original, gate) == submission
     (tmp_path / "open-gate").touch()
-    assert wait_until(lambda: job_row(host, consumer.id, "succeeded"))["delivery"] == 1
+    assert wait_until(lambda: job_row(local_host, consumer.id, "succeeded"))["delivery"] == 1
     assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [pinned]}
-    events = [event for event in host.events()["events"] if event["job_id"] == consumer.id]
+    events = [event for event in local_host.events()["events"] if event["job_id"] == consumer.id]
     assert [event["data"] for event in events if event["kind"] == "dependency_bound"] == [pinned]
 
 
 def test_authenticated_completion_rejects_tamper_after_pinning(
-    host,
+    local_host,
     tmp_path,
     completion_worker,
 ):
     producer = completion_worker("producer")
     consumer = _completion_consumer(tmp_path, producer.id)
-    admit(host, "tamper", producer, consumer, _completion_gate(tmp_path))
+    admit(local_host, "tamper", producer, consumer, _completion_gate(tmp_path))
     (tmp_path / "release-producer").touch()
-    pinned = wait_until(lambda: _bound_edge(host))
+    pinned = wait_until(lambda: _bound_edge(local_host))
     (tmp_path / "producer-checkpoint.json").write_text('{"changed":true}')
     (tmp_path / "open-gate").touch()
-    blocked = wait_until(lambda: job_row(host, consumer.id, "blocked"))
+    blocked = wait_until(lambda: job_row(local_host, consumer.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == "dependency_corrupt"
     assert blocked["delivery"] == 0
-    assert _bound_edge(host) == pinned
+    assert _bound_edge(local_host) == pinned
     assert not (tmp_path / "consumed.jsonl").exists()
 
 
@@ -490,17 +490,17 @@ def test_authenticated_completion_rejects_tamper_after_pinning(
     ],
 )
 def test_authenticated_completion_resolves_exact_resume_branches(
-    host, tmp_path, completion_worker, first_result, success_source
+    local_host, tmp_path, completion_worker, first_result, success_source
 ):
     original = completion_worker("original")
     consumer = _completion_consumer(tmp_path, original.id)
     gate = _completion_gate(tmp_path)
-    submission = admit(host, "resume-branches", original, consumer, gate)
+    submission = admit(local_host, "resume-branches", original, consumer, gate)
 
     def stop(job):
-        wait_until(lambda: job_row(host, job.id)["checkpoint"])
-        host.stop([job.id], "checkpoint")
-        return wait_until(lambda: job_row(host, job.id, "stopped"))
+        wait_until(lambda: job_row(local_host, job.id)["checkpoint"])
+        local_host.stop([job.id], "checkpoint")
+        return wait_until(lambda: job_row(local_host, job.id, "stopped"))
 
     original_checkpoint = stop(original)["checkpoint"]
     first_input = original_checkpoint
@@ -516,23 +516,23 @@ def test_authenticated_completion_resolves_exact_resume_branches(
             "corrupt-success": "wrong_request",
         }.get(first_result, "complete"),
     )
-    admit(host, "first-resume", first)
+    admit(local_host, "first-resume", first)
     if first_result == "stopped":
         first_row = stop(first)
     else:
         (tmp_path / "release-first").touch()
         first_state = "failed" if first_result == "failed" else "succeeded"
-        first_row = wait_until(lambda: job_row(host, first.id, first_state))
-    restart(host)
-    assert job_row(host, consumer.id)["state"] == "queued"
-    assert _bound_edge(host) is None
+        first_row = wait_until(lambda: job_row(local_host, first.id, first_state))
+    restart(local_host)
+    assert job_row(local_host, consumer.id)["state"] == "queued"
+    assert _bound_edge(local_host) is None
     rejection_stage = {"wrong-input": "continuation", "corrupt-success": "completion"}.get(
         first_result
     )
 
     def check_rejections(dependents):
         rejections = [
-            event for event in host.events()["events"] if event["kind"] == "dependency_rejected"
+            event for event in local_host.events()["events"] if event["kind"] == "dependency_rejected"
         ]
         assert [event["job_id"] for event in rejections] == (
             [dependent.id for dependent in dependents] if rejection_stage is not None else []
@@ -549,10 +549,10 @@ def test_authenticated_completion_resolves_exact_resume_branches(
         original_checkpoint if success_source == original.id else first_row["checkpoint"]
     )
     selected = completion_worker("selected", continues=success_source, resume=source_checkpoint)
-    admit(host, "successful-resume", selected)
+    admit(local_host, "successful-resume", selected)
     (tmp_path / "release-selected").touch()
-    settled = wait_until(lambda: job_row(host, selected.id, "succeeded"))
-    pinned = wait_until(lambda: _bound_edge(host))
+    settled = wait_until(lambda: job_row(local_host, selected.id, "succeeded"))
+    pinned = wait_until(lambda: _bound_edge(local_host))
     assert pinned == {
         "dependency_job_id": original.id,
         "completion": settled["outcome"]["completion"],
@@ -564,65 +564,65 @@ def test_authenticated_completion_resolves_exact_resume_branches(
     )
     later_checkpoint = first_row["checkpoint"] if later_source == first.id else original_checkpoint
     later = completion_worker("later", continues=later_source, resume=later_checkpoint)
-    admit(host, "later-resume", later)
+    admit(local_host, "later-resume", later)
     (tmp_path / "release-later").touch()
-    newer = wait_until(lambda: job_row(host, later.id, "succeeded"))
+    newer = wait_until(lambda: job_row(local_host, later.id, "succeeded"))
     assert newer["outcome"]["receipt"] != pinned["completion"]["receipt"]
     fresh = replace(consumer, id="fresh-consumer", request="fresh-consumer")
-    fresh_submission = admit(host, "fresh-consumer", fresh)
-    assert wait_until(lambda: _bound_edge(host, fresh.id)) == pinned
-    restart(host)
-    assert _bound_edge(host) == _bound_edge(host, fresh.id) == pinned
-    assert admit(host, "resume-branches", original, consumer, gate) == submission
-    assert admit(host, "fresh-consumer", fresh) == fresh_submission
+    fresh_submission = admit(local_host, "fresh-consumer", fresh)
+    assert wait_until(lambda: _bound_edge(local_host, fresh.id)) == pinned
+    restart(local_host)
+    assert _bound_edge(local_host) == _bound_edge(local_host, fresh.id) == pinned
+    assert admit(local_host, "resume-branches", original, consumer, gate) == submission
+    assert admit(local_host, "fresh-consumer", fresh) == fresh_submission
 
     (tmp_path / "open-gate").touch()
     for dependent in (consumer, fresh):
-        assert wait_until(lambda: job_row(host, dependent.id, "succeeded"))["delivery"] == 1
-    restart(host)
+        assert wait_until(lambda: job_row(local_host, dependent.id, "succeeded"))["delivery"] == 1
+    restart(local_host)
     deliveries = (tmp_path / "consumed.jsonl").read_text().splitlines()
     assert [json.loads(row) for row in deliveries] == [{"bindings": [pinned]}] * 2
     check_rejections((consumer, fresh))
     assert [
         (event["job_id"], event["data"])
-        for event in host.events()["events"]
+        for event in local_host.events()["events"]
         if event["kind"] == "dependency_bound"
     ] == [(consumer.id, pinned), (fresh.id, pinned)]
 
 
 def test_authenticated_completion_keeps_a_corrupt_pin_when_a_sibling_succeeds(
-    host, tmp_path, completion_worker
+    local_host, tmp_path, completion_worker
 ):
     original = completion_worker("original")
     consumer = _completion_consumer(tmp_path, original.id)
-    admit(host, "corrupt-pin", original, consumer, _completion_gate(tmp_path))
-    wait_until(lambda: job_row(host, original.id)["checkpoint"])
-    host.stop([original.id], "checkpoint")
-    checkpoint = wait_until(lambda: job_row(host, original.id, "stopped"))["checkpoint"]
+    admit(local_host, "corrupt-pin", original, consumer, _completion_gate(tmp_path))
+    wait_until(lambda: job_row(local_host, original.id)["checkpoint"])
+    local_host.stop([original.id], "checkpoint")
+    checkpoint = wait_until(lambda: job_row(local_host, original.id, "stopped"))["checkpoint"]
 
     first = completion_worker("first", continues=original.id, resume=checkpoint)
-    admit(host, "first-resume", first)
+    admit(local_host, "first-resume", first)
     (tmp_path / "release-first").touch()
-    pinned = wait_until(lambda: _bound_edge(host))
+    pinned = wait_until(lambda: _bound_edge(local_host))
     (tmp_path / "first-checkpoint.json").write_text('{"changed":true}')
 
     later = completion_worker("later", continues=original.id, resume=checkpoint)
-    admit(host, "later-resume", later)
+    admit(local_host, "later-resume", later)
     (tmp_path / "release-later").touch()
-    succeeded = wait_until(lambda: job_row(host, later.id, "succeeded"))
+    succeeded = wait_until(lambda: job_row(local_host, later.id, "succeeded"))
     fresh = replace(consumer, id="fresh-consumer", request="fresh-consumer")
-    admit(host, "fresh-consumer", fresh)
-    healthy = wait_until(lambda: _bound_edge(host, fresh.id))
+    admit(local_host, "fresh-consumer", fresh)
+    healthy = wait_until(lambda: _bound_edge(local_host, fresh.id))
     assert healthy["completion"] == succeeded["outcome"]["completion"]
 
-    restart(host)
-    assert _bound_edge(host) == pinned
-    assert _bound_edge(host, fresh.id) == healthy
+    restart(local_host)
+    assert _bound_edge(local_host) == pinned
+    assert _bound_edge(local_host, fresh.id) == healthy
     (tmp_path / "open-gate").touch()
-    blocked = wait_until(lambda: job_row(host, consumer.id, "blocked"))
+    blocked = wait_until(lambda: job_row(local_host, consumer.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == "dependency_corrupt"
     assert blocked["delivery"] == 0
-    assert wait_until(lambda: job_row(host, fresh.id, "succeeded"))["delivery"] == 1
+    assert wait_until(lambda: job_row(local_host, fresh.id, "succeeded"))["delivery"] == 1
     assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [healthy]}
 
 
@@ -635,7 +635,7 @@ def test_authenticated_completion_keeps_a_corrupt_pin_when_a_sibling_succeeds(
     ],
 )
 def test_authenticated_completion_reports_definitive_dependency_errors(
-    host,
+    local_host,
     tmp_path,
     completion_worker,
     mode,
@@ -643,9 +643,9 @@ def test_authenticated_completion_reports_definitive_dependency_errors(
 ):
     producer = completion_worker("producer", mode=mode)
     consumer = _completion_consumer(tmp_path, producer.id, gated=False)
-    admit(host, "definitive", producer, consumer)
+    admit(local_host, "definitive", producer, consumer)
     (tmp_path / "release-producer").touch()
-    blocked = wait_until(lambda: job_row(host, consumer.id, "blocked"))
+    blocked = wait_until(lambda: job_row(local_host, consumer.id, "blocked"))
     assert blocked["outcome"]["error"]["code"] == code
     assert blocked["delivery"] == 0
     assert not (tmp_path / "consumed.jsonl").exists()
@@ -656,8 +656,9 @@ def test_authenticated_completion_reports_definitive_dependency_errors(
     "Studio resume."
 )
 def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
-    host, tmp_path, monkeypatch, request
+    private_host, tmp_path, monkeypatch, request
 ):
+    host = private_host
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -1052,19 +1053,19 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert any('"kind":"terminal"' in frame and continued in frame for frame in replay)
 
 
-def test_resumed_consumer_inherits_its_pinned_completion(host, tmp_path, completion_worker):
+def test_resumed_consumer_inherits_its_pinned_completion(local_host, tmp_path, completion_worker):
     producer = completion_worker("producer")
     consumer = _completion_consumer(tmp_path, producer.id)
-    admit(host, "dependencies", producer, consumer, _completion_gate(tmp_path))
+    admit(local_host, "dependencies", producer, consumer, _completion_gate(tmp_path))
     (tmp_path / "release-producer").touch()
-    pinned = wait_until(lambda: _bound_edge(host))
-    assert host.stop([consumer.id], "checkpoint")[0]["state"] == "stopped"
-    assert job_row(host, consumer.id)["delivery"] == 0
+    pinned = wait_until(lambda: _bound_edge(local_host))
+    assert local_host.stop([consumer.id], "checkpoint")[0]["state"] == "stopped"
+    assert job_row(local_host, consumer.id)["delivery"] == 0
 
     newer = completion_worker("new-producer")
-    admit(host, "newer", newer)
+    admit(local_host, "newer", newer)
     (tmp_path / "release-new-producer").touch()
-    wait_until(lambda: job_row(host, newer.id, "succeeded"))
+    wait_until(lambda: job_row(local_host, newer.id, "succeeded"))
     resumed = Job(
         "resumed-consumer",
         consumer.project,
@@ -1073,11 +1074,12 @@ def test_resumed_consumer_inherits_its_pinned_completion(host, tmp_path, complet
         slot=consumer.slot,
         continues=consumer.id,
     )
-    admit(host, "resume-consumer", resumed)
-    wait_until(lambda: job_row(host, resumed.id, "succeeded"))
+    admit(local_host, "resume-consumer", resumed)
+    wait_until(lambda: job_row(local_host, resumed.id, "succeeded"))
     assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [pinned]}
 
 
+@pytest.mark.round("A Host process sent SIGTERM exits at once, ending a worker still importing and a client's long poll.")
 def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_path, private_hosts):
     (tmp_path / "slow_import.py").write_text(HELD_UNTIL_STOPPED + "def main(*args, **kwargs):\n    return 0\n")
     client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
@@ -1118,9 +1120,8 @@ def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_pat
 
 
 def _started_with_a_live_job(client, tmp_path):
-    """Start the Host at `client.root` with a warm worker and a running job; return the processes it holds."""
+    """Give the Host at `client.root` a warm worker and a running job; return the worker processes it holds."""
     (tmp_path / "idle_import.py").write_text("def main(*args, **kwargs):\n    return 0\n")
-    host_pid = client.ping()["pid"]
     client.warm(Launch((sys.executable,), cwd=str(tmp_path), warm_entrypoint="idle_import:main", payload={}))
     job = run_job("held", HELD_UNTIL_STOPPED)
     admit(client, "held", job)
@@ -1130,18 +1131,26 @@ def _started_with_a_live_job(client, tmp_path):
         if any(str(client.root / "workers") in part for part in process.info["cmdline"] or ())
         and process.pid != worker
     ])
-    return job, [host_pid, worker, *pool]
+    return job, [worker, *pool]
 
 
-def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, private_hosts):
-    root = private_hosts / "host"
-    with owned_host(root, Path(sys.executable)) as client:
-        job, processes = _started_with_a_live_job(client, tmp_path)
+def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, monkeypatch):
+    from feedbax.host import client as client_module
+
+    running = client_module._running
+    # The Host runs in this process, so the client sees it exit by its release of the root.
+    monkeypatch.setattr(client_module, "_running", lambda pid: pid != os.getpid() and running(pid))
+    root = tmp_path / "host"
+    with inline_host_at(root, executor=None) as client:
+        job, workers = _started_with_a_live_job(client, tmp_path)
         assert client.shutdown("defer") == {"status": "deferred", "jobs": [job.id], "foreign": False}
         assert job_row(client, job.id, "running")
-    assert not any(psutil.pid_exists(pid) for pid in processes)
-    assert HostClient(root, interpreter=Path(sys.executable)).shutdown() == {"status": "absent"}
-    assert job_row(HostClient(root, interpreter=Path(sys.executable)), job.id)["outcome"]["error"]["code"] == "service_stopped"
+        assert client.shutdown() == {"status": "exited", "jobs": [job.id]}
+        assert _exited(client)
+    assert wait_until(lambda: all(_ended(pid) for pid in workers))
+    assert HostClient(root, interpreter=None).shutdown() == {"status": "absent"}
+    with inline_host_at(root, executor=None) as successor:
+        assert job_row(successor, job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
 def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
@@ -1191,37 +1200,30 @@ def test_shutdown_of_a_host_already_exiting_waits_for_it_to_exit(tmp_path):
             client.address.unlink(missing_ok=True)
 
 
-def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, private_hosts, monkeypatch):
+def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, monkeypatch):
     from feedbax.host.io import OWNER_ENV
 
     owner = subprocess.Popen([sys.executable, "-c", HELD_UNTIL_STOPPED])
     try:
         monkeypatch.setenv(OWNER_ENV, str(owner.pid))
-        _, processes = _started_with_a_live_job(HostClient(private_hosts / "host", interpreter=Path(sys.executable)), tmp_path)
+        with inline_host_at(tmp_path / "host", executor=None) as client:
+            _, workers = _started_with_a_live_job(client, tmp_path)
+            owner.kill()
+            assert wait_until(lambda: _exited(client) and all(_ended(pid) for pid in workers))
     finally:
         owner.kill()
         owner.wait()
-    assert wait_until(lambda: not any(psutil.pid_exists(pid) for pid in processes))
 
 
-def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_finds_them(
-    tmp_path, private_hosts, monkeypatch,
-):
+def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_finds_them(tmp_path, monkeypatch):
     import math
 
     from feedbax.host.daemon import Host
     from feedbax.host.io import OWNER_ENV
 
-    root = private_hosts / "host"
+    root = tmp_path / "host"
     client = HostClient(root, interpreter=None)
     queued = run_job("queued", "")
-
-    def ended(pid):
-        # The Host ran in this process, so its ended workers stay zombies of this process.
-        try:
-            return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
-        except psutil.NoSuchProcess:
-            return True
 
     async def main():
         monkeypatch.delenv(OWNER_ENV)
@@ -1242,7 +1244,7 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
             await wait_until_async(host.address.exists)
             await asyncio.to_thread(client.policy, compute=1)
             held, processes = await asyncio.to_thread(_started_with_a_live_job, client, tmp_path)
-            workers.extend(pid for pid in processes if pid != os.getpid())
+            workers.extend(processes)
             await asyncio.to_thread(admit, client, "queued", queued)
             host.idle_exit_seconds = 0
             seen = ticks
@@ -1250,7 +1252,7 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
             assert not task.done()
             await asyncio.to_thread(client.stop, [held.id], "force")
             await asyncio.wait_for(task, HANG_SECONDS)
-            await wait_until_async(lambda: all(ended(pid) for pid in workers))
+            await wait_until_async(lambda: all(_ended(pid) for pid in workers))
             return held
         finally:
             task.cancel()
@@ -1261,11 +1263,12 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
                     os.killpg(pid, signal.SIGKILL)
 
     held = asyncio.run(main())
-    successor = HostClient(root, interpreter=Path(sys.executable))
-    assert job_row(successor, held.id, "stopped")
-    assert job_row(successor, queued.id, "succeeded")
+    with inline_host_at(root, executor=None) as successor:
+        assert job_row(successor, held.id, "stopped")
+        assert job_row(successor, queued.id, "succeeded")
 
 
+@pytest.mark.round("A client whose first Host process exits finding the root held starts a second that answers.")
 def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(private_hosts, monkeypatch):
     """As when a client arrives while an idle Host is exiting: its first start finds the root held."""
     import fcntl
@@ -1293,15 +1296,14 @@ def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(pr
 
 
 @pytest.mark.parametrize("removal", ["rename", "delete"])
-def test_a_host_whose_root_is_removed_exits_with_its_workers(tmp_path, private_hosts, removal):
-    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
-    _, processes = _started_with_a_live_job(client, tmp_path)
+def test_a_host_whose_root_is_removed_exits_with_its_workers(local_host, tmp_path, removal):
+    _, workers = _started_with_a_live_job(local_host, tmp_path)
     if removal == "rename":
         # As pytest removes a temporary directory: rename it aside, then delete it.
-        client.root.rename(tmp_path / "garbage")
+        local_host.root.rename(tmp_path / "garbage")
     else:
-        shutil.rmtree(client.root, ignore_errors=True)
-    assert wait_until(lambda: not any(psutil.pid_exists(pid) for pid in processes))
+        shutil.rmtree(local_host.root, ignore_errors=True)
+    assert wait_until(lambda: _exited(local_host) and all(_ended(pid) for pid in workers))
     shutil.rmtree(tmp_path / "garbage", ignore_errors=True)
 
 

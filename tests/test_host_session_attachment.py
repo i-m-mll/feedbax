@@ -18,7 +18,8 @@ from feedbax.host.client import StdioAttachment
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
-from tests.support.host import held_until_released, wait_until
+from tests.support.host import held_until_released, restart, wait_until
+from tests.support.inline_host import inline_host_at
 
 SESSION = "venue-session"
 OPERATOR = "operator"
@@ -45,6 +46,12 @@ def attached(root: Path, access: SessionAccess | None = None) -> HostClient:
     return HostClient(root, interpreter=None, attachment=StdioAttachment(command), session=access)
 
 
+def scoped(root: Path, access: SessionAccess | None = None) -> HostClient:
+    client = HostClient(root, interpreter=None, session=access)
+    client.prohibit_start()
+    return client
+
+
 def expect_code(code: str, call, /, *args, **kwargs):
     with pytest.raises(HostError) as raised:
         call(*args, **kwargs)
@@ -60,71 +67,84 @@ def held_job(release: Path) -> Job:
     return Job("held", "project", "request", Launch((sys.executable, "-c", held_until_released(release))))
 
 
-def test_real_attachments_share_host_and_adoption_fences_old_controller(tmp_path):
+@pytest.mark.round(
+    "Stdio attachments start one real Host process for a venue, share it, and start a successor on the same"
+    " stream after it exits."
+)
+def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
     root = tmp_path / "venue"
-    old_access = SessionAccess(SESSION, 0, INITIAL)
-    old = attached(root, old_access)
-    unscoped = attached(root)
-    expect_code("session_uninitialized", old.ping)
+    access = SessionAccess(SESSION, 0, INITIAL)
+    first = attached(root, access)
+    expect_code("session_uninitialized", first.ping)
     assert not root.exists()
     initialize(root)
-    expect_code("disconnected", old.jobs_snapshot, start_host=False)
-    old_ping = old.ping()
-    pid = old_ping["pid"]
-    assert type(pid) is int
-    release = tmp_path / "release"
-    current = old
+    expect_code("disconnected", first.jobs_snapshot, start_host=False)
+    started = first.ping()
+    pid = started["pid"]
     try:
-        assert attached(root, old_access).ping() == old_ping
-        expect_code("session_fenced", HostClient(root, interpreter=None).record_put, "direct", {})
-        expect_code("session_fenced", unscoped.record_put, "unscoped", {})
-        expect_code("session_fenced", unscoped.session_epoch, SESSION, OPERATOR, INITIAL)
-        expect_code("session_not_closing", unscoped.recover_session_close, SESSION, OPERATOR, ADOPTION)
-        job = held_job(release)
-        admission = old.admit("token", [AdmissionItem("key", job)], record={})
-        assert admission["items"][0]["job_id"] == job.id
-        running = wait_until(lambda: next(
-            (row for row in old.jobs(job_id=job.id) if row["state"] == "running"), None,
-        ))
-        expect_code("session_busy", old.claim_session_close)
-
-        def adopt(token):
-            try:
-                return unscoped.adopt_session(SESSION, OPERATOR, 0, ADOPTION, token), token
-            except HostError as error:
-                assert error.code == "session_fenced"
-                return None
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            winners = [result for result in pool.map(adopt, [NEXT, OTHER]) if result is not None]
-        assert len(winners) == 1
-        epoch, token = winners[0]
-        assert epoch == unscoped.session_epoch(SESSION, OPERATOR, ADOPTION) == 1
-        expect_code("session_fenced", old.stop, [job.id], "force")
-        expect_code("session_fenced", old.acknowledge_collection, job.id, "a" * 64)
-        expect_code("session_fenced", old.claim_session_close)
-        current = attached(root, SessionAccess(SESSION, epoch, token))
-        assert current.ping() == old_ping
-        assert current.jobs(job_id=job.id)[0]["worker_pid"] == running["worker_pid"]
-        release.touch()
-        wait_until(lambda: not current.session_status()["live_jobs"])
-        claim = current.claim_session_close()
-        assert claim == {"session_id": SESSION, "operator": OPERATOR, "epoch": 1}
-        expect_code("session_closing", current.policy, compute=1)
-        expect_code("session_closing", unscoped.adopt_session, SESSION, OPERATOR, epoch, ADOPTION, INITIAL)
-        expect_code("session_fenced", unscoped.recover_session_close, SESSION, OPERATOR, token)
-        assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
-        stop_daemon(current, pid)
-        reopened = current.ping()
+        assert type(pid) is int and pid != os.getpid()
+        assert attached(root, access).ping() == started
+        stop_daemon(first, pid)
+        reopened = attached(root, access).ping()
         pid = reopened["pid"]
-        assert type(pid) is int and reopened != old_ping
-        assert reopened["stream_id"] == old_ping["stream_id"]
-        assert current.claim_session_close() == claim
-        assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
+        assert reopened != started and reopened["stream_id"] == started["stream_id"]
+    finally:
+        if first.address.exists():
+            stop_daemon(first, pid)
+
+
+def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp_path):
+    root = tmp_path / "venue"
+    initialize(root)
+    release = tmp_path / "release"
+    try:
+        with inline_host_at(root, executor=None) as admin:
+            old = scoped(root, SessionAccess(SESSION, 0, INITIAL))
+            unscoped = scoped(root)
+            old_ping = old.ping()
+            expect_code("session_fenced", admin.record_put, "direct", {})
+            expect_code("session_fenced", unscoped.session_epoch, SESSION, OPERATOR, INITIAL)
+            expect_code("session_not_closing", unscoped.recover_session_close, SESSION, OPERATOR, ADOPTION)
+            job = held_job(release)
+            admission = old.admit("token", [AdmissionItem("key", job)], record={})
+            assert admission["items"][0]["job_id"] == job.id
+            running = wait_until(lambda: next(
+                (row for row in old.jobs(job_id=job.id) if row["state"] == "running"), None,
+            ))
+            expect_code("session_busy", old.claim_session_close)
+
+            def adopt(token):
+                try:
+                    return unscoped.adopt_session(SESSION, OPERATOR, 0, ADOPTION, token), token
+                except HostError as error:
+                    assert error.code == "session_fenced"
+                    return None
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                winners = [result for result in pool.map(adopt, [NEXT, OTHER]) if result is not None]
+            assert len(winners) == 1
+            epoch, token = winners[0]
+            assert epoch == unscoped.session_epoch(SESSION, OPERATOR, ADOPTION) == 1
+            expect_code("session_fenced", old.stop, [job.id], "force")
+            expect_code("session_fenced", old.acknowledge_collection, job.id, "a" * 64)
+            expect_code("session_fenced", old.claim_session_close)
+            current = scoped(root, SessionAccess(SESSION, epoch, token))
+            assert current.ping() == old_ping
+            assert current.jobs(job_id=job.id)[0]["worker_pid"] == running["worker_pid"]
+            release.touch()
+            wait_until(lambda: not current.session_status()["live_jobs"])
+            claim = current.claim_session_close()
+            assert claim == {"session_id": SESSION, "operator": OPERATOR, "epoch": 1}
+            expect_code("session_closing", current.policy, compute=1)
+            expect_code("session_closing", unscoped.adopt_session, SESSION, OPERATOR, epoch, ADOPTION, INITIAL)
+            expect_code("session_fenced", unscoped.recover_session_close, SESSION, OPERATOR, token)
+            assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
+            restart(admin)
+            assert current.ping()["stream_id"] == old_ping["stream_id"]
+            assert current.claim_session_close() == claim
+            assert unscoped.recover_session_close(SESSION, OPERATOR, ADOPTION) == claim
     finally:
         release.touch()
-        if current.address.exists():
-            stop_daemon(current, pid)
 
 
 def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, monkeypatch):
