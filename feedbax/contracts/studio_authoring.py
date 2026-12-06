@@ -139,6 +139,13 @@ class StudioAuthoringChoice(StrictModel):
     options: list[StudioAuthoringOption]
 
 
+class StudioAuthoringChoices(StrictModel):
+    """A list of distinct options, held in the order they were chosen."""
+
+    kind: Literal["choices"]
+    options: list[StudioAuthoringOption]
+
+
 class StudioAuthoringNumber(StrictModel):
     kind: Literal["number"]
     min: float | None = None
@@ -169,7 +176,8 @@ class StudioAuthoringField(StrictModel):
     source: StudioAuthoringSource | None
     control: (
         Annotated[
-            StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule,
+            StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence
+            | StudioAuthoringCheckpointRule,
             Field(discriminator="kind"),
         ] | None
     )

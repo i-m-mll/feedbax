@@ -1,5 +1,7 @@
 """Saved Evaluate samples its declared outputs at the right boundary."""
 
+import json
+
 import numpy as np
 
 from feedbax.application.bundle import new_application_registry_bundle
@@ -332,3 +334,45 @@ def test_a_listed_retention_keeps_those_fields_and_every_per_trial_field(tmp_pat
         np.testing.assert_array_equal(selected.data(key), observed.data(key), err_msg=key)
     speed = trial_speed(selected, TrialSpeedParameters(velocity=_output("velocity")))
     np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))
+
+
+def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):
+    """Catches a kept-field control that shows keys, offers nothing, or cannot return to keeping every state."""
+    from fastapi.testclient import TestClient
+
+    from feedbax.web.app import create_app
+    from tests.support.environment_project import write_project
+
+    raw = rollout_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    raw["steps"]["rollout"]["base"]["inline"]["params"].update(
+        trial_set={"kind": "sample", "count": 1}, retention=[_output("velocity")],
+    )
+    write_project(tmp_path / "kept", Project.model_validate(raw))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get("/api/projects/kept").json()["revision"]
+        url = "/api/projects/kept/authoring/train/rollout"
+        shown = client.post(url, json={"revision": revision})
+        assert shown.is_success, shown.text
+        fields = {field["id"]: field for field in shown.json()["fields"]}
+        listed = fields["/params/retention/fields"]
+        assert listed["value"] == [_output("velocity")]
+        options = {option["value"]: option["label"] for option in listed["control"]["options"]}
+        assert {_STATE, _output("velocity"), semantic_key("task", "output", (), "drive")} <= options.keys()
+        assert options[_output("velocity")] == "Observed velocity"
+        assert not any(label.startswith("/") for label in options.values())
+        assert fields["/params/retention"]["value"] not in ("raw_states", "observations")
+
+        added = client.post(url, json={"revision": revision, "change": {
+            "field": "/params/retention/fields", "value": [_output("velocity"), _STATE],
+        }})
+        assert added.is_success, added.text
+        restored = client.post(url, json={"revision": revision, "change": {"field": "/params/retention", "value": "raw_states"}})
+        assert restored.is_success, restored.text
+        for reply, expected in ((added, [_output("velocity"), _STATE]), (restored, None)):
+            saved = client.patch("/api/projects/kept", json={"revision": revision, "files": reply.json()["files"]})
+            assert saved.is_success, saved.text
+            step = json.loads((tmp_path / "kept" / "steps" / "rollout.json").read_text())
+            assert step["base"]["inline"]["params"].get("retention") == expected
+            revision = saved.json()["revision"]

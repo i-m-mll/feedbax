@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.model_anchors import anchored_outputs
@@ -48,6 +49,8 @@ class EvaluationFields:
     source: str
     dropped: frozenset[str] = frozenset()
     """Per-step fields the Evaluate computes but does not keep."""
+    retainable: Mapping[str, FieldDescriptor] = MappingProxyType({})
+    """The per-step fields a retention list may name, each without the masks kept with it."""
 
     def kept(self, key: str) -> bool:
         return key not in self.dropped
@@ -122,14 +125,10 @@ def declare_evaluation_fields(
     """Declare a saved Evaluate's fields: with ``kept``, the listed per-step fields and every per-trial one.
 
     With ``kept``, ``model_states`` may be the whole layout or the kept leaves only, ``model_outputs`` are every root
-    output, and the Objective's observed outputs are recorded when listed. A listed state of an ``opaque_owners`` member,
+    output, the Objective's observed outputs are recorded when listed, and ``retainable`` lists what ``kept`` may name. A listed state of an ``opaque_owners`` member,
     whose leaves are known only once the Model is realized, is accepted undeclared, as a raw layout leaves it. Raises
     ``UnkeepableFields`` for a listed key that is per-trial or absent.
     """
-    if kept is not None:
-        model_states = tuple(
-            state for state in model_states if state.key in kept and state.key.startswith("/v1/model/state/")
-        )
     leading = rollout_leading(update_axis)
     trial = (*leading, "trial")
     transition = (*trial, "transition")
@@ -235,20 +234,25 @@ def declare_evaluation_fields(
             add(output.key, descriptor.model_copy(update={"label": label}), descriptor)
     if objective is not None and (raw_states or kept is not None):
         state_addresses = {model_state_address(field.key).to_text() for field in model_states
-                           if field.key.startswith("/v1/model/state/")}
+                           if field.key.startswith("/v1/model/state/") and (kept is None or field.key in kept)}
         for operand, _, origin, _ in objective_observation_sources(objective, scope, model_outputs):
             key = semantic_key("model", "output", (), origin)
             if origin not in state_addresses and key not in variables:
                 typed(key, transition, operand.type, operand.name)
 
+    masks = {mask for group in companions.values() for mask in group}
+    retainable = MappingProxyType({
+        key: field for key, field in variables.items()
+        if _per_step(field) and key not in masks and not key.startswith("/v1/model/carry/")
+    })
     dropped: frozenset[str] = frozenset()
     if kept is not None:
         for index, key in enumerate(kept):
             parts = model_state_key_parts(key)
             if key not in variables and parts[:1] == ("state",) and parts[1:-1] in opaque_owners:
                 continue
-            if key not in variables or not _per_step(variables[key]):
-                raise UnkeepableFields(index, key, key in variables)
+            if key not in retainable and key not in masks:
+                raise UnkeepableFields(index, key, key in variables and not _per_step(variables[key]))
         keep = set(kept).union(*(companions.get(key, ()) for key in kept))
         dropped = frozenset(key for key, field in variables.items() if _per_step(field) and key not in keep)
         for key in dropped:
@@ -257,7 +261,8 @@ def declare_evaluation_fields(
     clock = rollout_coordinates(update_axis)
     coordinates = clock | trial_coordinates | {
         axis: FieldDescriptor(dims=(axis,), dtype="int", label=f"Component {number}")
-        for state in model_states for number, axis in enumerate(state.axes, 1) if axis != "xy"
+        for state in model_states if state.key in variables
+        for number, axis in enumerate(state.axes, 1) if axis != "xy"
     }
     coordinates["trial"] = clock["trial"].model_copy(update={"inline_values": trials})
     names = dict(value_labels or {})
@@ -267,4 +272,4 @@ def declare_evaluation_fields(
     port = DatasetPort(schema_ids=(schema,), variables=variables, coordinates=coordinates,
                        singleton_dimensions=("condition",))
     source = documented_task.id if documented_task is not None else type(task).__name__
-    return EvaluationFields(with_coordinate_value_labels(port, names), stored, clock, source, dropped)
+    return EvaluationFields(with_coordinate_value_labels(port, names), stored, clock, source, dropped, retainable)

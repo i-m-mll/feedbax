@@ -39,7 +39,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_sweep import SweepCoordinate
 from feedbax.contracts.project_inputs import StepReference, SubsetTerms
-from feedbax.planner.project_plan import ProjectPlan, RunKey, analyze_input_roles, step_input_roles
+from feedbax.planner.project_plan import PlannedRun, ProjectPlan, RunKey, analyze_input_roles, step_input_roles
 from feedbax.contracts.project_resolution import (
     BaseReaders, ProjectDiagnostic, ResolvedStep, StepTemplate, compose_step, document_write_target,
 )
@@ -60,6 +60,7 @@ from feedbax.contracts.studio_authoring import (
     StudioAuthoringChange,
     StudioAuthoringCheckpointRule,
     StudioAuthoringChoice,
+    StudioAuthoringChoices,
     StudioAuthoringDeclaration,
     StudioAuthoringField,
     StudioAuthoringNumber,
@@ -392,6 +393,10 @@ def _read[Model: BaseModel](model: type[Model], value: Any) -> Model | None:
         return None
 
 
+_CHOSEN_FIELDS = "fields"
+"""The retention choice that keeps a listed set of fields, and the anchor of the list's own field."""
+
+
 def _options(values: dict[str, str]) -> StudioAuthoringChoice:
     return StudioAuthoringChoice(
         kind="choice",
@@ -518,7 +523,7 @@ class _StepFields:
         path: _Path,
         label: str,
         value: JsonValue,
-        control: StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | None,
+        control: StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence | None,
         write: Callable[[_Scalar], _Edit],
         *,
         source: ValueSource | None = None,
@@ -633,11 +638,21 @@ class _StepFields:
     def own(self, read_plan: _ReadPlan | None) -> None:
         """Record the fields of the step's own definition."""
         if self.step.kind == "evaluate":
-            self.evaluation()
+            self.evaluation(read_plan)
         else:
             self.training(read_plan)
 
-    def evaluation(self) -> None:
+    def retainable(self, read_plan: _ReadPlan | None) -> dict[str, str]:
+        """The labels of the per-step fields the step's runs may keep, by key; none without a plan."""
+        if read_plan is None:
+            return {}
+        labels: dict[str, str] = {}
+        for run in read_plan(()).runs:
+            if run.key.step == self.step_id and isinstance(run, PlannedRun):
+                labels.update(run.retainable)
+        return labels
+
+    def evaluation(self, read_plan: _ReadPlan | None) -> None:
         params = self.payload.get("params")
         if not isinstance(params, dict):
             return
@@ -656,10 +671,28 @@ class _StepFields:
             return [OverridePatch(op="remove", path=".".join(retention))] if isinstance(held, dict) and "retention" in held else []
 
         choices = declared["x-feedbax-choices"]
+        held = params.get("retention", declared["default"])
+        listed = isinstance(held, list)
+
+        def choose(value: _Scalar) -> _Edit:
+            if value != _CHOSEN_FIELDS:
+                return retain(value)
+            return [] if listed else [self.set(retention, [])]
+
         self.field(
-            retention, declared["title"], params.get("retention", declared["default"]),
-            _options({declared["default"]: choices[declared["default"]], **choices}), retain,
+            retention, declared["title"], _CHOSEN_FIELDS if listed else held,
+            _options({declared["default"]: choices[declared["default"]], **choices, _CHOSEN_FIELDS: "Chosen fields"}),
+            choose,
         )
+        if listed:
+            options = self.retainable(read_plan)
+            self.field(
+                (*retention, _CHOSEN_FIELDS), "Kept fields", held,
+                StudioAuthoringChoices(kind="choices", options=[
+                    StudioAuthoringOption(value=key, label=label) for key, label in options.items()
+                ]),
+                lambda value: [self.set(retention, value)],
+            )
         rule = params.get("trial_set")
         if isinstance(rule, dict) and rule.get("kind") == "sample":
             count = ("params", "trial_set", "count")
@@ -920,6 +953,15 @@ def project_train_fields(
             value = change.value
             if isinstance(control, StudioAuthoringChoice):
                 if value not in {option.value for option in control.options}:
+                    raise ValueError(f"{field.view.label} has no choice {value!r}")
+            elif isinstance(control, StudioAuthoringChoices):
+                offered = {option.value for option in control.options} | set(
+                    held if isinstance(held := field.view.value, list) else ()
+                )
+                if (
+                    not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+                    or len(set(value)) != len(value) or not set(value) <= offered
+                ):
                     raise ValueError(f"{field.view.label} has no choice {value!r}")
             elif isinstance(control, StudioAuthoringCheckpointRule):
                 value = _UPDATE_RULE.dump_python(_UPDATE_RULE.validate_python(value), mode="json", by_alias=True)
