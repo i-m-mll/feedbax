@@ -111,12 +111,18 @@ def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree(tmp_path, w
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_detached.py").write_text("""import os, subprocess, sys
-BURN = "import time, sys\\nwhile time.process_time() < 1.0: pass\\nopen(sys.argv[1], 'w').close()"
+BURN = "import time, sys\\nwhile time.process_time() < 1.0: pass\\nopen(sys.argv[1], 'w').close()\\nsys.stdin.read()"
 LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
+RELEASE = []
 def test_detached(tmp_path):
+    # The burner lives until this process exits and closes its stdin,
+    # so all of its CPU is in the profiler's sample at the test's end.
     done = tmp_path / "done"
     os.mkfifo(done)
-    subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], check=True)
+    read, write = os.pipe()
+    subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], stdin=read, check=True)
+    os.close(read)
+    RELEASE.append(write)
     done.read_bytes()
 def test_idle():
     pass
