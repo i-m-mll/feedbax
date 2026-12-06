@@ -9,6 +9,8 @@ from statistics import mean
 import pytest
 
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
+from feedbax.host import live_evaluate_worker as live_evaluate
+from feedbax.host.delivery import current_delivery
 from feedbax.contracts.project import InlineBase, Project
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.task_document import TaskDocument
@@ -24,8 +26,7 @@ from tests.support.host import job_row, restart, token, wait_until
 from tests.test_saved_update_series import definition
 
 
-@pytest.fixture
-def managed_jobs(host, tmp_path, monkeypatch):
+def managed_jobs(host, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1)
@@ -92,8 +93,12 @@ def series_definition(updates):
     return Project.model_validate(raw)
 
 
-def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, managed_jobs):
-    jobs = managed_jobs
+@pytest.mark.round(
+    "A Train worker process must stop at a checkpoint on its stop file, keep its live Evaluate's prefix across a"
+    " Host restart, and resume while that Evaluate is cancelled on its own."
+)
+def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, monkeypatch):
+    jobs = managed_jobs(host, monkeypatch)
     instrument(jobs, "lifecycle", tmp_path)
     project = "live-lifecycle"
     folders = ProjectFolderService(tmp_path / "projects")
@@ -152,9 +157,17 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     ]
 
 
-def test_live_evaluate_refuses_tampered_assignment_without_failing_train(host, tmp_path, managed_jobs):
-    jobs = managed_jobs
-    instrument(jobs, "tamper", tmp_path)
+def test_live_evaluate_refuses_tampered_assignment_without_failing_train(inline_host, tmp_path, monkeypatch):
+    host = inline_host
+    jobs = managed_jobs(host, monkeypatch)
+    callback = live_evaluate.live_evaluation_callback
+
+    def tampered(launch, events, **keywords):
+        if (sidecar := current_delivery().live_evaluate) is not None:
+            sidecar.path.write_bytes(sidecar.path.read_bytes() + b" ")
+        return callback(launch, events, **keywords)
+
+    monkeypatch.setattr(live_evaluate, "live_evaluation_callback", tampered)
     project = "changed-assignment"
     folders = ProjectFolderService(tmp_path / "projects")
     plan, (producer, evaluation) = admit(jobs, folders, project, series_definition(2))
@@ -194,15 +207,16 @@ def timing_definition(scenario, batch_size, trial_count):
     return Project.model_validate(raw), task
 
 
+@pytest.mark.round("A real Train worker process must time its live Evaluate points against a control Train.")
 @pytest.mark.skipif(not os.environ.get("FEEDBAX_LIVE_TIMING"), reason="scoped local CPU measurement")
 @pytest.mark.parametrize("scenario,batch_size,trial_count", [
     ("simple-reaches", 1, 1),
     ("delayed-reaches", 4, 28),
 ])
 def test_live_evaluate_fresh_points_and_paired_driver_windows(
-    host, tmp_path, managed_jobs, scenario, batch_size, trial_count,
+    host, tmp_path, monkeypatch, scenario, batch_size, trial_count,
 ):
-    jobs = managed_jobs
+    jobs = managed_jobs(host, monkeypatch)
     instrument(jobs, "timing", tmp_path)
     definition, task = timing_definition(scenario, batch_size, trial_count)
     folders = ProjectFolderService(tmp_path / "projects")

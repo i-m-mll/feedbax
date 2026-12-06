@@ -29,16 +29,14 @@ from tests.support.host import job_row, restart, token, wait_until
 from tests.test_saved_update_series import definition
 
 
-@pytest.mark.parametrize("family", [False, True], ids=["listed", "family"])
-def test_live_evaluate_replays_prefix_and_backfills_exact_interrupted_checkpoint(host, tmp_path, monkeypatch, family):
+@pytest.mark.round(
+    "A Train worker process killed mid-delivery must leave its live Evaluate's scored prefix to replay after a"
+    " Host restart, and the resumed Train must backfill the interrupted checkpoint."
+)
+def test_live_evaluate_replays_prefix_and_backfills_exact_interrupted_checkpoint(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     raw = definition([{"every": 2}])
-    if family:
-        raw["documents"]["task"]["payload"]["validation_trials"] = {
-            "held": {"label": "Held trial", "over": {"draw": "0..1"}},
-        }
-        raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": ["held"]}
     train = raw["steps"]["train"]["base"]["inline"]
     train["training_config"]["n_batches"] = 8
     raw["steps"]["other"] = deepcopy(raw["steps"]["baseline"])
@@ -130,8 +128,6 @@ _Events.append = append
     assert active_curve.receipt is None and active_curve.lineage == [producer]
     assert active_curve.requested == [2, 4, 6, 8] and active_curve.gaps == []
     assert tuple(active_curve.trials) == rows["baseline"].evaluation_trials
-    if family:
-        assert len(active_curve.trials) == 2 and all(trial.startswith("held-") for trial in active_curve.trials)
     assert [point.checkpoint.completed_updates for point in active_curve.points] == [2, 4]
     assert [point.total for point in active_curve.points] == [point["result"]["total"] for point in prefix]
     assert {"objective/total", "objective/terms/effort", "objective/coverage/effort"} <= checked

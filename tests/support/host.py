@@ -60,9 +60,7 @@ PENDING = (
     "tests/test_analyze_objective.py",
     "tests/test_approved_session_recovery.py",
     "tests/test_blocked_inputs.py",
-    "tests/test_canonical_evaluate_admission.py",
     "tests/test_canonical_train_admission.py",
-    "tests/test_checkpoint_placement.py",
     "tests/test_desktop_background_activity.py",
     "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
     "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
@@ -81,14 +79,9 @@ PENDING = (
     "tests/test_list_inputs.py",
     "tests/test_list_subsets.py",
     "tests/test_listed_set_noise.py",
-    "tests/test_live_evaluate.py",
-    "tests/test_live_evaluate_qualification.py",
     "tests/test_loaded_model_execution.py",
     "tests/test_local_job_host.py",
-    "tests/test_managed_derivative_operations.py",
     "tests/test_managed_dynamics_operations.py",
-    "tests/test_managed_evaluate_store.py",
-    "tests/test_managed_project_cli_contract.py",
     "tests/test_map_dims.py::test_mapped_and_listed_outputs_stack_by_their_labels_when_run",
     "tests/test_model_archive.py",
     "tests/test_model_document_plan.py",
@@ -105,11 +98,8 @@ PENDING = (
     "tests/test_report_table_run.py",
     "tests/test_result_accounts.py",
     "tests/test_run_project_runtime.py",
-    "tests/test_saved_evaluate_variants.py",
-    "tests/test_saved_finite_evaluate.py",
     "tests/test_saved_grouped_best.py",
     "tests/test_saved_light_run.py",
-    "tests/test_saved_metric_condition.py",
     "tests/test_saved_update_series.py",
     "tests/test_select_operation.py",
     "tests/test_session_rehearsal.py",
@@ -679,15 +669,24 @@ def takes_host(item: pytest.Item) -> bool:
     """Whether `item` can reach a Host fixture of this module.
 
     It can when the fixture is in its fixture closure, or in its module's namespace, from which a test can take it
-    through `request.getfixturevalue` without the closure showing it.
+    through `request.getfixturevalue` without the closure showing it. A fixture overridden by one that does not
+    request it (a module's `host` that returns `inline_host`) is not reached.
     """
     closure = getattr(item, "_fixtureinfo").name2fixturedefs.values()
     fixtures = [globals()[name] for name in HOST_FIXTURES]
     module = getattr(item, "module", None)
     return any(
         definition.func.__module__ == __name__ and definition.func.__name__ in HOST_FIXTURES
-        for chain in closure for definition in chain
+        for chain in closure for definition in _reached(chain)
     ) or (module is not None and any(value is fixture for value in vars(module).values() for fixture in fixtures))
+
+
+def _reached(chain) -> Iterator:
+    """The definitions of one fixture name that a test reaches: the last, and each one an override requests."""
+    for definition in reversed(chain):
+        yield definition
+        if definition.argname not in definition.argnames:
+            return
 
 
 def _refusal(item: pytest.Item) -> str | None:
