@@ -1,7 +1,8 @@
 """Opt-in, local pytest timing diagnostics; no public artifact contract.
 
 CPU and resident memory are counted for each pytest process and for every process that inherits
-its `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree.
+its `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree. Each Host and
+Studio server a test not marked `round` spawned is listed under the test's `servers`.
 """
 
 from collections import Counter, defaultdict
@@ -20,6 +21,22 @@ from scripts.full_suite import PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
 
 TAG_ENV = "FEEDBAX_SUITE_PROFILE_TAG"
 POLL_SECONDS = 0.1
+SERVER_MODULES = {
+    "feedbax.host": "Host",
+    "feedbax.web.serve": "Studio server",
+    "feedbax.desktop.serve": "Studio server",
+    "scripts.studio_dev": "Studio server",
+}
+
+
+def server_role(argv: list[str]) -> str | None:
+    """`Host` or `Studio server` when `argv` runs one, from the module it runs with `-m`."""
+    if "-m" not in argv[:-1]:
+        return None
+    module, *rest = argv[argv.index("-m") + 1:]
+    if module == "feedbax.host" and {"attach", "init-session"} & set(rest):
+        return None
+    return SERVER_MODULES.get(module)
 
 
 def _rusage_seconds(who: int) -> float:
@@ -47,6 +64,8 @@ class TaggedProcesses:
         self.cpu: dict[int, float] = {}
         self.ended_cpu = 0.0
         self.seen = 0
+        self.test: str | None = None
+        self.servers: dict[str, list[str]] = defaultdict(list)
         self.lock = threading.Lock()
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self._poll, name="feedbax-suite-profile", daemon=True)
@@ -74,6 +93,13 @@ class TaggedProcesses:
             return process
         return None
 
+    @staticmethod
+    def _role(process: psutil.Process) -> str | None:
+        try:
+            return server_role(process.cmdline())
+        except (psutil.Error, OSError):
+            return None
+
     def sample(self) -> None:
         with self.lock:
             live = set(psutil.pids())
@@ -85,6 +111,8 @@ class TaggedProcesses:
                 else:
                     self.tracked[pid] = process
                     self.seen += 1
+                    if self.test is not None and (role := self._role(process)) is not None:
+                        self.servers[self.test].append(role)
             rss = self.own.memory_info().rss
             for pid, process in list(self.tracked.items()):
                 try:
@@ -177,6 +205,15 @@ class SuiteProfiler:
     def pytest_collectreport(self, report):
         self.collection_errors += int(report.failed)
 
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_protocol(self, item, nextitem):
+        if self.runs_tests and item.get_closest_marker("round") is None:
+            self.tagged.test = item.nodeid
+        try:
+            return (yield)
+        finally:
+            self.tagged.test = None
+
     def pytest_runtest_logstart(self, nodeid, location):
         if self.runs_tests:
             self.test_start = self.meter.read()
@@ -185,7 +222,10 @@ class SuiteProfiler:
     def pytest_runtest_makereport(self, item, call):
         outcome = yield
         if call.when == "teardown" and self.test_start is not None:
-            outcome.get_result().feedbax_cpu = Meter.between(self.test_start, self.meter.read())
+            report = outcome.get_result()
+            report.feedbax_cpu = Meter.between(self.test_start, self.meter.read())
+            if servers := self.tagged.servers.pop(item.nodeid, None):
+                report.feedbax_servers = servers
             self.test_start = None
 
     def pytest_runtest_logreport(self, report):
@@ -216,6 +256,8 @@ class SuiteProfiler:
             test["outcome"] = report.outcome
         if cpu := getattr(report, "feedbax_cpu", None):
             test.update(cpu)
+        if servers := getattr(report, "feedbax_servers", None):
+            test["servers"] = servers
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):

@@ -7,13 +7,12 @@ is restored. A test that finds a different Host answering, or none, fails and th
 `FEEDBAX_TEST_PRIVATE_HOSTS=1` gives every test its own Host through the same fixture. Every Host a test starts,
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
-A test starts a Host only where it has said it will. Every start by a `HostClient` in this process is
-recorded, and a test that is not marked `round` fails for each start at a root outside its `private_hosts`
-directory. `private_hosts` is where a test whose subject is a Host's start, life, pool, Host-wide state or
-environment starts its own Hosts, and it ends them afterwards; `private_host` is a started Host there. The
-support's own starts (the shared Host, its restart and replacement, and every Host under
-`FEEDBAX_TEST_PRIVATE_HOSTS=1`) are not client starts. A Host started by a child process of the test is the
-product's own and is not recorded; the session-end sweep fails the run if one is left.
+The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
+`round` is refused at collection, unless `PENDING` lists it, which gives it the `round` mark. A start by a
+`HostClient` in this process, and the `host` fixture, fail a test that is not marked `round` at the call. Starts by a
+child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
+Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
+`private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
 
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
@@ -48,6 +47,91 @@ T = TypeVar("T")
 PRIVATE_HOSTS_ENV = "FEEDBAX_TEST_PRIVATE_HOSTS"
 FRESH_WORKERS_ENV = "FEEDBAX_HOST_FRESH_WORKERS"
 FOLLOWER_THREAD = "studio-job-activity"
+HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
+PENDING_SENTENCE = "Awaits its in-process form."
+PENDING = (
+    "tests/test_analyze_choices.py",
+    "tests/test_analyze_objective.py",
+    "tests/test_approved_session_recovery.py",
+    "tests/test_blocked_inputs.py",
+    "tests/test_canonical_evaluate_admission.py",
+    "tests/test_canonical_train_admission.py",
+    "tests/test_checkpoint_placement.py",
+    "tests/test_desktop_background_activity.py",
+    "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
+    "tests/test_desktop_environment_open.py::test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_through_reload",
+    "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
+    "tests/test_document_evaluate_variations.py",
+    "tests/test_document_train_pair.py",
+    "tests/test_effective_model_sweeps.py",
+    "tests/test_evaluate_computation.py",
+    "tests/test_evaluate_condition_coordinates.py",
+    "tests/test_evaluate_field_port.py",
+    "tests/test_evaluate_observations.py",
+    "tests/test_evaluate_own_sweeps.py",
+    "tests/test_exact_operation_checkpoint.py",
+    "tests/test_external_model_owner.py",
+    "tests/test_host_load_limits.py",
+    "tests/test_host_session_attachment.py::test_real_attachments_share_host_and_adoption_fences_old_controller",
+    "tests/test_list_inputs.py",
+    "tests/test_list_subsets.py",
+    "tests/test_listed_set_noise.py",
+    "tests/test_live_evaluate.py",
+    "tests/test_live_evaluate_qualification.py",
+    "tests/test_loaded_model_execution.py",
+    "tests/test_local_job_host.py",
+    "tests/test_managed_derivative_operations.py",
+    "tests/test_managed_dynamics_operations.py",
+    "tests/test_managed_evaluate_store.py",
+    "tests/test_managed_project_cli_contract.py",
+    "tests/test_model_archive.py",
+    "tests/test_model_document_plan.py",
+    "tests/test_plan_jobs_read.py",
+    "tests/test_portable_loaded_model.py",
+    "tests/test_progressive_plan.py::test_a_windows_first_plan_requests_join_the_early_read",
+    "tests/test_progressive_plan.py::test_the_early_read_reads_the_results_and_writes_nothing",
+    "tests/test_progressive_plan.py::test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_one",
+    "tests/test_project_analyze_plan.py",
+    "tests/test_project_environment.py",
+    "tests/test_project_environment.py::test_a_stale_lock_stops_the_launch_with_uvs_reason",
+    "tests/test_project_parsimony.py",
+    "tests/test_replay_response.py",
+    "tests/test_report_table_run.py",
+    "tests/test_result_accounts.py",
+    "tests/test_run_project_runtime.py",
+    "tests/test_saved_evaluate_variants.py",
+    "tests/test_saved_finite_evaluate.py",
+    "tests/test_saved_grouped_best.py",
+    "tests/test_saved_light_run.py",
+    "tests/test_saved_metric_condition.py",
+    "tests/test_saved_update_series.py",
+    "tests/test_select_operation.py",
+    "tests/test_session_rehearsal.py",
+    "tests/test_shipped_linear_controller.py",
+    "tests/test_stability_operations.py",
+    "tests/test_studio_costs.py::test_a_field_edit_reads_the_saved_plan_once",
+    "tests/test_studio_costs.py::test_a_repeated_plan_read_compiles_nothing_and_opens_no_object",
+    "tests/test_studio_costs.py::test_the_first_figure_read_opens_only_that_figures_result_at_either_size",
+    "tests/test_studio_costs.py::test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size",
+    "tests/test_studio_folder_launcher.py::test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket",
+    "tests/test_studio_folder_launcher.py::test_a_backend_that_exits_by_itself_ends_the_launcher_with_its_code",
+    "tests/test_studio_job_activity.py",
+    "tests/test_studio_launcher.py",
+    "tests/test_studio_launcher.py::test_a_test_launcher_and_its_host_exit_with_the_test_runner",
+    "tests/test_studio_trial_authoring.py",
+    "tests/test_submission_actor.py",
+    "tests/test_synthesis_runtime.py",
+    "tests/test_target_profiles.py",
+    "tests/test_text_project_status_cli.py",
+    "tests/test_trial_gain.py",
+    "tests/test_venue_watchdog.py::test_detached_watchdog_restarts_a_killed_host_before_cutoff",
+    "tests/test_worker_reuse.py",
+)
+"""Tests in the round tier until they are converted to run in process.
+
+A file stands for its tests that take a Host fixture; a test id (without parameters) for that test, which
+starts a Host or a Studio server some other way.
+"""
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
 
@@ -64,7 +148,7 @@ class _Started:
 _started: dict[Path, _Started] = {}
 _launch_host = _client_module.launch_host
 _client_starts: list[Path] = []
-_declared: Path | None = None
+_running: pytest.Item | None = None
 _listening: HostClient | None = None
 _namespace = ""
 _tests = itertools.count()
@@ -85,9 +169,31 @@ def _answering(root: Path) -> int | None:
         return None
 
 
+_NOT_ROUND = (
+    "{nodeid} starts a Host and is not marked `round`. The fast tier starts no Host process: run it in process,"
+    " or mark it `round` with one sentence saying what must really happen."
+)
+
+
+def _require_round(item: pytest.Item | None) -> None:
+    if item is None or item.get_closest_marker("round") is None:
+        pytest.fail(_NOT_ROUND.format(nodeid=item.nodeid if item is not None else "A fixture outside any test"))
+
+
 def _recorded_launch(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+    _require_round(_running)
     _client_starts.append(root.resolve())
     return _launch_host(root, interpreter, env)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    global _running
+    _running = item
+    try:
+        return (yield)
+    finally:
+        _running = None
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -343,6 +449,7 @@ def _shared_host(tmp_path_factory, _host_environment) -> Iterator[_Served]:
 @pytest.fixture
 def host(request, tmp_path, _host_environment) -> Iterator[HostClient]:
     """The pytest process's shared Host, or with `FEEDBAX_TEST_PRIVATE_HOSTS=1` one Host per test."""
+    _require_round(request.node)
     namespace = f"t{next(_tests)}-"
     if os.environ.get(PRIVATE_HOSTS_ENV) != "1":
         yield from _serve(request.getfixturevalue("_shared_host"), namespace)
@@ -373,14 +480,13 @@ def _serve(served: _Served, namespace: str) -> Iterator[HostClient]:
 @pytest.fixture
 def private_hosts(tmp_path) -> Iterator[Path]:
     """The directory under which this test starts Hosts of its own; each is ended when the test ends."""
-    global _declared
     directory = (tmp_path / "hosts").resolve()
     directory.mkdir()
-    _declared = directory
     yield directory
     for root in dict.fromkeys(_client_starts):
         if root.is_relative_to(directory):
             _client(root).shutdown()
+    _client_starts.clear()
 
 
 @pytest.fixture
@@ -397,32 +503,6 @@ def reusing_host(monkeypatch, request) -> HostClient:
     """A `private_host` whose workers serve deliveries one after another in every run of `make test-round`."""
     monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
     return request.getfixturevalue("private_host")
-
-
-_UNDECLARED = (
-    "This test started a Host at {root} that it did not declare. Take the `host` fixture to run on the shared"
-    " Host. If a Host of its own is part of what the test is about (its start, life, pool, Host-wide state or"
-    " environment), take `private_host`, or take `private_hosts` and start it under that directory. If it"
-    " needs cold real workers or a real clock, mark it `round`."
-)
-
-
-@pytest.fixture(autouse=True)
-def _hosts_declared(request) -> Iterator[None]:
-    """Fail a fast-tier test for each Host its clients started outside its `private_hosts` directory.
-
-    Starts made between tests (by a fixture of a wider scope) count for the next test.
-    """
-    global _declared
-    yield
-    starts, declared = list(dict.fromkeys(_client_starts)), _declared
-    _client_starts.clear()
-    _declared = None
-    if request.node.get_closest_marker("round") is not None:
-        return
-    undeclared = [root for root in starts if declared is None or not root.is_relative_to(declared)]
-    if undeclared:
-        pytest.fail("\n".join(_UNDECLARED.format(root=root) for root in undeclared))
 
 
 @pytest.fixture(autouse=True)
@@ -558,12 +638,49 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Refuse a `round` mark that does not say, in one sentence, what must really happen."""
-    for item in items:
-        for mark in item.iter_markers("round"):
-            if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
-                raise pytest.UsageError(
-                    f"{item.nodeid}: `round` takes one sentence saying what must really happen."
-                )
+def takes_host(item: pytest.Item) -> bool:
+    """Whether `item` can reach a Host fixture of this module.
+
+    It can when the fixture is in its fixture closure, or in its module's namespace, from which a test can take it
+    through `request.getfixturevalue` without the closure showing it.
+    """
+    closure = getattr(item, "_fixtureinfo").name2fixturedefs.values()
+    fixtures = [globals()[name] for name in HOST_FIXTURES]
+    module = getattr(item, "module", None)
+    return any(
+        definition.func.__module__ == __name__ and definition.func.__name__ in HOST_FIXTURES
+        for chain in closure for definition in chain
+    ) or (module is not None and any(value is fixture for value in vars(module).values() for fixture in fixtures))
+
+
+def _refusal(item: pytest.Item) -> str | None:
+    """Mark `item` `round` if it is pending; otherwise why its marks refuse it, if they do."""
+    if item.get_closest_marker("round") is None:
+        file, _, test = item.nodeid.partition("::")
+        host = takes_host(item)
+        if f"{file}::{test.split('[', 1)[0]}" in PENDING or (host and file in PENDING):
+            item.add_marker(pytest.mark.round(PENDING_SENTENCE))
+        elif host:
+            return (
+                f"{item.nodeid} takes a Host fixture and is not marked `round`. The fast tier starts no Host"
+                " process: run it in process, or mark it `round` with one sentence saying what must really happen."
+            )
+    for mark in item.iter_markers("round"):
+        if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
+            return f"{item.nodeid}: `round` takes one sentence saying what must really happen."
+    return None
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[pytest.CollectReport]:
+    """Mark the tests of `PENDING` `round`, and fail the collection of a test whose marks `_refusal` refuses.
+
+    A refused test does not run, and the session fails.
+    """
+    report = yield
+    if report.passed:
+        refusals = [refusal for item in report.result if isinstance(item, pytest.Item) if (refusal := _refusal(item))]
+        if refusals:
+            report.outcome = "failed"
+            report.longrepr = "\n".join(refusals)
+    return report
