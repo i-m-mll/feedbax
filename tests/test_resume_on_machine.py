@@ -1,0 +1,176 @@
+"""Resume a Train lost with its machine on a second machine, through the API Studio uses."""
+
+from contextlib import ExitStack
+from functools import partial
+from pathlib import Path
+import secrets
+import sys
+import time
+from uuid import uuid4
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef
+from feedbax.contracts.execution_target import SessionTargetProfile
+from feedbax.contracts.jobs import JobStatus
+from feedbax.jobs import JobService
+from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
+from feedbax.orchestration.session_jobs import SessionJobs
+from feedbax.orchestration.targets import TargetRegistry
+from feedbax.orchestration.venue_jobs import VenueJobs
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.train_job import held_train_job_ref, read_train_job
+from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
+from feedbax.web.app import create_app
+from feedbax.web.services.project_plan import ProjectPlanService
+from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from tests.support.host import private_host as host_fixture, wait_until
+from tests.support.publication_gate import publication_gate
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
+from tests.support.store_transport import loopback_store
+from tests.test_canonical_train_admission import _saved_chain
+
+host = host_fixture
+ISSUER_KEY = b"fixture issuing key for Resume on a machine"
+
+
+def _authorization(request, *, expires_at_ms: int) -> SessionAuthorization:
+    fields = {
+        "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
+        "expires_at_ms": expires_at_ms, "ceiling_microusd": request.maximum_microusd,
+    }
+    return SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
+
+
+def _metrics(provider, receipt):
+    segments = tuple(metric_segments(provider, read_metric_prefix(provider, train_metrics_ref(receipt))))
+    return {path: np.concatenate([segment[path] for segment in segments]) for path in segments[0]}
+
+
+@pytest.mark.round(
+    "A Train lost with its machine resumes on a second machine from the checkpoint held here, and comes home."
+)
+def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    local_jobs = JobService(host, new_application_registry_bundle())
+
+    gate = tmp_path / "gate"
+    provider = LocalVenueProvider(tmp_path / "provider", host_environment=publication_gate(gate))
+    driver = SessionDriver(
+        tmp_path / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
+    )
+    transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
+
+    def venue_jobs(driver, session_id):
+        directory = provider.directory(driver.record(session_id).venue)
+        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+            transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
+            projects_root=directory / "projects", stores_root=directory / "stores",
+        ))
+
+    profile = SessionTargetProfile(
+        kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
+        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=120_000,
+    )
+    owner = StudioRemoteRuns(
+        (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 90, lambda _: StudioVenueQuote(provider.rate)),),
+        attest=lambda quote, request: _authorization(request, expires_at_ms=quote.expires_at_ms),
+    )
+    remote = ProjectRemoteRuns(owner)
+
+    with ExitStack() as cleanup, TestClient(create_app(projects_dir=tmp_path / "projects")) as client:
+        cleanup.callback(owner.stop_collection)
+        cleanup.callback(lambda: [provider.remove(resource) for resource in provider.inventory()])
+        app = client.app
+        app.state.remote_runs = remote
+        folders = app.state.project_folders
+        reviewed, prefix, child = _saved_chain(folders)
+        project = reviewed.project_id
+        destination = ImmutableArtifactBlobProvider(reviewed.store_path)
+
+        def observe():
+            remote.observe(folders, local_jobs)
+
+        first = TargetRegistry((profile,), (provider,)).session_request(
+            profile.id, session_id=uuid4(), environment=ENVIRONMENT,
+        )
+        opened = driver.open(
+            first, _authorization(first, expires_at_ms=time.time_ns() // 1_000_000 + 600_000),
+            adoption_token=secrets.token_urlsafe(),
+        )
+        session = venue_jobs(driver, first.id)
+        (_, control_item) = session.delegate(folders, reviewed, run_keys=(prefix, child), token="control").items
+        wait_until(lambda: observe() or [
+            row["state"] for row in host.jobs(job_id=control_item.job_id)
+        ] == ["succeeded"])
+        (control_row,) = host.jobs(job_id=control_item.job_id)
+        control = SuccessView(destination).read_owned_success(
+            ContentObjectRef.model_validate(control_row["outcome"]["store_success"]),
+        ).receipt
+
+        # The cut Train is held after its second checkpoint, which reaches this Mac; then the machine is lost.
+        (gate / "hold-32").touch()
+        (cut_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="cut").items
+        cut = cut_item.job_id
+        wait_until(lambda: (gate / "at-32").exists())
+        wait_until(lambda: observe() or (
+            (ref := held_train_job_ref(destination, cut)) is not None
+            and read_train_job(destination, cut, expected=ref).recovery.pointer.completed_updates == 32
+        ))
+        held = read_train_job(destination, cut)
+        provider.remove(opened.venue)
+        lost = wait_until(lambda: observe() or host.jobs(job_id=cut))
+        assert [row["state"] for row in lost] == ["interrupted"]
+
+        revision = folders.read_plan(project, revision=None).revision
+        key = {"variant": child.variant, "step": child.step, "row": child.row}
+        quoted = client.post(f"/api/projects/{project}/train-runs/quote", json={
+            "revision": revision, "run_keys": [key], "target": profile.id, "continues": cut,
+        })
+        assert quoted.status_code == 200, quoted.text
+        assert [row["key"] for row in quoted.json()["rows"]] == [key], "the approval names the run it resumes"
+        approved = client.post(f"/api/projects/{project}/train-runs/approve", json={"quote": quoted.json()["id"]})
+        assert approved.status_code == 202, approved.text
+        second = approved.json()["session_id"]
+
+        # Approved for a machine, the attempt cannot also resume here or on a third machine.
+        here = client.post(f"/api/jobs/{cut}/resume", json={"token": "here"})
+        assert here.status_code == 409, here.text
+        again = client.post(f"/api/projects/{project}/train-runs/quote", json={
+            "revision": revision, "run_keys": [key], "target": profile.id, "continues": cut,
+        })
+        assert again.status_code == 409, again.text
+
+        def continuation():
+            owner.advance_openings(folders)
+            observe()
+            rows = [row for row in host.jobs(project=project) if row["continues"] == cut]
+            return rows if rows and rows[0]["state"] == "succeeded" else None
+
+        (resumed,) = wait_until(continuation)
+        assert resumed["data"]["target"]["session_id"] == second
+        result = SuccessView(destination).read_owned_success(
+            ContentObjectRef.model_validate(resumed["outcome"]["store_success"]),
+        ).receipt
+        recovered = held.recovery.pointer
+        assert result.recovery == CheckpointOccurrenceRef(
+            run_id=recovered.run_id, transaction_id=recovered.transaction_id, manifest_sha256=recovered.manifest_sha256,
+        ), "the second machine starts from the held checkpoint, not from update 0"
+        assert result.request == control.request and result.inputs == control.inputs
+        assert result.continuation.clock == control.continuation.clock
+        resumed_metrics, control_metrics = _metrics(destination, result), _metrics(destination, control)
+        assert resumed_metrics.keys() == control_metrics.keys()
+        for path, values in control_metrics.items():
+            np.testing.assert_allclose(resumed_metrics[path], values, rtol=1e-5, atol=1e-7, err_msg=str(path))
+
+        history = ProjectPlanService(folders, local_jobs).read(project, revision=revision).history[child]
+        assert history.status == JobStatus.SUCCEEDED
+        assert history.result.receipt.manifest_sha256 == ContentObjectRef.model_validate(
+            resumed["outcome"]["store_success"],
+        ).sha256, "the continuation's result is the request's result here"

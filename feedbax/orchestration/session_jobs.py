@@ -11,7 +11,7 @@ from secrets import token_urlsafe
 from typing import TYPE_CHECKING, NamedTuple, Never
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import SESSION_RUN_KINDS, OpeningStep, SessionTarget, TargetId
@@ -39,7 +39,7 @@ from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import bind_method_checkpoint_content, checkpoint_content_ref, occurrence_pointer
 from feedbax.persistence.ssh_store import RemoteStore
-from feedbax.persistence.store_sync import deliver_success, sync_store
+from feedbax.persistence.store_sync import deliver_success, deliver_train_job, sync_store
 from feedbax.planner.project_plan import planned_input_groups
 
 if TYPE_CHECKING:
@@ -58,10 +58,46 @@ class Delegation(SessionModel):
     environment: str | None = None
     upstream: tuple[RequestId, ...] = Field(default=(), exclude_if=lambda value: not value)
     """The requests whose results the delegated runs read and do not themselves make."""
+    continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
+    """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
+
+    Each is the attempt as this Mac's Host holds it; its entry is shipped and it is mirrored on the venue as here.
+    """
+
+    @property
+    def resumed(self) -> str | None:
+        """The attempt this delegation resumes, or None when it starts its runs."""
+        return str(self.continues[-1]["id"]) if self.continues else None
+
+
+_PORTABLE_DATA = ("run_key", "stage_id", "scenario_id", "label", "coordinates", "revision", "target")
+
+
+def continued_attempts(host: HostClient, job_id: str) -> tuple[dict[str, JsonValue], ...]:
+    """The Train attempt ``job_id`` and those it continues, earliest first, as a venue mirrors them."""
+    chain = []
+    attempt: str | None = job_id
+    while attempt is not None:
+        rows = host.jobs(job_id=attempt, include_launch=True)
+        if not rows or not str(rows[0]["request"]).startswith("train:") or rows[0].get("train_entry") is None:
+            raise JobConflict("This run has no checkpoint to resume.")
+        row = rows[0]
+        chain.append({
+            key: row[key] for key in (
+                "id", "project", "request", "state", "continues", "delivery", "progress", "outcome",
+                "submitted_at_ms", "ended_at_ms", "train_entry",
+            )
+        } | {
+            "data": {key: row["data"][key] for key in _PORTABLE_DATA if key in row["data"]},
+            "launch": {"payload": {"checkpoint_catalog": row["launch"]["payload"].get("checkpoint_catalog", [])}},
+        })
+        attempt = row["continues"]
+    return tuple(reversed(chain))
 
 
 def _saved_delegation(
     reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, destination: bool,
+    continues: Sequence[dict[str, JsonValue]] = (),
 ) -> Delegation:
     if not run_keys:
         raise SessionError("Delegation requires saved runs and a submission token.")
@@ -69,6 +105,11 @@ def _saved_delegation(
     if any(key not in selected for key in run_keys):
         raise SessionError("This session accepts saved Train and Evaluate runs.")
     requests = tuple(selected[key].request_id for key in run_keys)
+    if continues and (
+        len(run_keys) != 1 or not requests[0].startswith("train:")
+        or any(attempt["request"] != requests[0] for attempt in continues)
+    ):
+        raise SessionError("The resumed run differs from the saved Plan.")
     read = {
         binding.member.reference.request_id
         for key in run_keys for bindings in planned_input_groups(selected[key]).values() for binding in bindings
@@ -79,7 +120,7 @@ def _saved_delegation(
         run_keys=tuple(run_keys), request_ids=requests,
         local_store=str(reviewed.store_path) if destination else None,
         project_root=str(reviewed.project_root) if destination else None,
-        upstream=tuple(sorted(read - set(requests))),
+        upstream=tuple(sorted(read - set(requests))), continues=tuple(continues),
     )
 
 
@@ -109,6 +150,17 @@ def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteSto
         )
 
 
+def _ship_continued(
+    source: ImmutableArtifactBlobProvider, destination: RemoteStore, attempts: Sequence[Mapping[str, JsonValue]],
+) -> None:
+    """Admit at ``destination`` each resumed attempt's entry, as ``source`` holds it."""
+    for attempt in attempts:
+        deliver_train_job(
+            source, destination, ContentObjectRef.model_validate(attempt["train_entry"]),
+            attempt=str(attempt["id"]), request_id=str(attempt["request"]),
+        )
+
+
 def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegation:
     text = folders.read_authored_snapshot(request.project, revision=request.revision)
     return request.model_copy(update={
@@ -118,18 +170,20 @@ def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegatio
 
 def freeze_saved_delegation(
     folders: ProjectFolder, reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, environment: Path | None,
+    continues: Sequence[dict[str, JsonValue]] = (),
 ) -> Delegation:
     """The approved runs of a reviewed Plan with the authored files they were reviewed at.
 
-    ``environment`` is the uv environment the project runs in, or None for Studio's own runtime.
+    ``environment`` is the uv environment the project runs in, or None for Studio's own runtime. ``continues``
+    names the attempts a Resume continues (``continued_attempts``); a resumed row needs no admission of its own.
     """
     runnable = {
         run.key for run in reviewed.plan.runs
-        if run.kind in SESSION_RUN_KINDS and run.admission_problem is None
+        if run.kind in SESSION_RUN_KINDS and (continues or run.admission_problem is None)
     }
     if len(set(run_keys)) != len(run_keys) or any(key not in runnable for key in run_keys):
         raise SessionError("Machine approval requires distinct runnable saved Train and Evaluate rows.")
-    delegated = _saved_delegation(reviewed, run_keys, destination=True)
+    delegated = _saved_delegation(reviewed, run_keys, destination=True, continues=continues)
     return _freeze_delegation(folders, delegated.model_copy(update={
         "environment": str(environment) if environment is not None else None,
     }))
@@ -194,6 +248,7 @@ class ApprovedRunVisibility:
     expires_at_ms: int
     hourly_microusd: int
     rows: tuple[ApprovedRowStatus, ...]
+    continues: str | None = None
 
 
 class ApprovedSessionRuns:
@@ -247,6 +302,23 @@ class ApprovedSessionRuns:
                 (str(session_id), project),
             ).fetchone() is not None
 
+    def continuing(self, attempt: str) -> bool:
+        """Whether an approved Resume of ``attempt`` may still admit its continuation."""
+        with self.driver.connection() as db:
+            staged = db.execute(
+                """SELECT d.submission FROM session_openings a
+                   JOIN session_delegations d ON d.session=a.session AND d.token=a.session
+                   WHERE a.failure IS NULL AND json_extract(d.request, '$.continues[#-1].id')=?""",
+                (attempt,),
+            ).fetchall()
+        return any(
+            submission is None or any(
+                item.disposition != "rejected"
+                for item in strict_model_validate_json(StudioJobSubmission, submission).items
+            )
+            for (submission,) in staged
+        )
+
     def pending(self) -> tuple[UUID, ...]:
         with self.driver.connection() as db:
             return tuple(UUID(session) for (session,) in db.execute(
@@ -295,7 +367,7 @@ class ApprovedSessionRuns:
                 else:
                     rows.append(ApprovedRowStatus(key, request_id, status, reason, step, item.job_id if item else None))
             visible.append(ApprovedRunVisibility(
-                request, delegated.project, Path(delegated.local_store), expiry, rate, tuple(rows),
+                request, delegated.project, Path(delegated.local_store), expiry, rate, tuple(rows), delegated.resumed,
             ))
         return tuple(visible)
 
@@ -421,7 +493,13 @@ def admit_saved_delegation(
         or (request.request_ids is not None and tuple(actual[key] for key in request.run_keys) != request.request_ids)
     ):
         raise SessionError("The venue's saved Plan differs from the delegated Plan.")
-    return jobs.admit_plan(folders, reviewed, run_keys=request.run_keys, token=token, placement=placement)
+    if (resumed := request.resumed) is None:
+        return jobs.admit_plan(folders, reviewed, run_keys=request.run_keys, token=token, placement=placement)
+    for attempt in request.continues:
+        jobs.mirror_session_attempt(
+            attempt, project=reviewed.project_id, store=reviewed.store_path, project_root=reviewed.project_root,
+        )
+    return jobs.resume_submission(resumed, token, placement=placement)
 
 
 class CollectedAttempt(NamedTuple):
@@ -454,11 +532,11 @@ class SessionJobs:
 
     def delegate(
         self, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
-        run_keys: Sequence[RunKey], token: str,
+        run_keys: Sequence[RunKey], token: str, continues: Sequence[dict[str, JsonValue]] = (),
     ) -> StudioJobSubmission:
         if not token:
             raise SessionError("Delegation requires saved runs and a submission token.")
-        request = _saved_delegation(reviewed, run_keys, destination=self._venue_jobs is not None)
+        request = _saved_delegation(reviewed, run_keys, destination=self._venue_jobs is not None, continues=continues)
         with self.driver.connection() as db:
             select = "SELECT request, submission FROM session_delegations WHERE session=? AND token=?"
             key = (self.session_id, token)
@@ -486,10 +564,9 @@ class SessionJobs:
     def _deliver(self, folders: ProjectFolder, token: str, request: Delegation) -> StudioJobSubmission:
         if self._venue_jobs is not None:
             assert self._access is not None and request.local_store is not None
-            _ship_upstream(
-                ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project),
-                request.upstream,
-            )
+            local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
+            _ship_upstream(local, venue, request.upstream)
+            _ship_continued(local, venue, request.continues)
             submission = self._venue_jobs.admit(
                 request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token, access=self._access,
                 placement=self.placement,
@@ -510,7 +587,7 @@ class SessionJobs:
             return JobService.recover_saved_submission(
                 self.host, token=token, project=delegated.project, revision=delegated.revision,
                 semantic_root=delegated.semantic_root, store=store, run_keys=delegated.run_keys,
-                request_ids=delegated.request_ids, placement=self.placement,
+                request_ids=delegated.request_ids, placement=self.placement, continues=delegated.resumed,
             )
         except JobConflict as error:
             raise SessionError(str(error)) from error

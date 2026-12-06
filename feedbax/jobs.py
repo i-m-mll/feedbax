@@ -1767,12 +1767,15 @@ class JobService(PlanJobReader):
     def recover_saved_submission(
         host: HostClient, *, token: str, project: str, revision: str, semantic_root: str,
         store: str, run_keys: Sequence[RunKey], request_ids: Sequence[str], placement: AttemptTarget,
+        continues: str | None = None,
     ) -> StudioJobSubmission | None:
-        """Read the receipt for this exact saved Train/Evaluate admission token."""
+        """Read the receipt for this exact saved Train/Evaluate admission token, or for the Resume of ``continues``."""
         rows = host.submissions(token=token)
         if not rows:
             return None
         (record,) = rows
+        if continues is not None:
+            return JobService._submission_for_action(dict(record), project=project, continues=continues, placement=placement)
         command = _saved_plan_command(
             "canonical_train" if any(item.startswith("train:") for item in request_ids) else "canonical_evaluate",
             revision, semantic_root, store,
@@ -2029,7 +2032,16 @@ class JobService(PlanJobReader):
         return self._activity_rows(self.host.jobs(job_id=attempt_id))[attempt_id]
 
     def resume(self, job_id: str, token: str) -> StudioActivityJob:
-        previous = self._retry(token, continues=job_id)
+        item = self.resume_submission(job_id, token).items[0]
+        if item.job_id is None:
+            raise JobConflict(item.reason or "The run could not resume.")
+        return self._activity_rows(self.host.jobs(job_id=item.job_id))[item.job_id]
+
+    def resume_submission(
+        self, job_id: str, token: str, *, placement: AttemptTarget | None = None,
+    ) -> StudioJobSubmission:
+        """Admit the continuation of ``job_id`` at ``placement``, by default where the attempt ran when that is this Host."""
+        previous = self._retry(token, continues=job_id, placement=placement)
         if previous is None:
             rows = self.host.jobs(job_id=job_id, include_launch=True)
             if not rows or not _is_studio_job(rows[0]):
@@ -2050,9 +2062,10 @@ class JobService(PlanJobReader):
             else:
                 payload["resume"] = row.get("checkpoint")
             launch = Launch(**(launch_data | {"payload": payload}))
-            placement = attempt_target(cast(dict[str, Any], row["data"]).get("target"))
-            if isinstance(placement, SessionTarget) and self.host.session_id != str(placement.session_id):
-                placement = LOCAL_TARGET
+            if placement is None:
+                placement = attempt_target(cast(dict[str, Any], row["data"]).get("target"))
+                if isinstance(placement, SessionTarget) and self.host.session_id != str(placement.session_id):
+                    placement = LOCAL_TARGET
             key = row["data"]["run_key"]
             job = Job(
                 id=uuid4().hex,
@@ -2072,11 +2085,7 @@ class JobService(PlanJobReader):
                 },
             )
             previous = self._submission_for_action(result, project=row["project"], continues=job_id)
-
-        item = previous.items[0]
-        if item.job_id is None:
-            raise JobConflict(item.reason or "The run could not resume.")
-        return self._activity_rows(self.host.jobs(job_id=item.job_id))[item.job_id]
+        return previous
 
     def acknowledge(self, job_id: str) -> StudioActivityJob:
         rows = self.host.jobs(job_id=job_id)
@@ -2476,7 +2485,7 @@ def _rejected(run_key: str, reason: str) -> AdmissionItem:
     return AdmissionItem(run_key=run_key, disposition="rejected", reason=reason)
 
 
-def _can_resume(job: dict[str, Any]) -> bool:
+def can_resume_job(job: dict[str, Any]) -> bool:
     return (
         not job["continued"]
         and job["request"].startswith("train:")
@@ -2961,7 +2970,7 @@ def _project_activity(
         outcome = {"outcome": "succeeded", "receipt": reused_receipt} if receipt_intact else None
     else:
         status, reason = _job_status(job, progress=progress, receipt_intact=receipt_intact)
-    resumable = _can_resume(job)
+    resumable = can_resume_job(job)
     if state == "stopping":
         actions = ["force"]
     elif state in _LIVE_STATES:
