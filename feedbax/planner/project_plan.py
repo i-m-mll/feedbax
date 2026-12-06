@@ -207,7 +207,7 @@ if TYPE_CHECKING:
     from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.contracts.request_specs import RequestSpec, TrialDocuments
-    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.tasks.registry import PythonTaskRegistry
     from feedbax.training.evaluation_variant import EvaluationVariant
     from feedbax.training.methods import TrainingMethodRegistry
@@ -1760,7 +1760,7 @@ class _PreparedTrainRow:
     documents: TrialDocuments
     preparation: _TrainPreparation
     model: _ModelSource
-    input_driver: TrainingInputDriver | None
+    input_driver: InputDriver | None
 
 
 @dataclass
@@ -2523,7 +2523,7 @@ class _Compiler:
         self.source_sweeps: dict[tuple[str, str], SourceSweep] | None = {} if capture_sources else None
         self.variant_sites: dict[str, bool] = {}
         self.source_variants: frozenset[str] = frozenset()
-        self.trial_preparations: dict[tuple[bool, TrainingInputDriver | None, bytes], _TrainPreparation | tuple[Problem, ...]] = {}
+        self.trial_preparations: dict[tuple[bool, InputDriver | None, bytes], _TrainPreparation | tuple[Problem, ...]] = {}
         self.work = _PlanWork()
         if previous is not None:
             self.work.inline_origins.update(previous.inline_origins)
@@ -3660,7 +3660,7 @@ class _Compiler:
 
     def prepare_train_trial(
         self, documents: TrialDocuments, *, verify_objective: bool = True,
-        input_driver: TrainingInputDriver | None = None,
+        input_driver: InputDriver | None = None,
     ) -> _TrainPreparation | tuple[Problem, ...]:
         identity = verify_objective, input_driver, to_json(
             documents.model_dump(exclude_unset=True, round_trip=True), inf_nan_mode="constants",
@@ -3670,7 +3670,7 @@ class _Compiler:
         return prepared
 
     def _prepare_train_trial(
-        self, documents: TrialDocuments, verify_objective: bool, input_driver: TrainingInputDriver | None,
+        self, documents: TrialDocuments, verify_objective: bool, input_driver: InputDriver | None,
     ) -> _TrainPreparation | tuple[Problem, ...]:
         from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_projection
         from feedbax.compiler.model_document import complete_model_fields
@@ -5288,8 +5288,11 @@ class _Compiler:
         assert isinstance(initial, InitialModelSource)
         return initial.document
 
-    def analyze_pair(self, source: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
-        """Resolve an Analyze operation's exact Model and Task before authoring its related fields."""
+    def analyze_pair(
+        self, source: PlannedInput, model: PlannedInput, driver: InputDriver | None,
+    ) -> tuple[TrialPair, ModelDocument]:
+        """Resolve an Analyze operation's exact Model and Task, under the inputs it drives, before authoring its
+        related fields."""
         from feedbax.compiler.model_document import complete_model_fields
 
         reference = source.member.reference
@@ -5306,7 +5309,7 @@ class _Compiler:
         paired = self.trial_pairs.pair(
             complete_model_fields(document, components), task, components,
             self.functions or _builtin_expression_registry(), python_tasks=self.python_tasks,
-            input_bindings=input_bindings, keyed_root_ports=True,
+            input_bindings=input_bindings, keyed_root_ports=True, input_driver=driver,
         )
         problems = paired if isinstance(paired, tuple) else paired.problems
         if problems:
@@ -5370,22 +5373,22 @@ class _Compiler:
         from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
         from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
 
-        pairs: dict[tuple[int, int], tuple[TrialPair, ModelDocument]] = {}
+        pairs: dict[tuple[int, int, InputDriver | None], tuple[TrialPair, ModelDocument]] = {}
         authority = ModelRegistryPorts(self.components or _builtin_model_registry())
 
-        def pair(task: PlannedInput, model: PlannedInput) -> tuple[TrialPair, ModelDocument]:
-            identity = id(task), id(model)
+        def pair(task: PlannedInput, model: PlannedInput, driver: InputDriver | None) -> tuple[TrialPair, ModelDocument]:
+            identity = id(task), id(model), driver
             if identity not in pairs:
-                pairs[identity] = self.analyze_pair(task, model)
+                pairs[identity] = self.analyze_pair(task, model, driver)
             return pairs[identity]
 
         def trial_fields(
-            role: str, task: PlannedInput, model: PlannedInput, dimension: str,
+            role: str, task: PlannedInput, model: PlannedInput, dimension: str, driver: InputDriver | None,
         ) -> tuple[dict[str, FieldDescriptor], TrialValueNames]:
             authored = resolved.input_documents[role]
             if authored.schema_id != STORED_TASK_DOCUMENT_SCHEMA_ID:
                 return {}, {}
-            paired, _ = pair(task, model)
+            paired, _ = pair(task, model, driver)
             task_document = paired.task_source
             assert isinstance(task_document, TaskDocument)
             authored_task = StoredTaskDocument.model_validate(authored.payload)
@@ -5418,19 +5421,19 @@ class _Compiler:
             return display
 
         def state_field(
-            role: str, task: PlannedInput, model: PlannedInput, dimension: str,
+            role: str, task: PlannedInput, model: PlannedInput, dimension: str, driver: InputDriver | None,
         ) -> tuple[FieldDescriptor, dict[str, str]]:
-            paired, display = pair(task, model)
+            paired, display = pair(task, model, driver)
             return planned_state_field(paired.model.retained_state, display_model(role, display), dimension)
 
         def address_choices(
             role: str, task: PlannedInput | None, model: PlannedInput, operation: RegisteredOperation, setting: str,
-            selector: ModelSelector,
+            selector: ModelSelector, driver: InputDriver | None,
         ) -> tuple[tuple[JsonValue, str], ...]:
             if task is None:
                 paired, resolved_model = None, self.analyze_model_document(model)
             else:
-                paired, resolved_model = pair(task, model)
+                paired, resolved_model = pair(task, model, driver)
             display = display_model(role, resolved_model)
             if selector == "model_wires":
                 lowered = paired.lowered if paired is not None else lower_model_document(

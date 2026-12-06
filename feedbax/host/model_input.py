@@ -15,7 +15,7 @@ from feedbax.contracts.model_occurrence import graph_leaf_specs
 from feedbax.contracts.model_values import scalar_source_parameters
 from feedbax.contracts.project import json_pointer_parts
 from feedbax.contracts.semantic_values import semantic_key
-from feedbax.contracts.trial_bindings import TrainingInputDriver
+from feedbax.contracts.trial_bindings import InputDriver
 from feedbax.objectives.document import ObjectiveUse
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.host.model_archive import read_fitted_imported_replicas
@@ -198,9 +198,13 @@ def prepare_model_task(
     objective_use: ObjectiveUse = ObjectiveUse.TRAIN,
     input_bindings: Mapping[str, str | None] | None = None,
     graph_override: GraphSpec | None = None,
-    input_driver: TrainingInputDriver | None = None,
+    input_driver: InputDriver | None = None,
 ) -> PreparedModelTask | tuple[Problem, ...]:
-    """Pair a source with task-derived prototypes and its optional objective."""
+    """Pair a source with task-derived prototypes and its optional objective.
+
+    Saved values restore onto the paired graph directly, except under ``input_driver``: the inputs it drives may have
+    been constants of the graph that produced them, so they restore onto that graph and carry to the paired one.
+    """
     definition = source if isinstance(source, InitialModelSource) else source.initial
     resolved = resolve_trial_execution(
         definition.document, task, registry.components, registry.expression_functions,
@@ -209,7 +213,11 @@ def prepare_model_task(
     )
     if isinstance(resolved, tuple):
         return resolved
-    model = reconstruct_model(source, registry=registry, artifacts=artifacts, template=resolved.graph)
+    carried = input_driver is not None and not isinstance(source, InitialModelSource)
+    model = reconstruct_model(
+        source, registry=registry, artifacts=artifacts,
+        template=None if carried else resolved.graph, variant=resolved.graph if carried else None,
+    )
     if isinstance(model, tuple):
         return model
     return PreparedModelTask(model, PreparedTrialExecution(

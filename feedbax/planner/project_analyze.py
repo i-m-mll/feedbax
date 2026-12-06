@@ -50,6 +50,7 @@ from feedbax.contracts.operation import (
     with_coordinate_value_labels,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
+from feedbax.contracts.trial_bindings import InputDriver
 from feedbax.planner.project_plan import (
     ElementKey,
     LabelName,
@@ -129,10 +130,15 @@ class _ElementIssue(ValueError):
 
 
 type _Entries = tuple[SweepInputMember, ...]
-type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], tuple[dict[str, FieldDescriptor], TrialValueNames]]
-type _ModelStateField = Callable[[str, PlannedInput, PlannedInput, str], tuple[FieldDescriptor, dict[str, str]]]
+type _TaskTrialFields = Callable[
+    [str, PlannedInput, PlannedInput, str, InputDriver | None], tuple[dict[str, FieldDescriptor], TrialValueNames]
+]
+type _ModelStateField = Callable[
+    [str, PlannedInput, PlannedInput, str, InputDriver | None], tuple[FieldDescriptor, dict[str, str]]
+]
 type _ModelAddressChoices = Callable[
-    [str, PlannedInput | None, PlannedInput, RegisteredOperation, str, ModelSelector], tuple[tuple[JsonValue, str], ...]
+    [str, PlannedInput | None, PlannedInput, RegisteredOperation, str, ModelSelector, InputDriver | None],
+    tuple[tuple[JsonValue, str], ...],
 ]
 type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
@@ -743,6 +749,7 @@ class _Lowerer:
                 try:
                     fields, names = self.task_trial_fields(
                         task_source.input, inputs[port.carries][0], model, port.member_dimension,
+                        registered.input_driver(params),
                     )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{port.carries}", str(error)) from error
@@ -760,6 +767,7 @@ class _Lowerer:
                 try:
                     coordinate, labels = self.model_state_field(
                         model_source.input, inputs[task_role][0], model, port.model_state_dimension,
+                        registered.input_driver(params),
                     )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{model_role}", str(error)) from error
@@ -841,7 +849,7 @@ class _Lowerer:
 
     def _collect_model_choices(
         self, name: str, element: OperationElement, registered: RegisteredOperation,
-        inputs: Mapping[str, tuple[PlannedInput, ...]],
+        inputs: Mapping[str, tuple[PlannedInput, ...]], driver: InputDriver | None,
     ) -> None:
         definition = registered.definition
         task = None
@@ -859,10 +867,14 @@ class _Lowerer:
                     if kind == "model_states":
                         (output,) = definition.outputs.values()
                         assert task is not None and output.model_state_dimension is not None
-                        _, labels = self.model_state_field(source.input, task, models[0], output.model_state_dimension)
+                        _, labels = self.model_state_field(
+                            source.input, task, models[0], output.model_state_dimension, driver,
+                        )
                         choices = tuple(labels.items())
                     else:
-                        choices = self.model_address_choices(source.input, task, models[0], registered, setting, kind)
+                        choices = self.model_address_choices(
+                            source.input, task, models[0], registered, setting, kind, driver,
+                        )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{role}", str(error)) from error
                 literals = tuple((choice.value, choice.label) for choice in port.literal_choices.get(setting, ()))
@@ -895,8 +907,12 @@ class _Lowerer:
                 for role, port in definition.inputs.items()
                 if not isinstance(port, DatasetPort) and role in element.inputs
             }
-            self._collect_model_choices(name, element, registered.value, inputs)
-            params = registered.value.parameter_model.model_validate(element.params)
+            try:
+                params = registered.value.parameter_model.model_validate(element.params)
+            except ValidationError:
+                self._collect_model_choices(name, element, registered.value, inputs, None)
+                raise
+            self._collect_model_choices(name, element, registered.value, inputs, registered.value.input_driver(params))
             self._check_model_choices(name, params)
             requires_objective = definition.requires_objective(params)
             self.objective_required |= requires_objective

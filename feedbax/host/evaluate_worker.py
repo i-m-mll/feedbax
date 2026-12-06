@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.receipt_validity import ValidityCheckDelivery, ValidityCheckEvidence
     from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
-    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.dataset import Dataset
     from feedbax.runtime.graph import Graph
     from feedbax.runtime.raw_state import RawStateLayout
@@ -161,7 +161,7 @@ def resolve_rollout(
     *, registry: ApplicationRegistryBundle, model_assets: ImmutableArtifactBlobProvider,
     input_bindings: dict[str, str | None],
     objective_override: ObjectiveDocument | None = None,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> ResolvedRollout:
     import jax
 
@@ -255,7 +255,7 @@ def prepare_rollout(
 def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
     *, seed: int, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> PreparedRollout:
     documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
@@ -273,7 +273,7 @@ def _prepare_weighted_rollout(
     coordinate: int | None = None, imported_subject_sha256: str | None = None,
     synthesized_source: SynthesizedModelSource | None = None,
     objective_override: ObjectiveDocument | None = None,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> PreparedRollout:
     imported = imported_subject_sha256 is not None
     resolved = resolve_rollout(

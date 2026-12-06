@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.training.methods import RegisteredTrainingMethod
     from pydantic import BaseModel
 
@@ -210,7 +210,7 @@ def _decode_train(
 
 
 def _resolve_trial(
-    documents: TrialDocuments, registries: ApplicationRegistryBundle, *, input_driver: TrainingInputDriver | None = None,
+    documents: TrialDocuments, registries: ApplicationRegistryBundle, *, input_driver: InputDriver | None = None,
 ) -> ResolvedTrialExecution:
     from feedbax.execution.trial_resolution import resolve_trial_execution
 
@@ -238,7 +238,7 @@ def _method_binding(spec: DocumentTrainingRequestSpec) -> tuple[str, int | None,
 
 def train_input_driver(
     spec: DocumentTrainingRequestSpec, registries: ApplicationRegistryBundle,
-) -> TrainingInputDriver | None:
+) -> InputDriver | None:
     _, method, settings = normalize_train_method(spec, registries.training_methods)
     return method.input_driver(settings)
 
@@ -301,7 +301,7 @@ class VerifiedTrainBinding:
     trial: ResolvedTrialExecution
     method: RegisteredTrainingMethod
     settings: BaseModel
-    input_driver: TrainingInputDriver | None
+    input_driver: InputDriver | None
 
 
 def _verify_train_request(

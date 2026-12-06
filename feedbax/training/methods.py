@@ -8,7 +8,7 @@ from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from feedbax.contracts.objective_document import objective_term_labels
-from feedbax.contracts.trial_bindings import TrainingInputDriver
+from feedbax.contracts.trial_bindings import DrivenInputs, InputDriver, input_driver
 from feedbax.plugins.declarations import (
     CallableDeclaration,
     DeclarationRegistry,
@@ -199,7 +199,6 @@ def undeclared_metrics(declared: Iterable[MetricPath], paths: Iterable[MetricPat
     return tuple(path for path in paths if path not in known)
 
 
-type MethodDrivenInputs[S: BaseModel] = Sequence[str] | Callable[[S], Sequence[str]]
 type MethodInit[S: BaseModel] = Callable[[S, Graph, Array], TrainingState]
 type MethodUpdate[S: BaseModel] = Callable[
     [TrainingState, TrainingContext[S]], tuple[TrainingState, TrainingMetrics]
@@ -210,13 +209,13 @@ type MethodUpdate[S: BaseModel] = Callable[
 class TrainingMethodDeclaration(CallableDeclaration):
     init: MethodInit[Any]
     metrics: tuple[MethodMetric, ...] = ()
-    driven_inputs: MethodDrivenInputs[Any] = ()
+    driven_inputs: DrivenInputs[Any] = ()
 
 
 def training_method[S: BaseModel](
     *, settings: type[S], init: MethodInit[S], key: str | None = None,
     label: str | None = None, renamed_from: tuple[str, ...] = (), metrics: Sequence[MethodMetric] = (),
-    driven_inputs: MethodDrivenInputs[S] = (),
+    driven_inputs: DrivenInputs[S] = (),
 ) -> Callable[[MethodUpdate[S]], MethodUpdate[S]]:
     """Mark a scalar update for package discovery.
 
@@ -257,7 +256,7 @@ class RegisteredTrainingMethod:
     init: MethodInit[Any]
     update: MethodUpdate[Any]
     metrics: tuple[MethodMetric, ...]
-    driven_inputs: MethodDrivenInputs[Any] = ()
+    driven_inputs: DrivenInputs[Any] = ()
 
     @property
     def metric_names(self) -> frozenset[str]:
@@ -288,16 +287,8 @@ class RegisteredTrainingMethod:
             )
         )
 
-    def input_driver(self, settings: BaseModel) -> TrainingInputDriver | None:
-        keys = self.driven_inputs(settings) if callable(self.driven_inputs) else self.driven_inputs
-        label = self.label or self.key
-        if (
-            isinstance(keys, str) or not isinstance(keys, Sequence)
-            or any(not isinstance(key, str) or not key.strip() for key in keys)
-            or len(set(keys)) != len(keys)
-        ):
-            raise ValueError(f"{label} must declare a sequence of distinct Model input keys.")
-        return TrainingInputDriver(label, tuple(keys)) if keys else None
+    def input_driver(self, settings: BaseModel) -> InputDriver | None:
+        return input_driver(self.label or self.key, self.driven_inputs, settings)
 
 
 class TrainingMethodRegistry:
