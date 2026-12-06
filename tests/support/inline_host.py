@@ -37,6 +37,13 @@ _deliveries = threading.Lock()
 _ids = itertools.count(1)
 
 
+@contextmanager
+def deliveries_held() -> Iterator[None]:
+    """Keep every inline delivery from starting until the block ends; a job given one stays assigned."""
+    with _deliveries:
+        yield
+
+
 class _Recording:
     """The process's one recorder of managed deliveries, which observes each delivery's thread while it runs."""
 

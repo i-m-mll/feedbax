@@ -1,7 +1,6 @@
 """Real saved checkpoint selection through Plan, Host, custody and datasets."""
 
 from copy import deepcopy
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -71,6 +70,10 @@ def test_invalid_finite_rule_is_rejected_during_project_validation(rule):
         Project.model_validate(definition)
 
 
+@pytest.mark.round(
+    "A real Train worker must stop at a checkpoint on its stop file and, after a Host restart and a resume,"
+    " release the finite selections of its Evaluates in their authored order."
+)
 def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpoints(
     host, tmp_path, monkeypatch,
 ):
@@ -275,6 +278,10 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     assert all(row["launch"]["payload"]["checkpoint_catalog"] == [2, 4] for row in train_attempts)
 
 
+@pytest.mark.round(
+    "A real Train worker stopped on its stop file must bind its exact stopped checkpoint to an Evaluate that"
+    " keeps that binding across Host restarts while Last waits for the resumed Train."
+)
 def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -485,9 +492,13 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
         release.touch()
 
 
-def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(host, tmp_path, monkeypatch):
-    from dataclasses import replace
+def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host, tmp_path, monkeypatch):
+    import equinox as eqx
+    import jax
 
+    from feedbax.training.method_runtime import TrainingLoop
+
+    host = inline_host
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1)
@@ -530,28 +541,17 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(host, tmp_pa
     (reused,) = submit("reuse", evaluate, reuse=True)
     assert reused.disposition == "reused"
 
-    (tmp_path / "changed_model.py").write_text("""
-import equinox as eqx
-import jax
-from feedbax.training.method_runtime import TrainingLoop
+    run_block = TrainingLoop.run_block
 
-run_block = TrainingLoop.run_block
+    def revised(self, state, *, completed, count):
+        result = run_block(self, state, completed=completed, count=count)
+        model = jax.tree.map(
+            lambda value: value * 1.25 if eqx.is_inexact_array(value) else value,
+            result.state.model,
+        )
+        return result._replace(state=result.state._replace(model=model))
 
-def revised(self, state, *, completed, count):
-    result = run_block(self, state, completed=completed, count=count)
-    model = jax.tree.map(
-        lambda value: value * 1.25 if eqx.is_inexact_array(value) else value,
-        result.state.model,
-    )
-    return result._replace(state=result.state._replace(model=model))
-
-TrainingLoop.run_block = revised
-""")
-    worker = jobs._training_worker
-    jobs._training_worker = replace(
-        worker, preload=(*worker.preload, "changed_model"),
-        env=worker.env | {"PYTHONPATH": f"{tmp_path}:{Path.cwd()}"},
-    )
+    monkeypatch.setattr(TrainingLoop, "run_block", revised)
 
     (changed,) = submit("changed", train)
     succeed(changed)
