@@ -108,7 +108,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   const refuseAxis = (step: string, axis: string) => (reason: string): Refusal => ({ kind: 'axis', step, axis, reason });
 
   /**
-   * Save Set and Inline Set on a step's authored axis, which convert between its values and the Model differences of a
+   * Save Set and Inline Set on a step's authored axis, which convert between its values and the Model and training differences of a
    * Set and so apply only while the step reads a Model document (`model`); Add Entry on an axis whose Set has no
    * entries (`empty`), which Duplicate Run cannot copy one of; and Use in Trials on a Train or Evaluate Set axis, which moves the Set
    * into the run's trials.

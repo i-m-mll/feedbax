@@ -4528,6 +4528,7 @@ export type SetEntry = {
   "task_variables"?: StoredMembers_StoredVariable_;
   "task_links"?: StoredAddressedMembers_StoredMemberKey_;
   "differences"?: EditDifferences;
+  "training"?: EditDifferences;
 };
 
 export type SetEntryCombination = {
@@ -6343,9 +6344,10 @@ export type StudioSavedLightResult = {
 };
 
 export type StudioSetChange = {
-  "address": ModelAddress;
+  "address"?: ModelAddress | null;
   "mark": SetChangeMark;
   "name": string;
+  "value"?: string | null;
   "attachment"?: string | null;
   "field"?: Array<string>;
   "between_runs": boolean;
@@ -14957,6 +14959,7 @@ export const SetEntrySchema: z.ZodType<SetEntry> = z.lazy(() =>
     "task_variables": StoredMembers_StoredVariable_Schema.optional(),
     "task_links": StoredAddressedMembers_StoredMemberKey_Schema.optional(),
     "differences": EditDifferencesSchema.optional(),
+    "training": EditDifferencesSchema.optional(),
   }).strict()
 ) as unknown as z.ZodType<SetEntry>;
 
@@ -17358,9 +17361,10 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
 
 export const StudioSetChangeSchema: z.ZodType<StudioSetChange> = z.lazy(() =>
   z.object({
-    "address": ModelAddressSchema,
+    "address": z.union([ModelAddressSchema, z.null()]).optional(),
     "mark": SetChangeMarkSchema,
     "name": z.string(),
+    "value": z.union([z.string(), z.null()]).optional(),
     "attachment": z.union([z.string(), z.null()]).optional(),
     "field": z.array(z.string()).optional(),
     "between_runs": z.boolean(),

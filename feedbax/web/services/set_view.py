@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+from pydantic import ValidationError
+
 from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.compiler.model_signals import _display_port_label
 from feedbax.compiler.set_fields import TrialSwitchRefusal, trial_switch_refusals
@@ -18,7 +20,10 @@ from feedbax.contracts.project import (
     DifferenceNotApplied, OrderDocumentMembers, Payload, RemoveDocumentValue, diff, json_pointer_parts, member_name,
 )
 from feedbax.contracts.project_storage import apply_document_differences
-from feedbax.contracts.set_document import SetEntry, read_set, step_model
+from feedbax.contracts.request_specs import DocumentTrainingConfig
+from feedbax.contracts.set_document import SetEntry, read_set, step_model, step_training
+from feedbax.contracts.train_settings import authored_train_settings_model, setting_schema_node
+from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection
 from feedbax.contracts.studio_sets import (
     SetChangeMark, StudioSetChange, StudioSetIndex, StudioSetIndexValue, StudioSetMember, StudioSetMemberValue,
@@ -29,6 +34,9 @@ from feedbax.web.services.project_folder import ProjectFolderInvalid
 
 IN_TRIALS_PROBLEM = "This step uses the Set in trials, and this change applies only between runs."
 MISSING_PROBLEM = "The Model this step reads does not have this part."
+TRAINING_IN_TRIALS_PROBLEM = "This step uses the Set in trials, and a change of training applies only between runs."
+NOT_TRAIN_PROBLEM = "Only a Train step has training to change."
+MISSING_SETTING_PROBLEM = "The training this step reads does not have this setting."
 _CONTAINERS = {"components", "wires", "connections", "attachments", "sources", "sinks", "inputs", "outputs", "physical"}
 
 
@@ -46,11 +54,12 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
     model = step_model(project, body.step)
     in_trials = any(field.axis.set == body.set for field in project.steps[body.step].set_fields.values())
     base = _Model(model[1], components) if model is not None else None
+    training = _Training(step_training(project, body.step), folders.training_methods)
     labels: dict[str, None] = {}
     entries = []
     for key, entry in document.entries.items():
         labels.update(dict.fromkeys(variable.label for variable in entry.task_variables.values()))
-        entries.append(_entry(key, entry, base, in_trials))
+        entries.append(_entry(key, entry, base, training, in_trials))
     return StudioSetView(
         set=body.set, label=project.documents[body.set].label, variable_labels=list(labels), entries=entries,
         placements=trial_set_fields(project, body.step, body.set),
@@ -65,7 +74,7 @@ class _Model:
         self.ports = ModelRegistryPorts(components)
 
 
-def _entry(key: str, entry: SetEntry, base: _Model | None, in_trials: bool) -> StudioSetViewEntry:
+def _entry(key: str, entry: SetEntry, base: _Model | None, training: _Training, in_trials: bool) -> StudioSetViewEntry:
     stored = entry.model_dump(mode="json")
     problems: list[str] = []
     indices = []
@@ -114,6 +123,7 @@ def _entry(key: str, entry: SetEntry, base: _Model | None, in_trials: bool) -> S
         problems.append("The Model this step reads does not have a part this entry changes.")
     if any(change.problem == IN_TRIALS_PROBLEM for change in changes):
         problems.append("This step uses the Set in trials, and this entry changes the Model between runs.")
+    changes += training.changes(entry, in_trials)
     return StudioSetViewEntry(
         key=key, label=entry.label, over=indices, combination=entry.combination, member_names=entry.member_label,
         member_count=count, members=members, variables=variables, changes=changes, problems=problems,
@@ -140,6 +150,96 @@ def _changes(entry: SetEntry, base: _Model, in_trials: bool) -> list[StudioSetCh
             problem=IN_TRIALS_PROBLEM if between and in_trials else None,
         ))
     return changes
+
+
+class _Training:
+    """The training of the Train step that reads a Set, which names its entries' changes of training by label."""
+
+    def __init__(self, payload: Payload | None, methods):
+        self.methods = methods
+        self.document = {key: payload[key] for key in TRAINING_DOCUMENT_KEYS if key in payload} if payload else None
+        method = self._method(self.document.get("method")) if self.document else None
+        if method is not None and isinstance(self.document.get("settings"), dict):
+            # A setting equal to its default is not stored; its entry's change is named against its effective value.
+            try:
+                settings = authored_train_settings_model(method.settings_model).model_validate(self.document["settings"])
+                self.document["settings"] = settings.model_dump(mode="json")
+            except ValidationError:
+                pass
+
+    def changes(self, entry: SetEntry, in_trials: bool) -> list[StudioSetChange]:
+        if not entry.training:
+            return []
+        if self.document is None:
+            return [self._change(path, None, None, NOT_TRAIN_PROBLEM) for path in entry.training]
+        try:
+            applied = apply_document_differences(TRAINING_DOCUMENT_SCHEMA_ID, self.document, entry.training)
+        except DifferenceNotApplied as error:
+            return [
+                self._change(path, None, None, MISSING_SETTING_PROBLEM if path == error.path else None)
+                for path in entry.training
+            ]
+        return [
+            self._change(path, self.document, applied, TRAINING_IN_TRIALS_PROBLEM if in_trials else None)
+            for path in entry.training
+        ]
+
+    def _change(self, path: str, before: Payload | None, after: Payload | None, problem: str | None) -> StudioSetChange:
+        parts = json_pointer_parts(path)
+        mark = (
+            "removed" if after is not None and not _present(after, parts)
+            else "changed" if before is not None and _present(before, parts) else "added"
+        )
+        record = after if after is not None and mark != "removed" else before or self.document or {}
+        name, value = self._named(parts, record)
+        return StudioSetChange(mark=mark, name=name, value=value, between_runs=True, problem=problem)
+
+    def _named(self, parts: tuple[str, ...], record: Payload) -> tuple[str, str | None]:
+        """The labels of the setting at ``parts`` and the label of its value in ``record``, where it has one."""
+        root, *below = parts
+        method = self._method(record.get("method"))
+        if root == "method":
+            return "Method", (method.label or None) if method is not None and not below else None
+        if root == "training_config":
+            schema = DocumentTrainingConfig.model_json_schema()
+        elif method is not None:
+            schema = authored_train_settings_model(method.settings_model).model_json_schema()
+        else:
+            schema = {}
+        node: dict = schema
+        held = record.get(root)
+        names = []
+        value = None
+        for part in below:
+            declared = node.get("properties", {}).get(part)
+            if declared is None:
+                return " › ".join(names) or "Settings", None
+            names.append(declared.get("title") or part.replace("_", " ").capitalize())
+            held = held.get(part) if isinstance(held, dict) else None
+            chosen = setting_schema_node(schema, declared, held)
+            value = (
+                chosen.get("title") if isinstance(held, dict) and _tagged(schema, declared)
+                else _number(held)
+            )
+            node = chosen
+        return " › ".join(names) or ("Run controls" if root == "training_config" else "Settings"), value
+
+    def _method(self, key):
+        if not isinstance(key, str) or self.methods is None or key not in self.methods.keys():
+            return None
+        return self.methods.resolve(key)
+
+
+def _tagged(schema: dict, node: dict) -> bool:
+    """The setting declared by ``node`` holds one of several tagged classes, named by its title."""
+    while "$ref" in node:
+        node = schema["$defs"][node["$ref"].rsplit("/", 1)[-1]] | {k: v for k, v in node.items() if k != "$ref"}
+    members = [member for member in node.get("anyOf", ()) if member.get("type") != "null"]
+    return "discriminator" in node or len(members) == 1 and _tagged(schema, members[0])
+
+
+def _number(value) -> str | None:
+    return str(value) if type(value) in (int, float) else None
 
 
 def _between_runs(address: ModelAddress, refusals: tuple[TrialSwitchRefusal, ...]) -> bool:
@@ -303,5 +403,5 @@ def entries_between_runs(project, step: str, name: str, components: ComponentReg
     base = _Model(model[1], components)
     return [
         entry.label for entry in document.entries.values()
-        if any(change.between_runs for change in _changes(entry, base, False))
+        if entry.training or any(change.between_runs for change in _changes(entry, base, False))
     ]

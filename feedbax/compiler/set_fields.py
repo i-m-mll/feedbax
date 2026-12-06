@@ -35,7 +35,7 @@ from feedbax.contracts.project import Document, SetDocumentValue, json_pointer_p
 from feedbax.contracts.project_sweep import (
     CooccurringSetTrials, ListedSetTrials, SetTrialSampling, TrialSetField,
 )
-from feedbax.contracts.set_document import SetEntry, read_set
+from feedbax.contracts.set_document import TRAINING_SET_PROBLEM, SetEntry, read_set
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
 from feedbax.contracts.task_document import (
     Cell, Link, SetEntryRef, SetMemberCoordinates, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrialKeys,
@@ -870,6 +870,8 @@ def lower_trial_sets(
             ) from error
         except ValueError as error:
             raise SetFieldProblem(axis, placement.axis.set, None, str(error)) from error
+        if any(entry.training for entry in authored.values()):
+            raise SetFieldProblem(axis, placement.axis.set, None, TRAINING_SET_PROBLEM)
         entries = {item.key: item.value for item in expanded}
         sources = {item.key: item.source_key for item in expanded}
         members = {}

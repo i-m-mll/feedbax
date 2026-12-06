@@ -133,6 +133,7 @@ _DOCUMENT_FIXTURES = {
             "/interior/components/cell/fields/tau": {"value": _TIME},
             "/interior/components/cell/fields/hidden_size": {"value": 4},
         },
+        "training": {"/settings/grad_clip": {"value": 0.5}},
     }}},
     ANALYSIS_SCHEMA: _ANALYSIS,
     STORED_FIGURE_DOCUMENT_SCHEMA_ID: _FIGURE,
