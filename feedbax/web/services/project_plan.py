@@ -518,6 +518,7 @@ def _planned_evaluation(run: PlannedRun) -> StudioPlanEvaluationRow:
     return StudioPlanEvaluationRow(
         key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True),
         request_id=run.request_id, trials=len(run.evaluation_trials),
+        kept_bytes=run.kept_size.total if run.kept_size is not None else None,
         checkpoint_series=series, checkpoint_rule=rule,
         subject_rank_key=planned.member.key if planned is not None and isinstance(reference, BestRank) and reference.group
         else None,

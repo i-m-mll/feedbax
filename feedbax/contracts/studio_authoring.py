@@ -132,6 +132,8 @@ class AuthoringCatalog(_AuthoringCatalog[dict[str, AuthoringRegistry[
 class StudioAuthoringOption(StrictModel):
     value: str
     label: str
+    size_bytes: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """The bytes choosing the option stores: for a kept field, what keeping it adds across the step's runs."""
 
 
 class StudioAuthoringChoice(StrictModel):

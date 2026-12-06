@@ -642,15 +642,19 @@ class _StepFields:
         else:
             self.training(read_plan)
 
-    def retainable(self, read_plan: _ReadPlan | None) -> dict[str, str]:
-        """The labels of the per-step fields the step's runs may keep, by key; none without a plan."""
+    def retainable(self, read_plan: _ReadPlan | None) -> list[StudioAuthoringOption]:
+        """The per-step fields the step's runs may keep, each with its label and the bytes keeping it stores across
+        those runs; none without a plan."""
         if read_plan is None:
-            return {}
+            return []
         labels: dict[str, str] = {}
+        sizes: dict[str, int] = {}
         for run in read_plan(()).runs:
             if run.key.step == self.step_id and isinstance(run, PlannedRun):
                 labels.update(run.retainable)
-        return labels
+                for key, size in (run.kept_size.fields.items() if run.kept_size is not None else ()):
+                    sizes[key] = sizes.get(key, 0) + size
+        return [StudioAuthoringOption(value=key, label=label, size_bytes=sizes.get(key)) for key, label in labels.items()]
 
     def evaluation(self, read_plan: _ReadPlan | None) -> None:
         params = self.payload.get("params")
@@ -685,12 +689,9 @@ class _StepFields:
             choose,
         )
         if listed:
-            options = self.retainable(read_plan)
             self.field(
                 (*retention, _CHOSEN_FIELDS), "Kept fields", held,
-                StudioAuthoringChoices(kind="choices", options=[
-                    StudioAuthoringOption(value=key, label=label) for key, label in options.items()
-                ]),
+                StudioAuthoringChoices(kind="choices", options=self.retainable(read_plan)),
                 lambda value: [self.set(retention, value)],
             )
         rule = params.get("trial_set")

@@ -399,6 +399,7 @@ export interface StudioSavedEvaluationRow {
   key: StudioSavedTrainKey;
   request_id: string;
   trials: number;
+  kept_bytes?: number | null;
   subject_rank_key?: string | null;
   checkpoint_series?: StudioEvaluationCheckpointSeries | null;
   checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | Array<UpdateCheckpoint | UpdateCadence> | UnresolvedValue | null;
@@ -5411,6 +5412,7 @@ export type StudioAuthoringNumber = {
 export type StudioAuthoringOption = {
   "value": string;
   "label": string;
+  "size_bytes"?: number | null;
 };
 
 export type StudioAuthoringOrigin = {
@@ -5900,6 +5902,7 @@ export type StudioPlanEvaluationRow = {
   "key": StudioSavedTrainKey;
   "request_id": string;
   "trials": number;
+  "kept_bytes"?: number | null;
   "subject_rank_key"?: string | null;
   "checkpoint_series"?: StudioEvaluationCheckpointSeries | null;
   "checkpoint_rule"?: CheckpointRule | null;
@@ -8322,6 +8325,7 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
       "key": StudioSavedTrainKeySchema,
       "request_id": z.string(),
       "trials": z.number().int().safe().gte(0),
+      "kept_bytes": z.number().int().safe().gte(0).nullable().optional(),
       "subject_rank_key": z.string().nullable().optional(),
       "checkpoint_series": StudioEvaluationCheckpointSeriesSchema.nullable().optional(),
       "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)]), UnresolvedValueSchema]).nullable().optional(),
@@ -16165,6 +16169,7 @@ export const StudioAuthoringOptionSchema: z.ZodType<StudioAuthoringOption> = z.l
   z.object({
     "value": z.string(),
     "label": z.string(),
+    "size_bytes": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringOption>;
 
@@ -16814,6 +16819,7 @@ export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> =
     "key": StudioSavedTrainKeySchema,
     "request_id": z.string(),
     "trials": z.number().int().safe().min(0),
+    "kept_bytes": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "subject_rank_key": z.union([z.string(), z.null()]).optional(),
     "checkpoint_series": z.union([StudioEvaluationCheckpointSeriesSchema, z.null()]).optional(),
     "checkpoint_rule": z.union([CheckpointRuleSchema, z.null()]).optional(),

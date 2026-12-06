@@ -7,7 +7,7 @@ import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/acti
 import {
   catalogEntries, projectTrainFields, readStudioTrainAuthoring, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
-import { studioName } from '@/components/activity/studioVocabulary';
+import { studioBytes, studioName } from '@/components/activity/studioVocabulary';
 import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { labelOf } from './memberLabels';
 import { CatalogPicker } from '@/components/ui/CatalogPicker';
@@ -278,7 +278,9 @@ function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue)
   const change = control ? commit : undefined;
   const model = rawField({
     id: field.id, label: field.label, help: fieldHelp[field.id], value: field.value, changed,
-    type: control?.kind === 'choice' || control?.kind === 'choices' ? { kind: control.kind, options: control.options }
+    type: control?.kind === 'choice' || control?.kind === 'choices' ? { kind: control.kind, options: control.options.map(
+      ({ value, label, size_bytes }) => ({ value, label, detail: size_bytes == null ? undefined : studioBytes(size_bytes) }),
+    ) }
       : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
     change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
   });
