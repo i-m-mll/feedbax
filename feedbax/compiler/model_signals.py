@@ -23,7 +23,7 @@ from feedbax.contracts.model_address import (
     ComponentPortAddress, ComponentPortEnd, FieldElement, InputBoundaryEnd, ModelAddress, OutputBoundaryEnd,
     PortElement, SignalSource, SignalTarget, WireElement,
 )
-from feedbax.contracts.model_document import CompositeComponent, ModelDocument, SignalType
+from feedbax.contracts.model_document import CompositeComponent, DelayAttachment, ModelDocument, SignalType
 from feedbax.contracts.model_edit import ModelGraphProblem
 from feedbax.contracts.model_values import SignalLeafPath, model_owner_class
 from feedbax.contracts.portable import OutputSignals, PassedSignal, SignalProperties, StateSignal, signal_leaf_declaration
@@ -500,12 +500,31 @@ def _wire_end_label(
 
 
 def wire_label(
-    owner: ModelDocument | CompositeComponent, wire_id: str, ports: tuple[str, str] | None = None,
+    owner: ModelDocument | CompositeComponent, wire_id: str, ports: tuple[str | None, str | None] | None = None,
 ) -> str:
     """Label a wire using resolved port names when the compiler has them."""
     wire = owner.interior.wires[wire_id]
     source, target = ports if ports is not None else (None, None)
     return f"{_wire_end_label(owner, wire.source, source)} → {_wire_end_label(owner, wire.target, target)}"
+
+
+def delay_carry_label(
+    owner: ModelDocument | CompositeComponent, wire_id: str, delay_id: str, authority: ModelRegistryPorts,
+) -> str | None:
+    """Name what one Delay on a wire carries: on a recurrent wire, the port it feeds back to; on any other wire, the
+    wire and its Delay. ``None`` if the wire has no such Delay."""
+    wire = owner.interior.wires[wire_id]
+    delays = [attachment.id for attachment in wire.attachments if isinstance(attachment, DelayAttachment)]
+    if delay_id not in delays:
+        return None
+    ordinal = () if len(delays) == 1 else (f"Delay {delays.index(delay_id) + 1}",)
+    target = _display_port_label(owner, wire.target, "input", authority)
+    if isinstance(wire.source, ComponentPortEnd) and isinstance(wire.target, ComponentPortEnd) and (
+        wire.source.component == wire.target.component
+    ):
+        return " · ".join((_wire_end_label(owner, wire.target, target), *ordinal))
+    source = _display_port_label(owner, wire.source, "output", authority)
+    return " · ".join((wire_label(owner, wire_id, (source, target)), *(ordinal or ("Delay",))))
 
 
 @dataclass(frozen=True)

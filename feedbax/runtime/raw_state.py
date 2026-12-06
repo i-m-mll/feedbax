@@ -84,8 +84,7 @@ def _leaf_reader(index: StateIndex, fields: KeyPath) -> Callable[[State, dict | 
 
 
 def _bind_owner(
-    name: str, graph: Graph, authored: GraphSpec, initial: State, *,
-    selected: frozenset[str] | None, scope: tuple[str, ...] = (),
+    name: str, graph: Graph, authored: GraphSpec, initial: State, *, scope: tuple[str, ...] = (),
 ) -> tuple[BoundStateValue, ...]:
     component = graph.nodes[name]
     binding = graph.component_bindings[name]
@@ -145,8 +144,7 @@ def _bind_owner(
                 )
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
-            if selected is None or field.key in selected:
-                values.append(BoundStateValue(field, _leaf_reader(index, fields), (*scope, name)))
+            values.append(BoundStateValue(field, _leaf_reader(index, fields), (*scope, name)))
     if covered != leaves.keys():
         raise StateLayoutError(path, "runtime state leaves differ from the owner declaration")
     return tuple(values)
@@ -291,13 +289,14 @@ def bind_raw_state(
                     raise StateLayoutError("/inputs/subject/graph/nodes", "runtime composite is missing")
                 yield from bind(runtime, child, (*scope, name))
             else:
-                values = _bind_owner(name, current, spec, initial, selected=selected, scope=scope)
+                values = _bind_owner(name, current, spec, initial, scope=scope)
                 owner_dtypes.update((value.field.key, value.field.dtype) for value in values)
                 yield from values
-        if selected is None:
-            yield from _bind_carries(current, spec, scope, owner_dtypes)
+        yield from _bind_carries(current, spec, scope, owner_dtypes)
 
-    values = tuple(bind(graph, authored, ()))
+    values = tuple(
+        value for value in bind(graph, authored, ()) if selected is None or value.field.key in selected
+    )
     if selected is not None and selected != {value.field.key for value in values}:
         raise StateLayoutError("/params/retention", "selected observations are unavailable")
     return RawStateLayout(values)

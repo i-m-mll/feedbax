@@ -37,7 +37,7 @@ from feedbax.contracts.rollout import (
     resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
 from feedbax.contracts.rollout_dataset import RolloutModelOutput, UpdateAxis, rollout_leading, rollout_update_axis
-from feedbax.contracts.semantic_values import semantic_key
+from feedbax.contracts.semantic_values import model_state_key_parts, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
@@ -376,7 +376,7 @@ def _prepared_rollout(
         layout = bind_raw_state(
             graph, paired.executable.resolved.graph,
             selected=None if params.retention == "raw_states" else frozenset(
-                key for key in params.kept_fields or () if key.startswith("/v1/model/state/")
+                key for key in params.kept_fields or () if model_state_key_parts(key)
             ),
         )
     except StateLayoutError as error:
