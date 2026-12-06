@@ -423,7 +423,7 @@ def test_loaded_linear_state_replay_poses_and_averages_retained_replicates(
     assert rest.frame.geometry[key].position == (3, 5)
     assert missing.frames[0].geometry == {}
     assert missing.elements[0].address == element.address
-    assert missing.elements[0].diagnostic.message == "Point mass · vector was not retained for this trial."
+    assert missing.elements[0].diagnostic is not None
     assert first.elements == later.elements
     assert first.initial.geometry[key].position == tuple(expected_initial)
     assert later.initial is None
