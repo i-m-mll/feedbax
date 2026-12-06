@@ -19,7 +19,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 
-from feedbax.contracts.artifact_custody import StoreTransferProgress
+from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
     LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
     SessionTargetProfile, TargetOption, TargetRunKind,
@@ -187,6 +187,18 @@ def remote_opening_rows(state: RemoteRunsState, reviewed: SettledProjectPlan) ->
                     key, row.request_id, row.status, row.reason, row.opening_step, row.job_id, entry.profile,
                 )
     return rows
+
+
+def _advanced_entries(rows: Sequence[JsonObject], custody: dict[str, str]) -> dict[str, str]:
+    """The Train entry digest of each attempt whose published entry differs from what is held."""
+    advanced = {}
+    for row in rows:
+        if row["state"] == "succeeded" or (entry := row.get("train_entry")) is None:
+            continue
+        digest = ContentObjectRef.model_validate(entry).sha256
+        if custody.get(str(row["id"])) != digest:
+            advanced[str(row["id"])] = digest
+    return advanced
 
 
 def remote_job(state: RemoteRunsState, job_id: str) -> tuple[RemoteMachine, StudioActivityJob] | None:
@@ -479,6 +491,10 @@ class StudioRemoteRuns:
     ) -> _VenueObservation:
         history = self._history[record.launch.request.target]
         session_id = record.launch.request.id
+        off = record.phase == "closed" or provider is not None and provider.state == "off"
+        if off and history.lose(session_id, at_ms=provider.observed_at_ms if provider is not None else time_ns() // 1_000_000):
+            with self._lock:
+                self._version += 1
         observed = history.observation(session_id)
         if observed is None:
             return _VenueObservation(record, provider=provider)
@@ -566,11 +582,12 @@ class StudioRemoteRuns:
                     record, activity, stores, True, not (state["live_jobs"] or pending or state["expired"] or state["closing"]),
                     state.get("idle_since_ms"), provider, cutoff,
                 ))
-                if page["cursor"] < page["head"] or not state["pending"]:
+                if page["cursor"] < page["head"]:
                     continue
+                collectable = state["pending"] | _advanced_entries(snapshot["jobs"], session.history.custody(session_id))
                 for project, store in stores.items():
-                    collect = {job.job_id: state["pending"][job.job_id] for job in activity
-                               if job.project_id == project and job.job_id in state["pending"]}
+                    collect = {job.job_id: collectable[job.job_id] for job in activity
+                               if job.project_id == project and job.job_id in collectable}
                     if collect:
                         self._queue_collection(session, project, store, collect, session_id)
             self._retry_provider(target, venue)

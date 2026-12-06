@@ -96,7 +96,8 @@ def _verify_entry(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) ->
     _verify_checkpoints(store, entry)
 
 
-def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
+def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry, *, held: int = 0) -> None:
+    """Verify the checkpoints after the first ``held``, which a held entry of the same attempt already verified."""
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
     from feedbax.persistence.receipt_content import tree_objects
 
@@ -104,7 +105,8 @@ def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEnt
         store, entry.recovery.metrics_prefix, completed=entry.recovery.pointer.completed_updates,
     )
     prefixes = {node.end_inclusive: ref for ref, node in history.chunks}
-    for checkpoint in entry.checkpoints:
+    verified = entry.checkpoints[held - 1].pointer.completed_updates if held else None
+    for checkpoint in entry.checkpoints[held:]:
         manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
         if manifest.identity.request_id != entry.request.id:
             raise ValueError("Train checkpoint differs from the retained Train request")
@@ -120,7 +122,21 @@ def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEnt
             for ref in tree_objects(store, checkpoint.validity):
                 store.verify_object(ref)
     for _, node in history.chunks:
-        store.verify_object(node.container)
+        if verified is None or node.end_inclusive > verified:
+            store.verify_object(node.container)
+
+
+def extends(entry: TrainJobEntry, held: TrainJobEntry) -> bool:
+    """Whether ``entry`` is ``held`` advanced by later publications of the same attempt."""
+    return (entry.attempt, entry.request, entry.inputs) == (held.attempt, held.request, held.inputs) and (
+        entry.checkpoints[:len(held.checkpoints)] == held.checkpoints
+    )
+
+
+def held_train_job_ref(store: ImmutableArtifactBlobProvider, attempt: str) -> ContentObjectRef | None:
+    """The entry ``store`` holds for ``attempt``, without verifying its content."""
+    raw = store.read_ref(_job_ref(attempt))
+    return _entry_ref(read_store_closure_ref(raw), None) if raw is not None else None
 
 
 def publish_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> ContentObjectRef:
@@ -177,13 +193,15 @@ def _read_entry(
 
 def collect_train_job(
     source: StoreEndpoint, destination: ImmutableArtifactBlobProvider,
-    *, attempt: str, request_id: str, pointer: CheckpointLatestPointer,
-    expected: ContentObjectRef | None = None,
+    *, attempt: str, request_id: str, expected: ContentObjectRef | None = None,
     progress: Callable[[StoreTransferProgress], None] | None = None,
 ) -> TrainJobEntry:
-    """Collect a stopped attempt's exact binding, checkpoints, and producer provenance."""
+    """Advance ``destination``'s entry for ``attempt`` to the source's current one, or to exactly ``expected``.
+
+    Only what the held entry does not already name is transferred and verified.
+    """
     from feedbax.persistence.store_sync import _collect_train_job
 
     return _collect_train_job(
-        source, destination, attempt=attempt, request_id=request_id, pointer=pointer, expected=expected, progress=progress,
+        source, destination, attempt=attempt, request_id=request_id, expected=expected, progress=progress,
     )
