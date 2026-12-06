@@ -1,5 +1,7 @@
 """Tests for feedbax.mechanics.model_builder."""
 
+import importlib.util
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -96,17 +98,9 @@ class TestBuildModel:
         assert sid == -1
 
 
-def _mjx_available() -> bool:
-    try:
-        from mujoco import mjx
-        return True
-    except ImportError:
-        return False
-
-
 class TestMJXTransfer:
     @pytest.mark.skipif(
-        not _mjx_available(), reason="mujoco-mjx not installed"
+        importlib.util.find_spec("mujoco.mjx") is None, reason="mujoco-mjx not installed"
     )
     def test_to_mjx(self, model):
         from feedbax.mechanics.model_builder import to_mjx

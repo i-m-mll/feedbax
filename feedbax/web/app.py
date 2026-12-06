@@ -207,6 +207,3 @@ def create_studio_app(
         desktop_release=desktop_release, remote_runs=remote_runs, launcher=launcher,
         rules=rules, host=host, opened_folders=opened_folders, opened_location=opened_location,
     )
-
-
-app = create_app()
