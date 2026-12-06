@@ -682,7 +682,7 @@ web = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "feedbax", extra = ["mjx"] },
+    { name = "feedbax", extra = ["all"] },
     { name = "hypothesis" },
     { name = "psutil" },
     { name = "pyright" },
@@ -790,7 +790,7 @@ provides-extras = ["analysis", "config", "persistence", "training", "viz", "web"
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "feedbax", extras = ["mjx"] },
+    { name = "feedbax", extras = ["all"] },
     { name = "hypothesis", specifier = ">=6.170.15" },
     { name = "psutil", specifier = ">=7.2.1" },
     { name = "pyright", specifier = ">=1.1.407" },
