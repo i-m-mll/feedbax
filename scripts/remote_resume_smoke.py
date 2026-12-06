@@ -286,7 +286,7 @@ class Studio:
         return next((job for job in self.jobs(project) if job["job_id"] == job_id), None)
 
     def sessions(self) -> dict[UUID, dict]:
-        return {UUID(item["id"]): item for item in self._json(self.client.get("/api/sessions")) if item.get("profile") != "local"}
+        return {UUID(item["id"]): item for item in self._json(self.client.get("/api/sessions")) if item["id"] != "local"}
 
     def close(self, session: UUID) -> None:
         self._json(self.client.post(f"/api/sessions/{session}/close"), 204)
@@ -323,10 +323,11 @@ class Machines:
             raise SmokeFailed(f"Session {session} has no machine.")
         self.remove(venue)
 
-    def remaining(self, sessions: tuple[UUID, ...]) -> tuple[str, ...]:
-        """The provider resources of ``sessions`` that still exist."""
+    def remaining(self, sessions: tuple[UUID, ...]) -> tuple[ProviderResource, ...]:
+        """The provider resources of ``sessions`` that still exist, machines first."""
         intents = {self._record(session).launch.intent for session in sessions}
-        return tuple(f"{item.kind} {item.id}" for item in self.inventory() if item.intent in intents)
+        owned = [item for item in self.inventory() if item.intent in intents]
+        return tuple(sorted(owned, key=lambda item: item.kind != "venue"))
 
 
 # The procedure
@@ -448,6 +449,7 @@ class Smoke:
             self.teardown()
 
     def teardown(self) -> None:
+        """Close every session; delete at the provider whatever a refused Close leaves, and say so."""
         for session in self.sessions:
             if self.studio.sessions().get(session, {}).get("state") not in {None, "off"}:
                 try:
@@ -455,8 +457,11 @@ class Smoke:
                 except SmokeFailed as error:
                     self.log(f"Close {session}: {error}")
         left = self.machines.remaining(tuple(self.sessions))
-        if left:
-            raise SmokeFailed(f"Provider resources remain: {', '.join(left)}. Delete them now.")
+        for resource in left:
+            self.log(f"Deleting {resource.kind} {resource.id} at the provider; its uncollected results are lost.")
+            self.machines.remove(resource)
+        if still := self.machines.remaining(tuple(self.sessions)):
+            raise SmokeFailed(f"Provider resources remain: {', '.join(item.id for item in still)}. Delete them now.")
         self.log(f"No machine or secret remains of {len(self.sessions)} sessions.")
 
 
