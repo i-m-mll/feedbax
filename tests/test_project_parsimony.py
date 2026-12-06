@@ -161,7 +161,7 @@ _PRESENTATION = {
         "camera": {"x": 0, "y": 0, "zoom": 0.5},
     }},
     "steps": {"train": {"sweep_order": ["length"], "model_positions": {"model": {"component.point": {"x": 2, "y": 0}}}}},
-    "visible_groups": ["trial"],
+    "groups": [{"name": "Imported ensembles", "collapsed": True}, {"name": "Trial", "hidden": True}],
 }
 
 type _Observe = Callable[[Project], object]
@@ -372,7 +372,9 @@ def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
 @pytest.mark.parametrize("kind", get_args(StepKind.__value__))
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
-    step = Step.model_validate({"kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]}})
+    step = Step.model_validate({
+        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]}, "group": "Imported ensembles",
+    })
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 

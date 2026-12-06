@@ -3719,6 +3719,12 @@ export type GroupCombination = {
   "groups": Record<string, AxisGroup>;
 };
 
+export type GroupPresentation = {
+  "name": string;
+  "collapsed"?: true | null;
+  "hidden"?: true | null;
+};
+
 export type ImportedModelProvenance = {
   "kind": "imported";
   "model_revision": string;
@@ -4156,7 +4162,7 @@ export type PresentationCamera = {
 export type PresentationDocument = {
   "documents"?: Record<string, DocumentPresentation>;
   "steps"?: Record<string, StepPresentation>;
-  "visible_groups"?: Array<string>;
+  "groups"?: Array<GroupPresentation>;
 };
 
 export type PresentationPosition = {
@@ -13855,6 +13861,14 @@ export const GroupCombinationSchema: z.ZodType<GroupCombination> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<GroupCombination>;
 
+export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =>
+  z.object({
+    "name": z.string().min(1),
+    "collapsed": z.union([z.literal(true), z.null()]).optional(),
+    "hidden": z.union([z.literal(true), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<GroupPresentation>;
+
 export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance> = z.lazy(() =>
   z.object({
     "kind": z.literal("imported"),
@@ -14457,7 +14471,7 @@ export const PresentationDocumentSchema: z.ZodType<PresentationDocument> = z.laz
   z.object({
     "documents": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), DocumentPresentationSchema).optional(),
     "steps": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), StepPresentationSchema).optional(),
-    "visible_groups": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "groups": z.array(GroupPresentationSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<PresentationDocument>;
 
@@ -15327,7 +15341,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 ) as unknown as z.ZodType<Step>;
 
@@ -16012,7 +16026,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
@@ -16373,7 +16387,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluateStep>;
 
@@ -17273,7 +17287,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioReportStep>;
 
@@ -17602,7 +17616,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSynthesizeStep>;
 
@@ -17705,7 +17719,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "group": z.union([z.string().min(1), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrainStep>;
 

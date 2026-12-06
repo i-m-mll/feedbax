@@ -82,7 +82,9 @@ import {
   unmeasuredFrame,
   type MapCardFrame,
   type MapPlacement,
+  type MapPlacementInput,
 } from './pipelineMapPlacement';
+import { mapScene } from './mapGroups';
 import { StudioName } from '@/help/StudioName';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
@@ -527,13 +529,13 @@ function sameFrames(a: ReadonlyMap<string, MapCardFrame>, b: ReadonlyMap<string,
 }
 
 /** The latest placement of these cards; whether it is for the cards as they are now. */
-function useMapPlacement(layout: MapLayout | null, frames: ReadonlyMap<string, MapCardFrame>) {
-  const request = useMemo(() => layout && { layout, frames }, [layout, frames]);
+function useMapPlacement(scene: MapPlacementInput | null, frames: ReadonlyMap<string, MapCardFrame>) {
+  const request = useMemo(() => scene && { scene, frames }, [scene, frames]);
   const [placed, setPlaced] = useState<{ request: typeof request; placement: MapPlacement }>();
   useEffect(() => {
     if (!request) return;
     let wanted = true;
-    void placePipelineMap(request.layout, request.frames).then((placement) => {
+    void placePipelineMap(request.scene, request.frames).then((placement) => {
       if (wanted) setPlaced({ request, placement });
     });
     return () => { wanted = false; };
@@ -629,10 +631,11 @@ function MapDiagram({
   const fullFrames = useMemo(() => new Map(layout.steps.map(({ id }) => [id, {
     ...unmeasuredFrame, height: fullHeights.get(id) ?? unmeasuredFrame.height,
   }])), [layout.steps, fullHeights]);
-  const full = useMapPlacement(layout, fullFrames).placement;
+  const scene = useMemo(() => mapScene(layout, []), [layout]);
+  const full = useMapPlacement(scene, fullFrames).placement;
   const compact = !!full && !fullMapFits(full, visibleSize.current.width, visibleSize.current.height);
   const compactCard = (step: PlanStepView) => compact && !fullSteps.has(step.id);
-  const { placement, current } = useMapPlacement(full ? layout : null, frames);
+  const { placement, current } = useMapPlacement(full ? scene : null, frames);
   const edges = useRef<MapEdgesHandle>(null);
   const drawn = useRef<ReadonlyMap<string, MapPoint>>(new Map());
   useLayoutEffect(() => {
