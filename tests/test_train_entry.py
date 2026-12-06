@@ -10,6 +10,7 @@ import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.host.job_completion import training_binding_path
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.train_job import advance_train_job, read_train_job
@@ -109,6 +110,8 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
     assert entry_of(killed) == published
 
     held = read_train_job(store, job_id)
+    assert held.binding.model_dump(mode="json") in store.read_ref(f"jobs/{job_id}")["roots"]
+    assert store.get_object(held.binding) == training_binding_path(Path(store.root), job_id).read_bytes()
     name = f"jobs/{job_id}"
     assert store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=None)
     reads = []

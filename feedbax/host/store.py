@@ -523,7 +523,7 @@ class Store:
                 return
             entry = (
                 TrainJobEntry(
-                    attempt=base.attempt, request=base.request, inputs=base.inputs,
+                    attempt=base.attempt, request=base.request, inputs=base.inputs, binding=base.binding,
                     checkpoints=(*base.checkpoints, *added),
                 ) if base is not None
                 else self._first_train_entry(row, payload, view, added)
@@ -543,6 +543,7 @@ class Store:
     def _first_train_entry(
         self, row: sqlite3.Row, payload: dict, view: "SuccessView", checkpoints: "tuple[TrainJobCheckpoint, ...]",
     ) -> "TrainJobEntry":
+        from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
         from feedbax.persistence.train_job import TrainJobEntry, read_train_job
 
@@ -560,7 +561,20 @@ class Store:
                 view, request, self._train_predecessor(row, payload), binding,
                 origins=self._train_origins(row, payload),
             )
-        return TrainJobEntry(attempt=row["id"], request=request, inputs=inputs, checkpoints=checkpoints)
+        (raw,) = self.db.execute(
+            """SELECT json_extract(data, '$.checkpoint_product') FROM events
+               WHERE job=? AND kind='publication' AND json_type(data, '$.checkpoint_custody') IS NOT NULL
+               ORDER BY cursor LIMIT 1""",
+            (row["id"],),
+        ).fetchone()
+        product = json.loads(raw)
+        path = training_binding_path(Path(payload["manifest_root"]), row["id"])
+        (size,) = (
+            file["size_bytes"] for file in product["files"]
+            if file["path"] == path.relative_to(payload["manifest_root"]).as_posix()
+        )
+        stored = view.store._store_file(path, sha256=product["binding_sha256"], size_bytes=size)
+        return TrainJobEntry(attempt=row["id"], request=request, inputs=inputs, binding=stored, checkpoints=checkpoints)
 
     def mirror_collected_train(
         self, job: dict, state: str, receipt: list[str | int] | None, progress: dict | None, delivery: int,

@@ -35,6 +35,8 @@ class TrainJobEntry(StrictModel):
     attempt: str
     request: RequestObject
     inputs: Bindings
+    binding: ContentObjectRef
+    """The exact bytes of the attempt's ``binding.json``."""
     checkpoints: tuple[TrainJobCheckpoint, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -88,7 +90,7 @@ def _entry_closure(
     ref: ContentObjectRef, entry: TrainJobEntry, history: tuple[ContentObjectRef, ...],
 ) -> StoreClosureRef:
     return StoreClosureRef(
-        roots=(ref, entry.request.object, *entry.request.documents,
+        roots=(ref, entry.request.object, *entry.request.documents, entry.binding,
                *(ReceiptRoot(receipt=origin) for origin in _origins(entry)),
                *(checkpoint.content.tree for checkpoint in entry.checkpoints),
                *(checkpoint.validity for checkpoint in entry.checkpoints if checkpoint.validity is not None),
@@ -98,8 +100,16 @@ def _entry_closure(
 
 
 def _verify_entry(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
-    SuccessView(store).verify_bindings(entry.request, entry.inputs)
+    _verify_origin(store, entry)
     _verify_checkpoints(store, entry)
+
+
+def _verify_origin(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
+    from feedbax.persistence.canonical_train import StoredTrainBinding
+
+    SuccessView(store).verify_bindings(entry.request, entry.inputs)
+    if StoredTrainBinding.model_validate_json(store.get_object(entry.binding)).request_id != entry.request.id:
+        raise ValueError("Train binding differs from the retained Train request")
 
 
 def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
@@ -141,7 +151,8 @@ def _verify_added(
 def extends(entry: TrainJobEntry, held: TrainJobEntry) -> bool:
     """Whether ``entry`` is ``held`` with zero or more later publications."""
     return (
-        (entry.attempt, entry.request, entry.inputs) == (held.attempt, held.request, held.inputs)
+        (entry.attempt, entry.request, entry.inputs, entry.binding)
+        == (held.attempt, held.request, held.inputs, held.binding)
         and entry.checkpoints[:len(held.checkpoints)] == held.checkpoints
     )
 
@@ -156,7 +167,7 @@ def advance_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry
     with store._exclusive_lock():
         current = store.read_ref(name)
         if current is None:
-            SuccessView(store).verify_bindings(entry.request, entry.inputs)
+            _verify_origin(store, entry)
             added, kept, metrics = entry.checkpoints, (), None
         else:
             closure = read_store_closure_ref(current)
