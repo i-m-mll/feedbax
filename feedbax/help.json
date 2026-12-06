@@ -1882,7 +1882,7 @@
   },
   "feedbax.rollout": {
     "params": {
-      "retention": "Choose whether a rollout saves Model state or only its declared outputs."
+      "retention": "Choose what a rollout saves on each step: all Model state, its declared outputs, or chosen fields. Values that describe a whole trial are always saved."
     }
   },
   "feedbax.select": {

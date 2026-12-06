@@ -655,6 +655,9 @@ class EvaluationResult:
             self._job_id, self._request_id, self.receipt,
         )
 
+    def _manifest_params(self) -> RolloutParameters:
+        return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[1]
+
     def _manifest(self) -> EvaluationRunManifest:
         return self._verified_manifest(ImmutableArtifactBlobProvider(self._root))[0]
 
@@ -750,6 +753,8 @@ class EvaluationResult:
                 records.append(record)
             if position is None and points:
                 position = points[0][0]
+            if position is None and self._manifest_params().kept_fields is not None:
+                raise CannotRun("/params/retention", "This Evaluate keeps no position to replay.")
             mean_options = layout.mean_options()
             if isinstance(show, ReplayMean):
                 mean_selection = TrialMeanSelection(by=show.by, align=show.align)

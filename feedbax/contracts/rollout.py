@@ -128,12 +128,20 @@ def authored_variation(edits: VariationEdits) -> Iterator[tuple[str, OverridePat
 class RolloutSettings(StrictModel):
     seed: int = Field(strict=True, ge=0, lt=2**32)
     trial_policy: Literal["paired"] = "paired"
-    retention: Literal["raw_states", "observations"] = Field(
+    retention: Literal["raw_states", "observations"] | tuple[Annotated[str, Field(min_length=1)], ...] = Field(
         default="raw_states", title="Retain",
         json_schema_extra={"x-feedbax-choices": {"raw_states": "States", "observations": "Outputs"}},
     )
+    """Every Model state, every Model output, or the listed per-step fields; per-trial fields are always kept."""
     variation: VariationEdits = ()
     input_bindings: dict[str, str | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+    @field_validator("retention")
+    @classmethod
+    def _distinct_fields(cls, value):
+        if not isinstance(value, str) and len(set(value)) != len(value):
+            raise ValueError("Each kept field is listed once.")
+        return value
 
     @field_validator("variation")
     @classmethod
@@ -151,6 +159,11 @@ class RolloutSettings(StrictModel):
                 if path in paths:
                     raise ValueError(f"named edits overlap at {path!r}")
         return value
+
+    @property
+    def kept_fields(self) -> frozenset[str] | None:
+        """The listed per-step fields an Evaluate keeps, or none when it keeps a whole class of them."""
+        return None if isinstance(self.retention, str) else frozenset(self.retention)
 
     @property
     def states_schema(self) -> str:

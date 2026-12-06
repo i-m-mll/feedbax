@@ -159,12 +159,14 @@ def read_train_authoring(
             plans, snapshot.project, step_id, body.run, body.rows, body.axes,
             body.chosen_steps, defer_scope=True,
         )
+        # An Evaluate's kept fields are named by the labels its runs' plan gives them.
+        step = snapshot.project.steps.get(step_id)
         try:
             projection = project_train_fields(
                 snapshot.project, step_id, bundle.training_methods, body.change, selection,
                 read_plan=(
                     lambda keys: plans.read(keys).plan
-                ) if planned else None,
+                ) if planned or (step is not None and step.kind == "evaluate") else None,
                 class_sweep=body.class_sweep, reset=body.reset,
             )
         except ValueError as error:

@@ -4402,7 +4402,7 @@ export type Rest = {
 export type RolloutSettings = {
   "seed": number;
   "trial_policy"?: "paired";
-  "retention"?: "raw_states" | "observations";
+  "retention"?: "raw_states" | "observations" | Array<string>;
   "variation"?: VariationEdits;
   "input_bindings"?: Record<string, string | null>;
 };
@@ -5380,6 +5380,11 @@ export type StudioAuthoringChoice = {
   "options": Array<StudioAuthoringOption>;
 };
 
+export type StudioAuthoringChoices = {
+  "kind": "choices";
+  "options": Array<StudioAuthoringOption>;
+};
+
 export type StudioAuthoringDeclaration = {
   "key": string;
   "label": string;
@@ -5393,7 +5398,7 @@ export type StudioAuthoringField = {
   "label": string;
   "value": JsonValue;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule | null;
+  "control": StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -14791,7 +14796,7 @@ export const RolloutSettingsSchema: z.ZodType<RolloutSettings> = z.lazy(() =>
   z.object({
     "seed": z.number().int().safe().min(0).lt(4294967296),
     "trial_policy": z.literal("paired").optional(),
-    "retention": z.union([z.literal("raw_states"), z.literal("observations")]).optional(),
+    "retention": z.union([z.union([z.literal("raw_states"), z.literal("observations")]), z.array(z.string().min(1))]).optional(),
     "variation": VariationEditsSchema.optional(),
     "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
   }).strict()
@@ -16120,6 +16125,13 @@ export const StudioAuthoringChoiceSchema: z.ZodType<StudioAuthoringChoice> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringChoice>;
 
+export const StudioAuthoringChoicesSchema: z.ZodType<StudioAuthoringChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("choices"),
+    "options": z.array(StudioAuthoringOptionSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringChoices>;
+
 export const StudioAuthoringDeclarationSchema: z.ZodType<StudioAuthoringDeclaration> = z.lazy(() =>
   z.object({
     "key": z.string(),
@@ -16136,7 +16148,7 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
     "label": z.string(),
     "value": jsonValueSchema,
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema, StudioAuthoringCheckpointRuleSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringChoicesSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema, StudioAuthoringCheckpointRuleSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 

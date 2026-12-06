@@ -147,7 +147,7 @@ _STEP_FIXTURES = {
               "trial_documents": _TRIALS | {"input_bindings": {}}},
     "synthesize": _TRIALS | {"method": "feedbax.constant_parameters", "settings": {"value": 0.0}},
     "evaluate": {"evaluation_type": ROLLOUT_TYPE, "params": {
-        "seed": 7, "trial_policy": "paired", "variation": [], "retention": "raw_states",
+        "seed": 7, "trial_policy": "paired", "variation": [], "retention": ["/v1/model/state/cell/hidden"],
         "trial_set": {"kind": "every_condition"},
     }},
     "analyze": _ANALYSIS,

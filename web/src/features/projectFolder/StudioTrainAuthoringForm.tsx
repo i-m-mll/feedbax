@@ -269,13 +269,16 @@ export function sequenceValue(text: string): JsonValue {
 
 const sequenceText = (value: JsonValue) => Array.isArray(value) ? `[${value.join(', ')}]` : rawText(value);
 
-/** A field of the step's definition, drawn by its control: a choice, a sequence typed as a list or a rule, or read-only. */
+/**
+ * A field of the step's definition, drawn by its control: a choice, a list of choices, a sequence typed as a list or a
+ * rule, or read-only.
+ */
 function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue) => Promise<string | undefined>, changed?: ChangeMark): FieldModel {
   const { control } = field;
   const change = control ? commit : undefined;
   const model = rawField({
     id: field.id, label: field.label, help: fieldHelp[field.id], value: field.value, changed,
-    type: control?.kind === 'choice' ? { kind: 'choice', options: control.options }
+    type: control?.kind === 'choice' || control?.kind === 'choices' ? { kind: control.kind, options: control.options }
       : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
     change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
   });

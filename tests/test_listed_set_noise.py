@@ -1,8 +1,13 @@
 """Listed Set outcomes compare interventions applied to the same random trial."""
 
 import numpy as np
+import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.compiler.model_signals import boundary_signal_port
+from feedbax.contracts.jobs import ReplayTrial
+from feedbax.contracts.rollout import CannotRun
+from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.project import Project
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_members import scoped_set_member_id
@@ -14,8 +19,10 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 
+_RESULT = semantic_key("model", "output", (), boundary_signal_port((), "outputs", "result").to_text())
 
-def _project(*, sampling="listed", random=True):
+
+def _project(*, sampling="listed", random=True, retention=None):
     real = {"base": "real"}
     drive = {"owner": "inputs", "port": "drive"}
     result = {"owner": "outputs", "port": "result"}
@@ -73,7 +80,7 @@ def _project(*, sampling="listed", random=True):
         "kind": "evaluate", "label": "Pulse",
         "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
             "seed": 17, "trial_set": {"kind": "every_condition"},
-        }}},
+        } | ({} if retention is None else {"retention": retention})}},
         "inputs": {
             "subject": {"kind": "initial_model", "source": {"document": "model"}},
             "task": {"kind": "task", "source": {"document": "task"}},
@@ -101,10 +108,12 @@ def _run(jobs, host, folders, project_id, authored):
     assert admitted.disposition == "admitted", admitted
     job = wait_until(lambda: job_row(host, admitted.job_id, "succeeded") or job_row(host, admitted.job_id, "failed"))
     assert job["state"] == "succeeded", job["outcome"]
-    with jobs.read_evaluation_result(store=plan.store_path, job_id=admitted.job_id).open_states() as states:
-        arrays = {name: np.asarray(states.data(name)).copy()
-                  for name in states.descriptor.coords.keys() | states.descriptor.variables.keys()}
-    return plan.plan.requests[row.request_id], arrays
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=admitted.job_id)
+    with result.open_states() as states:
+        fields = states.descriptor.coords | states.descriptor.variables
+        arrays = {name: np.asarray(states.data(name)).copy() for name in fields}
+        per_step = {name for name, field in states.descriptor.variables.items() if {"transition", "state_time"} & set(field.dims)}
+    return result, arrays, per_step
 
 
 def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(host, tmp_path):
@@ -115,18 +124,25 @@ def test_listed_evaluate_reuses_member_noise_but_not_entry_draws(host, tmp_path)
     )
     jobs = JobService(host, registry)
     project = _project()
-    _, data = _run(jobs, host, folders, "first", project)
-    _, repeated = _run(jobs, host, folders, "second", project)
-    assert data.keys() == repeated.keys()
-    for name in data:
-        np.testing.assert_array_equal(data[name], repeated[name], err_msg=name)
+    full, data, per_step = _run(jobs, host, folders, "first", project)
+    kept = ["/v1/model/state/noise/noise", _RESULT]
+    result, narrowed, _ = _run(jobs, host, folders, "second", _project(retention=kept))
+    assert narrowed.keys() == (data.keys() - per_step) | set(kept)
+    for name in narrowed.keys() - {_RESULT}:
+        np.testing.assert_array_equal(narrowed[name], data[name], err_msg=name)
+    np.testing.assert_allclose(narrowed[_RESULT], data["/v1/model/state/result/output"][..., 1:])
+    trial = ReplayTrial(kind="trial", id=data["trial"][0])
+    assert full.replay(trial).position is None
+    with pytest.raises(CannotRun) as refused:
+        result.replay(trial)
+    assert refused.value.path == "/params/retention"
 
     trials = data["trial"].tolist()
     pairs = [(trials.index(id), trials.index(id.removesuffix("nominal") + "plus"))
              for id in trials if id.endswith("--pulse=nominal")]
     assert len(pairs) == 3
     nominal, plus = zip(*pairs, strict=True)
-    noise = data["/v1/model/state/noise/noise"][0]
+    noise = narrowed["/v1/model/state/noise/noise"][0]
     output = data["/v1/model/state/result/output"][0]
     jitter = data["/v1/task/variable/jitter"][0]
     amplitude = data["/v1/task/variable/" + scoped_set_member_id("pulse", "plus", "amp")][0]
