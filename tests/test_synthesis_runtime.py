@@ -426,3 +426,32 @@ def test_analyze_reads_a_declared_synthesis_dataset(tmp_path, monkeypatch):
     output = strict_json_loads(light_worker.render_saved_figure(store, render, inputs))
     y = output["data"][0]["y"]
     np.testing.assert_equal(np.frombuffer(b64decode(y["bdata"]), dtype=y["dtype"]), [1.0, 3.0])
+
+
+def test_an_analyze_model_input_on_a_synthesize_step_is_admitted_and_a_checkpoint_on_it_is_refused_in_plan():
+    raw = synthesis_project()
+    raw["steps"]["roots"] = {
+        "label": "Roots", "kind": "analyze",
+        "inputs": {
+            "model": {"step": "synthesize"},
+            "task": {"kind": "task", "source": {"document": "simple-reaches-task"}},
+        },
+        "base": {"inline": {
+            "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}},
+            "operations": {"roots": {
+                "label": "Roots", "operation": "feedbax.fixed_points",
+                "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
+                "params": {"max_updates": 1},
+            }},
+        }},
+    }
+    registry = load_application().bundle
+    plan = compile_project(Project.model_validate(raw))
+    assert not plan.diagnostics, plan.diagnostics
+    (element,) = plan.elements.values()
+    decoded = decode_request(plan.requests[element.request_id], plan.documents.__getitem__)
+    light_jobs.validate_light_request(decoded, registry=registry)
+
+    raw["steps"]["roots"]["inputs"]["model"]["checkpoint"] = "last"
+    plan = compile_project(Project.model_validate(raw))
+    assert "inputs.model.checkpoint" in {problem.path for problem in plan.diagnostics if problem.step == "roots"}

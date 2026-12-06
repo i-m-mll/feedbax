@@ -40,6 +40,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.contracts.stored_regions import StoredRegionResolver
 from feedbax.contracts.model_input import (
     DocumentInput, InitialModelSource, authored_document_input, decode_document_input, encode_document_input,
+    model_port_reference,
 )
 from feedbax.contracts.member_family import (
     FamilyProblem, StoredFamilyMember, family_coordinate_names, family_reason, member_selections,
@@ -1112,6 +1113,11 @@ def _labelled(role: _Role, members: _Members) -> bool:
     if any(binding.producer_element is None for binding, _ in members):
         return True
     return len({(binding.producer, binding.producer_element) for binding, _ in members}) > 1
+
+
+def _train_checkpoint(member: InputMember | PendingMember) -> bool:
+    reference = member.reference
+    return isinstance(member, PendingMember) or isinstance(reference, ProductRef) and reference.role == "checkpoint"
 
 
 def _checkpoint(
@@ -5355,10 +5361,17 @@ class _Compiler:
                     return ()
                 continue
             members, _, subsets = resolved
-            if isinstance(declaration, AnalyzeModelInput) and reference.checkpoint is None:
-                members = tuple((replace(binding, member=binding.member.model_copy(update={
-                    "reference": binding.member.reference.model_copy(update={"select": LastMember()}),
-                })), run) for binding, run in members)
+            if isinstance(declaration, AnalyzeModelInput):
+                if reference.checkpoint is None:
+                    members = tuple((replace(binding, member=binding.member.model_copy(update={
+                        "reference": binding.member.reference.model_copy(update={"select": LastMember()}),
+                    })) if _train_checkpoint(binding.member) else binding, run) for binding, run in members)
+                if any(
+                    isinstance(binding.member, InputMember) and not model_port_reference(binding.member.reference)
+                    for binding, _ in members
+                ):
+                    problem(path, "Select an initial Model document, a Synthesize step, or a Train row's checkpoint or updates.")
+                    continue
             selected[name_of_role] = members
             self.record_subsets(variant, name, subsets)
         rows = self.expand_rows(variant, name, template, selected)
