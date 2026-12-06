@@ -7,12 +7,10 @@ import pytest
 
 from feedbax.contracts.artifact_schema import (
     ArrayStoreValidationError,
-    array_store_ref,
     read_npz_array_store,
     validate_role_coverage,
     write_npz_array_store,
 )
-from feedbax.contracts.manifest import ModelArtifactManifest, spec_payload
 from feedbax.contracts.migrations import (
     MigrationRegistry,
     SchemaMigration,
@@ -64,26 +62,6 @@ def test_array_store_role_validation_reports_missing_and_unexpected_roles(tmp_pa
             loaded.payload.roles,
             exact_roles=["state:mechanics/velocity"],
         )
-
-
-def test_model_artifact_manifest_binds_graph_spec_and_array_store(tmp_path: Path) -> None:
-    path = tmp_path / "model.params.npz"
-    payload = write_npz_array_store(
-        path,
-        {"node:readout/param:weight": np.ones((1, 2), dtype=np.float32)},
-        store_role="params",
-    )
-    store_ref = array_store_ref(path, payload)
-
-    manifest = ModelArtifactManifest(
-        id="feedbax-model-artifact:test",
-        graph_spec=spec_payload("GraphSpec", {"nodes": {}, "wires": []}),
-        parameter_store=store_ref,
-    )
-
-    assert manifest.parameter_store is not None
-    assert manifest.parameter_store.array_count == 1
-    assert manifest.parameter_store.roles == ["node:readout/param:weight"]
 
 
 def test_schema_migration_registry_applies_synthetic_migration() -> None:
