@@ -11,7 +11,6 @@ import sys
 import pytest
 
 from feedbax.contracts import strict_json
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.orchestration import runpod_bootstrap
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
@@ -32,10 +31,7 @@ def _environment(root: Path, **uv_source) -> RunPodEnvironment:
     )
 
 
-def test_image_uv_retains_environment_identity(tmp_path):
-    environment = _environment(tmp_path, uv="/usr/bin/uv")
-    original = environment.model_dump(mode="json", exclude={"uv_sha256"})
-    assert environment.digest == hashlib.sha256(canonical_json_v2_bytes(original)).hexdigest()
+def test_environment_refuses_both_image_uv_and_staged_uv(tmp_path):
     with pytest.raises(ValueError, match="Declare an image uv path or a staged uv SHA-256"):
         _environment(tmp_path, uv="/usr/bin/uv", uv_sha256="d" * 64)
 

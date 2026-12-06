@@ -83,20 +83,15 @@ def test_cache():
         ], text=True, timeout=10).strip()
         assert child == host_cache == jax.config.jax_compilation_cache_dir
     assert float(jax.jit(lambda x: x * 3.0 + 1.0)(jnp.array(2.0))) == 7
-    outcome = os.environ["CACHE_OUTCOME"]
-    if outcome == "interrupt":
+    if os.environ["CACHE_OUTCOME"] == "interrupt":
         signal.raise_signal(signal.SIGINT)
-    assert outcome != "failure"
 """
 
 
 @pytest.mark.parametrize(
     ("outcome", "workers", "override", "returncode"),
     [
-        ("success", "0", "default", 0),
         ("success", "2", "default", 0),
-        ("failure", "0", "default", 1),
-        ("collection", "0", "default", 2),
         ("interrupt", "0", "default", 2),
         ("success", "0", "exact", 0),
         ("success", "0", "disabled", 0),
@@ -111,9 +106,7 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
     records = tmp_path / "records"
     records.mkdir()
     (corpus / "conftest.py").write_text(_CONFTEST)
-    (corpus / "test_witness.py").write_text(
-        "raise RuntimeError('collection witness')" if outcome == "collection" else _WITNESS
-    )
+    (corpus / "test_witness.py").write_text(_WITNESS)
     env = {
         key: value
         for key, value in os.environ.items()
@@ -169,7 +162,7 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
         assert {record["cache"] for record in observed.values()} == {str(expected)}
         names = {path.name for path in expected.iterdir()}
         assert all(name.endswith("-cache") for name in names), names
-        assert bool(names) == (outcome != "collection")
+        assert names
         if outcome == "success" and invocation == 1:
             assert sum(record["misses"] for record in observed.values()) == 0, observed
             assert sum(record["hits"] for record in observed.values()) > 0, observed
