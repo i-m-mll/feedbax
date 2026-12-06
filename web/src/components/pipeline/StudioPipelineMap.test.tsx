@@ -225,7 +225,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     runs: [{ id: 'eval-1', label: 'perturbation', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
     inputs: [{
       id: 'model',
-      label: 'Trained model',
+      sourceLabel: train.label,
       sourceStepId: train.id,
       subset: { terms: ['rate 0.003'], count: { chosen: 2, total: 6 } },
     }],
@@ -237,7 +237,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     label: 'summary',
     kind: 'report',
     runs: [{ id: 'report-1', label: 'summary', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
-    inputs: [{ id: 'results', label: 'Results', sourceStepId: evalStep.id }],
+    inputs: [{ id: 'results', sourceStepId: evalStep.id }],
   };
   const unrelated: PlanStepView = { ...train, id: 'unrelated', label: 'baseline' };
   const plan = {
@@ -332,7 +332,7 @@ it('lights the lineage of every selected run, not only the last one clicked', as
     runs: probe.values.map((value): PlanRunView => ({
       id: `probe-${value.id}`, label: value.label, values: { probe: value.id }, status: 'not_run', state: 'not_run', results: [], onRun: 'submit',
     })),
-    inputs: [{ id: 'model', label: 'Model', sourceStepId: train.id }],
+    inputs: [{ id: 'model', sourceStepId: train.id }],
     statusCounts: { not_run: 2 },
   };
   await mapWithState({
@@ -354,7 +354,7 @@ it('lights the lineage of every selected run, not only the last one clicked', as
 it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', async () => {
   const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
   const reader: PlanStepView = { ...train, id: 'reader', kind: 'evaluate', sweeps: [], runs: [run('r')], statusCounts: {},
-    inputs: [{ id: 'subject', label: 'Subject', sourceStepId: train.id }] };
+    inputs: [{ id: 'subject', sourceStepId: train.id }] };
   const after: PlanStepView = { ...reader, id: 'after', kind: 'analyze', runs: [run('a')], inputs: [] };
   const view = await mapWithState({ steps: [train, reader, after], edges: [
     { from: { stepId: reader.id, runId: 'r' }, to: { stepId: after.id, runId: 'a' } },
@@ -371,4 +371,24 @@ it('selects a wire by the input it fills, draws it selected, and selects a wire 
   expect(selectedEdges()).toHaveLength(1);
   fireEvent.click(view.container.querySelector(`[data-map-step="${train.id}"] button[data-canvas-focus]`)!);
   expect(selectedEdges()).toHaveLength(0);
+});
+
+it('isolates a step with what it reads and what reads it, and not the other readers of its sources', () => {
+  const step = (id: string, kind: PlanStepView['kind'], source?: string): PlanStepView => ({
+    id, label: id, kind, sweeps: [], runs: [], statusCounts: {},
+    inputs: source ? [{ id: 'subject', sourceStepId: source, sourceLabel: source }] : [],
+  });
+  const plan = { edges: [], steps: [step('train', 'train'), step('evaluate', 'evaluate', 'train'),
+    step('report', 'report', 'evaluate'), step('probe', 'evaluate', 'train'), step('train-2', 'train')] };
+  const leave = bindStudioCommand('showAllSteps', () => {});
+  const drawn = (reach: 'lineage' | 'upstream' | 'downstream') => {
+    const { container, unmount } = render(<StudioPipelineMap plan={plan} state={emptyPipelineSelection}
+      onSelectionChange={() => {}} isolation={{ view: { stepId: 'evaluate', reach }, leave }} />);
+    const ids = [...container.querySelectorAll<HTMLElement>('[data-map-step]')].map((card) => card.dataset.mapStep).sort();
+    unmount();
+    return ids;
+  };
+  expect(drawn('lineage')).toEqual(['evaluate', 'report', 'train']);
+  expect(drawn('upstream')).toEqual(['evaluate', 'train']);
+  expect(drawn('downstream')).toEqual(['evaluate', 'report']);
 });

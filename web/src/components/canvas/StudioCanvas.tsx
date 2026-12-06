@@ -1,6 +1,6 @@
 import {
   ReactFlow, getNodesBounds, getViewportForBounds, useReactFlow, useStore, useStoreApi,
-  type ReactFlowProps, type Rect,
+  type ReactFlowProps, type Rect, type Viewport,
 } from '@xyflow/react';
 import {
   useCallback, useEffect, useId, useImperativeHandle, useRef,
@@ -40,8 +40,27 @@ type Props = ReactFlowProps & {
   lockAutoFit?: boolean;
   viewportRef?: Ref<CanvasViewport>;
   navigateContent?: boolean;
+  /**
+   * Which arrangement of the content is drawn. Each keeps its own view: leaving one remembers its view, and coming back
+   * to a remembered one restores it and forgets the others; one not remembered is fitted. It changes only with bounds
+   * that are ready for it.
+   */
+  scene?: string;
+  /** An item to keep on screen, in canvas coordinates: when its key changes, the view pans just enough to show it. */
+  shown?: { readonly key: string; readonly rect: Rect } | null;
   children?: ReactNode;
 };
+
+const revealMargin = 8;
+
+/** The view moved just enough to bring `rect` on screen, its top left first; the same view when it is on screen. */
+function revealedViewport(camera: Viewport, rect: Rect, width: number, height: number): Viewport {
+  const left = rect.x * camera.zoom + camera.x, top = rect.y * camera.zoom + camera.y;
+  const right = left + rect.width * camera.zoom, bottom = top + rect.height * camera.zoom;
+  const x = left < revealMargin ? revealMargin - left : Math.min(0, width - revealMargin - right);
+  const y = top < revealMargin ? revealMargin - top : Math.min(0, height - revealMargin - bottom);
+  return { ...camera, x: camera.x + x, y: camera.y + y };
+}
 
 const directions = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
@@ -74,7 +93,7 @@ function adjacentControl(root: HTMLElement, current: HTMLElement, [dx, dy]: read
 /** The shared mounted canvas, with a viewport independent of the region's size. */
 export function StudioCanvas({
   contentBounds, fitReady = true, refit = 'once', legibleZoom, lockAutoFit = false, viewportRef, navigateContent = false,
-  children, onMove, minZoom = 0.5, maxZoom = 2, zoomOnDoubleClick = true, ...flow
+  scene = '', shown, children, onMove, minZoom = 0.5, maxZoom = 2, zoomOnDoubleClick = true, ...flow
 }: Props) {
   const flowId = useId();
   const { viewportInitialized, getViewport, setViewport, zoomIn, zoomOut } = useReactFlow();
@@ -93,6 +112,9 @@ export function StudioCanvas({
   const moved = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const revealFrame = useRef<number>(undefined);
+  const shownScene = useRef(scene);
+  const sceneViews = useRef(new Map<string, { camera: Viewport; moved: boolean }>());
+  const revealed = useRef(shown?.key);
   const fittedView = useCallback((liveBounds: Rect) => {
     const view = getViewportForBounds(liveBounds, width, height, minZoom, refit === 'always' ? maxZoom : Math.min(1, maxZoom), 0.14);
     if (legibleZoom === undefined || view.zoom >= legibleZoom) return view;
@@ -115,10 +137,35 @@ export function StudioCanvas({
     zoomOut: () => { moved.current = true; void zoomOut(); },
   };
   useImperativeHandle(viewportRef, () => viewport);
+  // A region that shrinks can cut off content that fitted, so a view that refits checks again at each size.
+  const fitKey = !boundsKey ? undefined : refit === 'once' ? boundsKey : `${boundsKey}@${width}x${height}`;
   useEffect(() => {
-    if (lockAutoFit || !fitReady || !bounds || !boundsKey || !viewportInitialized || !width || !height || moved.current) return;
-    // A region that shrinks can cut off content that fitted, so a view that refits checks again at each size.
-    const key = refit === 'once' ? boundsKey : `${boundsKey}@${width}x${height}`;
+    if (!shown) revealed.current = undefined;
+    if (!fitReady || !bounds || !viewportInitialized || !width || !height) return;
+    const current = getViewport();
+    let camera = current;
+    if (scene !== shownScene.current) {
+      sceneViews.current.set(shownScene.current, { camera, moved: moved.current });
+      shownScene.current = scene;
+      const remembered = sceneViews.current.get(scene);
+      if (remembered) sceneViews.current.clear();
+      moved.current = remembered?.moved ?? false;
+      camera = remembered?.camera ?? fittedView(bounds);
+      fitted.current = fitKey;
+    }
+    if (shown && revealed.current !== shown.key) {
+      revealed.current = shown.key;
+      const next = revealedViewport(camera, shown.rect, width, height);
+      if (next.x !== camera.x || next.y !== camera.y) {
+        moved.current = true;
+        camera = next;
+      }
+    }
+    if (camera !== current) void setViewport(camera);
+  }, [scene, shown, fitReady, bounds, fitKey, viewportInitialized, width, height, fittedView, getViewport, setViewport]);
+  useEffect(() => {
+    const key = fitKey;
+    if (lockAutoFit || !fitReady || !bounds || !key || !viewportInitialized || !width || !height || moved.current) return;
     if (fitted.current === key || (fitted.current && refit === 'once')) return;
     const frame = requestAnimationFrame(() => {
       if (moved.current) return;
@@ -131,7 +178,7 @@ export function StudioCanvas({
           top + bounds.height * zoom > height) fit();
     });
     return () => cancelAnimationFrame(frame);
-  }, [fit, fittedView, boundsKey, bounds, fitReady, viewportInitialized, width, height, refit, legibleZoom, lockAutoFit, getViewport]);
+  }, [fit, fittedView, fitKey, bounds, fitReady, viewportInitialized, width, height, refit, legibleZoom, lockAutoFit, getViewport]);
   useEffect(() => () => {
     if (revealFrame.current !== undefined) cancelAnimationFrame(revealFrame.current);
   }, []);

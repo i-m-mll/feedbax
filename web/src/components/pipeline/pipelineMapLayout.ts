@@ -6,6 +6,7 @@ import type {
 } from '@/features/pipeline/planView';
 import type { PipelineSelection, RunSetsByStep } from '@/features/pipeline/selection';
 import type { RunAddress } from '@/features/pipeline/planView';
+import { mapInputRowId } from './mapInputRows';
 
 export interface PipelineCardPresentation {
   sweepOrder?: readonly string[];
@@ -17,8 +18,8 @@ export interface MapEdge {
   to: string;
   /** The input of `to` whose selection of `from` the edge draws, or null for a dependency only the plan draws. */
   inputId: string | null;
-  /** Whether the edge ends at its input's own row on the card, which an input with a subset has. */
-  atInput: boolean;
+  /** The row on the card the edge ends at, which an input with a subset has; none for the card's head. */
+  row: string | null;
 }
 
 export const mapCardWidth = 256;
@@ -77,54 +78,27 @@ export function layoutPipelineMap(plan: PlanView) {
   const downstream = new Map(plan.steps.map(({ id }) => [id, new Set<string>()]));
   const edges = new Map<string, MapEdge>();
 
-  function connect(from: string, to: string, inputId: string | null, atInput = false) {
+  function connect(from: string, to: string, inputId: string | null, row: string | null = null) {
     if (from === to || !upstream.has(from) || !upstream.has(to)) return;
     const id = JSON.stringify([from, to, inputId]);
-    edges.set(id, { id, from, to, inputId, atInput });
+    edges.set(id, { id, from, to, inputId, row });
     upstream.get(to)!.add(from);
     downstream.get(from)!.add(to);
   }
 
   for (const step of plan.steps) {
     for (const input of step.inputs) {
-      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, !!input.subset);
+      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, mapInputRowId(input));
     }
   }
   for (const { from, to } of plan.edges) {
     if (!upstream.get(to.stepId)?.has(from.stepId)) connect(from.stepId, to.stepId, null);
   }
 
-  const remaining = new Map(Array.from(upstream, ([id, sources]) => [id, sources.size]));
-  const depth = new Map(plan.steps.map(({ id }) => [id, 0]));
-  const ready = plan.steps.filter(({ id }) => remaining.get(id) === 0).map(({ id }) => id);
-  for (let index = 0; index < ready.length; index += 1) {
-    const id = ready[index];
-    for (const target of downstream.get(id)!) {
-      depth.set(target, Math.max(depth.get(target)!, depth.get(id)! + 1));
-      const count = remaining.get(target)! - 1;
-      remaining.set(target, count);
-      if (count === 0) ready.push(target);
-    }
-  }
-  const columns: PlanStepView[][] = [];
-  for (const step of plan.steps) (columns[depth.get(step.id)!] ??= []).push(step);
-  const order = new Map<string, number>();
-  for (const column of columns) {
-    const first = (step: PlanStepView) => Math.min(...[...upstream.get(step.id)!].map((id) => order.get(id) ?? Infinity));
-    column.sort((a, b) => first(a) - first(b) || byKey(a.id, b.id));
-    for (const step of column) order.set(step.id, order.size);
-  }
-  return { steps: plan.steps, dependencyOrder: columns.flat(), edges: [...edges.values()], upstream, downstream };
+  return { steps: plan.steps, edges: [...edges.values()], upstream, downstream };
 }
 
-function byKey(a: string, b: string) {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/**
- * The map's graph: `steps` in the author's order, which the placement keeps where nothing else decides;
- * `dependencyOrder`, each step after the steps it reads.
- */
+/** The map's graph: `steps` in the plan's order, each after the steps it reads, which the placement keeps where nothing else decides. */
 export type MapLayout = ReturnType<typeof layoutPipelineMap>;
 
 export interface MapPoint {

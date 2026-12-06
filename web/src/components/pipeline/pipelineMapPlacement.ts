@@ -1,5 +1,6 @@
 import ELK, { type ElkNode } from 'elkjs/lib/elk-api.js';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
+import { mapInputRows } from './mapInputRows';
 import { mapAnchor, mapCardWidth, type MapEdge, type MapLayout, type MapPoint } from './pipelineMapLayout';
 
 /** A drawn card's size, and where each of its anchors sits within it. */
@@ -35,9 +36,9 @@ const layoutOptions = {
 };
 
 /** The anchor at which an edge ends on its reader: its input's row when the card draws one, else the card's own. */
-function readerAnchor({ to, inputId, atInput }: MapEdge, frame: MapCardFrame | undefined) {
-  const row = atInput ? mapAnchor(to, 'in', inputId!) : undefined;
-  return row && frame?.anchors.has(row) ? row : mapAnchor(to, 'in');
+function readerAnchor({ to, row }: MapEdge, frame: MapCardFrame | undefined) {
+  const anchor = row === null ? undefined : mapAnchor(to, 'in', row);
+  return anchor && frame?.anchors.has(anchor) ? anchor : mapAnchor(to, 'in');
 }
 
 /** A card's frame before it is measured. */
@@ -45,23 +46,20 @@ export const unmeasuredFrame: MapCardFrame = { width: mapCardWidth, height: 96, 
 
 /**
  * The layout's input: one node per card, in the author's order, and one edge per map edge from its source's output
- * port to its reader's input port. A card's ports are its output, its own input and one per input with a row, in a
+ * port to its reader's input port. A card's ports are its output, its own input and one per input row, in a
  * fixed order whether or not the card draws the rows, so that a card's density changes the space it takes and not
  * the order of the cards.
  */
 export function mapElkGraph(
   layout: Pick<MapLayout, 'steps' | 'edges'>, sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>,
 ): ElkNode {
-  const rows = new Map<string, Set<string>>();
-  for (const { to, inputId, atInput } of layout.edges) if (atInput) (rows.get(to) ?? rows.set(to, new Set()).get(to)!).add(inputId!);
   return {
     id: 'map',
     layoutOptions,
     children: layout.steps.map((step) => {
       const { width, height } = sizes.get(step.id) ?? unmeasuredFrame;
-      const inputs = step.inputs.map(({ id }) => id).filter((id) => rows.get(step.id)?.has(id));
       // Ports are ordered clockwise from the top left, so the west side's run from the bottom up.
-      const west = [mapAnchor(step.id, 'in'), ...inputs.map((id) => mapAnchor(step.id, 'in', id))].reverse();
+      const west = [mapAnchor(step.id, 'in'), ...mapInputRows(step).map(({ id }) => mapAnchor(step.id, 'in', id))].reverse();
       return {
         id: step.id,
         width: Math.round(width),
@@ -73,10 +71,10 @@ export function mapElkGraph(
         ],
       };
     }),
-    edges: layout.edges.map(({ id, from, to, inputId, atInput }) => ({
+    edges: layout.edges.map(({ id, from, to, row }) => ({
       id,
       sources: [mapAnchor(from, 'out')],
-      targets: [mapAnchor(to, 'in', atInput ? inputId! : undefined)],
+      targets: [mapAnchor(to, 'in', row ?? undefined)],
     })),
   };
 }
