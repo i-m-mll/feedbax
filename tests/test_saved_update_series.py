@@ -21,8 +21,13 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored_documents, document_project
-from tests.support.host import HELD_UNTIL_STOPPED, admit, job_row, restart, run_job, token, wait_until
-from tests.support.finite_train import install_finite_gate
+from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
+from tests.support.finite_train import install_inline_finite_gate
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 
@@ -265,13 +270,14 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     plan = folders.read_plan(project, revision=None)
     rows = {run.kind: run for run in plan.plan.runs}
     host.policy(compute=1)
-    install_finite_gate(jobs, tmp_path, stop_at=3, resume_at=4)
+    install_inline_finite_gate(monkeypatch, tmp_path, stop_at=3, resume_at=4)
     service = ProjectPlanService(folders, jobs)
 
     def saved_evaluation():
         return service.read(project, revision=plan.revision).evaluations[rows["evaluate"].key]
 
-    blocker = run_job("occupy-compute", HELD_UNTIL_STOPPED)
+    release = tmp_path / "release-compute"
+    blocker = inline_job("occupy-compute", held_until_released(release))
     admit(host, blocker.id, blocker)
     wait_until(lambda: job_row(host, blocker.id, "running"))
     try:
@@ -285,7 +291,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
         assert queued.pending.producer_job_id == producer.job_id
         assert queued.pending.state == "queued" and queued.pending.next_update == 2
     finally:
-        host.stop([blocker.id], "force")
+        release.touch()
     wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([producer.job_id], "checkpoint")
     wait_until(lambda: job_row(host, producer.job_id, "stopped"))

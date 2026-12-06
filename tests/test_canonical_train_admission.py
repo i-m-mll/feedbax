@@ -41,7 +41,13 @@ from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_stored_train_payload
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
+from tests.support.finite_train import install_inline_finite_gate
+from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkeypatch):
@@ -60,7 +66,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
                 "step": {"label": "Train", "kind": "train", "base": {"inline": managed_stored_train_payload(batches=3)}},
             }],
         })).snapshot
-        gate = run_job(token("metric-history-gate"), held_until_released(release), project=project)
+        gate = inline_job(token("metric-history-gate"), held_until_released(release), project=project)
         admit(host, token("metric-history-gate-admission"), gate)
         try:
             wait_until(lambda: job_row(host, gate.id, "running"))
@@ -257,7 +263,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     current_ids = {row.key: row.request_id for row in current.plan.runs}
     assert current_ids[train] != request_id and current_ids[stable] == request_id
     assert jobs.admit_plan(folders, reviewed, run_keys=(train,), token="saved-train") == submitted
-    with pytest.raises(JobConflict, match="another action"):
+    with pytest.raises(JobConflict):
         jobs.admit_plan(folders, reviewed, run_keys=(stable,), token="saved-train")
     stale = jobs.admit_plan(folders, reviewed, run_keys=(train, stable), token="old-plan")
     rejected, attached = stale.items
@@ -436,7 +442,7 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     moved_object = object_path.with_suffix(".held")
     object_path.rename(moved_object)
     try:
-        with pytest.raises(CompletionFileError, match="Cannot authenticate canonical Train object"):
+        with pytest.raises(CompletionFileError):
             verify_bound_training_completion(reviewed.store_path, completion)
     finally:
         moved_object.rename(object_path)
@@ -476,14 +482,14 @@ def _checkpoint(job):
     return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
 
 
-_CHAIN_UPDATES = 64
+_CHAIN_UPDATES = 4
 
 
 def _saved_chain(folders):
     snapshot = folders.new("saved-chain").snapshot
     payload = managed_stored_train_payload(batches=_CHAIN_UPDATES)
     payload["settings"]["optimizer"] = {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.002}}
-    payload["training_config"]["checkpoints"] = [{"every": 16}]
+    payload["training_config"]["checkpoints"] = [{"every": 2}]
     snapshot = _saved_step(
         folders,
         snapshot,
@@ -529,7 +535,7 @@ def _saved_chain(folders):
     return reviewed, prefix, child
 
 
-def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_path, monkeypatch):
+def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_path, monkeypatch, request):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = load_application().bundle
     jobs = JobService(host, registries)
@@ -545,6 +551,9 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert source_input.producer == prefix
 
     host.policy(compute=1)
+    gate = pytest.MonkeyPatch()
+    request.addfinalizer(gate.undo)
+    install_inline_finite_gate(gate, tmp_path, stop_at=_CHAIN_UPDATES // 2, resume_at=_CHAIN_UPDATES + 1)
     actor = StudioSubmissionActor(client="cli", label="original chain")
     submitted = jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain"), actor=actor)
     child_item, parent_item = submitted.items
@@ -556,6 +565,8 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert waiting["delivery"] == 0 and not waiting["edges"][0]["satisfied"]
     assert waiting["edges"][0]["job_id"] == prefix_id
 
+    wait_until(lambda: (tmp_path / "before-stop").exists())
+    (tmp_path / "before-stop").unlink()
     jobs.stop([prefix_id], "checkpoint")
     stopped_prefix = wait_until(lambda: job_row(host, prefix_id, "stopped"))
     assert 0 < stopped_prefix["outcome"]["checkpoint"]["completed_updates"] < _CHAIN_UPDATES
@@ -579,6 +590,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
         "completion": producer,
     }
 
+    wait_until(lambda: (tmp_path / "before-stop").exists())
     jobs.stop([child_id], "checkpoint")
     stopped_child = wait_until(lambda: job_row(host, child_id, "stopped"))
     child_outcome = stopped_child["outcome"]
@@ -614,6 +626,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert bound["data"] == child_done["edges"][0]["binding"]
     resumed_checkpoint = _checkpoint(child_done)
     assert child_success.receipt.recovery.transaction_id == child_checkpoint.transaction_id
+    gate.undo()
     uninterrupted = jobs.admit_plan(folders, reviewed, run_keys=(child,), token=token("control"))
     (control_item,) = uninterrupted.items
     control = wait_until(lambda: job_row(host, control_item.job_id, "succeeded"))

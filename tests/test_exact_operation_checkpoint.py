@@ -24,6 +24,10 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.support.host import private_host as host, job_row, wait_until  # noqa: F401 -- pytest fixture
 
 
+_ROUND = pytest.mark.round(
+    "A plugin distribution installed for this test must reach a real worker's training methods and operations."
+)
+
 _PROBE = '''
 from typing import Annotated
 
@@ -164,6 +168,7 @@ def _product(store, row, role):
     return receipt, product
 
 
+@_ROUND
 def test_exact_model_operation_uses_earlier_publication_and_refuses_missing(probe):
     (trained,) = probe.run(probe.save(), "train")
     assert trained["state"] == "succeeded", trained["outcome"]
@@ -185,6 +190,7 @@ def test_exact_model_operation_uses_earlier_publication_and_refuses_missing(prob
             assert data.data("weight").item() == expected
 
 
+@_ROUND
 def test_a_series_of_checkpoints_runs_the_operation_once_per_saved_update_and_records_the_gaps(probe):
     """The series reads update 0, the saved update 2, and records update 1, which the Train did not save, as a gap.
     A figure over two copies of the Train draws one panel per copy, one line per update."""

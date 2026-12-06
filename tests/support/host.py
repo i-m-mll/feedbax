@@ -60,7 +60,6 @@ PENDING = (
     "tests/test_analyze_objective.py",
     "tests/test_approved_session_recovery.py",
     "tests/test_blocked_inputs.py",
-    "tests/test_canonical_train_admission.py",
     "tests/test_desktop_background_activity.py",
     "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
     "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
@@ -72,7 +71,6 @@ PENDING = (
     "tests/test_evaluate_field_port.py",
     "tests/test_evaluate_observations.py",
     "tests/test_evaluate_own_sweeps.py",
-    "tests/test_exact_operation_checkpoint.py",
     "tests/test_external_model_owner.py",
     "tests/test_host_load_limits.py",
     "tests/test_host_session_attachment.py::test_real_attachments_share_host_and_adoption_fences_old_controller",
@@ -81,7 +79,6 @@ PENDING = (
     "tests/test_listed_set_noise.py",
     "tests/test_loaded_model_execution.py",
     "tests/test_local_job_host.py",
-    "tests/test_managed_dynamics_operations.py",
     "tests/test_model_archive.py",
     "tests/test_model_document_plan.py",
     "tests/test_plan_jobs_read.py",
@@ -91,12 +88,6 @@ PENDING = (
     "tests/test_project_environment.py::test_a_stale_lock_stops_the_launch_with_uvs_reason",
     "tests/test_project_parsimony.py",
     "tests/test_replay_response.py",
-    "tests/test_report_table_run.py",
-    "tests/test_result_accounts.py",
-    "tests/test_run_project_runtime.py",
-    "tests/test_saved_grouped_best.py",
-    "tests/test_saved_light_run.py",
-    "tests/test_saved_update_series.py",
     "tests/test_select_operation.py",
     "tests/test_session_rehearsal.py",
     "tests/test_shipped_linear_controller.py",
@@ -106,7 +97,6 @@ PENDING = (
     "tests/test_studio_job_activity.py",
     "tests/test_studio_launcher.py",
     "tests/test_studio_launcher.py::test_a_test_launcher_and_its_host_exit_with_the_test_runner",
-    "tests/test_submission_actor.py",
     "tests/test_synthesis_runtime.py",
     "tests/test_target_profiles.py",
     "tests/test_text_project_status_cli.py",
@@ -234,12 +224,18 @@ def worker_environment(service, env: Mapping[str, str]) -> None:
 def restart(host: HostClient) -> None:
     """Kill the Host at `host.root` and wait until a new Host answers there.
 
+    An `inline_host` is ended and served again in this process; a delivery running in it finishes in its thread.
     A Host started by `host` comes back with its fixed environment and its Train worker warmed again; a
     `private_host` comes back through the client, with the environment of the moment.
     """
     before = host.ping()["pid"]
     if before == os.getpid():
-        raise AssertionError("An `inline_host` runs in the test process and cannot be restarted; mark the test `round`.")
+        from tests.support.inline_host import inline_host_at
+
+        inline = inline_host_at(host.root)
+        assert inline is not None, f"No Host of this process serves at {host.root}."
+        inline.restart()
+        return
     started = _started.get(host.root)
     os.kill(before, signal.SIGKILL)
     if started is None:
@@ -358,6 +354,18 @@ def run_job(name, source, *, project=None, request=None, edges=(), slot="compute
         edges=edges,
         slot=slot,
     )
+
+
+INLINE_SOURCE = "tests.support.inline_host:run_source"
+
+
+def inline_job(name, source, **kwargs):
+    """`run_job` for an `inline_host`, whose worker runs `source` in this process and then succeeds.
+
+    The job cannot be stopped while `source` runs; a held job must be released.
+    """
+    job = run_job(name, source, **kwargs)
+    return replace(job, launch=Launch((sys.executable, source), cwd=os.getcwd(), warm_entrypoint=INLINE_SOURCE))
 
 
 def admit(host, token, *jobs):
@@ -659,25 +667,25 @@ def pytest_sessionfinish(session: pytest.Session) -> None:
 def takes_host(item: pytest.Item) -> bool:
     """Whether `item` can reach a Host fixture of this module.
 
-    It can when the fixture is in its fixture closure, or in its module's namespace, from which a test can take it
-    through `request.getfixturevalue` without the closure showing it. A fixture overridden by one that does not
-    request it (a module's `host` that returns `inline_host`) is not reached.
+    It can when a definition it runs is one, or when one is in its module's namespace, from which a test can take
+    it through `request.getfixturevalue` without the closure showing it. A Host fixture overridden by one that does
+    not request it (a module's `host` that returns `inline_host`) is not reached.
     """
-    closure = getattr(item, "_fixtureinfo").name2fixturedefs.values()
     fixtures = [globals()[name] for name in HOST_FIXTURES]
     module = getattr(item, "module", None)
     return any(
         definition.func.__module__ == __name__ and definition.func.__name__ in HOST_FIXTURES
-        for chain in closure for definition in _reached(chain)
+        for definition in _reached(item)
     ) or (module is not None and any(value is fixture for value in vars(module).values() for fixture in fixtures))
 
 
-def _reached(chain) -> Iterator:
-    """The definitions of one fixture name that a test reaches: the last, and each one an override requests."""
-    for definition in reversed(chain):
-        yield definition
-        if definition.argname not in definition.argnames:
-            return
+def _reached(item: pytest.Item) -> Iterator:
+    """The fixture definitions `item` runs: the closest of each name, and each one it overrides and requests."""
+    for name, chain in getattr(item, "_fixtureinfo").name2fixturedefs.items():
+        for definition in reversed(chain):
+            yield definition
+            if name not in definition.argnames:
+                break
 
 
 def _refusal(item: pytest.Item) -> str | None:
