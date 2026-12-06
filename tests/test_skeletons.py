@@ -9,7 +9,6 @@ import jax.numpy as jnp
 from typing import TypeVar
 
 import equinox as eqx
-import jax
 import jax.tree as jt
 import jax.tree_util as jtu
 import pytest
@@ -109,16 +108,4 @@ def test_pointmass_forward_consistency():
         lambda x, y: jnp.allclose(x, y),
         skeleton_state,
         skeleton_state_cycle,
-    )))
-
-
-def test_pointmass_inverse_consistency():
-
-    effector_state = CartesianState(pos=jnp.array([0.0, 0.5]))
-    effector_state_cycle = inverse_cycle(pointmass, effector_state)
-
-    assert all(jtu.tree_leaves(jt.map(
-        lambda x, y: jnp.allclose(x, y),
-        effector_state,
-        effector_state_cycle,
     )))

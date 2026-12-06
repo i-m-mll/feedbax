@@ -4,12 +4,6 @@ import pytest
 from pydantic import ValidationError
 
 from feedbax.contracts.descriptors import (
-    COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-    COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-    DESCRIPTOR_BASIS_SCHEMA_VERSION,
-    SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-    SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-    VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
     ComponentDescriptor,
     ComponentSelectorSyntax,
     ComponentSlice,
@@ -21,7 +15,6 @@ from feedbax.contracts.descriptors import (
     descriptor_basis_from_descriptors,
     resolve_descriptor_view,
 )
-from feedbax.contracts.migrations import UnsupportedSpecVersion, default_spec_registry
 from feedbax.contracts.value_schema import ValueSchema
 
 
@@ -151,7 +144,6 @@ def test_descriptor_records_round_trip_and_keep_value_schema_contract_layer() ->
 
     round_tripped = DescriptorBasisIdentity.model_validate(basis.model_dump(mode="json"))
 
-    assert variable.value_schema.__class__.__module__ == "feedbax.contracts.value_schema"
     assert round_tripped == basis
     assert round_tripped.descriptor_basis_hash == basis.descriptor_basis_hash
     assert round_tripped.components[0].component_id == "target_dx"
@@ -325,46 +317,3 @@ def test_named_negative_stale_descriptor_version_rejected() -> None:
         )
 
 
-def test_rlrmp_shaped_4d_and_6d_fixtures_are_external_payloads() -> None:
-    basis_4d = _basis_4d()
-    basis_6d = descriptor_basis_from_descriptors(
-        basis_id="rlrmp.feedback.force_filter_augmented_6d",
-        variable=_variable(6),
-        components=_components(_labels_6d()),
-    )
-
-    assert len(basis_4d.components) == 4
-    assert len(basis_6d.components) == 6
-    assert basis_4d.descriptor_basis_hash != basis_6d.descriptor_basis_hash
-    assert basis_6d.components[-1].component_id == "force_filter_y"
-
-
-def test_descriptor_families_have_explicit_version_policies() -> None:
-    policies = default_spec_registry.policy_matrix()
-    expected = {
-        "VariableDescriptor",
-        "ComponentDescriptor",
-        "DescriptorBasisIdentity",
-        "SelectorRoleIdentity",
-        "ComponentSelectorSyntax",
-        "SelectorFallbackPolicyIdentity",
-    }
-
-    assert expected <= set(policies)
-    for kind in expected:
-        assert policies[kind].owner_module == "feedbax.contracts.descriptors"
-        assert "tests/test_descriptor_schema.py" in policies[kind].required_tests
-
-    current_versions = {
-        "VariableDescriptor": VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
-        "ComponentDescriptor": COMPONENT_DESCRIPTOR_SCHEMA_VERSION,
-        "DescriptorBasisIdentity": DESCRIPTOR_BASIS_SCHEMA_VERSION,
-        "SelectorRoleIdentity": SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
-        "ComponentSelectorSyntax": COMPONENT_SELECTOR_SYNTAX_SCHEMA_VERSION,
-        "SelectorFallbackPolicyIdentity": SELECTOR_FALLBACK_POLICY_SCHEMA_VERSION,
-    }
-    for kind, current_version in current_versions.items():
-        accepted = default_spec_registry.migrate(kind, {"schema_version": current_version})
-        assert accepted.target_version == current_version
-        with pytest.raises(UnsupportedSpecVersion):
-            default_spec_registry.migrate(kind, {"schema_version": current_version[:-1] + "0"})

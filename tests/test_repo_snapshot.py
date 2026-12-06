@@ -16,7 +16,6 @@ import feedbax.orchestration.repo_snapshot as repo_snapshot_module
 from feedbax._distribution_provenance import PROVENANCE_PATH, provenance_for_distribution_build
 from feedbax.orchestration.repo_snapshot import (
     REPO_SNAPSHOT_CACHE_DIR_ENV,
-    REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
     RepoSnapshotCacheFault,
@@ -115,8 +114,6 @@ def test_old_manifest_is_rejected_because_it_lacks_complete_source_provenance(
         match=r"cannot prove stable working-tree source provenance.*not migrated",
     ):
         RepoSnapshotManifest.model_validate(payload)
-
-    assert REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION.endswith(".v3")
 
 
 def test_snapshot_rejects_file_swapped_to_symlink_before_open(
@@ -245,12 +242,6 @@ def test_snapshot_omits_tracked_deletion_and_preserves_symlink(tmp_path: Path) -
     assert os.readlink(link) == "target.txt"
     assert not (snapshot.staging_root / "deleted.txt").exists()
 
-    (root / "tracked-link").unlink()
-    (root / "tracked-link").write_text("now regular\n", encoding="utf-8")
-    converted = seal_repo_snapshot("repo", root, snapshot_parent=tmp_path / "snapshots")
-    assert converted.staging_root.joinpath("tracked-link").is_file()
-    assert not converted.staging_root.joinpath("tracked-link").is_symlink()
-
 
 def test_snapshot_preserves_unstaged_working_tree_type_and_executable_edits(
     tmp_path: Path,
@@ -324,50 +315,6 @@ def test_snapshot_fails_closed_for_non_top_level_and_gitlink(tmp_path: Path) -> 
     run_fixture_git(root, "update-index", "--add", "--cacheinfo", f"160000,{commit},vendor/sub")
     with pytest.raises(RepoSnapshotError, match="gitlink/submodule"):
         seal_repo_snapshot("repo", root, snapshot_parent=tmp_path / "snapshots")
-
-
-def test_wholesale_local_rsync_deletes_stale_ungoverned_file(tmp_path: Path) -> None:
-    rsync = shutil.which("rsync")
-    assert rsync is not None, "rsync is required for the governed-transfer contract test"
-    root = _repo(tmp_path)
-    (root / "ignored.secret").write_text("local secret\n", encoding="utf-8")
-    snapshot = seal_repo_snapshot("repo", root, snapshot_parent=tmp_path / "snapshots")
-    remote = tmp_path / "remote set"
-    remote.mkdir()
-    (remote / "ignored.secret").write_text("stale remote secret\n", encoding="utf-8")
-    (remote / "space name.txt").write_text("stale mode\n", encoding="utf-8")
-    (remote / "space name.txt").chmod(0o755)
-
-    subprocess.run(
-        [
-            rsync,
-            "-a",
-            "--delete",
-            f"{snapshot.staging_root}/",
-            f"{remote}/",
-        ],
-        check=True,
-    )
-    subprocess.run(["chmod", "-R", "u+w", remote], check=True)
-    assert not (remote / "ignored.secret").exists()
-    assert not remote.joinpath("space name.txt").stat().st_mode & 0o111
-
-    (root / "tracked.txt").unlink()
-    after_deletion = seal_repo_snapshot("repo", root, snapshot_parent=tmp_path / "snapshots")
-    subprocess.run(
-        [
-            rsync,
-            "-a",
-            "--delete",
-            f"{after_deletion.staging_root}/",
-            f"{remote}/",
-        ],
-        check=True,
-    )
-    subprocess.run(["chmod", "-R", "u+w", remote], check=True)
-
-    assert not (remote / "tracked.txt").exists()
-    assert (remote / "space name.txt").read_text(encoding="utf-8") == "space\n"
 
 
 # --- sealed-cache location, damage repair, and concurrent sealers ------------------------

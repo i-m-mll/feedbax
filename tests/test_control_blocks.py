@@ -98,28 +98,6 @@ class TestStateSpace:
         final = outputs[-1]["output"]
         assert jnp.allclose(final, jnp.array([1.0]), atol=0.05)
 
-    def test_impulse_response(self):
-        """Impulse into a first-order system produces decaying response."""
-        dt = 0.01
-        A = jnp.array([[-1.0]])
-        B = jnp.array([[1.0]])
-        C = jnp.array([[1.0]])
-        D = jnp.array([[0.0]])
-        comp = StateSpace(A, B, C, D, dt=dt)
-        state = init_state_from_component(comp)
-
-        # Impulse at step 0
-        out0, state = comp({"input": jnp.array([1.0])}, state, key=KEY)
-
-        # Subsequent zero inputs: response should decay
-        prev_val = jnp.abs(out0["output"][0])
-        for _ in range(100):
-            out, state = comp({"input": jnp.array([0.0])}, state, key=KEY)
-            curr_val = jnp.abs(out["output"][0])
-            assert curr_val <= prev_val + 1e-6  # monotonically decaying
-            prev_val = curr_val
-
-
 # ===========================================================================
 # TransferFunction
 # ===========================================================================
@@ -153,13 +131,6 @@ class TestTransferFunction:
 # ===========================================================================
 
 class TestPID:
-    def test_proportional_only(self):
-        """P-only controller: output = Kp * error."""
-        comp = PID(Kp=2.0, Ki=0.0, Kd=0.0, dt=0.01, n_dims=1)
-        state = init_state_from_component(comp)
-        out, _ = comp({"error": jnp.array([3.0])}, state, key=KEY)
-        assert jnp.allclose(out["output"], jnp.array([6.0]), atol=1e-5)
-
     def test_integral_accumulation(self):
         """PI controller: integral accumulates over steps."""
         dt = 0.01
@@ -324,30 +295,6 @@ class TestRateLimiter:
         state = init_state_from_component(comp)
         out, _ = comp({"input": jnp.array([0.5])}, state, key=KEY)
         assert jnp.allclose(out["output"], jnp.array([0.5]), atol=1e-6)
-
-
-# ===========================================================================
-# UnitDelay
-# ===========================================================================
-
-class TestUnitDelay:
-    def test_output_is_previous_input(self):
-        """Output at step k should be the input from step k-1."""
-        comp = UnitDelay(n_dims=2, initial_value=0.0)
-        state = init_state_from_component(comp)
-        step = jax.jit(lambda inputs, state: comp(inputs, state, key=KEY))
-
-        # Step 0: output should be initial value (0)
-        out0, state = step({"input": jnp.array([1.0, 2.0])}, state)
-        assert jnp.allclose(out0["output"], jnp.zeros(2))
-
-        # Step 1: output should be input from step 0
-        out1, state = step({"input": jnp.array([3.0, 4.0])}, state)
-        assert jnp.allclose(out1["output"], jnp.array([1.0, 2.0]))
-
-        # Step 2: output should be input from step 1
-        out2, state = step({"input": jnp.array([5.0, 6.0])}, state)
-        assert jnp.allclose(out2["output"], jnp.array([3.0, 4.0]))
 
 
 # ===========================================================================

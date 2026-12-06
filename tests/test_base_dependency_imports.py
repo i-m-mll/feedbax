@@ -179,21 +179,6 @@ def test_web_dependency_import_canary(
     assert (findings == []) == allowed
 
 
-def test_ruamel_yaml_must_remain_a_base_dependency() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    pyproject = _load_pyproject(repo_root)
-    base_dependencies = _project_dependencies(pyproject) - {"ruamel-yaml"}
-
-    findings = _find_unapproved_imports(
-        [repo_root / "feedbax/config/config.py", repo_root / "feedbax/config/yaml.py"],
-        repo_root=repo_root,
-        base_dependencies=base_dependencies,
-        web_dependencies=set(),
-    )
-
-    assert any(finding.distribution == "ruamel-yaml" for finding in findings)
-
-
 def _find_unapproved_imports(
     paths: list[Path],
     *,

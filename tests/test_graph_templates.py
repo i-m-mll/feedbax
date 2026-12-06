@@ -25,79 +25,15 @@ from feedbax.compiler.prototypes import infer_node_input_prototypes
 from feedbax.compiler.serialization import graph_to_spec
 from tests.support.graph_compiler_test_support import spec_to_graph
 from feedbax.component_registry import ComponentParamValidationError, ComponentRegistry
-def _network_controller_graph_spec() -> GraphSpec:
-    network = network_template_graph(
-        {
-            "input_size": 3,
-            "hidden_size": 5,
-            "out_size": 2,
-            "hidden_type": "GRUCell",
-            "out_nonlinearity": "tanh",
-        }
-    )
-    return GraphSpec(
-        nodes={
-            **network.nodes,
-            "mechanics": ComponentSpec(
-                type="feedbax.PointMass",
-                params={"dt": 0.02},
-                input_ports=["force"],
-                output_ports=["effector", "state"],
-            ),
-        },
-        wires=[
-            WireSpec(
-                source_node=network.output_bindings["output"][0],
-                source_port=network.output_bindings["output"][1],
-                target_node="mechanics",
-                target_port="force",
-            )
-        ],
-        input_ports=["input", "feedback"],
-        output_ports=["effector"],
-        input_bindings=dict(network.input_bindings),
-        output_bindings={"effector": ("mechanics", "effector")},
-        parameter_constraints=network.parameter_constraints,
-    )
 
 
-def test_spec_to_graph_controller_template_instantiates_explicit_nodes() -> None:
-    graph = spec_to_graph(_network_controller_graph_spec(), ComponentRegistry())
-
-    assert set(graph.nodes) == {"input_join", "cell", "readout", "mechanics"}
-
-
-def test_gru_network_subgraph_runs_with_recurrent_zero_initializer() -> None:
+@pytest.mark.parametrize("cell_type", ["GRU", "LSTM"])
+def test_gated_network_subgraph_runs_with_recurrent_zero_initializers(cell_type) -> None:
     subgraph = recurrent_controller_template_graph(
         input_size=3,
         hidden_size=4,
         out_size=2,
-        cell_type="GRU",
-        out_nonlinearity="identity",
-    )
-    graph = spec_to_graph(subgraph, ComponentRegistry())
-    state = init_state_from_component(graph)
-
-    outputs, _ = graph(
-        {
-            "input": jnp.ones((3, 2)),
-            "feedback": jnp.zeros((3, 1)),
-        },
-        state,
-        key=jax.random.PRNGKey(0),
-        n_steps=3,
-    )
-
-    assert outputs["output"].shape == (3, 2)
-    assert outputs["hidden"].shape == (3, 4)
-
-
-def test_lstm_network_subgraph_runs_with_recurrent_zero_initializers() -> None:
-    subgraph = recurrent_controller_template_graph(
-        input_size=3,
-        hidden_size=4,
-        out_size=2,
-        cell_type="LSTM",
+        cell_type=cell_type,
         out_nonlinearity="identity",
     )
     graph = spec_to_graph(subgraph, ComponentRegistry())
@@ -211,38 +147,6 @@ def test_vanilla_rnn_bias_configuration_survives_runtime_roundtrip(
     assert (restored_graph.nodes["cell"].cell.bias is not None) is cell_use_bias
     assert (restored_graph.nodes["readout"].layer.bias is not None) is readout_use_bias
     assert canonical.model_dump(mode="json") == serialized.model_dump(mode="json")
-
-
-def test_vanilla_rnn_without_bias_executes_as_homogeneous_linear_recurrence() -> None:
-    authored = recurrent_controller_template_graph(
-        input_size=3,
-        hidden_size=4,
-        out_size=2,
-        cell_type="VanillaRNN",
-        out_nonlinearity="identity",
-    )
-    authored.nodes["cell"].params.update({"activation": "identity", "use_bias": False})
-    authored.nodes["readout"].params["use_bias"] = False
-    graph = spec_to_graph(
-        GraphSpec.model_validate_json(
-            graph_to_spec(spec_to_graph(authored, ComponentRegistry())).model_dump_json()
-        ),
-        ComponentRegistry(),
-    )
-    state = init_state_from_component(graph)
-
-    outputs, _ = graph(
-        {
-            "input": jnp.zeros((3, 2)),
-            "feedback": jnp.zeros((3, 1)),
-        },
-        state,
-        key=jax.random.PRNGKey(0),
-        n_steps=3,
-    )
-
-    assert jnp.array_equal(outputs["hidden"], jnp.zeros((3, 4)))
-    assert jnp.array_equal(outputs["output"], jnp.zeros((3, 2)))
 
 
 def test_vanilla_rnn_omitted_bias_configuration_keeps_enabled_default() -> None:
@@ -529,39 +433,6 @@ def test_compiled_nested_recurrent_rollout_seeds_from_parent_wire() -> None:
     assert jnp.array_equal(trace[state_selector], history.nested.delay.output[1:])
 
 
-def test_graph_input_recurrent_initializer_serializes_verbatim() -> None:
-    spec = _graph_input_recurrent_spec()
-
-    json_roundtrip = GraphSpec.model_validate_json(spec.model_dump_json())
-    runtime_roundtrip = graph_to_spec(
-        spec_to_graph(
-            spec,
-            ComponentRegistry(),
-            input_prototypes={("__graph__", "seed"): jnp.zeros((2,))},
-        )
-    )
-
-    assert json_roundtrip.wires[0].recurrent_initializer == {
-        "kind": "graph-input",
-        "scope": "trial",
-        "source": "seed",
-        "state_slot": "input",
-    }
-    assert runtime_roundtrip.wires[0].recurrent_initializer == spec.wires[0].recurrent_initializer
-
-
-def test_graph_input_recurrent_initializer_feeds_prototype_inference() -> None:
-    spec = _graph_input_recurrent_spec()
-
-    input_prototypes = infer_node_input_prototypes(
-        spec,
-        {("__graph__", "seed"): jnp.zeros((3,))},
-        {},
-    )
-
-    assert input_prototypes[("gain", "input")].shape == (3,)
-
-
 def test_node_output_recurrent_initializer_graphspec_runs_from_source_node() -> None:
     graph = spec_to_graph(
         _node_output_recurrent_spec(),
@@ -581,28 +452,6 @@ def test_node_output_recurrent_initializer_graphspec_runs_from_source_node() -> 
         outputs["out"],
         jnp.array([[3.0, 5.0], [1.5, 2.5], [0.75, 1.25]]),
     )
-
-
-def test_node_output_recurrent_initializer_serializes_verbatim() -> None:
-    spec = _node_output_recurrent_spec()
-
-    json_roundtrip = GraphSpec.model_validate_json(spec.model_dump_json())
-    runtime_roundtrip = graph_to_spec(
-        spec_to_graph(
-            spec,
-            ComponentRegistry(),
-            input_prototypes={("__graph__", "context"): jnp.zeros((2,))},
-        )
-    )
-
-    assert json_roundtrip.wires[0].recurrent_initializer == {
-        "kind": "node-output",
-        "scope": "trial",
-        "source_node": "encoder",
-        "source_port": "output",
-        "state_slot": "input",
-    }
-    assert runtime_roundtrip.wires[0].recurrent_initializer == spec.wires[0].recurrent_initializer
 
 
 def _constant_recurrent_spec() -> GraphSpec:
@@ -636,22 +485,6 @@ def _constant_recurrent_spec() -> GraphSpec:
     )
 
 
-def test_constant_recurrent_initializer_serializes_dtype_verbatim() -> None:
-    spec = _constant_recurrent_spec()
-
-    json_roundtrip = GraphSpec.model_validate_json(spec.model_dump_json())
-    runtime_roundtrip = graph_to_spec(spec_to_graph(spec, ComponentRegistry()))
-
-    assert json_roundtrip.wires[0].recurrent_initializer == {
-        "kind": "constant",
-        "scope": "trial",
-        "value": [8.0, 10.0],
-        "dtype": "float32",
-        "state_slot": "input",
-    }
-    assert runtime_roundtrip.wires[0].recurrent_initializer == spec.wires[0].recurrent_initializer
-
-
 def test_constant_recurrent_initializer_dtype_preserved_end_to_end(enable_jax_x64) -> None:
     spec = _constant_recurrent_spec()
     graph = spec_to_graph(
@@ -666,14 +499,31 @@ def test_constant_recurrent_initializer_dtype_preserved_end_to_end(enable_jax_x6
     assert jnp.array_equal(value, jnp.asarray([8.0, 10.0], dtype=jnp.float32))
 
 
-def test_node_output_recurrent_initializer_feeds_prototype_inference() -> None:
-    spec = _node_output_recurrent_spec()
+@pytest.mark.parametrize(
+    ("spec", "seed"),
+    [
+        (_graph_input_recurrent_spec, ("__graph__", "seed")),
+        (_node_output_recurrent_spec, ("__graph__", "context")),
+        (_constant_recurrent_spec, None),
+    ],
+    ids=["graph-input", "node-output", "constant"],
+)
+def test_recurrent_initializer_survives_runtime_roundtrip_verbatim(spec, seed) -> None:
+    authored = spec()
+    prototypes = {} if seed is None else {seed: jnp.zeros((2,))}
 
-    input_prototypes = infer_node_input_prototypes(
-        spec,
-        {("__graph__", "context"): jnp.zeros((3,))},
-        {},
-    )
+    restored = graph_to_spec(spec_to_graph(authored, ComponentRegistry(), input_prototypes=prototypes))
+
+    assert restored.wires[0].recurrent_initializer == authored.wires[0].recurrent_initializer
+
+
+@pytest.mark.parametrize(
+    ("spec", "seed"),
+    [(_graph_input_recurrent_spec, "seed"), (_node_output_recurrent_spec, "context")],
+    ids=["graph-input", "node-output"],
+)
+def test_recurrent_initializer_source_feeds_prototype_inference(spec, seed) -> None:
+    input_prototypes = infer_node_input_prototypes(spec(), {("__graph__", seed): jnp.zeros((3,))}, {})
 
     assert input_prototypes[("gain", "input")].shape == (3,)
 

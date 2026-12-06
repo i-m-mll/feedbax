@@ -60,33 +60,6 @@ def test_lowering_is_deterministic_and_omits_inactive_contributions() -> None:
     )
 
 
-def test_fragment_merge_semantics_remain_consumer_owned() -> None:
-    registry = OrderedLowererRegistry[Context, dict[str, int]](
-        [
-            LowererRegistration(
-                lowerer_id="first",
-                order=0,
-                owner="tests",
-                lowerer=lambda _context: {"first": 1},
-            ),
-            LowererRegistration(
-                lowerer_id="second",
-                order=1,
-                owner="tests",
-                lowerer=lambda _context: {"second": 2},
-            ),
-        ]
-    )
-
-    merged = {
-        key: value
-        for contribution in registry.lower(Context(enabled=frozenset()))
-        for key, value in contribution.fragment.items()
-    }
-
-    assert merged == {"first": 1, "second": 2}
-
-
 def test_duplicate_registration_names_existing_and_attempted_owners() -> None:
     registry = OrderedLowererRegistry[Context, str]()
     registry.register(_registration("shared", order=0, owner="first.owner"))

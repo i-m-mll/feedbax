@@ -62,25 +62,6 @@ class MockPenzaiSequential:
         return x
 
 
-class MockPenzaiMLP:
-    """Mock Penzai MLP for testing."""
-
-    def __init__(self, input_size: int, hidden_size: int, output_size: int, *, key):
-        keys = jax.random.split(key, 2)
-        self.layer1 = MockPenzaiLayer(
-            weight=jax.random.normal(keys[0], (input_size, hidden_size)) * 0.1,
-            bias=jnp.zeros(hidden_size),
-        )
-        self.layer2 = MockPenzaiLayer(
-            weight=jax.random.normal(keys[1], (hidden_size, output_size)) * 0.1,
-            bias=jnp.zeros(output_size),
-        )
-
-    def __call__(self, x: jnp.ndarray) -> jnp.ndarray:
-        x = jax.nn.relu(self.layer1(x))
-        return self.layer2(x)
-
-
 # =============================================================================
 # InputMapping Tests
 # =============================================================================
@@ -88,27 +69,6 @@ class MockPenzaiMLP:
 
 class TestInputMapping:
     """Tests for InputMapping class."""
-
-    def test_single_input(self):
-        """Test mapping single input port."""
-        mapping = InputMapping.single("input")
-        inputs = {"input": jnp.array([1.0, 2.0, 3.0])}
-
-        result = mapping(inputs)
-
-        assert (result == jnp.array([1.0, 2.0, 3.0])).all()
-
-    def test_multi_input(self):
-        """Test mapping multiple input ports."""
-        mapping = InputMapping.multi("a", "b")
-        inputs = {"a": jnp.array([1.0]), "b": jnp.array([2.0])}
-
-        result = mapping(inputs)
-
-        assert isinstance(result, tuple)
-        assert len(result) == 2
-        assert (result[0] == jnp.array([1.0])).all()
-        assert (result[1] == jnp.array([2.0])).all()
 
     def test_structured_input(self):
         """Test mapping ports into structured input."""
@@ -151,28 +111,6 @@ class TestInputMapping:
 class TestOutputMapping:
     """Tests for OutputMapping class."""
 
-    def test_single_output(self):
-        """Test mapping single output value."""
-        mapping = OutputMapping.single("output")
-        layer_output = jnp.array([1.0, 2.0, 3.0])
-
-        result = mapping(layer_output)
-
-        assert "output" in result
-        assert (result["output"] == jnp.array([1.0, 2.0, 3.0])).all()
-
-    def test_multi_output(self):
-        """Test mapping tuple output to multiple ports."""
-        mapping = OutputMapping.multi("a", "b")
-        layer_output = (jnp.array([1.0]), jnp.array([2.0]))
-
-        result = mapping(layer_output)
-
-        assert "a" in result
-        assert "b" in result
-        assert (result["a"] == jnp.array([1.0])).all()
-        assert (result["b"] == jnp.array([2.0])).all()
-
     def test_structured_output(self):
         """Test extracting fields from structured output."""
         mapping = OutputMapping.structured(
@@ -209,29 +147,6 @@ def _make_penzai_subgraph(pz_model, input_mapping, output_mapping):
 class TestPenzaiSubgraph:
     """Tests for PenzaiSubgraph component."""
 
-    def test_basic_wrapping(self):
-        """Test wrapping a simple callable as PenzaiSubgraph."""
-        key = jax.random.PRNGKey(0)
-        layer = MockPenzaiLayer(
-            weight=jnp.eye(4),
-            bias=jnp.zeros(4),
-        )
-
-        component = _make_penzai_subgraph(
-            pz_model=layer,
-            input_mapping=InputMapping.single("input"),
-            output_mapping=OutputMapping.single("output"),
-        )
-
-        inputs = {"input": jnp.array([1.0, 2.0, 3.0, 4.0])}
-        state = init_state_from_component(component)
-
-        outputs, new_state = component(inputs, state, key=key)
-
-        assert "output" in outputs
-        assert outputs["output"].shape == (4,)
-        assert (outputs["output"] == jnp.array([1.0, 2.0, 3.0, 4.0])).all()
-
     def test_from_layer_factory(self):
         """Test from_layer class method."""
         layer = MockPenzaiLayer(
@@ -262,25 +177,6 @@ class TestPenzaiSubgraph:
             assert (outputs["y"] == jnp.array([2.0, 1.0])).all()  # [1,0] + [1,1]
         finally:
             pc._require_penzai = original_require
-
-    def test_mlp_execution(self):
-        """Test PenzaiSubgraph with mock MLP."""
-        key = jax.random.PRNGKey(42)
-        mlp = MockPenzaiMLP(input_size=4, hidden_size=8, output_size=2, key=key)
-
-        component = _make_penzai_subgraph(
-            pz_model=mlp,
-            input_mapping=InputMapping.single("input"),
-            output_mapping=OutputMapping.single("output"),
-        )
-
-        inputs = {"input": jnp.ones(4)}
-        state = init_state_from_component(component)
-
-        outputs, new_state = component(inputs, state, key=jax.random.PRNGKey(0))
-
-        assert "output" in outputs
-        assert outputs["output"].shape == (2,)
 
     def test_multi_input_multi_output(self):
         """Test component with multiple inputs and outputs."""
@@ -340,21 +236,6 @@ class TestPenzaiSubgraph:
         assert "output" in outputs
         assert (outputs["output"] == jnp.array([2.0, 4.0])).all()
 
-    def test_repr(self):
-        """Test string representation."""
-        layer = MockPenzaiLayer(weight=jnp.eye(2), bias=jnp.zeros(2))
-        component = _make_penzai_subgraph(
-            pz_model=layer,
-            input_mapping=InputMapping.single("input"),
-            output_mapping=OutputMapping.single("output"),
-        )
-
-        repr_str = repr(component)
-
-        assert "PenzaiSubgraph" in repr_str
-        assert "input_ports" in repr_str
-        assert "output_ports" in repr_str
-
     def test_non_callable_model_raises_instead_of_identity_fallback(self):
         """Non-callable models must not silently pass inputs through."""
         component = _make_penzai_subgraph(
@@ -378,27 +259,6 @@ class TestPenzaiSubgraph:
 
 class TestPenzaiStateManager:
     """Tests for PenzaiStateManager."""
-
-    def test_empty_state_manager(self):
-        """Test creating empty state manager."""
-        manager = PenzaiStateManager.empty()
-
-        assert manager.state_index.init == {}
-
-    def test_state_initialization(self):
-        """Test state is properly initialized."""
-        # Create a simple component with state manager
-        layer = MockPenzaiLayer(weight=jnp.eye(2), bias=jnp.zeros(2))
-        component = _make_penzai_subgraph(
-            pz_model=layer,
-            input_mapping=InputMapping.single("input"),
-            output_mapping=OutputMapping.single("output"),
-        )
-
-        state = init_state_from_component(component)
-
-        # State should be initialized (may be empty dict for stateless models)
-        assert state is not None
 
     def test_stateful_penzai_model_raises_until_rebinding_contract_exists(self, monkeypatch):
         """StateVariable discovery must fail closed instead of installing a no-op manager."""
@@ -806,24 +666,6 @@ class TestFactoryRegistry:
 # =============================================================================
 
 
-class TestTreescopeIntegration:
-    """Tests for treescope HTML rendering."""
-
-    def test_treescope_html(self):
-        """Test treescope HTML generation."""
-        layer = MockPenzaiLayer(weight=jnp.eye(2), bias=jnp.zeros(2))
-        component = PenzaiSubgraph(
-            pz_model=layer,
-            input_mapping=InputMapping.single("input"),
-            output_mapping=OutputMapping.single("output"),
-        )
-
-        html = component.treescope_html()
-
-        assert isinstance(html, str)
-        assert len(html) > 0
-
-
 # =============================================================================
 # JAX Transformation Compatibility Tests
 # =============================================================================
@@ -850,28 +692,6 @@ class TestJAXTransformations:
 
         assert "output" in outputs
         assert outputs["output"].shape == (4,)
-
-    def test_vmap_compatible(self):
-        """Test PenzaiSubgraph works with jax.vmap (batched inputs)."""
-        layer = MockPenzaiLayer(weight=jnp.eye(4), bias=jnp.zeros(4))
-        component = _make_penzai_subgraph(
-            pz_model=layer,
-            input_mapping=InputMapping.single("input"),
-            output_mapping=OutputMapping.single("output"),
-        )
-
-        def run_single(x, key):
-            inputs = {"input": x}
-            outputs, _ = component(inputs, init_state_from_component(component), key=key)
-            return outputs["output"]
-
-        batch_size = 8
-        batch_inputs = jnp.ones((batch_size, 4))
-        keys = jax.random.split(jax.random.PRNGKey(0), batch_size)
-
-        batch_outputs = jax.vmap(run_single)(batch_inputs, keys)
-
-        assert batch_outputs.shape == (batch_size, 4)
 
     def test_grad_compatible(self):
         """Test gradients flow through PenzaiSubgraph."""

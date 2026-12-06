@@ -42,6 +42,7 @@ NATIVE_THREAD_ENV_VARS = (
 )
 AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 DEFAULT_AUTO_WORKERS = 12
+SERIAL_FILE_LIMIT = 2
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
 REQUIRED_FINGERPRINT_FIELDS = (
@@ -162,8 +163,10 @@ class FullSuiteLock(AbstractContextManager["FullSuiteLock"]):
         repo_root: Path,
         repository: str = LOCK_REPOSITORY,
         command: Sequence[str] | None = None,
+        wait: bool = False,
     ) -> None:
         self.path = path
+        self.wait = wait
         self.repo_root = repo_root
         self.repository = repository
         self.command = list(sys.argv if command is None else command)
@@ -211,9 +214,11 @@ class FullSuiteLock(AbstractContextManager["FullSuiteLock"]):
             try:
                 fcntl.flock(self._handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise FullSuiteLockBusy(
-                    f"Full suite already running; active holder: {self._read_holder()}"
-                ) from exc
+                busy = f"Full suite already running; active holder: {self._read_holder()}"
+                if not self.wait:
+                    raise FullSuiteLockBusy(busy) from exc
+                print(f"{busy}. Waiting for it to finish.", file=sys.stderr, flush=True)
+                fcntl.flock(self._handle, fcntl.LOCK_EX)
             self._write_holder()
             print(f"Acquired full-suite lock: {self.path}", file=sys.stderr, flush=True)
             return self
@@ -310,8 +315,17 @@ def shared_cache_root(repo_root: Path) -> Path:
     return common_dir / "feedbax_test_cache"
 
 
-def auto_worker_count() -> int:
-    """Bound automatic process fanout independently of the machine's core count."""
+def auto_worker_count(selection: Sequence[Path] | None = ()) -> int:
+    """Workers Feedbax wants on an idle machine for a session, bounded independently of the core count.
+
+    `selection` is the paths the session names (empty for the whole suite), or None for a session
+    that runs no tests. A session of one or two test files runs in the pytest process: workers would
+    each import the suite's dependencies for a few tests.
+    """
+    if selection is None:
+        return 0
+    if selection and len(set(selection)) <= SERIAL_FILE_LIMIT and all(path.is_file() for path in selection):
+        return 0
     requested = int(os.environ.get(AUTO_WORKER_ENV, str(DEFAULT_AUTO_WORKERS)))
     if requested < 1:
         raise ValueError(f"{AUTO_WORKER_ENV} must be a positive integer")
@@ -620,6 +634,11 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
         help="Run these already selected Python test files without selecting again.",
     )
     parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="Wait for another run's lock instead of exiting 75.",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="Print the computed command and memo state."
     )
     parser.add_argument(
@@ -745,7 +764,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     lock_path = full_suite_lock_path()
     try:
-        with FullSuiteLock(lock_path, repo_root=repo_root):
+        with FullSuiteLock(lock_path, repo_root=repo_root, wait=args.wait):
             fingerprint = build_fingerprint(
                 repo_root,
                 suite_profile=args.suite_profile,

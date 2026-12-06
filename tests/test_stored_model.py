@@ -167,7 +167,7 @@ def test_model_field_edit_writes_expression_text_and_reopens_it(tmp_path):
             snapshot = client.get(url).raise_for_status().json()
             read = selection | {"revision": snapshot["revision"]}
             fields = client.post(url + "/model/fields", json=read).raise_for_status().json()["fields"]
-            tau = next(field for field in fields if field["label"] == "Tau")
+            tau = next(field for field in fields if field["address"]["element"]["path"] == ["fields", "tau"])
             recipe = client.post(url + "/model/fields", json=read | {
                 "address": tau["address"], "edit": {"kind": "text", "text": text},
             }).raise_for_status().json()
@@ -184,7 +184,7 @@ def test_model_field_edit_writes_expression_text_and_reopens_it(tmp_path):
         fields = reopened.post(url + "/model/fields", json=selection | {
             "revision": snapshot["revision"],
         }).raise_for_status().json()["fields"]
-        tau = next(field for field in fields if field["label"] == "Tau")
+        tau = next(field for field in fields if field["address"]["element"]["path"] == ["fields", "tau"])
         assert tau["text"] == "30 +"
         assert tau["problems"]
 

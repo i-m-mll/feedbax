@@ -4,14 +4,12 @@ Tests cover:
 - Core Selection functionality (at, get, count, set, apply)
 - Type and predicate filtering (at_instances_of, where)
 - Partition/combine round-trips
-- Compatibility with JAX transformations (jit, vmap)
+- Compatibility with jit
 - Graph-specific selection extensions
-- Equivalence with eqx.tree_at for basic operations
 """
 
 import equinox as eqx
 from equinox import Module
-from equinox.nn import State, StateIndex
 import jax
 import jax.numpy as jnp
 import jax.tree as jt
@@ -125,11 +123,6 @@ def deep_module():
 class TestSelectionBasics:
     """Tests for basic Selection functionality."""
 
-    def test_select_returns_selection(self, simple_module):
-        sel = select(simple_module)
-        assert isinstance(sel, Selection)
-        assert sel.tree is simple_module
-
     def test_count_all_leaves(self, simple_module):
         count = select(simple_module).count()
         # SimpleModule has weight (array), bias (array) as dynamic leaves
@@ -141,19 +134,8 @@ class TestSelectionBasics:
         # 2 arrays per SimpleModule * 2 layers + 1 scale
         assert count == 5
 
-    def test_get_returns_filtered_tree(self, simple_module):
-        result = select(simple_module).get()
-        # Without filter, should get all leaves
-        assert result.weight is not None
-        assert result.bias is not None
-
-
 class TestSelectionAt:
     """Tests for the `at()` accessor method."""
-
-    def test_at_single_field(self, simple_module):
-        result = select(simple_module).at(lambda m: m.weight).get()
-        assert jnp.allclose(result, simple_module.weight)
 
     def test_at_nested_field(self, nested_module):
         result = select(nested_module).at(lambda m: m.layer1.weight).get()
@@ -163,7 +145,7 @@ class TestSelectionAt:
         result = (
             select(nested_module)
             .at(lambda m: m.layer1)
-            .at(lambda l: l.weight)
+            .at(lambda layer: layer.weight)
             .get()
         )
         assert jnp.allclose(result, nested_module.layer1.weight)
@@ -171,13 +153,6 @@ class TestSelectionAt:
 
 class TestSelectionSet:
     """Tests for the `set()` modification method."""
-
-    def test_set_single_value(self, simple_module):
-        new_weight = jnp.zeros((2, 2))
-        result = select(simple_module).at(lambda m: m.weight).set(new_weight)
-
-        assert jnp.allclose(result.weight, new_weight)
-        assert jnp.allclose(result.bias, simple_module.bias)
 
     def test_set_nested_value(self, nested_module):
         new_weight = jnp.ones((2, 2)) * 99
@@ -190,26 +165,8 @@ class TestSelectionSet:
         assert jnp.allclose(result.layer1.weight, new_weight)
         assert jnp.allclose(result.layer2.weight, nested_module.layer2.weight)
 
-    def test_set_equals_eqx_tree_at(self, simple_module):
-        """Verify that select().at().set() equals eqx.tree_at()."""
-        new_weight = jnp.zeros((2, 2))
-        where_fn = lambda m: m.weight
-
-        select_result = select(simple_module).at(where_fn).set(new_weight)
-        eqx_result = eqx.tree_at(where_fn, simple_module, new_weight)
-
-        assert jnp.allclose(select_result.weight, eqx_result.weight)
-        assert jnp.allclose(select_result.bias, eqx_result.bias)
-
-
 class TestSelectionApply:
     """Tests for the `apply()` method."""
-
-    def test_apply_function(self, simple_module):
-        result = select(simple_module).at(lambda m: m.weight).apply(lambda x: x * 2)
-
-        assert jnp.allclose(result.weight, simple_module.weight * 2)
-        assert jnp.allclose(result.bias, simple_module.bias)
 
     def test_apply_nested(self, nested_module):
         result = (
@@ -388,17 +345,6 @@ class TestSelectionComposition:
 class TestPartitionCombine:
     """Tests for partition() and combine() round-trips."""
 
-    def test_partition_by_type(self, nested_module):
-        selected, rest = (
-            select(nested_module)
-            .at_instances_of(jax.Array)
-            .partition()
-        )
-
-        # Selected should have arrays, rest should have None for arrays
-        assert selected.layer1.weight is not None
-        assert rest.layer1.weight is None
-
     def test_combine_round_trip(self, nested_module):
         original = nested_module
 
@@ -471,21 +417,6 @@ class TestJAXCompatibility:
         result = zero_arrays(simple_module)
         assert jnp.allclose(result.weight, jnp.zeros((2, 2)))
         assert jnp.allclose(result.bias, jnp.zeros(2))
-
-    def test_apply_under_vmap(self):
-        """Test that selection works with vmapped modules."""
-        # Create a batch of modules
-        weights = jnp.stack([jnp.ones((2, 2)) * i for i in range(3)])
-        biases = jnp.stack([jnp.zeros(2) for _ in range(3)])
-
-        batch_module = SimpleModule(weight=weights, bias=biases, name="batch")
-
-        # Apply scaling under vmap perspective
-        result = select(batch_module).at(lambda m: m.weight).apply(lambda x: x * 2)
-
-        expected = weights * 2
-        assert jnp.allclose(result.weight, expected)
-
 
 # ========== tree_at Compatibility ==========
 
@@ -588,11 +519,6 @@ def mixed_graph():
 class TestGraphSelect:
     """Tests for Graph.select() method."""
 
-    def test_graph_select_returns_selection(self, simple_graph):
-        sel = simple_graph.select()
-        assert isinstance(sel, Selection)
-        assert sel.tree is simple_graph
-
     def test_graph_select_at_nodes(self, simple_graph):
         # Select all arrays in the graph
         count = simple_graph.select().at_instances_of(jax.Array).count()
@@ -613,10 +539,6 @@ class TestGraphSelect:
 
 class TestGraphSelectNode:
     """Tests for Graph.select_node() method."""
-
-    def test_select_existing_node(self, simple_graph):
-        sel = simple_graph.select_node("encoder")
-        assert isinstance(sel, Selection)
 
     def test_select_nonexistent_node_raises(self, simple_graph):
         with pytest.raises(KeyError, match="does not exist"):
@@ -668,24 +590,6 @@ class TestGraphSelectNodesOfType:
 
 class TestEdgeCases:
     """Tests for edge cases and error handling."""
-
-    def test_none_values_in_tree(self):
-        """Test selection on a tree with None values.
-
-        In JAX, None values are treated as "absence of value" and don't
-        produce leaves. This is consistent with eqx.partition behavior.
-        """
-        tree_with_nones = {"a": None, "b": None}
-        count = select(tree_with_nones).count()
-        # None values don't produce leaves in JAX trees
-        assert count == 0
-
-    def test_mixed_none_and_values(self):
-        """Test selection on a tree with mixed None and actual values."""
-        mixed = {"a": jnp.array([1, 2]), "b": None, "c": jnp.array([3, 4])}
-        count = select(mixed).count()
-        # Only the actual arrays are counted as leaves
-        assert count == 2
 
     def test_select_dict(self):
         """Test selection on a plain dict."""

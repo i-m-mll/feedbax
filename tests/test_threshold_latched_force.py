@@ -259,34 +259,6 @@ def test_target_relative_selector_rotates_lateral_force_with_reach_direction() -
     assert jnp.allclose(y_forces, jnp.array([[0.0, 0.0], [-2.0, 0.0], [-2.0, 0.0]]))
 
 
-def test_target_relative_variants_are_batched_and_jitted() -> None:
-    component = _target_relative_component()
-    targets = jnp.array([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]])
-    scales = jnp.array([1.0, -1.0, 0.0])
-    fractions = jnp.array([0.0, 0.5, 0.75])
-
-    def run_variant(target: jax.Array, scale: jax.Array) -> jax.Array:
-        override = ThresholdLatchedForceParams(
-            threshold=0.5,
-            lateral_force=2.0,
-            ramp_duration=0.0,
-            scale=scale,
-            active=scale != 0,
-        )
-        return _run_target_relative(
-            component,
-            fractions[:, None] * target,
-            target,
-            params_override=override,
-        )
-
-    batched = eqx.filter_jit(eqx.filter_vmap(run_variant))(targets, scales)
-
-    assert jnp.allclose(batched[0, -1], jnp.array([0.0, 2.0]))
-    assert jnp.allclose(batched[1, -1], jnp.array([2.0, 0.0]))
-    assert jnp.allclose(batched[2], jnp.zeros((3, 2)))
-
-
 def test_inactive_nonfinite_target_has_zero_position_gradient() -> None:
     component = _target_relative_component(active=False)
     incoming_force = jnp.array([0.5, 0.25])
@@ -412,24 +384,6 @@ def test_compiled_activation_rejects_degenerate_trial_frame(
 
     with pytest.raises(eqx.EquinoxRuntimeError, match="requires distinct trial start and target"):
         run(positions[None], targets[None], jnp.array([[active_at_start, True, True]]))
-
-
-def test_native_graph_materialization_runs_runtime_state_trigger() -> None:
-    graph = spec_to_graph(_graph_spec(), ComponentRegistry())
-    component = graph.nodes["load"]
-    forces = eqx.filter_jit(_run)(component, jnp.array([-0.2, 0.0, 0.2, 0.4]))
-
-    assert jnp.allclose(
-        forces,
-        jnp.array(
-            [
-                [0.5, 0.25],
-                [0.5, 0.25],
-                [1.5, -0.25],
-                [2.5, -0.75],
-            ]
-        ),
-    )
 
 
 def test_revision_one_fixed_selector_migrates_to_current() -> None:

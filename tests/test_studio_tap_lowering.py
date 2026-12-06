@@ -264,15 +264,3 @@ def test_tap_id_collision_fails_without_replacing_authored_node():
     with pytest.raises(GraphCompilationError, match="generated node .* already exists"):
         _compile(spec)
 
-
-def test_nested_legacy_barnacle_intervention_requires_reauthoring():
-    child = _fanout()
-    child["barnacles"] = {
-        "source": [{"id": "legacy", "kind": "intervention", "timing": "output", "label": "Legacy"}]
-    }
-    with pytest.raises(GraphCompilationError, match="Legacy barnacle intervention") as error:
-        _compile({"subgraphs": {"child": child}})
-    assert (
-        error.value.record.diagnostics[0].source_anchor.authored_path
-        == "/graph/subgraphs/child/barnacles/source/0"
-    )

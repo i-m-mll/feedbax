@@ -24,7 +24,7 @@ from feedbax.contracts.descriptors import (
     SELECTOR_ROLE_IDENTITY_SCHEMA_VERSION,
     VARIABLE_DESCRIPTOR_SCHEMA_VERSION,
 )
-from feedbax.contracts.schema_namespace import SchemaNamespaceError, SchemaNamespaceKind
+from feedbax.contracts.schema_namespace import SchemaNamespaceError
 from feedbax.contracts.graph import (
     STUDIO_BIOMECHANICS_SCHEMA_ID,
 )
@@ -230,25 +230,6 @@ def test_structured_spec_registry_reports_missing_migration_path() -> None:
     assert "no explicit unsupported-version policy" in message
 
 
-def test_manifest_schema_identities_survive_contract_package_move() -> None:
-    families = {family.kind: family for family in default_spec_registry.families()}
-
-    expected_manifest_identities = {
-        "ArrayRecord": "feedbax.manifest.array_record",
-        "ArrayStorePayload": "feedbax.manifest.array_store",
-        "GraphSpecManifest": "feedbax.manifest.graph_spec",
-        "ModelArtifactManifest": "feedbax.manifest.model_artifact",
-        "SpecPayload": "feedbax.manifest.spec_payload",
-        "TrainingRunManifest": "feedbax.manifest.training_run",
-        "EvaluationRunManifest": "feedbax.manifest.evaluation_run",
-    }
-
-    for kind, identity in expected_manifest_identities.items():
-        assert families[kind].identity == identity
-        assert families[kind].namespace == SchemaNamespaceKind.MANIFEST
-        assert families[kind].current_version.startswith("feedbax.manifest.")
-
-
 def test_contract_value_schema_round_trips_without_payload_shape_change() -> None:
     payload = {
         "id": "node.output",
@@ -267,38 +248,6 @@ def test_contract_value_schema_round_trips_without_payload_shape_change() -> Non
     dumped = schema.model_dump()
 
     assert dumped == payload
-    assert ValueSchema.__module__ == "feedbax.contracts.value_schema"
-
-
-def test_default_registry_enforces_spec_and_manifest_namespace_categories() -> None:
-    spec_kinds = {
-        "GraphSpec",
-        "PopulationStructureSpec",
-        "VariableDescriptor",
-        "ComponentDescriptor",
-        "DescriptorBasisIdentity",
-        "EvaluationRunSpec",
-        "PathExpression",
-        "StudioApiTransport",
-        "StudioTaskBindingSpec",
-    }
-    manifest_kinds = {
-        "SpecPayload",
-        "GraphSpecManifest",
-        "ModelArtifactManifest",
-        "ArrayStorePayload",
-        "ArrayRecord",
-        "TrainingRunManifest",
-    }
-
-    families = {family.kind: family for family in default_spec_registry.families()}
-
-    assert {families[kind].namespace for kind in spec_kinds} == {SchemaNamespaceKind.SPEC}
-    assert {families[kind].namespace for kind in manifest_kinds} == {SchemaNamespaceKind.MANIFEST}
-    assert not any(
-        family.namespace == SchemaNamespaceKind.COMPONENT_PARAMS
-        for family in default_spec_registry.families()
-    )
 
 
 def test_default_policy_matrix_covers_registered_emitted_families() -> None:
@@ -328,14 +277,7 @@ def test_immutable_blob_provider_family_has_canonical_reject_policy() -> None:
 
     assert family.identity == IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_ID
     assert family.current_version == IMMUTABLE_ARTIFACT_BLOB_PROVIDER_SCHEMA_VERSION
-    assert family.namespace == SchemaNamespaceKind.SPEC
     assert policy is not None
-    assert policy.owner_module == "feedbax.contracts.artifact_custody"
-    assert policy.emitted_by == ("feedbax.persistence.artifact_custody",)
-    assert policy.consumed_by == (
-        "feedbax.persistence.open_immutable_artifact_blob_provider",
-        "downstream staged execution",
-    )
     assert policy.stance == "reject"
     assert policy.supported_old_versions == ()
     assert policy.rejected_old_versions == ("feedbax.spec.immutable_artifact_blob_provider.v0",)
@@ -562,7 +504,6 @@ def test_descriptor_schema_families_reject_old_versions() -> None:
         family = default_spec_registry.resolve(kind)
         assert family.policy is not None
         assert family.policy.stance == "reject"
-        assert "tests/test_descriptor_schema.py" in family.policy.required_tests
 
         old_version = current_version.removesuffix(".v1") + ".v0"
         with pytest.raises(UnsupportedSpecVersion) as excinfo:

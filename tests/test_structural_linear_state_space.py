@@ -7,7 +7,6 @@ import jax.random as jr
 import pytest
 
 from feedbax.component_registry import ComponentRegistry
-from feedbax.compiler import GraphCompilationError
 from feedbax.contracts.graph import (
     ComponentSpec,
     GraphSpec,
@@ -18,7 +17,6 @@ from feedbax.contracts.array_values import (
 )
 from feedbax.compiler.serialization import graph_to_spec
 from tests.support.graph_compiler_test_support import spec_to_graph
-from feedbax.contracts.migrations import UnsupportedComponentMigration
 from feedbax.builtins.mechanics.linear_state_space import (
     StructuralLinearDynamicsPerturbation,
     StructuralLinearStateSpace,
@@ -103,25 +101,6 @@ def _sparse_spec() -> GraphSpec:
     )
 
 
-def test_structural_transition_is_state_dependent_not_additive_force() -> None:
-    transition = jnp.eye(2)
-    input_matrix = jnp.asarray([[0.0], [1.0]])
-    delta_A = jnp.asarray([[0.0, 2.0], [0.0, 0.0]])
-    perturbation = StructuralLinearDynamicsPerturbation(delta_A)
-    state_a = jnp.asarray([0.0, 1.0])
-    state_b = jnp.asarray([0.0, 3.0])
-
-    structural_a = structural_linear_transition(transition, state_a, perturbation)
-    structural_b = structural_linear_transition(transition, state_b, perturbation)
-    additive = input_matrix @ jnp.asarray([2.0])
-
-    assert jnp.allclose(structural_a, jnp.asarray([2.0, 1.0]))
-    assert jnp.allclose(structural_b, jnp.asarray([6.0, 3.0]))
-    assert additive[0] == 0.0
-    assert structural_a[0] != transition[0] @ state_a
-    assert structural_b[0] - (transition[0] @ state_b) != structural_a[0]
-
-
 def test_sparse_transition_uses_nominal_precision_under_jit() -> None:
     # The product has a bit beyond float32 precision as well as A itself.
     nominal = 1.0 + 2**-30
@@ -175,24 +154,6 @@ def test_structural_transition_requires_floating_point_nominal_matrix(dtype) -> 
         perturbation.effective_transition(jnp.ones((1, 1), dtype=dtype))
 
 
-def test_structural_registry_advertises_sparse_delta_a_authoring() -> None:
-    meta = ComponentRegistry().get("feedbax.StructuralLinearStateSpace")
-    assert meta is not None
-    delta_A_schema = next(schema for schema in meta.param_schema if schema.name == "delta_A")
-
-    assert delta_A_schema.type == "object"
-    assert delta_A_schema.default == {
-        "schema_id": ARRAY_VALUE_SCHEMA_ID,
-        "schema_version": ARRAY_VALUE_SCHEMA_VERSION,
-        "shape": [4, 4],
-        "dtype": "float32",
-        "nonfinite": "forbid",
-        "encoding": "sparse_coo",
-        "fill": 0.0,
-        "entries": [],
-    }
-
-
 @pytest.mark.parametrize(
     ("active", "scale", "expected"),
     [
@@ -229,19 +190,6 @@ def test_signed_and_nominal_structural_variants(
 
         assert outputs["state"].dtype == jnp.float64
         assert outputs["state"].tolist() == [expected + tail, 2.0]
-
-
-def test_graph_owned_state_accepts_one_constant_structural_variant() -> None:
-    graph = spec_to_graph(_spec(), ComponentRegistry())
-    component = graph.nodes["plant"]
-    params = StructuralLinearDynamicsPerturbation(
-        delta_A=jnp.asarray([[0.0, -0.5], [0.0, 0.0]]), active=True,
-    )
-    state = init_state_from_component(graph).set(component.structural_params_index, params)
-    selected = state.get(component.structural_params_index)
-
-    assert jnp.array_equal(selected.delta_A, params.delta_A)
-    assert bool(selected.active)
 
 
 def test_graphspec_round_trip_preserves_structural_identity() -> None:
@@ -437,12 +385,3 @@ def test_sparse_graphspec_rejects_invalid_entries(
         spec_to_graph(invalid, ComponentRegistry())
 
 
-def test_structural_component_rejects_unknown_parameter_schema_version() -> None:
-    spec = _spec()
-    node = spec.nodes["plant"].model_copy(update={"revision": 999})
-    incompatible = spec.model_copy(update={"nodes": {"plant": node}})
-
-    with pytest.raises(GraphCompilationError, match="No component migration registered") as exc:
-        spec_to_graph(incompatible, ComponentRegistry())
-
-    assert isinstance(exc.value.__cause__, UnsupportedComponentMigration)

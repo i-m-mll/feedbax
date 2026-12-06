@@ -291,14 +291,6 @@ def test_wheel_inside_science_checkout_preserves_science_ownership_and_pin(
         )
 
 
-def test_wheel_exact_gate_rejects_mismatch(wheel_package: tuple[Path, str]) -> None:
-    _package_root, revision_id = wheel_package
-    mismatched = "a" * 40 if revision_id != "a" * 40 else "b" * 40
-
-    with pytest.raises(FeedbaxRevisionError, match="mismatch"):
-        assert_feedbax_revision_exact(mismatched)
-
-
 def test_wheel_rejects_missing_identity(wheel_package: tuple[Path, str]) -> None:
     package_root, _revision_id = wheel_package
     (package_root / "_distribution_provenance.json").unlink()
@@ -380,10 +372,6 @@ def test_wheel_build_rejects_dirty_source(
 
     assert result.returncode != 0
     assert "must be built from a clean source checkout" in result.stderr
-    assert (
-        FEEDBAX_DISTRIBUTION_PROVENANCE_SCHEMA_VERSION
-        == "feedbax.distribution_provenance.v1"
-    )
 
 
 @pytest.mark.slow

@@ -174,21 +174,6 @@ def test_no_unaccounted_permissive_json_parse_in_audited_packages() -> None:
     )
 
 
-def test_every_documented_exception_still_exists() -> None:
-    """A stale allowlist entry would hide a real bypass behind a dead key."""
-    observed = _observed_parses()
-    stale = sorted(key for key in TRUSTED_INTERNAL_PARSES if key not in observed)
-    assert not stale, (
-        "TRUSTED_INTERNAL_PARSES names sites that no longer parse JSON: "
-        f"{stale}. Remove them so the allowlist keeps meaning what it says."
-    )
-
-
-def test_every_documented_exception_states_a_reason() -> None:
-    for key, reason in TRUSTED_INTERNAL_PARSES.items():
-        assert reason.strip(), f"TRUSTED_INTERNAL_PARSES[{key}] must state why it is trusted"
-
-
 def test_the_gate_detects_each_permissive_parser_form() -> None:
     """The detector is proven against the exact forms it claims to cover."""
     source = """

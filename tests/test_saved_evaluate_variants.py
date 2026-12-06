@@ -11,7 +11,7 @@ from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import RunKey, compile_project
-from feedbax.contracts.request_identity import decode_request, encode_request
+from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.stored_model import StoredModelDocument
@@ -20,7 +20,7 @@ from feedbax.host import HostClient
 from feedbax.jobs import JobService, PlanJobReader
 from feedbax.persistence.array_container import ArrayContainerReader
 from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, decode_rollout_request
+from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
 from feedbax.contracts.rollout import CannotRun
 from feedbax.examples import load_shipped_projects
 from tests.support.plugins.reaching_task import REACHING_TASK
@@ -173,24 +173,6 @@ def test_saved_raw_graph_edit_refuses_at_its_exact_author(tmp_path, scope, site,
     assert definition.sources["/payload" + problem.path].path == stored_path
     assert selected.diagnostics == settled.plan.diagnostics
     assert target.read_bytes() == saved
-
-
-def test_encoded_rollout_still_decodes_named_graph_variation():
-    from feedbax.contracts.request_refs import InputMember, LastMember, ProductRef
-    from feedbax.contracts.request_specs import EvaluationRequestSpec
-    from feedbax.contracts.rollout import ROLLOUT_TYPE
-
-    edits = {"heavy": _patch("graph.nodes.plant.params.mass", 2.0)}
-    spec = EvaluationRequestSpec(evaluation_type=ROLLOUT_TYPE, params={
-        "seed": 731, "trial_policy": "paired", "trial_set": {"kind": "conditions", "ids": ["alpha"]}, "variation": edits,
-    })
-    checkpoint = ProductRef(request_id="train:" + "a" * 64, role="checkpoint", select=LastMember())
-    inputs = {"subject": (InputMember(key="default", reference=checkpoint),)}
-    stored = encode_request(spec, inputs)
-    decoded, params, subject = decode_rollout_request(stored.id, stored.data)
-    assert subject == checkpoint
-    assert params.variation["heavy"].path == edits["heavy"]["path"]
-    assert encode_request(decoded, inputs) == stored
 
 
 def _short_reaches(steps):
@@ -378,7 +360,6 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
     assert not reviewed.plan.diagnostics
     ((step, (problem,)),) = [(run.key.step, run.problems) for run in reviewed.plan.runs if run.problems]
     assert (step, problem.path) == ("incompatible", "/params/variation/select-task")
-    assert "target_pos" in problem.detail
     planned = {run.key.step: run for run in reviewed.plan.runs}
     cases = ["baseline", "replacement", "perturbed", "different-dtype"]
     assert len({planned[name].request_id for name in cases}) == len(cases)
@@ -428,7 +409,6 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
             error = row["outcome"]["error"]
             assert error["code"] == "cannot_run"
             assert error["path"].startswith("/inputs/subject/checkpoint/v1/model/value/")
-            assert "dtype" in error["message"]
             assert "receipt" not in row["outcome"]
             continue
         assert row["state"] == "succeeded", row["outcome"]

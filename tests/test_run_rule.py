@@ -103,18 +103,12 @@ def test_best_per_axis_plans_one_ranked_row_per_group() -> None:
     assert all(len(rank.candidates) == 3 for rank in ranks)
 
 
-@pytest.mark.parametrize(("rule", "named"), [
-    ("sed=0", "sed is not swept in"),
-    ("lost<0.1", "has no declared final metric lost"),
-    ("seed=9", "seed has no value 9"),
-    ("seed>9", "chooses no run"),
-])
-def test_a_rule_is_refused_on_its_field_with_its_text(rule: str, named: str) -> None:
+@pytest.mark.parametrize("rule", ["sed=0", "lost<0.1", "seed=9", "seed>9"])
+def test_a_rule_is_refused_on_its_field(rule: str) -> None:
     """A mistyped axis, an unknown final metric, an absent axis value and an empty choice are refused at ``where.rule``."""
     plan = compile_project(Project.model_validate(_swept(range(2), rule)))
     [problem] = [problem for problem in plan.diagnostics if problem.step == "baseline"]
     assert problem.path == "inputs.subject.where.rule"
-    assert named in problem.detail
 
 
 

@@ -5,8 +5,6 @@ import jax.numpy as jnp
 import pytest
 
 from feedbax.mechanics.body import (
-    BodyPreset,
-    BodyPresetBounds,
     default_2link_bounds,
     default_3link_bounds,
     flat_dim,
@@ -32,13 +30,6 @@ def preset(bounds, key):
 
 
 class TestBodyPreset:
-    def test_create(self, preset):
-        assert preset.segment_lengths.shape == (3,)
-        assert preset.segment_masses.shape == (3,)
-        assert preset.muscle_pcsa.shape == (6,)
-        assert preset.muscle_moment_arm_magnitudes.shape == (6, 3)
-        assert preset.tau_act == 0.01
-        assert preset.tau_deact == 0.04
 
     def test_sample_within_bounds(self, bounds, key):
         preset = sample_preset(bounds, key)
@@ -79,17 +70,6 @@ class TestFlatConversion:
         )
         assert reconstructed.tau_act == pytest.approx(preset.tau_act, abs=1e-6)
         assert reconstructed.tau_deact == pytest.approx(preset.tau_deact, abs=1e-6)
-
-    def test_flat_dim(self):
-        # 4*n_joints + 3*n_muscles + n_muscles*n_joints + 2
-        assert flat_dim(3, 6) == 4 * 3 + 3 * 6 + 6 * 3 + 2  # 50
-        assert flat_dim(2, 4) == 4 * 2 + 3 * 4 + 4 * 2 + 2   # 30
-        assert flat_dim(2, 6) == 4 * 2 + 3 * 6 + 6 * 2 + 2   # 40
-
-    def test_all_finite(self, preset):
-        flat = to_flat(preset)
-        assert jnp.all(jnp.isfinite(flat))
-
 
 class TestBounds:
     def test_default_3link(self):

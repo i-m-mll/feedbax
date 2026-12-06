@@ -684,6 +684,7 @@ web = [
 dev = [
     { name = "feedbax", extra = ["mjx"] },
     { name = "hypothesis" },
+    { name = "psutil" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -791,6 +792,7 @@ provides-extras = ["analysis", "config", "persistence", "training", "viz", "web"
 dev = [
     { name = "feedbax", extras = ["mjx"] },
     { name = "hypothesis", specifier = ">=6.170.15" },
+    { name = "psutil", specifier = ">=7.2.1" },
     { name = "pyright", specifier = ">=1.1.407" },
     { name = "pytest", specifier = ">=9.0.2" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },

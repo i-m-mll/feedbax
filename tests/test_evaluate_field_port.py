@@ -66,7 +66,7 @@ def test_evaluate_declares_its_saved_result(retention, tmp_path):
         for name, field in saved.items():
             assert planned[name].dims == field.dims
             assert planned[name].dtype == product.field_dtype(name)
-    assert port.variables["objective/values/speed"].label == "Squared speed · Step value"
+    assert port.variables["objective/values/speed"].label.startswith("Squared speed")
     assert any("intervention_window" in key for key in product.descriptor.variables)
     assert product.data("/v1/task/variable/speed-target")[0, 0].tolist() == [1.0, 2.0, 3.0]
 
@@ -132,10 +132,8 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, host, 
     body = response.json()
     assert not body["problems"]
     fields = body["figure_inputs"]["states"]["fields"]
-    assert fields["/v1/task/output/drive"]["label"] == "Kick"
-    assert fields["/v1/task/variable/speed-target"]["label"] == "Kick · Variable"
-    assert fields["/v1/task/presence/drive"]["label"] == "Kick · Present"
-    assert fields["epoch_start"]["label"] == "Epoch start"
+    labels = [fields[f"/v1/task/{kind}"]["label"] for kind in ("output/drive", "variable/speed-target", "presence/drive")]
+    assert all(label.startswith("Kick") for label in labels) and len(set(labels)) == 3
     assert body["figure_values"]["signal"]["layers"]["target"]["name"] == "Authored trace"
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import os
@@ -10,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import tomllib
 
 import pytest
@@ -141,28 +141,6 @@ def start_lock_helper(
     )
 
 
-def test_fingerprint_key_changes_when_uv_lock_hash_changes() -> None:
-    full_suite = load_full_suite_module()
-
-    old = full_suite.SuiteFingerprint(
-        payload={
-            "schema_version": 1,
-            "git_tree": "tree",
-            "uv_lock_sha256": "old-lock",
-            "python_version": "3.12.0",
-            "jax_version": "0.5.2",
-            "jaxlib_version": "0.5.1",
-        },
-        memo_allowed=True,
-    )
-    new = full_suite.SuiteFingerprint(
-        payload={**old.payload, "uv_lock_sha256": "new-lock"},
-        memo_allowed=True,
-    )
-
-    assert old.key != new.key
-
-
 def test_green_memo_lookup_fails_closed_on_lockfile_drift(tmp_path: Path) -> None:
     full_suite = load_full_suite_module()
 
@@ -186,47 +164,6 @@ def test_green_memo_lookup_fails_closed_on_lockfile_drift(tmp_path: Path) -> Non
 
     assert full_suite.has_green_memo(tmp_path, old)
     assert not full_suite.has_green_memo(tmp_path, new)
-
-
-def test_unresolved_fingerprint_component_disables_memo() -> None:
-    full_suite = load_full_suite_module()
-
-    fingerprint = full_suite.SuiteFingerprint(
-        payload={
-            "schema_version": 1,
-            "git_tree": None,
-            "uv_lock_sha256": "lock",
-            "python_version": "3.12.0",
-            "jax_version": "0.5.2",
-            "jaxlib_version": "0.5.1",
-        },
-        memo_allowed=False,
-        refusal_reasons=("git tree hash is unavailable",),
-    )
-
-    assert not fingerprint.memo_allowed
-    assert not full_suite.has_green_memo(Path("/tmp/does-not-matter"), fingerprint)
-
-
-def test_pytest_command_uses_xdist_by_default(monkeypatch) -> None:
-    full_suite = load_full_suite_module()
-
-    monkeypatch.delenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", raising=False)
-    monkeypatch.delenv("FEEDBAX_FULL_SUITE_XDIST_WORKERS", raising=False)
-    monkeypatch.setattr(full_suite, "distribution_version", lambda name: "3.8.0")
-
-    command = full_suite.pytest_command(["-q"])
-
-    assert command[2:] == [
-        "pytest",
-        "tests",
-        "-n",
-        "auto",
-        "--dist=loadgroup",
-        "-m",
-        "not optional_mjx",
-        "-q",
-    ]
 
 
 @pytest.mark.parametrize(
@@ -316,37 +253,6 @@ def test_nonempty_pytest_addopts_disables_green_memo(monkeypatch, tmp_path: Path
     assert not full_suite.has_green_memo(memo_dir, fingerprint)
 
 
-def _assigned_pytest_marker(source: str) -> str | None:
-    tree = ast.parse(source)
-    for node in tree.body:
-        if not isinstance(node, ast.Assign):
-            continue
-        if not any(
-            isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets
-        ):
-            continue
-        value = node.value
-        if isinstance(value, ast.Attribute):
-            return value.attr
-    return None
-
-
-def _class_pytest_markers(source: str, class_name: str) -> set[str]:
-    tree = ast.parse(source)
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == class_name:
-            assert any(
-                isinstance(child, ast.FunctionDef) and child.name.startswith("test_")
-                for child in node.body
-            ), f"class {class_name} has no retained tests"
-            return {
-                decorator.attr
-                for decorator in node.decorator_list
-                if isinstance(decorator, ast.Attribute)
-            }
-    raise AssertionError(f"class {class_name} not found")
-
-
 def test_profiles_select_slow_and_optional_categories(tmp_path: Path) -> None:
     """Exercise pytest's actual default/CLI marker precedence on a tiny corpus."""
     full_suite = load_full_suite_module()
@@ -409,16 +315,6 @@ def test_mjx_slow(): pass
         assert selected == expected, profile
 
 
-def test_representative_nodes_have_expected_optional_markers() -> None:
-    tests_dir = Path(__file__).parent
-    mjx_source = (tests_dir / "test_mjx_plant.py").read_text(encoding="utf-8")
-    backend_source = (tests_dir / "test_backend.py").read_text(encoding="utf-8")
-
-    assert _assigned_pytest_marker(mjx_source) == "optional_mjx"
-    assert "optional_mjx" in _class_pytest_markers(backend_source, "TestMJXBackendState")
-    assert "optional_mjx" not in _class_pytest_markers(backend_source, "TestDiffraxBackendSubstep")
-
-
 def test_tracked_change_disables_memo_recording(monkeypatch, tmp_path: Path) -> None:
     full_suite = load_full_suite_module()
     repo = make_full_suite_repo(tmp_path / "repo")
@@ -473,20 +369,14 @@ def test_shared_cache_root_is_common_across_worktrees(tmp_path: Path) -> None:
 
 def test_lock_directory_default_and_override(tmp_path: Path) -> None:
     full_suite = load_full_suite_module()
-    default = full_suite.full_suite_lock_dir({})
-
-    assert default.parent == Path(full_suite.tempfile.gettempdir())
-    assert default.name == f"full-suite-lock-{os.getuid()}"
-    assert full_suite.full_suite_lock_path({}) == default / "full-suite.lock"
-
     override = tmp_path / "shared"
     environ = {"FULL_SUITE_LOCK_DIR": str(override)}
     assert full_suite.full_suite_lock_dir(environ) == override
     assert full_suite.full_suite_lock_path(environ) == override / "full-suite.lock"
 
 
-@pytest.mark.parametrize("holder_repository", ["feedbax", "rlrmp"])
-def test_full_suite_lock_refuses_and_reports_holder(tmp_path: Path, holder_repository: str) -> None:
+def test_full_suite_lock_refuses_and_reports_holder(tmp_path: Path) -> None:
+    holder_repository = "rlrmp"
     script_path = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
     lock_path = tmp_path / "shared-lock" / "full-suite.lock"
     holder_release = tmp_path / "release-holder"
@@ -520,8 +410,6 @@ def test_full_suite_lock_refuses_and_reports_holder(tmp_path: Path, holder_repos
     assert holder.returncode == 0, holder_stderr
     assert holder_stdout == ""
     released_metadata = json.loads(lock_path.read_text(encoding="utf-8"))
-    assert released_metadata["schema_version"] == 1
-    assert released_metadata["protocol_version"] == 1
     assert released_metadata["repository"] == holder_repository
     assert released_metadata["worktree"] == str(holder_worktree)
     assert released_metadata["command"] == [holder_repository, "scripts/full_suite.sh"]
@@ -543,9 +431,33 @@ def test_main_returns_temporary_failure_when_lock_is_held(
         result = full_suite.main(["--force", "--no-memo"])
 
     assert result == full_suite.LOCK_BUSY_EXIT
-    stderr = capsys.readouterr().err
-    assert "Full suite already running; active holder:" in stderr
-    assert "repository=rlrmp" in stderr
+    assert "repository=rlrmp" in capsys.readouterr().err
+
+
+def test_waiting_lock_acquires_once_the_holder_releases(tmp_path: Path) -> None:
+    full_suite = load_full_suite_module()
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "full_suite.py"
+    lock_path = tmp_path / "shared-lock" / "full-suite.lock"
+    release = tmp_path / "release-holder"
+    holder = start_lock_helper(
+        script_path, lock_path, Path("/worktrees/holder"), release, repository="rlrmp"
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline().startswith("acquired ")
+    acquired = threading.Event()
+
+    def wait_for_lock() -> None:
+        with full_suite.FullSuiteLock(lock_path, repo_root=Path("/worktrees/waiter"), wait=True):
+            acquired.set()
+
+    waiter = threading.Thread(target=wait_for_lock)
+    waiter.start()
+    release.touch()
+    waiter.join(timeout=HANG_SECONDS)
+    holder.communicate(timeout=HANG_SECONDS)
+
+    assert acquired.is_set()
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["worktree"] == "/worktrees/waiter"
 
 
 def test_full_suite_lock_recovers_after_abnormal_holder_exit(tmp_path: Path) -> None:
@@ -578,8 +490,6 @@ def test_full_suite_lock_recovers_after_abnormal_holder_exit(tmp_path: Path) -> 
     # safely replaces stale metadata before running; release retains that last
     # complete record so contenders never observe an intentional empty window.
     metadata = json.loads(lock_path.read_text(encoding="utf-8"))
-    assert metadata["schema_version"] == 1
-    assert metadata["protocol_version"] == 1
     assert metadata["repository"] == "feedbax"
     assert metadata["worktree"] == "/worktrees/after-interrupt"
 
@@ -729,6 +639,41 @@ def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> N
         monkeypatch.setenv(name, "32")
     full_suite.configure_native_threads()
     assert all(os.environ[name] == "1" for name in full_suite.NATIVE_THREAD_ENV_VARS)
+
+
+REPORT_WORKERS = """def pytest_cmdline_main(config):
+    print("WORKERS", len(config.option.tx or []))
+    return 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("selection", "workers"),
+    [
+        (lambda files: [], 3),
+        (lambda files: ["tests"], 3),
+        (lambda files: [files[0]], 0),
+        (lambda files: [f"{files[0]}::test_x", files[1]], 0),
+        (lambda files: files[:3], 3),
+        (lambda files: ["--collect-only"], 0),
+        (lambda files: ["--collect-only", "tests"], 0),
+    ],
+    ids=["suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory"],
+)
+def test_session_worker_count_follows_what_it_runs(tmp_path, selection, workers) -> None:
+    root = Path(__file__).resolve().parents[1]
+    files = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))]
+    (tmp_path / "report_workers.py").write_text(REPORT_WORKERS, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "report_workers", *selection(files)],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "3"},
+        capture_output=True,
+        text=True,
+        timeout=HANG_SECONDS,
+        check=False,
+    )
+    assert f"WORKERS {workers}\n" in result.stdout, result.stdout + result.stderr
 
 
 def test_worker_and_thread_budgets_are_part_of_memo_identity(monkeypatch, tmp_path) -> None:

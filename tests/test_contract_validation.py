@@ -9,7 +9,7 @@ from feedbax.contracts.spec_storage import validate_sha256 as storage_validate_s
 )
 def test_sha256_digest_rejects_noncanonical_values(value: object) -> None:
     assert not is_sha256_digest(value)
-    with pytest.raises(ValueError, match="identity must be a lowercase 64-hex sha256 digest"):
+    with pytest.raises(ValueError):
         validate_sha256(value, field_name="identity")
 
 

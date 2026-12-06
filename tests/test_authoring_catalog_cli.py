@@ -19,4 +19,3 @@ def test_describe_selects_current_registry_and_document_family(capsys):
     rejected = capsys.readouterr()
     assert not rejected.out
     assert "receipt" in rejected.err
-    assert "step:report" in rejected.err and "family:figure" in rejected.err

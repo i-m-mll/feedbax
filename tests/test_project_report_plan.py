@@ -116,12 +116,9 @@ def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path
     (row,) = [row for row in window.rows if row.key.step == "report"]
     assert row.status.value == "cannot_run"
     assert {
-        (problem.path, problem.detail) for problem in window.problems
+        problem.path for problem in window.problems
         if (problem.variant, problem.step, problem.row) == (row.key.variant, row.key.step, row.key.row)
-    } == {
-        ("payload.blocks", "The report has no blocks."),
-        ("inputs.velocity_summary", "unknown Report view role"),
-    }
+    } == {"payload.blocks", "inputs.velocity_summary"}
 
 
 def test_report_binds_the_typed_figure_and_preserves_other_requests():

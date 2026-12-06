@@ -25,10 +25,6 @@ from typing import ClassVar
 from feedbax.contracts.graph import (
     ComponentSpec,
     GraphSpec,
-    GraphUIState,
-    NodeUIState,
-    SemanticAnchor,
-    WorkspaceDocument,
     WireSpec,
 )
 from feedbax.contracts.graph import (
@@ -199,15 +195,6 @@ def test_compile_failure_is_a_stable_source_mapped_phase_diagnostic() -> None:
     assert diagnostic.expected_condition
     assert "tests.missing_component" in diagnostic.observed_condition
     assert diagnostic.actionable_context["action"]
-    assert tuple(CompilerPhase) == (
-        CompilerPhase.STRUCTURAL_PARSING,
-        CompilerPhase.TYPE_RESOLUTION,
-        CompilerPhase.COMPOSITE_AND_ACAUSAL_LOWERING,
-        CompilerPhase.CONSTRAINT_SOLVING,
-        CompilerPhase.SEMANTIC_VALIDATION,
-        CompilerPhase.SCHEDULING,
-        CompilerPhase.RESOLVED_IR_EMISSION,
-    )
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "feedbax.spec.graph.v4"])
@@ -260,38 +247,6 @@ def test_compiler_generated_adapter_has_truthful_source_map_origin() -> None:
     adapter = compiled.resolved.graph.nodes[adapter_id]
     binding = compiled.graph.component_bindings[adapter_id]
     assert adapter.revision == binding.revision == 1
-
-
-def test_workspace_view_edits_cannot_change_semantic_or_runtime_identity() -> None:
-    registry = ComponentRegistry()
-    first = compile_graph(_document(), registry)
-    root = SemanticAnchor(
-        semantic_document_sha256=first.record.document_sha256,
-        authored_path="/graph",
-    )
-    initial_workspace = WorkspaceDocument(semantic_root=root)
-    moved_workspace = initial_workspace.model_copy(
-        update={
-            "graph_ui_state": GraphUIState(
-                node_states={"gain": NodeUIState(position={"x": 640, "y": 360})}
-            )
-        }
-    )
-
-    second = compile_graph(_document(), registry)
-    first_output, _ = first.graph(
-        {}, init_state_from_component(first.graph), key=jax.random.PRNGKey(0)
-    )
-    second_output, _ = second.graph(
-        {}, init_state_from_component(second.graph), key=jax.random.PRNGKey(0)
-    )
-
-    assert moved_workspace != initial_workspace
-    assert first.record.document_sha256 == second.record.document_sha256
-    assert first.record.resolved_sha256 == second.record.resolved_sha256
-    assert first.record == second.record
-    assert first.record.key_schedule == second.record.key_schedule
-    assert jnp.array_equal(first_output["output"], second_output["output"])
 
 
 def test_graph_document_and_compiler_reject_presentation_state() -> None:

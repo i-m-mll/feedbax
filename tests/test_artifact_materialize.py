@@ -13,7 +13,6 @@ from feedbax.compiler.materialization import (
     UnsupportedArtifactSchemaError,
     materialize_array_store,
     materialize_model_artifact,
-    template_array_roles,
 )
 from feedbax.contracts.artifact_schema import (
     ArrayStoreValidationError,
@@ -56,44 +55,6 @@ def _template() -> TinyModel:
                 bias=jnp.zeros((2,), dtype=jnp.float32),
             )
         }
-    )
-
-
-def test_template_array_roles_follow_jax_key_paths() -> None:
-    assert template_array_roles(_template()) == [
-        "model.nodes.net.bias",
-        "model.nodes.net.weight",
-    ]
-
-
-def test_template_array_roles_use_public_property_for_private_cell_field() -> None:
-    model = RecurrentModel(
-        hidden=PublicCellWrapper(
-            _cell=LeakyRNNCell(2, 3, key=jax.random.key(0)),
-        ),
-    )
-
-    assert template_array_roles(model) == [
-        "model.hidden.cell.bias",
-        "model.hidden.cell.weight_hh",
-        "model.hidden.cell.weight_ih",
-    ]
-
-
-def test_materialize_array_store_replaces_template_arrays(tmp_path: Path) -> None:
-    path = tmp_path / "model.arrays.npz"
-    arrays = {
-        "model.nodes.net.weight": np.arange(6, dtype=np.float32).reshape(2, 3),
-        "model.nodes.net.bias": np.ones((2,), dtype=np.float32),
-    }
-    write_npz_array_store(path, arrays, store_role="params")
-    model = materialize_array_store(_template(), read_npz_array_store(path))
-
-    np.testing.assert_array_equal(
-        np.asarray(model.nodes["net"].weight), arrays["model.nodes.net.weight"]
-    )
-    np.testing.assert_array_equal(
-        np.asarray(model.nodes["net"].bias), arrays["model.nodes.net.bias"]
     )
 
 

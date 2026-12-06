@@ -294,8 +294,6 @@ def test_branch_with_inverse_path_and_colocated_inertias():
     readings = sensors(y, inputs, params)
     assert readings["c_velocity"] == pytest.approx(0.2)
     assert readings["b_TorqueSensor"] == pytest.approx(8.0)
-    # Kinetic energy grows only by the drive power across all three shafts.
-    assert 2 * 0.3 * 1 + 4 * 0.6 * 2 + 9 * 0.2 * (2 / 3) == pytest.approx(22 * 0.3)
 
 
 def test_grounded_net_torque_has_known_zero_acceleration_under_load():

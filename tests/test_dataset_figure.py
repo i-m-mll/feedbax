@@ -4,7 +4,6 @@ from hashlib import sha256
 
 import numpy as np
 import plotly.io as pio
-from plotly.offline import get_plotlyjs
 import pytest
 from pydantic import ValidationError
 
@@ -39,6 +38,12 @@ from feedbax.persistence.dataset import open_dataset, publish_dataset
 from feedbax.plot.dataset_figure import render
 from feedbax.plot.figure_labels import project_figure_task_labels
 from feedbax.web.services.figure_choices import figure_bindings
+
+
+def _plotly_script_digest() -> str:
+    from plotly.offline import get_plotlyjs
+
+    return sha256(get_plotlyjs().encode()).hexdigest()
 
 
 def _dashed_paths(targets):
@@ -277,7 +282,7 @@ def test_velocity_report_references_the_saved_band_with_condition_order_and_phys
     result = render_report(
         report, {"velocity_summary": PlotlyFigureProduct(content=content)},
         figure_heights={"velocity_summary": figure_height(figure_bytes)},
-        plotly_script_sha256=sha256(get_plotlyjs().encode()).hexdigest(),
+        plotly_script_sha256=_plotly_script_digest(),
     )
     ((path, product),) = result.figures.items()
     assert product == content
@@ -309,7 +314,7 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
             omitted_layers=(FigureLayerOmission(layer="baseline", reason="No matched trials."),),
         ),
     }
-    script_digest = sha256(get_plotlyjs().encode()).hexdigest()
+    script_digest = _plotly_script_digest()
     heights = dict.fromkeys(figures, 450)
     with pytest.raises(ValueError, match=r"comparison/baseline: No matched trials\."):
         render_report(document, figures, figure_heights=heights, plotly_script_sha256=script_digest)

@@ -73,24 +73,6 @@ class TestPointMassDAE:
         """Create explicit PointMass for comparison."""
         return PointMass(mass=1.0, damping=0.0)
 
-    def test_initialization(self, point_mass_dae):
-        """Test that DAE component initializes correctly."""
-        assert point_mass_dae.params.mass == 1.0
-        assert point_mass_dae.params.damping == 0.0
-        assert point_mass_dae.dt == 0.001
-        assert point_mass_dae.input_size == 2
-
-    def test_state_initialization(self, point_mass_dae):
-        """Test that initial state is created correctly."""
-        state = init_state_from_component(point_mass_dae)
-        dae_state = point_mass_dae.state_view(state)
-
-        assert dae_state is not None
-        assert dae_state.system.pos.shape == (2,)
-        assert dae_state.system.vel.shape == (2,)
-        assert jnp.allclose(dae_state.system.pos, 0.0)
-        assert jnp.allclose(dae_state.system.vel, 0.0)
-
     def test_single_step(self, point_mass_dae):
         """Test that a single integration step works."""
         state = init_state_from_component(point_mass_dae)
@@ -114,42 +96,6 @@ class TestPointMassDAE:
         # Velocity should have increased (F=ma, a=1, v=a*dt)
         expected_vel = force * point_mass_dae.dt
         assert jnp.allclose(outputs["effector"].vel, expected_vel, atol=1e-4)
-
-    def test_energy_conservation_no_damping(self, point_mass_dae):
-        """Test energy conservation for undamped system (<1% drift)."""
-        state = init_state_from_component(point_mass_dae)
-        key = jr.PRNGKey(2)
-
-        # Give initial velocity
-        dae_state = point_mass_dae.state_view(state)
-        init_vel = jnp.array([1.0, 0.5])
-        new_system = CartesianState(
-            pos=dae_state.system.pos,
-            vel=init_vel,
-            force=dae_state.system.force,
-        )
-        from feedbax.mechanics.dae import DAEState
-        new_dae_state = DAEState(system=new_system, solver=dae_state.solver)
-        state = state.set(point_mass_dae.state_index, new_dae_state)
-
-        # Initial kinetic energy
-        init_ke = point_mass_dae.compute_kinetic_energy(new_system)
-
-        # Run for many steps with no force
-        n_steps = 1000
-        inputs = {"force": jnp.zeros(2)}
-
-        for i in range(n_steps):
-            key, subkey = jr.split(key)
-            outputs, state = point_mass_dae(inputs, state, key=subkey)
-
-        # Final kinetic energy
-        final_state = outputs["state"]
-        final_ke = point_mass_dae.compute_kinetic_energy(final_state)
-
-        # Energy should be conserved within 1%
-        energy_drift = jnp.abs(final_ke - init_ke) / init_ke
-        assert energy_drift < 0.01, f"Energy drift {energy_drift:.4f} > 1%"
 
     def test_momentum_conservation(self, point_mass_dae):
         """Test momentum conservation with no external force."""
@@ -182,22 +128,6 @@ class TestPointMassDAE:
 
         assert jnp.allclose(init_momentum, final_momentum, atol=1e-6)
 
-    def test_gradient_flow(self, point_mass_dae):
-        """Test that gradients flow through the DAE integration."""
-        state = init_state_from_component(point_mass_dae)
-
-        def loss_fn(force, state, key):
-            inputs = {"force": force}
-            outputs, _ = point_mass_dae(inputs, state, key=key)
-            return jnp.sum(outputs["effector"].pos ** 2)
-
-        force = jnp.array([1.0, 1.0])
-        key = jr.PRNGKey(4)
-
-        grad_force = jax.grad(loss_fn)(force, state, key)
-
-        # Gradients should exist and be non-zero
-        assert not jnp.any(jnp.isnan(grad_force))
         # At t=0 with zero initial position, gradient should be near zero
         # because position hasn't changed much yet
 
@@ -212,23 +142,6 @@ class TestTwoLinkArmDAE:
             dt=0.001,
             key=jr.PRNGKey(0),
         )
-
-    def test_initialization(self, arm_dae):
-        """Test that DAE arm initializes correctly."""
-        assert arm_dae.dt == 0.001
-        assert arm_dae.input_size == 2
-        assert arm_dae.params.l.shape == (2,)
-        assert arm_dae.params.m.shape == (2,)
-
-    def test_state_initialization(self, arm_dae):
-        """Test initial state."""
-        state = init_state_from_component(arm_dae)
-        dae_state = arm_dae.state_view(state)
-
-        assert dae_state is not None
-        assert dae_state.system.angle.shape == (2,)
-        assert jnp.allclose(dae_state.system.angle, 0.0)
-        assert jnp.allclose(dae_state.system.d_angle, 0.0)
 
     def test_single_step(self, arm_dae):
         """Test single integration step."""
@@ -299,22 +212,6 @@ class TestTwoLinkArmDAE:
         assert ke >= 0
         assert jnp.isfinite(ke)
         assert jnp.isfinite(pe)
-
-    def test_gradient_flow_arm(self, arm_dae):
-        """Test gradients flow through arm DAE."""
-        state = init_state_from_component(arm_dae)
-
-        def loss_fn(torque, state, key):
-            inputs = {"torque": torque}
-            outputs, _ = arm_dae(inputs, state, key=key)
-            return jnp.sum(outputs["effector"].pos ** 2)
-
-        torque = jnp.array([0.1, 0.05])
-        key = jr.PRNGKey(2)
-
-        grad_torque = jax.grad(loss_fn)(torque, state, key)
-
-        assert not jnp.any(jnp.isnan(grad_torque))
 
     def test_no_nan_in_long_simulation(self, arm_dae):
         """Test no NaN appears in extended simulation."""

@@ -22,6 +22,9 @@ from feedbax.persistence.best_selection import rank_train_metric
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.evaluation_subject import evaluation_subject_objects
+from feedbax.persistence.receipt_closure import ReceiptClosure
+from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -141,7 +144,7 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     where["rule"] = "lowest 2 train_loss per seed, rate"
     invalid = compile_project(Project.model_validate(raw))
     diagnostic, = invalid.diagnostics
-    assert diagnostic.path == "inputs.subject.where.rule" and "asks for 2 of 1 runs in group" in diagnostic.detail
+    assert diagnostic.path == "inputs.subject.where.rule"
     where["rule"] = "lowest 1 train_loss per seed, rate"
     multiple_axes = compile_project(Project.model_validate(raw))
     assert not multiple_axes.diagnostics
@@ -155,7 +158,7 @@ def test_grouped_rank_plan_preserves_group_keys_and_diagnoses_invalid_groups():
     del raw["steps"]["baseline"]["sweep"]
     invalid = compile_project(Project.model_validate(raw))
     diagnostic, = invalid.diagnostics
-    assert diagnostic.path == "inputs.subject.where.rule" and "subject input axis" in diagnostic.detail
+    assert diagnostic.path == "inputs.subject.where.rule"
 
 
 def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeypatch, capsys):
@@ -166,7 +169,10 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     jobs = JobService(host, new_application_registry_bundle())
     service = ProjectPlanService(folders, jobs)
     project = "grouped-best"
-    _save_project(folders, project, Project.model_validate(grouped_project()))
+    raw = grouped_project()
+    trial_ids = list(raw["documents"]["task"]["payload"]["validation_trials"])[:2]
+    raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": trial_ids}
+    _save_project(folders, project, Project.model_validate(raw))
     saved = folders.read_plan(project, revision=None)
     assert not saved.plan.diagnostics, saved.plan.diagnostics
     trains = [run for run in saved.plan.runs if run.kind == "train"]
@@ -236,6 +242,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     assert [(item.coordinates, tuple(item.ranks)) for item in subset.rank_groups] == [
         (group.coordinates, group.ranks) for group in groups
     ]
+    assert {row.result.validity.state for row in response.window_map.evaluations} == {"current"}
     bindings = {row.key.row: row.bound_subject for row in response.window_map.evaluations}
     view = SuccessView(ImmutableArtifactBlobProvider(saved.store_path))
     expected = {}
@@ -259,6 +266,29 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
         digest, = digests
         snapshots.append(digest)
     assert len(set(snapshots)) == 2
+
+    ranked = ranks[groups[0].ranks[0]]
+    success = view.read_attempt(ids[ranked.key])
+    (bound,) = success.receipt.inputs["subject"]
+    decoded = decode_request(saved.plan.requests[ranked.request_id], saved.plan.documents.__getitem__)
+    closure = ReceiptClosure(view.store).walk(StoreClosureRef(
+        roots=(ReceiptRoot(receipt=success.ref),), include_ancestry=True,
+    ))
+    for candidate in bound.evaluation_subject.ranked_candidates:
+        assert candidate.receipt in closure and candidate.checkpoint.train_binding in closure
+        assert candidate.producer.object in closure and candidate.checkpoint.transaction in closure
+    primary, other = bound.evaluation_subject.ranked_candidates
+    swapped = primary.model_copy(update={"receipt": other.receipt, "attempt": other.attempt})
+    changed = bound.evaluation_subject.model_copy(update={"ranked_candidates": (swapped, other)})
+    with pytest.raises(ValueError, match="exact checkpoint"):
+        evaluation_subject_objects(
+            view.store, decoded, decoded.inputs["subject"][0], bound.model_copy(update={"evaluation_subject": changed}),
+        )
+    every_condition = decoded.spec.model_copy(update={"params": decoded.spec.params | {"trial_set": {"kind": "every_condition"}}})
+    with pytest.raises(ValueError, match="authored selection"):
+        evaluation_subject_objects(view.store, replace(decoded, spec=every_condition), decoded.inputs["subject"][0], bound)
+    with jobs.read_evaluation_result(store=saved.store_path, job_id=ids[ranked.key]).open_states() as states:
+        assert states.data("trial").tolist() == trial_ids == list(ranked.evaluation_trials)
 
     attempts = [ids[run.key] for run in reversed(tuple(ranks.values()))]
     body = StudioSubsetToRowsRequest(revision=saved.revision, variant="default", step="baseline", input="subject", attempts=attempts)

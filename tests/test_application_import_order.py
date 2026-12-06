@@ -13,7 +13,6 @@ import pytest
 @pytest.mark.parametrize(
     "module_name",
     (
-        "feedbax.host.operation_runtime",
         "feedbax.host.light_worker",
         "feedbax.orchestration.runpod",
         "feedbax.web.app",

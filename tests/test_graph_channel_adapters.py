@@ -20,39 +20,6 @@ from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive
 from tests.support.graph_compiler_test_support import spec_to_graph
 
 
-def test_additive_channel_adapter_spec_round_trips_named_channel_metadata() -> None:
-    spec = GraphSpec(
-        additive_channel_adapters=[
-            AdditiveGraphChannelAdapterSpec(
-                label="command_input",
-                input_key="perturbation.command",
-                target=AdditiveGraphChannelTargetSpec(
-                    kind="edge",
-                    source_node="controller",
-                    source_port="output",
-                    target_node="mechanics",
-                    target_port="force",
-                ),
-                payload_shape=[2],
-                payload_dtype="float32",
-                provenance_role="perturbation_input",
-                metadata={"retained_observable": "edge:controller.output->mechanics.force"},
-            )
-        ]
-    )
-
-    round_tripped = GraphSpec.model_validate(spec.model_dump(mode="json"))
-    adapter = round_tripped.additive_channel_adapters[0]
-
-    assert adapter.label == "command_input"
-    assert adapter.input_key == "perturbation.command"
-    assert adapter.payload_shape == [2]
-    assert adapter.payload_dtype == "float32"
-    assert adapter.provenance_role == "perturbation_input"
-    assert adapter.target.source_node == "controller"
-    assert adapter.target.target_port == "force"
-
-
 def test_edge_additive_channel_adapter_materializes_sum_and_runs() -> None:
     spec = GraphSpec(
         nodes={

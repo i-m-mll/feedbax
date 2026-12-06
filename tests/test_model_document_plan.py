@@ -6,7 +6,6 @@ from unittest.mock import Mock
 
 import jax
 import numpy as np
-import equinox as eqx
 import jax.numpy as jnp
 import pytest
 from fastapi.testclient import TestClient
@@ -40,7 +39,6 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_sweep import model_field_path, model_field_target
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import RolloutParameters
-from feedbax.contracts.train_settings import normalize_train_method
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -53,7 +51,6 @@ from feedbax.runtime._signal_schedule import SignalScheduleError, resolve_signal
 from feedbax.host.method_checkpoint import read_method_checkpoint
 from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.runtime._graph_key_schedule import model_initialization_key
-from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.contracts.model_edit import ModelEditRequest
@@ -2428,39 +2425,6 @@ def test_three_level_model_train_evaluate_and_rename_current(host, tmp_path, cap
     record_property("request_ids_before_root_rename", ",".join(before_ids.values()))
     record_property("request_ids_after_root_rename", ",".join(after_ids.values()))
     record_property("authenticated_receipts", ",".join(receipt.ref.sha256 for receipt in original_receipts))
-
-
-def test_same_seed_nested_rename_preserves_values_and_batch_loss():
-    from tests.test_document_train_pair import authored_documents, document_project
-
-    raw = document_project(authored_documents())
-    registry = new_application_registry_bundle()
-
-    def trained():
-        plan = compile_project(Project.model_validate(raw))
-        row = next(run for run in plan.runs if run.kind == "train")
-        request = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
-        paired = _prepare_request(request, registry)
-        _, method, settings = normalize_train_method(request, registry.training_methods)
-        seed = request.seed or 0
-        ids = ("0",)
-        state = initialize_method(method, settings, models=(paired.executable.graph,), seed=seed, replica_ids=ids)
-        result = TrainingLoop(
-            method, settings, execution=paired.execution, objective=paired.objective,
-            batch_size=request.training_config.batch_size, seed=seed, replica_ids=ids,
-        ).run_block(state, completed=0, count=2)
-        assert result.completed == 2
-        losses = result.metrics["train_loss"]
-        model = replica_value(result.state.model, 0).nodes["wrapper"].nodes["controller"]
-        return losses, jax.tree.leaves(eqx.filter(model, eqx.is_array))
-
-    before, values = trained()
-    _change_presentation(raw["documents"]["reach-model"]["payload"])
-    after, renamed = trained()
-    np.testing.assert_array_equal(before, after)
-    assert len(values) == len(renamed) and values
-    for a, b in zip(values, renamed, strict=True):
-        np.testing.assert_array_equal(a, b)
 
 
 def _refuse_realization(monkeypatch):

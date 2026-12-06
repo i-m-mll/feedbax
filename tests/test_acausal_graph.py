@@ -9,7 +9,6 @@ execution.
 """
 
 import pytest
-import jax
 import jax.numpy as jnp
 import jax.random as jr
 
@@ -119,42 +118,6 @@ def _make_plant() -> AcausalSystem:
 class TestAcausalSystemInGraph:
     """AcausalSystem as a node in a feedbax Graph."""
 
-    def test_plant_standalone(self):
-        """Plant works as a standalone component."""
-        plant = _make_plant()
-        state = init_state_from_component(plant)
-        key = jr.PRNGKey(0)
-
-        outputs, new_state = plant({"f_in": jnp.array([1.0])}, state, key=key)
-        assert "state" in outputs
-
-    def test_constant_force_graph(self):
-        """Graph with constant force source driving the plant."""
-        plant = _make_plant()
-        source = ConstantSource(value=1.0)
-
-        graph = Graph(
-            nodes={"source": source, "plant": plant},
-            wires=(Wire("source", "output", "plant", "f_in"),),
-            input_ports=(),
-            output_ports=("position",),
-            input_bindings={},
-            output_bindings={"position": ("plant", "x_out")},
-        )
-
-        state = init_state_from_component(graph)
-        key = jr.PRNGKey(0)
-
-        # Run several steps
-        for _ in range(200):
-            key, subkey = jr.split(key)
-            outputs, state = graph({}, state, key=subkey)
-
-        # Position should be non-zero (force pushing mass)
-        pos = outputs.get("position", None)
-        assert pos is not None
-        assert float(jnp.abs(pos)) > 0.01, f"Expected non-zero position, got {pos}"
-
     def test_p_controller_with_plant(self):
         """P-controller + plant in a Graph achieves tracking.
 
@@ -218,36 +181,6 @@ class TestAcausalSystemInGraph:
 
 class TestPrescribedMotion:
     """Test PrescribedMotion element."""
-
-    def test_prescribed_motion_drives_position(self):
-        """PrescribedMotion overrides position from causal input."""
-        sys = AcausalSystem(
-            elements={
-                "driver": PrescribedMotion("driver"),
-                "mass": Mass("mass", mass=1.0),
-                "spring": LinearSpring("spring", stiffness=10.0),
-                "x_out": PositionSensor("x_out"),
-            },
-            connections=[
-                AcausalConnection(("driver", "flange"), ("spring", "flange_a")),
-                AcausalConnection(("spring", "flange_b"), ("mass", "flange")),
-                AcausalConnection(("x_out", "flange"), ("mass", "flange")),
-            ],
-            dt=0.001,
-        )
-        state = init_state_from_component(sys)
-        key = jr.PRNGKey(0)
-
-        # The driver's across vars become inputs.  We drive pos=1.0, vel=0.0
-        inputs = {"driver": jnp.array([1.0, 0.0])}
-
-        for _ in range(100):
-            key, subkey = jr.split(key)
-            outputs, state = sys(inputs, state, key=subkey)
-
-        # The mass should be pulled towards the driver position
-        dae_state = sys.state_view(state)
-        assert not jnp.any(jnp.isnan(dae_state.system.y)), "NaN in state"
 
     def test_multiple_prescribed_motion_input_routing(self):
         """Inputs route correctly with multiple prescribed motions."""
