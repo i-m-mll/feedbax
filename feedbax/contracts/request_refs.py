@@ -48,11 +48,13 @@ class BatchMember(ReferenceValue):
     batch: int = Field(ge=0, strict=True)
 
 
-BatchCoordinate = Annotated[int, Field(gt=0, le=MAX_CHECKPOINT_COORDINATE, strict=True)]
+BatchCoordinate = Annotated[int, Field(ge=0, le=MAX_CHECKPOINT_COORDINATE, strict=True)]
+"""A completed-update count; 0 is a fresh Train's starting state."""
+UpdateInterval = Annotated[int, Field(gt=0, le=MAX_CHECKPOINT_COORDINATE, strict=True)]
 
 
 class CheckpointCadence(ReferenceValue):
-    every_k: BatchCoordinate
+    every_k: UpdateInterval
     through: BatchCoordinate
 
     def coordinates(self) -> tuple[int, ...]:
@@ -89,20 +91,21 @@ class BatchSetMember(CheckpointBatches):
 class UpdateCheckpoint(ReferenceValue):
     at: BatchCoordinate
 
-    def coordinates(self, origin: int, horizon: int) -> range:
-        return range(self.at, self.at + 1) if origin < self.at <= horizon else range(0)
+    def coordinates(self, first: int, horizon: int) -> range:
+        return range(self.at, self.at + 1) if first <= self.at <= horizon else range(0)
 
 
 class UpdateCadence(ReferenceValue):
-    """Every ``every``-th update on the run's absolute update clock, optionally bounded."""
+    """Every ``every``-th update on the run's absolute update clock, optionally bounded. Update 0 only with
+    ``from: 0``."""
 
-    every: BatchCoordinate
+    every: UpdateInterval
     from_: BatchCoordinate | None = Field(default=None, alias="from", exclude_if=lambda value: value is None)
     through: BatchCoordinate | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    def coordinates(self, origin: int, horizon: int) -> range:
-        start = max(origin + 1, self.from_ or 1)
-        end = min(self.through or horizon, horizon)
+    def coordinates(self, first: int, horizon: int) -> range:
+        start = max(first, 1 if self.from_ is None else self.from_)
+        end = horizon if self.through is None else min(self.through, horizon)
         return range(-(-start // self.every) * self.every, end + 1, self.every)
 
 
@@ -110,22 +113,26 @@ type UpdateRule = Annotated[tuple[UpdateCheckpoint | UpdateCadence, ...], Field(
 """Updates stated as a union of single updates and cadences, as a Train saves them or a reader requests them."""
 
 
-def update_coordinates(rule: UpdateRule, *, origin: int, horizon: int) -> tuple[int, ...]:
-    """The updates ``rule`` states after ``origin`` and through ``horizon``, in order."""
-    return tuple(sorted({update for clause in rule for update in clause.coordinates(origin, horizon)}))
+def first_update(origin: int) -> int:
+    """The first update a run from ``origin`` saves: a fresh Train's starting state, or a continuation's first
+    update, its origin being its source's."""
+    return origin + 1 if origin else 0
 
 
-def series_updates(rule: UpdateRule, *, origin: int = 0, horizon: int | None) -> tuple[int, ...]:
-    """The updates a reader of ``rule`` requests from a run of the updates after ``origin`` through ``horizon``: one
-    to 64.
+def update_coordinates(rule: UpdateRule, *, first: int, horizon: int) -> tuple[int, ...]:
+    """The updates ``rule`` states from ``first`` through ``horizon``, in order."""
+    return tuple(sorted({update for clause in rule for update in clause.coordinates(first, horizon)}))
 
-    A rule of single updates alone needs no horizon.
+
+def series_updates(rule: UpdateRule, *, first: int = 0, horizon: int | None) -> tuple[int, ...]:
+    """The updates a reader of ``rule`` requests from a run of the updates ``first`` through ``horizon``: one to
+    64. A rule of single updates alone needs no horizon.
     """
     if horizon is None:
         if any(isinstance(clause, UpdateCadence) and clause.through is None for clause in rule):
             raise ValueError("an update cadence requires a planned Train definition")
         horizon = MAX_CHECKPOINT_COORDINATE
-    updates = update_coordinates(rule, origin=origin, horizon=horizon)
+    updates = update_coordinates(rule, first=first, horizon=horizon)
     if not 1 <= len(updates) <= MAX_CHECKPOINT_MEMBERS:
         raise ValueError("an update series must select one to 64 completed updates")
     return updates
@@ -141,7 +148,7 @@ class UpdateSeriesMember(ReferenceValue):
     @model_validator(mode="after")
     def _compiled_coordinates(self):
         updates = finite_coordinates(self.updates)
-        if updates != update_coordinates(self.rule, origin=updates[0] - 1, horizon=updates[-1]):
+        if updates != update_coordinates(self.rule, first=updates[0], horizon=updates[-1]):
             raise ValueError("requested updates differ from the update-series rule")
         return self
 

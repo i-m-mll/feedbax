@@ -76,7 +76,7 @@ EVALUATION_SUBJECT_MEDIA_TYPE = "application/vnd.feedbax.evaluate-subject.v1+tre
 
 
 class EvaluationGap(ReferenceValue):
-    update: int = Field(gt=0)
+    update: int = Field(ge=0)
     reason: Literal["checkpoint_unavailable"]
 
 
@@ -100,7 +100,7 @@ class EvaluationSubjectValue(ReferenceValue):
         absent = set(missing)
         observed = tuple(member.coordinate for member in self.resolved.members) if self.resolved else ()
         if (
-            len(set(self.requested)) != len(self.requested) or any(update <= 0 for update in self.requested)
+            len(set(self.requested)) != len(self.requested) or any(update < 0 for update in self.requested)
             or missing != tuple(update for update in self.requested if update in absent)
             or observed != tuple(update for update in self.requested if update not in absent)
             or (self.gaps and self.axis != "update")

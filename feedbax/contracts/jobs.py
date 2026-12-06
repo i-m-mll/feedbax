@@ -102,7 +102,7 @@ class StudioSavedTrainKey(ModelProductKey):
 
 
 class StudioEvaluationCheckpointGap(StrictModel):
-    update: int = Field(gt=0)
+    update: int = Field(ge=0)
     reason: Literal["checkpoint_unavailable"]
 
 
@@ -115,8 +115,8 @@ class StudioEvaluationPendingCheckpoint(StrictModel):
     producer_job_id: str
     producer_request_id: str
     state: Literal["queued", "assigned", "running", "stopping", "resumable"]
-    next_update: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
-    recovery_update: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    next_update: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    recovery_update: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class StudioEvaluationPointProgress(StudioTrainCheckpointSource):
