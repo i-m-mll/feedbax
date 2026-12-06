@@ -56,38 +56,22 @@ FOLLOWER_THREAD = "studio-job-activity"
 HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
 PENDING_SENTENCE = "Awaits its in-process form."
 PENDING = (
-    "tests/test_analyze_choices.py",
     "tests/test_approved_session_recovery.py",
-    "tests/test_blocked_inputs.py",
     "tests/test_desktop_background_activity.py",
     "tests/test_desktop_environment_open.py::test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited_ones_new_code",
     "tests/test_desktop_environment_open.py::test_project_backend_parent_starts_workers_without_importing_their_applications",
-    "tests/test_document_train_pair.py",
-    "tests/test_effective_model_sweeps.py",
-    "tests/test_evaluate_computation.py",
-    "tests/test_evaluate_condition_coordinates.py",
-    "tests/test_evaluate_own_sweeps.py",
     "tests/test_host_load_limits.py",
     "tests/test_host_session_attachment.py::test_real_attachments_share_host_and_adoption_fences_old_controller",
-    "tests/test_list_subsets.py",
-    "tests/test_listed_set_noise.py",
     "tests/test_local_job_host.py",
-    "tests/test_model_archive.py",
-    "tests/test_model_document_plan.py",
     "tests/test_plan_jobs_read.py",
-    "tests/test_portable_loaded_model.py",
     "tests/test_project_environment.py",
     "tests/test_project_environment.py::test_a_stale_lock_stops_the_launch_with_uvs_reason",
-    "tests/test_select_operation.py",
     "tests/test_session_rehearsal.py",
     "tests/test_studio_folder_launcher.py::test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket",
     "tests/test_studio_folder_launcher.py::test_a_backend_that_exits_by_itself_ends_the_launcher_with_its_code",
     "tests/test_studio_job_activity.py",
     "tests/test_studio_launcher.py",
     "tests/test_studio_launcher.py::test_a_test_launcher_and_its_host_exit_with_the_test_runner",
-    "tests/test_synthesis_runtime.py",
-    "tests/test_target_profiles.py",
-    "tests/test_trial_gain.py",
     "tests/test_venue_watchdog.py::test_detached_watchdog_restarts_a_killed_host_before_cutoff",
     "tests/test_worker_reuse.py",
 )
@@ -211,18 +195,17 @@ def worker_environment(service, env: Mapping[str, str]) -> None:
 def restart(host: HostClient) -> None:
     """Kill the Host at `host.root` and wait until a new Host answers there.
 
-    An `inline_host` is ended and served again in this process; a delivery running in it finishes in its thread.
+    A Host served in this process (`inline_host`, `local_host`) is ended and served again here; a delivery running
+    in an inline worker finishes in its thread.
     A Host started by `host` comes back with its fixed environment and its Train worker warmed again; a
     `private_host` comes back through the client, with the environment of the moment.
     """
-    before = host.ping()["pid"]
-    if before == os.getpid():
-        from tests.support.inline_host import inline_host_at
+    from tests.support.inline_host import serving_at
 
-        inline = inline_host_at(host.root)
-        assert inline is not None, f"No Host of this process serves at {host.root}."
+    if (inline := serving_at(host.root)) is not None:
         inline.restart()
         return
+    before = host.ping()["pid"]
     started = _started.get(host.root)
     os.kill(before, signal.SIGKILL)
     if started is None:

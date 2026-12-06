@@ -33,6 +33,11 @@ from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_managed_dynamics_operations import _dynamics_project
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 @pytest.fixture(scope="module")
 def registry():
     return new_application_registry_bundle()

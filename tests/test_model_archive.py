@@ -48,6 +48,11 @@ from feedbax.runtime.graph import Component, Graph
 from tests.support.native_model_archive import publish_model_archive
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 @pytest.fixture(scope="module")
 def native_archive(tmp_path_factory):
     project = load_shipped_projects()["point-mass-reaching"]

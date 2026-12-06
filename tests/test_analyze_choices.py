@@ -30,6 +30,12 @@ from tests.test_evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, L
 from tests.test_project_analyze_plan import _operations
 from tests.test_trial_gain import _DRIVE, _MODULATION, _RESPONSE, _managed_project
 
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 _NO_MODELS = ModelRegistryPorts(ComponentRegistry())
 
 

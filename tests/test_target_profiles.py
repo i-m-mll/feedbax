@@ -24,6 +24,11 @@ from tests.test_canonical_evaluate_admission import _save_project, managed_evalu
 from tests.support.host import token, wait_until
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def test_unprofiled_session_request_keeps_its_saved_identity():
     saved = {
         "id": str(uuid4()), "target": "local-rehearsal", "resources": {"compute": 1},
