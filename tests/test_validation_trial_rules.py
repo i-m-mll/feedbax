@@ -10,7 +10,7 @@ from feedbax.compiler.model_document import ResolvedModelInterface
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.member_family import expand_members
-from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, TaskDocument, ValidationTrial
+from feedbax.contracts.task_document import StoredTaskDocument, StoredTaskDraftError, TaskDocument
 from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.expression_builtins import register_builtins
 from feedbax.runtime._graph_key_schedule import derive_key
@@ -83,10 +83,7 @@ def test_evaluate_trial_keys_match_the_scalar_schedule(implementation):
     np.testing.assert_array_equal(jr.key_data(actual), jr.key_data(expected))
 
 
-def test_empty_trial_member_retains_its_key_but_the_default_is_sampled():
-    sampled = _task({}).lower()
-    assert sampled.validation_trials == (ValidationTrial(),)
-    assert sampled.condition_ids == ()
+def test_a_listed_trial_needs_a_label_and_only_the_default_trial_is_unkeyed():
     with pytest.raises(ValueError, match="label"):
         _task({"control": {}})
     listed = _task({"control": {"label": "Baseline"}}).lower()

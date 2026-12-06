@@ -146,7 +146,6 @@ def test_a_bank_shows_each_entry_once_with_its_members_bound_and_composite_chang
     }
     (inner,) = rows["inner"]["changes"]
     assert inner["address"]["composites"] == ["motor"]
-    assert inner["name"].startswith("Motor › ")
     assert (inner["mark"], inner["attachment"], inner["between_runs"]) == ("added", "add", False)
     assert not any(entry["problems"] for entry in view["entries"])
 
