@@ -209,6 +209,30 @@ def resume_checks(
     ]
 
 
+@dataclass
+class SyncLog:
+    """When This Mac first saw each checkpoint of one attempt published by its machine (the Train's reported
+    progress reaching it) and held in its own Store. Both times are This Mac's, sampled at each poll."""
+
+    origin: int
+    interval: int
+    published: dict[int, float] = field(default_factory=dict)
+    held: dict[int, float] = field(default_factory=dict)
+
+    def observe(self, now: float, progressed: int, held: tuple[int, ...]) -> None:
+        first = 0 if self.origin == 0 else self.origin + self.interval
+        for update in (*range(first, progressed + 1, self.interval), *held):
+            self.published.setdefault(update, now)
+        for update in held:
+            self.held.setdefault(update, now)
+
+    def lags(self) -> dict[int, float]:
+        return {update: self.held[update] - self.published[update] for update in sorted(self.held)}
+
+    def missing(self, kept: set[int], *, before: float) -> list[int]:
+        return [update for update, seen in self.published.items() if seen < before and update not in kept]
+
+
 # Studio's HTTP API
 
 class SmokeFailed(RuntimeError):
@@ -224,7 +248,7 @@ class Studio:
     """The routes the Studio window uses, on one app backend."""
 
     client: httpx.Client
-    poll_seconds: float = 2.0
+    poll_seconds: float = 0.5
     deadline_seconds: float = 3600.0
 
     def _json(self, response: httpx.Response, *expected: int) -> Any:
@@ -342,6 +366,8 @@ class Smoke:
     step: str
     interval: int
     bounds: Bounds = field(default_factory=Bounds)
+    sync_bound_seconds: float = 30.0
+    """A checkpoint the machine published longer than this before it was deleted must be held on This Mac."""
     log: Callable[[str], None] = print
     sessions: list[UUID] = field(default_factory=list)
 
@@ -373,9 +399,13 @@ class Smoke:
             raise SmokeFailed(f"Attempt {attempt} ended {job['status']}: {job.get('reason')}")
         return job if job is not None and job["status"] == "succeeded" else None
 
-    def _cut(self, project: str, store: Path, attempt: str, session: UUID, *, after: int) -> tuple[int, dict]:
-        """End ``session`` once This Mac holds a checkpoint of ``attempt`` at ``after`` or later while it still
-        runs; return the update the interrupted attempt is held at, and its row."""
+    def _cut(
+        self, name: str, project: str, store: Path, attempt: str, session: UUID, *, origin: int, after: int,
+    ) -> tuple[int, Check]:
+        """End ``session`` once This Mac holds a checkpoint of ``attempt``, which starts at update ``origin``, at
+        ``after`` or later while it still runs. Return the update the interrupted attempt is held at, and the check
+        that every checkpoint published ``sync_bound_seconds`` before the deletion is held."""
+        sync = SyncLog(origin, self.interval)
 
         def ready() -> tuple[int, int] | None:
             job = self.studio.job(project, attempt)
@@ -383,23 +413,34 @@ class Smoke:
                 return None
             if job["status"] != "running":
                 raise Inconclusive(f"Attempt {attempt} was {job['status']} before the cut.")
-            held = [update for update in held_updates(store, attempt) if update >= after]
-            return (max(held), job["progress"]["completed_updates"]) if held else None
+            progressed = (job.get("progress") or {}).get("completed_updates", origin)
+            held = held_updates(store, attempt)
+            sync.observe(time.monotonic(), progressed, held)
+            reached = [update for update in held if update >= after]
+            return (max(reached), progressed) if reached else None
 
         held, progressed = self.studio.wait(f"a held checkpoint at {after} or later", ready)
         self.machines.end(session)
-        self.log(f"Ended the machine at the provider: held {held}, reported {progressed} updates.")
+        deleted = time.monotonic()
+        self.log(f"{name}: ended the machine at the provider, holding {held} of {progressed} updates.")
 
         def interrupted() -> dict | None:
             job = self.studio.job(project, attempt)
             return job if job is not None and job["status"] == "interrupted" and job["can_resume"] else None
 
-        row = self.studio.wait("the interrupted attempt", interrupted)
-        at = max(held_updates(store, attempt))
+        self.studio.wait("the interrupted attempt", interrupted)
+        kept = held_updates(store, attempt)
+        at = max(kept)
         if at < held:
             raise SmokeFailed(f"The interrupted attempt is held at {at}, but This Mac held {held} before the cut.")
-        self.log(f"The cut kept update {at} and lost {progressed - at} updates.")
-        return at, row
+        lags = sync.lags()
+        self.log(f"{name}: kept update {at}, lost {progressed - at} updates; sync lag by checkpoint (s): "
+                 + ", ".join(f"{update} {lag:.1f}" for update, lag in lags.items()))
+        missing = sync.missing(set(kept), before=deleted - self.sync_bound_seconds)
+        return at, Check(
+            f"{name}: checkpoints published over {self.sync_bound_seconds:g} s before deletion, not held",
+            float(len(missing)), 0.0,
+        )
 
     def _first_publication(self, store: Path, attempt: str, at: int) -> list[Check]:
         updates = held_updates(store, attempt)
@@ -413,7 +454,7 @@ class Smoke:
             machine_0 = self._open(control)
             machine_1 = self._open(cut)
             first = self.studio.wait("the cut Train", lambda: self._train_attempt(cut, live=True))
-            k, _ = self._cut(cut, cut_store, first, machine_1, after=2 * self.interval)
+            k, first_sync = self._cut("cut 1", cut, cut_store, first, machine_1, origin=0, after=2 * self.interval)
             control_attempt = self.studio.wait("the control Train", lambda: self._train_attempt(control, live=False))
             self.studio.wait("control collected", lambda: self._collected(control, control_attempt))
             self.studio.close(machine_0)
@@ -427,9 +468,11 @@ class Smoke:
 
             machine_2 = self._open(cut, continues=first)
             second = self.studio.wait("the continuation on machine 2", lambda: self._train_attempt(cut, continues=first, live=True))
-            k2, _ = self._cut(cut, cut_store, second, machine_2, after=k + 2 * self.interval)
+            k2, second_sync = self._cut(
+                "cut 2", cut, cut_store, second, machine_2, origin=k, after=k + 2 * self.interval,
+            )
             self.studio.close(machine_2)
-            checks = [baseline, *self._first_publication(cut_store, second, k)]
+            checks = [baseline, first_sync, second_sync, *self._first_publication(cut_store, second, k)]
             checks += resume_checks("new machine", reference, read_checkpoints(cut_store, second), at=k, interval=self.interval, bound=self.bounds.same_gpu)
 
             third = self.studio.resume_here(second, "remote-resume-smoke-here")
@@ -494,6 +537,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--step", default=SUBJECT_STEP, help="the Train step of --project")
     parser.add_argument("--interval", type=int, default=DEFAULT_INTERVAL, help="the step's checkpoint interval")
     parser.add_argument("--updates", type=int, default=DEFAULT_UPDATES, help="updates of the default subject")
+    parser.add_argument("--sync-bound", type=float, default=30.0, help="seconds within which a published checkpoint must be held here")
     parser.add_argument("--quote", action="store_true", help="print the first machine quote and stop")
     return parser.parse_args(argv)
 
@@ -520,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
             copy_project(subject, control)
             print(json.dumps(studio.quote(studio.project_id(control), arguments.step, target), indent=2))
             return 0
-        smoke = Smoke(studio, runpod_machines(), arguments.workdir, target, subject, arguments.step, arguments.interval)
+        smoke = Smoke(studio, runpod_machines(), arguments.workdir, target, subject, arguments.step, arguments.interval, sync_bound_seconds=arguments.sync_bound)
         try:
             checks = smoke.run()
         except Inconclusive as error:
