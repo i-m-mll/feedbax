@@ -1925,7 +1925,7 @@ class JobService(PlanJobReader):
                 or (kind == "train" and local["launch"].get("project_root") != str(project_root))
                 or attempt_target(local_data.get("target")) != attempt_target(attempt["data"].get("target"))
                 or not isinstance(local_outcome, dict)
-                or local_outcome.get(_EVIDENCE_KEY[state]) != ref.model_dump(mode="json")
+                or attempt_evidence(local) != ref.model_dump(mode="json")
                 or (kind == "evaluate" and local_outcome.get("receipt") != attempt["outcome"].get("receipt"))
             ):
                 raise JobConflict("The local Host already has different evidence for this attempt.")
@@ -2587,9 +2587,6 @@ def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]
     return catalogs
 
 
-_EVIDENCE_KEY = {"succeeded": "store_success", "stopped": "store_job_entry"}
-
-
 def _terminal_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, str, ContentObjectRef]:
     kind = attempt["request"].partition(":")[0]
     state = attempt["state"]
@@ -2598,7 +2595,12 @@ def _terminal_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str
         raise JobConflict("Collection requires an exact terminal Jobs observation.")
     if not (state == "succeeded" and kind in {"train", "evaluate"} or state == "stopped" and kind == "train"):
         raise JobConflict("Only successful Train or Evaluate and checkpoint-stopped Train can be collected.")
-    return kind, state, ContentObjectRef.model_validate(outcome.get(_EVIDENCE_KEY[state]))
+    return kind, state, ContentObjectRef.model_validate(attempt_evidence(attempt))
+
+
+def attempt_evidence(attempt: Mapping[str, Any]) -> Any:
+    """A terminal attempt's evidence: its success receipt, or else its Train entry."""
+    return attempt["outcome"].get("store_success") if attempt["state"] == "succeeded" else attempt.get("train_entry")
 
 
 def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:

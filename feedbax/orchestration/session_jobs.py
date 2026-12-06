@@ -24,7 +24,7 @@ from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import Event, EventPage, HostError, JsonObject, StopMode
 from feedbax.host.records import JobsSnapshot
-from feedbax.jobs import JobConflict, JobService, take_custody
+from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
@@ -670,8 +670,7 @@ class SessionJobs:
             outcome = attempt["outcome"]
             if not isinstance(outcome, dict):
                 continue
-            key = "store_job_entry" if attempt["state"] == "stopped" else "store_success"
-            raw_ref = outcome.get(key)
+            raw_ref = attempt_evidence(attempt)
             if raw_ref is None:
                 continue
             observed_ref = ContentObjectRef.model_validate(raw_ref)
