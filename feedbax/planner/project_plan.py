@@ -167,6 +167,7 @@ from feedbax.contracts.request_refs import (
     UpdateSeriesMember,
     best_rank_key,
     is_synthesized_model_product,
+    first_update,
     series_updates,
 )
 from feedbax.contracts.request_specs import (
@@ -1108,7 +1109,7 @@ def _labelled(role: _Role, members: _Members) -> bool:
 
 
 def _checkpoint(
-    rule: CheckpointRule | None, *, origin: int = 0, horizon: int | None = None,
+    rule: CheckpointRule | None, *, first: int = 0, horizon: int | None = None,
 ) -> ProductSelector | None:
     match rule:
         case None:
@@ -1124,15 +1125,15 @@ def _checkpoint(
         case CheckpointCadence():
             return BatchSetMember(batches=rule.coordinates(), cadence=rule)
         case tuple():
-            return UpdateSeriesMember(rule=rule, updates=series_updates(rule, origin=origin, horizon=horizon))
+            return UpdateSeriesMember(rule=rule, updates=series_updates(rule, first=first, horizon=horizon))
         case BarrierCheckpoint(barrier=name):
             return BarrierMember(name=name)
         case UnresolvedValue():
             raise ValueError("Expected a checkpoint rule.")
 
 
-def _update_outside_run(rule: CheckpointRule | None, origin: int, total: int) -> int | None:
-    """The first update an At or List rule selects outside a run from ``origin`` to ``total`` completed updates."""
+def _update_outside_run(rule: CheckpointRule | None, first: int, total: int) -> int | None:
+    """The first update an At or List rule selects outside a run that saves updates ``first`` to ``total``."""
     match rule:
         case BatchCheckpoint(at=batch):
             updates: tuple[int, ...] = (batch,)
@@ -1142,7 +1143,7 @@ def _update_outside_run(rule: CheckpointRule | None, origin: int, total: int) ->
             updates = tuple(clause.at for clause in rule if isinstance(clause, UpdateCheckpoint))
         case _:
             return None
-    return next((update for update in updates if not origin < update <= total), None)
+    return next((update for update in updates if not first <= update <= total), None)
 
 
 def _selection_path(authored: object, role: str, selection: StepReference | None) -> str:
@@ -4870,16 +4871,16 @@ class _Compiler:
             return problem(diagnostic_detail(error))
         facts = self.rows[chosen.producer].train if chosen.producer is not None else None
         if facts is not None and facts.origin is not None and facts.target_total is not None and (
-            outside := _update_outside_run(rule, facts.origin, facts.target_total)
+            outside := _update_outside_run(rule, first_update(facts.origin), facts.target_total)
         ) is not None:
             assert chosen.producer is not None
             return problem(
                 f"Update {outside} is outside {chosen.producer.step!r}, "
-                f"which runs updates {facts.origin + 1} to {facts.target_total}.",
+                f"which runs updates {first_update(facts.origin)} to {facts.target_total}.",
             )
         try:
             if facts is not None and facts.origin is not None:
-                selector = _checkpoint(rule, origin=facts.origin, horizon=facts.target_total)
+                selector = _checkpoint(rule, first=first_update(facts.origin), horizon=facts.target_total)
             else:
                 selector = _checkpoint(rule)
         except ValueError as error:
@@ -5184,9 +5185,9 @@ class _Compiler:
                     problem(path, "Select an initial Model document or a Train row's terminal or exact-update checkpoint.")
                     continue
                 if isinstance(reference.checkpoint, BatchCheckpoint) and not (
-                    0 < reference.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
+                    0 <= reference.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
                 ):
-                    problem(f"{path}.checkpoint", "Select a positive completed Train update.")
+                    problem(f"{path}.checkpoint", "Select a completed Train update.")
                     continue
             role = _analyze_role(name_of_role, declaration)
             assert role is not None

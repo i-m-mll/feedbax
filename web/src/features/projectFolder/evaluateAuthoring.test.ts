@@ -28,7 +28,7 @@ it('keeps open and bounded cadences as authored rules', () => {
 it('saves nothing for an empty draft, a list that says no rule as its text, and an invalid number not at all', () => {
   expect(checkpointDraftRule({ kind: 'at', at: null })).toEqual({});
   expect(checkpointDraftRule({ kind: 'every', every: null, from: 3, through: null })).toEqual({});
-  for (const updates of ['7, 14, 7', '7, 0', '7 14']) {
+  for (const updates of ['7, 14, 7', '7, 9007199254740992', '7 14']) {
     expect(checkpointDraftRule({ kind: 'list', updates })).toMatchObject({
       rule: { kind: 'unresolved', text: updates }, problem: { field: 'updates' },
     });
@@ -116,4 +116,13 @@ it('shows every clause of a checkpoint rule without its stored keys', () => {
   const text = checkpointRuleText([{ at: 10 }, { at: 50 }, { every: 100 }, { every: 7, from: 3, through: 40 }]);
   for (const value of ['10', '50', '100', '7', '3', '40']) expect(text).toMatch(new RegExp(`\\b${value}\\b`));
   expect(text).not.toMatch(/[{}:"]/);
+});
+
+// Catches the editor refusing a fresh Train's starting state, or accepting a continuation's origin, which its source
+// saved.
+it('reads update 0 of a fresh run and not the origin of a continuation', () => {
+  const range = (after: number) => ({ after: { step: 'train', update: after }, through: { step: 'train', update: 8 } });
+  expect(checkpointDraftRule({ kind: 'at', at: 0 }, range(0))).toEqual({ rule: { at: 0 } });
+  expect(checkpointDraftRule({ kind: 'at', at: 4 }, range(4))).toHaveProperty('problem.field', 'at');
+  expect(checkpointDraftRule({ kind: 'at', at: 5 }, range(4))).toEqual({ rule: { at: 5 } });
 });

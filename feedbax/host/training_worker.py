@@ -395,7 +395,10 @@ def _prepare_train(
     phase("compiling")
     schedule = TrainSchedule(
         start=clock.completed_updates, target=spec.target_total, segment_start=clock.segment_start,
-        checkpoints=spec.saved_updates(launch.checkpoint_catalog),
+        checkpoints=tuple(
+            update for update in spec.saved_updates(launch.checkpoint_catalog)
+            if update > clock.completed_updates or not resumed
+        ),
     )
     with numerical_work():
         loop = TrainingLoop(
@@ -606,7 +609,7 @@ def _run(
             pass
         replay_checkpoint = None
         if producer is not None:
-            if resume is not None:
+            if resume is not None and prepared.clock.completed_updates > prepared.clock.segment_start:
                 if prepared.starting_validity is None:
                     raise ValueError("Resume checkpoint does not retain its executed prefix evidence.")
                 set_execution_prefix(checkpoint_evidence(store, prepared.starting_validity))
@@ -757,6 +760,8 @@ def _run(
             with numerical_work():
                 return loop.run_block(current, completed=block.completed, count=block.count)
 
+        if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
+            commit_checkpoint(False)
         progress = drive_train(
             prepared.schedule, state,
             step=run_numerical_block,

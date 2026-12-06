@@ -394,4 +394,58 @@ def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
     }
     plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
     saved = {row.key.step: row.train.saved_updates for row in plan.rows if row.train is not None}
-    assert saved == {"train": (100, 200, 250), "successor": (300, 400, 500, 520)}
+    assert saved == {"train": (0, 100, 200, 250), "successor": (300, 400, 500, 520)}
+
+
+# Catches a Train that does not save the state it starts from, an update-0 read that returns trained weights, runs
+# whose starting weights depend on their method settings, and a Train initialised from a checkpoint that starts from
+# freshly built weights instead.
+def test_each_train_saves_its_starting_state_as_update_zero(host, tmp_path, monkeypatch):
+    import numpy as np
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    jobs = JobService(host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects")
+    raw = definition([{"at": 0}, {"at": 4}])
+    train = raw["steps"]["train"]
+    train["base"]["inline"]["settings"]["optimizer"]["learning_rate"]["value"] = 0.05
+    train["sweep"] = {"axes": {"rate": {"values": {"base": {}, "fast": {"patches": {
+        "settings.optimizer.learning_rate.value": {"value": 0.2},
+    }}}}}}
+    raw["steps"]["baseline"]["sweep"] = {"axes": {"subject": {"input": "subject"}}}
+    successor = deepcopy(train)
+    del successor["sweep"]
+    successor["label"] = "Successor"
+    successor["base"]["inline"]["checkpoint_initialization"] = "initialize_from"
+    successor["inputs"] = {"checkpoint": {"step": "train", "where": {"rule": "rate=base"}, "checkpoint": "last"}}
+    raw["steps"]["successor"] = successor
+    raw["steps"]["started"] = deepcopy(raw["steps"]["baseline"])
+    del raw["steps"]["started"]["sweep"]
+    raw["steps"]["started"]["inputs"]["subject"] = {"step": "successor", "checkpoint": [{"at": 0}]}
+    _save_project(folders, "origin", Project.model_validate(raw))
+    plan = folders.read_plan("origin", revision=None)
+    assert not plan.plan.diagnostics, plan.plan.diagnostics
+    trains = tuple(run.key for run in plan.plan.runs if run.kind == "train")
+    for item in jobs.admit_plan(folders, plan, run_keys=trains, token=token("train")).items:
+        wait_until(lambda: job_row(host, item.job_id, "succeeded"))
+    evaluations = {run.key: run for run in plan.plan.runs if run.kind == "evaluate"}
+    states = {}
+    for item, key in zip(
+        jobs.admit_plan(folders, plan, run_keys=tuple(evaluations), token=token("read")).items, evaluations, strict=True,
+    ):
+        row = wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] is not None else None)
+        assert row["state"] == "succeeded", row["outcome"]
+        producer = evaluations[key].inputs["subject"].producer
+        with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
+            position = next(name for name in dataset.descriptor.variables if name.endswith("effector~1position"))
+            hand = np.asarray(dataset.data(position))
+            states[producer.step, producer.row] = dataset.data("update").tolist(), hand
+    assert states.keys() == {("train", "rate=base"), ("train", "rate=fast"), ("successor", "default")}
+    (base_updates, base), (fast_updates, fast) = states["train", "rate=base"], states["train", "rate=fast"]
+    assert base_updates == fast_updates == [0, 4]
+    assert not np.allclose(base[0], base[1])
+    assert np.allclose(base[0], fast[0]) and not np.allclose(base[1], fast[1])
+    started_updates, started = states["successor", "default"]
+    assert started_updates == [0]
+    assert np.allclose(started[0], base[1]) and not np.allclose(started[0], base[0])

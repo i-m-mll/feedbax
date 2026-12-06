@@ -8250,7 +8250,7 @@ export const StudioEvaluationCheckpointSchema: z.ZodType<StudioEvaluationCheckpo
 export const StudioEvaluationCheckpointGapSchema: z.ZodType<StudioEvaluationCheckpointGap> = z.lazy(() =>
   z
     .object({
-      "update": z.number().int().safe().gt(0),
+      "update": z.number().int().safe().gte(0),
       "reason": z.literal("checkpoint_unavailable"),
     })
     .strict()
@@ -13291,14 +13291,14 @@ export const CheckDomainSchema: z.ZodType<CheckDomain> = z.lazy(() =>
 
 export const CheckpointBatchesSchema: z.ZodType<CheckpointBatches> = z.lazy(() =>
   z.object({
-    "batches": z.array(z.number().int().safe().gt(0).max(9007199254740991)).min(1).max(64),
+    "batches": z.array(z.number().int().safe().min(0).max(9007199254740991)).min(1).max(64),
   }).strict()
 ) as unknown as z.ZodType<CheckpointBatches>;
 
 export const CheckpointCadenceSchema: z.ZodType<CheckpointCadence> = z.lazy(() =>
   z.object({
     "every_k": z.number().int().safe().gt(0).max(9007199254740991),
-    "through": z.number().int().safe().gt(0).max(9007199254740991),
+    "through": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 ) as unknown as z.ZodType<CheckpointCadence>;
 
@@ -16391,8 +16391,8 @@ export const StudioEvaluationPendingCheckpointSchema: z.ZodType<StudioEvaluation
     "producer_job_id": z.string(),
     "producer_request_id": z.string(),
     "state": z.union([z.literal("queued"), z.literal("assigned"), z.literal("running"), z.literal("stopping"), z.literal("resumable")]),
-    "next_update": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
-    "recovery_update": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
+    "next_update": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+    "recovery_update": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluationPendingCheckpoint>;
 
@@ -16598,7 +16598,7 @@ export const StudioLoadedModelExportRequestSchema: z.ZodType<StudioLoadedModelEx
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "key": ModelProductKeySchema,
     "job_id": z.string().min(1),
-    "completed_updates": z.union([z.number().int().safe().gt(0).max(9007199254740991), z.null()]).optional(),
+    "completed_updates": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioLoadedModelExportRequest>;
 
@@ -18206,7 +18206,7 @@ export const TrainedModelOriginSchema: z.ZodType<TrainedModelOrigin> = z.lazy(()
     "job_id": z.string().min(1),
     "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
     "kind": z.literal("trained"),
-    "completed_updates": z.number().int().safe().gt(0).max(9007199254740991),
+    "completed_updates": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 ) as unknown as z.ZodType<TrainedModelOrigin>;
 
@@ -18285,14 +18285,14 @@ export const UntilSchema: z.ZodType<Until> = z.lazy(() =>
 export const UpdateCadenceSchema: z.ZodType<UpdateCadence> = z.lazy(() =>
   z.object({
     "every": z.number().int().safe().gt(0).max(9007199254740991),
-    "from": z.union([z.number().int().safe().gt(0).max(9007199254740991), z.null()]).optional(),
-    "through": z.union([z.number().int().safe().gt(0).max(9007199254740991), z.null()]).optional(),
+    "from": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
+    "through": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<UpdateCadence>;
 
 export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint> = z.lazy(() =>
   z.object({
-    "at": z.number().int().safe().gt(0).max(9007199254740991),
+    "at": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 ) as unknown as z.ZodType<UpdateCheckpoint>;
 

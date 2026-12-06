@@ -61,7 +61,7 @@ def _fixture(*, late=False):
 
 
 @pytest.mark.parametrize("rule", [
-    {"batches": []}, {"batches": [0, 2]}, {"batches": [2, 2]},
+    {"batches": []}, {"batches": [-1, 2]}, {"batches": [2, 2]},
     {"every_k": 2}, {"every_k": 2, "through": 1}, {"every_k": 1, "through": 65},
 ])
 def test_invalid_finite_rule_is_rejected_during_project_validation(rule):

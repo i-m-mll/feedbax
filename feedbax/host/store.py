@@ -204,12 +204,12 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
     state = attempt["state"]
     recovering = state not in LIVE_STATES
     recovery_update = boundary["completed_updates"] if boundary is not None else None
-    published = recovery_update or 0
+    published = -1 if recovery_update is None else recovery_update
     completed = published
     if not recovering:
         progress = json.loads(attempt["progress"] or "{}")
         latest = json.loads(attempt["checkpoint"] or "{}")
-        published = max(published, latest.get("completed_updates", 0))
+        published = max(published, latest.get("completed_updates", -1))
         completed = max(published, progress.get("completed_updates", 0))
     payload = json.loads(attempt["launch"])["payload"]
     spec = DocumentTrainingRequestSpec.model_validate(payload["spec"])
@@ -1800,7 +1800,7 @@ class Store:
         upper = None
         for attempt in path:
             resume = json.loads(attempt["launch"])["payload"].get("resume")
-            lower = resume["completed_updates"] if resume is not None else 0
+            lower = resume["completed_updates"] if resume is not None else -1
             for (key,) in self.db.execute(
                 "SELECT key FROM publications WHERE job=? AND key LIKE 'checkpoint:%'", (attempt["id"],),
             ):
@@ -2131,7 +2131,7 @@ class Store:
                 continue
             upper = boundary["completed_updates"] if boundary is not None else None
             resume = json.loads(attempt["launch"])["payload"].get("resume")
-            lower = resume["completed_updates"] if resume is not None else 0
+            lower = resume["completed_updates"] if resume is not None else -1
             rows = self.db.execute(
                 f"""SELECT cursor, data FROM events WHERE job=? AND kind='publication'
                     AND json_extract(data, '$.key') IN ({placeholders})

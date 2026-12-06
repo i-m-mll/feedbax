@@ -78,8 +78,8 @@ export interface CheckpointBound {
 }
 
 /**
- * The updates every run a checkpoint rule reads has: past the largest origin, and up to the fewest batches. Each end
- * names the step whose run sets it.
+ * The updates every run a checkpoint rule reads has: from the largest origin (a fresh run's starting state, update 0,
+ * or past a continuation's origin), and up to the fewest batches. Each end names the step whose run sets it.
  */
 export interface CheckpointRange {
   readonly after: CheckpointBound;
@@ -132,11 +132,12 @@ export interface CheckpointDraftProblem {
  */
 export function checkpointDraftRule(draft: CheckpointDraft, range?: CheckpointRange):
   { readonly rule?: EditableCheckpointRule; readonly problem?: CheckpointDraftProblem } {
+  const first = range && (range.after.update ? range.after.update + 1 : 0);
   /** The end of `range` that `update` lies beyond, if any. */
   const beyond = (update: number) => !range ? undefined
-    : update <= range.after.update ? range.after : update > range.through.update ? range.through : undefined;
+    : update < first! ? range.after : update > range.through.update ? range.through : undefined;
   const outside = (field: CheckpointDraftField, bound: CheckpointBound | undefined) => bound && range && {
-    field, reason: studioFormat('checkpointRange', { step: bound.step, from: range.after.update + 1, through: range.through.update }),
+    field, reason: studioFormat('checkpointRange', { step: bound.step, from: first!, through: range.through.update }),
   };
   switch (draft.kind) {
     case 'last': return { rule: 'last' };
@@ -165,7 +166,7 @@ export function checkpointDraftRule(draft: CheckpointDraft, range?: CheckpointRa
       if (draft.every === null) return {};
       for (const field of ['every', 'from', 'through'] as const) {
         const value = draft[field];
-        if (value !== null && !(Number.isSafeInteger(value) && value > 0)) {
+        if (value !== null && !(Number.isSafeInteger(value) && (value > 0 || value === 0 && field !== 'every'))) {
           return { problem: { field, reason: studioReason('positiveUpdates', String(value)) } };
         }
       }

@@ -118,7 +118,7 @@ def _at(at: int, *, origin: int = 0):
 
 
 def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train():
-    for at in (2, 3, 4):
+    for at in (0, 2, 3, 4):
         plan = _at(at)
         assert not plan.diagnostics
         by_step = {run.key.step: run for run in plan.runs}
@@ -127,8 +127,7 @@ def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train()
 
 def test_a_checkpoint_outside_the_subjects_range_is_a_problem_on_the_row():
     for plan, at, step, first, last in (
-        (_at(5), 5, "'train'", "1", "4"), (_at(0), 0, "'train'", "1", "4"),
-        (_at(3, origin=4), 3, "'successor'", "5", "8"),
+        (_at(5), 5, "'train'", "0", "4"), (_at(4, origin=4), 4, "'successor'", "5", "8"),
     ):
         assert not any(run.key.step == "baseline" for run in plan.runs)
         (problem,) = [problem for problem in plan.diagnostics if problem.step == "baseline"]

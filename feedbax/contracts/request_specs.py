@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.report_document import ReportDocument
-from feedbax.contracts.request_refs import Name, UpdateCadence, UpdateCheckpoint, UpdateRule, update_coordinates
+from feedbax.contracts.request_refs import Name, UpdateCadence, UpdateCheckpoint, UpdateRule, first_update, update_coordinates
 from feedbax.contracts.request_identity_guard import IdentityUntaggedFamily
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TableDocument
@@ -51,10 +51,12 @@ class DocumentTrainingConfig(BaseModel):
 def saved_updates(
     rule: UpdateRule, *, origin: int, target: int, demanded: Iterable[int] = (),
 ) -> tuple[int, ...]:
-    """The updates a run from ``origin`` to ``target`` saves, in order: those its rule states, those ``demanded``
-    within the run, and its last."""
-    stated = update_coordinates(rule, origin=origin, horizon=target)
-    return tuple(sorted({*stated, *(update for update in demanded if origin < update < target), target}))
+    """The updates a run from ``origin`` to ``target`` saves, in order: a fresh run's starting state, those its rule
+    states, those ``demanded`` within the run, and its last."""
+    first = first_update(origin)
+    starting = () if origin else (origin,)
+    stated = update_coordinates(rule, first=first, horizon=target)
+    return tuple(sorted({*starting, *stated, *(update for update in demanded if first <= update < target), target}))
 
 
 class TrainContinuation(BaseModel):
