@@ -87,7 +87,7 @@ def _output(name):
     return semantic_key("model", "output", (), boundary_signal_port((), "outputs", name).to_text())
 
 
-def _evaluate(tmp_path):
+def _evaluate(tmp_path, *selections):
     registry = new_application_registry_bundle()
     store = ImmutableArtifactBlobProvider(tmp_path)
     model = StoredModelDocument.model_validate(_model()).lower(registry.components)
@@ -106,7 +106,7 @@ def _evaluate(tmp_path):
     for role, value in (("subject", InitialModelSource(document=model)), ("task", task), ("objective", objective)):
         refs[role], encoded = encode_document_input(value)
         store.store_object(encoded)
-    for retention in ("raw_states", "observations"):
+    for retention in ("raw_states", "observations", *selections):
         params = RolloutParameters(seed=0, trial_set={"kind": "sample", "count": 1}, retention=retention)
         prepared = _prepare_initial_rollout(refs, params, registry=registry, store=store)
         evaluation = prepared.scorer.evaluate(prepared.graph, capture_state=prepared.layout.capture)
@@ -292,3 +292,43 @@ def test_unrun_trial_scene_uses_the_rollout_reset_for_every_mechanism(tmp_path, 
         assert {item.name: item.diagnostic.kind for item in replay.elements} == {
             "Plant": "state_not_retained", "Companion": "state_not_retained",
         }
+
+
+def test_a_listed_retention_keeps_those_fields_and_every_per_trial_field(tmp_path):
+    """The test bank reads one state, one output and one Task signal; everything else per step is dropped."""
+    registry = new_application_registry_bundle()
+    registry.seal()
+    raw = rollout_project("feedbax.trial_speed").model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["point-mass"]["payload"] = _model()
+    raw["documents"]["simple-reaches-task"]["payload"] = _task()
+    params = raw["steps"]["rollout"]["base"]["inline"]["params"]
+    params["trial_set"] = {"kind": "sample", "count": 1}
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
+    signal = semantic_key("task", "output", (), "drive")
+
+    def plan(retention):
+        params["retention"] = retention
+        return compile_project(Project.model_validate(raw), operations=registry.operations)
+
+    full = next(run for run in plan("raw_states").runs if run.kind == "evaluate").dataset_port.variables
+    kept = [_STATE, _output("velocity"), signal]
+    narrowed = plan(kept)
+    assert not narrowed.diagnostics
+    variables = next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables
+    per_trial = {key for key, field in full.items() if not {"transition", "state_time"} & set(field.dims)}
+    assert variables.keys() == per_trial | set(kept) | {"/v1/task/presence/drive"}
+    assert {key.name for key in narrowed.elements} == {"speed"}
+    for refused in ("objective/trial_loss", _output("absent")):
+        diagnostics = plan([_STATE, refused]).diagnostics
+        assert [d.path for d in diagnostics if d.step == "rollout"] == ["/params/retention/1"]
+
+    (_, _, raw_states), (_, _, observed), (_, _, selected) = _evaluate(tmp_path, kept)
+    recorded = {
+        key for key, field in observed.descriptor.variables.items() if not {"transition", "state_time"} & set(field.dims)
+    }
+    assert selected.descriptor.variables.keys() == recorded | set(kept) | {"/v1/task/presence/drive"}
+    np.testing.assert_array_equal(selected.data(_STATE), raw_states.data(_STATE))
+    for key in selected.descriptor.variables.keys() - {_STATE}:
+        np.testing.assert_array_equal(selected.data(key), observed.data(key), err_msg=key)
+    speed = trial_speed(selected, TrialSpeedParameters(velocity=_output("velocity")))
+    np.testing.assert_allclose(speed.data("speed")[0, 0], np.sqrt([20, 20, 40, 100]))

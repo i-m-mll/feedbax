@@ -1699,7 +1699,7 @@ def _evaluation_field_port(
 ) -> DatasetPort:
     from feedbax.compiler.model_signals import model_measure_scope
     from feedbax.contracts.expression_units import canonical_unit
-    from feedbax.execution.evaluation_fields import declare_evaluation_fields, rollout_places
+    from feedbax.execution.evaluation_fields import UnkeepableFields, declare_evaluation_fields, rollout_places
     from feedbax.execution.trial_resolution import compile_trial_objective
     from feedbax.objectives.document import ObjectiveUse
 
@@ -1719,16 +1719,22 @@ def _evaluation_field_port(
                 labels.setdefault(term.report_key, term.name or f"Objective term {len(labels) + 1}")
                 units.setdefault(term.report_key, canonical_unit(term.measure_type.dimensions))
     raw = settings.retention == "raw_states"
-    fields = declare_evaluation_fields(
-        pairing.task, settings.states_schema, update_axis,
-        documented_task=task if isinstance(task, TaskDocument) else None,
-        trials=trials, objective=compiled, places=rollout_places(compiled, pairing.task, model, components, scope),
-        scope=scope, raw_states=raw, model_states=pairing.model.retained_state_fields if raw else (),
-        model_outputs=pairing.model.rollout_outputs,
-        signal_labels=_task_signal_labels(task, task_labels), intervention_labels=task_labels.interventions,
-        variable_labels=variable_labels, objective_labels=labels, objective_units=units,
-        output_labels={port.id: port.name for port in model.ports.outputs}, value_labels=value_labels,
-    )
+    kept = None if isinstance(settings.retention, str) else settings.retention
+    try:
+        fields = declare_evaluation_fields(
+            pairing.task, settings.states_schema, update_axis,
+            documented_task=task if isinstance(task, TaskDocument) else None,
+            trials=trials, objective=compiled, places=rollout_places(compiled, pairing.task, model, components, scope),
+            scope=scope, raw_states=raw,
+            model_states=pairing.model.retained_state_fields if settings.retention != "observations" else (),
+            model_outputs=pairing.model.rollout_outputs,
+            signal_labels=_task_signal_labels(task, task_labels), intervention_labels=task_labels.interventions,
+            variable_labels=variable_labels, objective_labels=labels, objective_units=units,
+            output_labels={port.id: port.name for port in model.ports.outputs}, value_labels=value_labels,
+            kept=kept, opaque_owners=pairing.model.retained_state.opaque_owners,
+        )
+    except UnkeepableFields as error:
+        raise CannotRun(pointer(("params", "retention", str(error.index))), str(error)) from error
     return fields.port.with_replicate_axis(replicate, after=update_axis) if replicate is not None else fields.port
 
 

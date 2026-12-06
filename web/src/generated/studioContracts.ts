@@ -4402,7 +4402,7 @@ export type Rest = {
 export type RolloutSettings = {
   "seed": number;
   "trial_policy"?: "paired";
-  "retention"?: "raw_states" | "observations";
+  "retention"?: "raw_states" | "observations" | Array<string>;
   "variation"?: VariationEdits;
   "input_bindings"?: Record<string, string | null>;
 };
@@ -14791,7 +14791,7 @@ export const RolloutSettingsSchema: z.ZodType<RolloutSettings> = z.lazy(() =>
   z.object({
     "seed": z.number().int().safe().min(0).lt(4294967296),
     "trial_policy": z.literal("paired").optional(),
-    "retention": z.union([z.literal("raw_states"), z.literal("observations")]).optional(),
+    "retention": z.union([z.union([z.literal("raw_states"), z.literal("observations")]), z.array(z.string().min(1))]).optional(),
     "variation": VariationEditsSchema.optional(),
     "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
   }).strict()
