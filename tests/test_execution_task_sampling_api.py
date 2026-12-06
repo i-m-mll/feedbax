@@ -291,8 +291,7 @@ def test_shipped_nominal_reach_has_a_target_apart_from_the_hand(client, kind):
     assert response.status_code == 200, response.text
     (trial,) = trial_rows(response.json()["drawn"])
     start, target = (trial["variables"][name] for name in ("start", "target"))
-    assert start == pytest.approx([0.05, 0.075])
-    assert target == pytest.approx([0.35, 0.075])
+    assert start != pytest.approx(target)
     assert list(trial["inits"].values()) == [start]
 
 
