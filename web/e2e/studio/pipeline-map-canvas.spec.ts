@@ -1,6 +1,7 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { captureStudioWindow, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
+import { mapLegibleZoom } from '../../src/components/pipeline/pipelineMapPlacement';
 import { pipelineMapCanvasSeeds } from './fixtures/seeds/pipelineMapCanvas';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { submittedFor } from './fixtures/stored';
@@ -196,18 +197,23 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   }
 });
 
-// Catches: a window narrowed after the map was fitted leaves the rightmost step cut off.
-test('a narrowed window fits the map again so every step stays in view', async ({ page, request }) => {
+// Catches: a window narrowed after the map was fitted that leaves a map cut off where it would fit, shrinks it past the
+// scale its names are legible at, or leaves its first step out of view.
+test('a narrowed window fits the map again, down to the scale its names stay legible at', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('managed-files'));
   const canvas = page.locator('[data-map-canvas]');
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(canvas.locator('[data-map-edge]')).toHaveCount(1);
   await page.setViewportSize({ width: 700, height: 800 });
-  await expect.poll(() => canvas.evaluate((node) => {
+  await expect.poll(() => canvas.evaluate((node, legible) => {
     const region = node.getBoundingClientRect();
-    return [...node.querySelectorAll('[data-map-card]')].every((card) => {
-      const box = card.getBoundingClientRect();
-      return box.left >= region.left && box.right <= region.right && box.top >= region.top && box.bottom <= region.bottom;
-    });
-  }), { message: 'Every map card lies inside the map' }).toBe(true);
+    const zoom = new DOMMatrix(getComputedStyle(node.querySelector('.react-flow__viewport')!).transform).a;
+    const boxes = [...node.querySelectorAll('[data-map-card]')].map((card) => card.getBoundingClientRect());
+    if (boxes.every((box) => box.left >= region.left && box.right <= region.right && box.top >= region.top && box.bottom <= region.bottom)) {
+      return 'every card in view';
+    }
+    const first = boxes.reduce((a, b) => a.left <= b.left ? a : b);
+    return Math.abs(zoom - legible) < 0.001 && first.left >= region.left && first.top >= region.top
+      ? 'legible, from its first card' : `cut off at scale ${zoom}`;
+  }, mapLegibleZoom)).toMatch(/^(every card in view|legible, from its first card)$/);
 });
