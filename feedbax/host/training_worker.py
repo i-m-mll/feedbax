@@ -552,6 +552,11 @@ def _run(
     checkpoints = []
     checkpoint_proofs: dict[str, tuple[ContentTreeRef | None, ContentObjectRef | None]] = {}
     latest_metric_arrays: MetricArrays = {}
+    dimensioned: set[tuple[str, ...]] = set()
+
+    def shown_summary(arrays: MetricArrays) -> dict[str, Any]:
+        return summary_metrics({path: array for path, array in arrays.items() if path not in dimensioned})
+
     metric_prefix = None
     method_provenance = asdict(method.source) | {"key": method.key}
     provenance = {"method": method_provenance, "request_id": launch.request_id, "binding_sha256": binding_sha256}
@@ -574,7 +579,7 @@ def _run(
             failure_kind="nan_guard" if kind == "diverged" else None,
             checkpoint_custody=committed,
             artifacts=[train_metric_artifact(metric_prefix, replica_ids)] if metric_prefix is not None else [],
-            summary_metrics=summary_metrics(latest_metric_arrays), metadata={"error": error} if error else {},
+            summary_metrics=shown_summary(latest_metric_arrays), metadata={"error": error} if error else {},
             provenance=Provenance(metadata=provenance),
             inherited_terminal_checkpoint=inherited,
             terminal_certification=TrainingRunCertification(
@@ -601,6 +606,8 @@ def _run(
         completed = prepared.clock.completed_updates
         seed = prepared.clock.seed
         metric_prefix = prepared.starting_metrics if resume is not None else None
+        descriptions = method.metric_descriptions(spec.trial_documents.objective, trial_binding.settings)
+        dimensioned.update(description.path for description in descriptions if description.dims)
         inherited_metrics = read_metric_prefix(
             store, metric_prefix, completed=completed, origin=prepared.clock.segment_start,
         )
@@ -643,7 +650,7 @@ def _run(
         events.phase("running")
         events.append("progress", {
             "completed_updates": completed, "total_updates": target, "elapsed_seconds": events.elapsed(),
-            "metrics": summary_metrics(latest_metric_arrays),
+            "metrics": shown_summary(latest_metric_arrays),
         })
         evaluate_checkpoint = None
         if "FEEDBAX_HOST_LIVE_EVALUATE" in os.environ:
@@ -661,6 +668,7 @@ def _run(
         last_progress = float("-inf")
         last_frame = -1
         labels = method.metric_labels(spec.trial_documents.objective)
+        shown = {path for path, _ in labels}
         metric_problem: str | None = None
 
         def publish_progress() -> None:
@@ -670,18 +678,22 @@ def _run(
                 reductions = {}
                 for arrays in pending:
                     for path, array in arrays.items():
+                        if path not in shown:
+                            continue
                         reduction = reductions.get(path)
                         for value in array.tolist():
                             reduction = _accumulate_metric(reduction, value)
                         reductions[path] = reduction
-                if reduction_start == start_boundary and (undeclared := undeclared_metrics(labels, reductions)):
+                if reduction_start == start_boundary and (
+                    undeclared := undeclared_metrics(delta.descriptions, pending[0])
+                ):
                     metric_problem = (
                         f"{method.label or method.key} reports {', '.join('.'.join(path) for path in undeclared)}, "
                         "which it does not declare."
                     )
                 events.append("progress", {
                     "completed_updates": completed, "total_updates": target,
-                    "elapsed_seconds": last_progress, "metrics": summary_metrics(latest_metric_arrays),
+                    "elapsed_seconds": last_progress, "metrics": shown_summary(latest_metric_arrays),
                     "metric_interval": {
                         "start_exclusive": reduction_start, "end_inclusive": completed,
                         "series": [
@@ -739,7 +751,10 @@ def _run(
             }})
             last_frame = completed
 
-        delta = MetricDelta(start=completed, previous=metric_prefix, inherited=latest_metric_arrays)
+        delta = MetricDelta(
+            start=completed, previous=metric_prefix, inherited=latest_metric_arrays,
+            descriptions=descriptions,
+        )
 
         def record_block(block, batch) -> None:
             nonlocal state, completed, latest_metric_arrays

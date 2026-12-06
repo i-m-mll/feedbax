@@ -35,7 +35,7 @@ def test_term_metrics_follow_the_objective_with_one_entry_per_family():
         ("grad_norm",),
         ("loss_term_coverage", "zeta"), ("loss_term_coverage", "effort"), ("loss_term_coverage", "alpha"),
     ]
-    assert undeclared_metrics(labels, [("train_loss",), ("loss_terms", "off"), ("extra",)]) == (
+    assert undeclared_metrics([path for path, _ in labels], [("train_loss",), ("loss_terms", "off"), ("extra",)]) == (
         ("loss_terms", "off"), ("extra",),
     )
     assert _supervised().metric_names == {"train_loss", "grad_norm"}
