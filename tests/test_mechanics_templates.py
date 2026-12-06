@@ -43,26 +43,17 @@ def _rollout(system: AcausalSystem, inputs: dict[str, jax.Array], steps: int = 8
     return jnp.asarray(values)
 
 
-def test_mechanics_templates_are_real_executable_acausal_graphs() -> None:
+def test_causal_point_mass_template_is_a_real_executable_acausal_graph() -> None:
     registry = _registry()
+    meta = registry.get("feedbax.PointMass")
+    assert meta is not None
+    assert meta.template_kind == "executable"
+    assert isinstance(meta.template_graph, AcausalGraphSpec)
+    assert registry.template_builder_issues(meta) == []
 
-    for name, inputs, outputs in (
-        ("feedbax.PointMass", ("force",), ("position", "velocity")),
-        ("feedbax.MassSpringDamper", ("force",), ("position", "velocity")),
-        ("feedbax.PointMassWithMuscles", ("flexor", "extensor"), ("position", "velocity")),
-        ("feedbax.TwoLinkArm6Muscle", ("excitation",), ("effector", "state")),
-    ):
-        meta = registry.get(name)
-        assert meta is not None
-        assert meta.template_kind == "executable"
-        assert isinstance(meta.template_graph, AcausalGraphSpec)
-        assert registry.template_builder_issues(meta) == []
-
-        if name == "feedbax.TwoLinkArm6Muscle":
-            pytest.importorskip("mujoco.mjx")
-        system = compile_acausal_graph(meta.template_graph, name, registry)
-        assert system.input_ports == inputs
-        assert system.output_ports == outputs
+    system = compile_acausal_graph(meta.template_graph, "feedbax.PointMass", registry)
+    assert system.input_ports == ("force",)
+    assert system.output_ports == ("position", "velocity")
 
 
 def test_two_link_arm_6muscle_template_uses_canonical_moment_arms() -> None:

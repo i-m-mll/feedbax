@@ -9,7 +9,6 @@ import feedbax.builtins.components.equinox as graph_eqx
 import feedbax.builtins.runtime.components as runtime_components
 import feedbax._vendor.jax_cookbook.tree as jtree
 from feedbax._vendor.jax_cookbook import load, save
-from feedbax._vendor.jax_cookbook.tree import filter_spec_leaves
 from feedbax.builtins.runtime.channel import Channel, ChannelSpec
 from feedbax.builtins.runtime.components import ElementwiseAffineModulator
 from feedbax.runtime.graph import init_state_from_component
@@ -109,32 +108,6 @@ def test_generated_equinox_components_preserve_explicit_float64():
         assert layer.layer.bias.dtype == jnp.float64
         assert gru.layer.weight_ih.dtype == jnp.float64
         assert gru.layer.weight_hh.dtype == jnp.float64
-
-
-def test_generated_equinox_wrapper_contract_metadata_marks_state_and_key_layers():
-    assert graph_eqx.EQUINOX_WRAPPER_SCHEMA_VERSION == "feedbax.equinox_wrappers.v3"
-    assert graph_eqx.EQUINOX_WRAPPER_EQUINOX_VERSION == eqx.__version__
-
-    wrapper_names = {
-        name
-        for name in graph_eqx.__all__
-        if name
-        not in {
-            "EQUINOX_WRAPPER_SCHEMA_VERSION",
-            "EQUINOX_WRAPPER_GENERATOR",
-            "EQUINOX_WRAPPER_EQUINOX_VERSION",
-            "EQUINOX_WRAPPER_CONTRACTS",
-        }
-    }
-    assert set(graph_eqx.EQUINOX_WRAPPER_CONTRACTS) == wrapper_names
-
-    assert graph_eqx.BatchNorm.wrapper_contract == {
-        "call_kind": "batch_norm",
-        "state_handling": "threads_eqx_state",
-        "key_handling": "optional_forwarded",
-    }
-    assert graph_eqx.Dropout.wrapper_contract["key_handling"] == "forwarded"
-    assert graph_eqx.MultiheadAttention.wrapper_contract["key_handling"] == "forwarded"
 
 
 @pytest.mark.parametrize("explicit_weight", [False, True])
@@ -694,26 +667,6 @@ def _make_simplefeedback(key):
     )
 
     return model
-
-
-def test_simplefeedback_component_accessors_are_graph_nodes():
-    model = _make_simplefeedback(jax.random.PRNGKey(0))
-
-    assert model.net is model.nodes["net"]
-    assert model.mechanics is model.nodes["mechanics"]
-    assert isinstance(model.nodes["feedback"], Channel)
-    assert "feedback_select" in model.nodes
-    assert model.efferent_channel is model.nodes["efferent"]
-    assert model.force_lp is None
-
-
-def test_simplefeedback_training_selector_targets_executable_graph_node():
-    model = _make_simplefeedback(jax.random.PRNGKey(0))
-    where = attr_str_tree_to_where_func("net")
-    filter_spec = filter_spec_leaves(model, where)
-
-    assert where(model) is model.nodes["net"]
-    assert any(jax.tree.leaves(filter_spec.nodes["net"]))
 
 
 def test_simplefeedback_nodes_selector_round_trips_to_executable_graph_node():

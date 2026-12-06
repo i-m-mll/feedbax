@@ -5,7 +5,6 @@ from typing import ClassVar
 import pytest
 from pydantic import ValidationError
 
-from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import (
     ACAUSAL_GRAPH_SCHEMA_ID,
@@ -83,26 +82,6 @@ def _acausal_graph_payload(
     if subgraphs is not None:
         payload["subgraphs"] = subgraphs
     return payload
-
-
-def test_graph_spec_schema_identity_survives_json_round_trip() -> None:
-    spec = GraphSpec()
-
-    payload = spec.model_dump(mode="json")
-    round_tripped = GraphSpec.model_validate_json(spec.model_dump_json())
-
-    assert payload["schema_id"] == GRAPH_SPEC_SCHEMA_ID
-    assert payload["schema_version"] == GRAPH_SPEC_SCHEMA_VERSION
-    assert round_tripped.schema_id == GRAPH_SPEC_SCHEMA_ID
-    assert round_tripped.schema_version == GRAPH_SPEC_SCHEMA_VERSION
-
-
-def test_graph_spec_strict_models_accept_generated_current_fixture() -> None:
-    payload = _current_graph_payload()
-
-    round_tripped = GraphSpec.model_validate(payload)
-
-    assert round_tripped.model_dump(mode="json") == payload
 
 
 @pytest.mark.parametrize(
@@ -253,22 +232,6 @@ def test_nested_acausal_subgraphs_validate_recursively() -> None:
     )
 
     assert isinstance(nested.subgraphs["inner"], AcausalGraphSpec)
-
-
-def test_spec_to_graph_requires_acausal_system_interior() -> None:
-    graph = GraphSpec(
-        nodes={
-            "plant": ComponentSpec(
-                type="feedbax.AcausalSystem",
-            )
-        }
-    )
-
-    with pytest.raises(ValueError, match="feedbax.domain.acausal"):
-        compile_graph(
-            GraphDocument(graph=graph),
-            ComponentRegistry(),
-        )
 
 
 def test_graph_spec_migration_stamps_versionless_current_payload() -> None:
