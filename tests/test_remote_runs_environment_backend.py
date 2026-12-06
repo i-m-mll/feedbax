@@ -40,7 +40,7 @@ from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, Stud
 from tests.support import external_method_witness
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import private_host as host_fixture, wait_until
+from tests.support.host import private_host as host_fixture, until_exists, wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
@@ -52,8 +52,8 @@ PROFILE = "environment-machine"
 PACKAGE = "remote_method_probe"
 
 
-def _environment(repository: Path, hold: Path) -> Path:
-    """A uv project whose package alone supplies the Train method; a Train holds while ``hold`` exists."""
+def _environment(repository: Path, release: Path) -> Path:
+    """A uv project whose package alone supplies the Train method; a Train holds until ``release`` exists."""
     package = repository / "src" / PACKAGE
     package.mkdir(parents=True)
     (package / "__init__.py").write_text("from . import methods  # noqa: F401\n")
@@ -63,12 +63,7 @@ def _environment(repository: Path, hold: Path) -> Path:
     (package / "methods.py").write_text(witness.replace(entry, entry + "    jax.debug.callback(_hold, ctx.step)\n") + f"""
 
 def _hold(_step):
-    deadline = time.monotonic() + {HANG_SECONDS}
-    while Path({str(hold)!r}).exists():
-        if time.monotonic() > deadline:
-            raise TimeoutError("The test did not release the held Train")
-        time.sleep(.05)
-""")
+{until_exists(repr(str(release)), indent="    ")}""")
     (repository / "pyproject.toml").write_text('[project]\nname = "remote-method-probe"\nversion = "0.1"\n')
     interpreter = _interpreter(repository / ".venv", package.parent)
     (site,) = (repository / ".venv/lib").glob("python*/site-packages")
@@ -197,10 +192,9 @@ def test_a_project_in_its_own_environment_trains_on_the_apps_machine(host, tmp_p
 
 
 def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
-    hold = tmp_path / "hold"
-    hold.touch()
+    release = tmp_path / "release"
     repository = tmp_path / "repository"
-    interpreter = _environment(repository, hold)
+    interpreter = _environment(repository, release)
     folder = repository / "project"
     store = (tmp_path / "results").resolve()
     _project(folder, store)
@@ -286,7 +280,7 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
                 wait_until(lambda: venue.jobs(job_id=stopped)[0]["outcome"] is not None)
 
             trained = rows["train"]["job_id"]
-            hold.unlink()
+            release.touch()
             collected = wait_until(lambda: venue.session_status()["collections"].get(trained))
             assert SuccessView(ImmutableArtifactBlobProvider(store)).attempt_ref(trained).sha256 == collected
             assert not host.jobs(job_id=trained)

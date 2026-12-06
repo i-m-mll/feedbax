@@ -88,6 +88,7 @@ class RemoteRunsOwner(Protocol):
 
     def state(self, after: int | None = None) -> RemoteRunsState | None:
         """The current document, or None when its version is still ``after``."""
+        ...
 
     def quote_machine(self, body: RemoteQuoteRequest) -> StudioMachineQuote: ...
 
@@ -95,6 +96,7 @@ class RemoteRunsOwner(Protocol):
 
     def attest(self, quote_id: UUID, project: str) -> bool:
         """Ask for approval; False when this quote is already staged."""
+        ...
 
     def stage(self, quote_id: UUID, delegation: Delegation) -> None: ...
 
@@ -102,12 +104,15 @@ class RemoteRunsOwner(Protocol):
 
     def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
         """Stop the jobs it owns on open machines; the others are not in the reply."""
+        ...
 
     def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob | None:
         """Resume on the machine, or None when the job is not on a reachable machine."""
+        ...
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         """Mark an observed job seen, or None when no machine holds it."""
+        ...
 
     def close(self, session_id: UUID) -> None: ...
 
@@ -840,8 +845,8 @@ class ProjectRemoteRuns:
         keys = tuple(row.key for row in expansion if row.action == "submit" and row.key not in refused)
         if not keys:
             raise JobConflict(next(iter(refused.values()), "There are no saved rows to start."))
-        selected = [reviewed.plan.row(key) for key in keys]
-        if not all(isinstance(run, PlannedRun) for run in selected):
+        selected = [run for key in keys if isinstance(run := reviewed.plan.row(key), PlannedRun)]
+        if len(selected) != len(keys):
             raise JobConflict("This machine cannot run the selection.")
         if any(run.kind not in {"train", "evaluate"} for run in selected):
             raise JobConflict("This machine cannot run the selection.")
