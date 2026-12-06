@@ -42,6 +42,7 @@ NATIVE_THREAD_ENV_VARS = (
 )
 AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 DEFAULT_AUTO_WORKERS = 12
+SERIAL_FILE_LIMIT = 2
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
 REQUIRED_FINGERPRINT_FIELDS = (
@@ -314,8 +315,17 @@ def shared_cache_root(repo_root: Path) -> Path:
     return common_dir / "feedbax_test_cache"
 
 
-def auto_worker_count() -> int:
-    """Bound automatic process fanout independently of the machine's core count."""
+def auto_worker_count(selection: Sequence[Path] | None = ()) -> int:
+    """Workers Feedbax wants on an idle machine for a session, bounded independently of the core count.
+
+    `selection` is the paths the session names (empty for the whole suite), or None for a session
+    that runs no tests. A session of one or two test files runs in the pytest process: workers would
+    each import the suite's dependencies for a few tests.
+    """
+    if selection is None:
+        return 0
+    if selection and len(set(selection)) <= SERIAL_FILE_LIMIT and all(path.is_file() for path in selection):
+        return 0
     requested = int(os.environ.get(AUTO_WORKER_ENV, str(DEFAULT_AUTO_WORKERS)))
     if requested < 1:
         raise ValueError(f"{AUTO_WORKER_ENV} must be a positive integer")

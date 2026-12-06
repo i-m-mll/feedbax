@@ -1,7 +1,7 @@
 """Opt-in, local pytest timing diagnostics; no public artifact contract.
 
-CPU is counted for each pytest process and for every process that inherits its `TAG_ENV`,
-which includes Hosts and job workers that leave the pytest process tree.
+CPU and resident memory are counted for each pytest process and for every process that inherits
+its `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree.
 """
 
 from collections import Counter, defaultdict
@@ -28,16 +28,20 @@ def _rusage_seconds(who: int) -> float:
 
 
 class TaggedProcesses:
-    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it.
+    """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it,
+    and the peak resident memory of this process and those together.
 
     The environment read is the one a process was started with, so an xdist worker carries its
     controller's tag, and a nested pytest session's tag lies under the tag of the test that ran it.
-    A process's CPU after its last sample, at most `POLL_SECONDS` per thread, is not counted.
+    A process's CPU after its last sample, at most `POLL_SECONDS` per thread, is not counted, and
+    memory is a peak only over samples: a rise and fall within `POLL_SECONDS` is missed.
     """
 
     def __init__(self, tag: str):
         self.tag = tag
         self.me = os.getpid()
+        self.own = psutil.Process()
+        self.peak_rss = 0
         self.untagged: set[int] = set()
         self.tracked: dict[int, psutil.Process] = {}
         self.cpu: dict[int, float] = {}
@@ -81,13 +85,17 @@ class TaggedProcesses:
                 else:
                     self.tracked[pid] = process
                     self.seen += 1
+            rss = self.own.memory_info().rss
             for pid, process in list(self.tracked.items()):
                 try:
-                    times = process.cpu_times()
+                    with process.oneshot():
+                        times = process.cpu_times()
+                        rss += process.memory_info().rss
                     self.cpu[pid] = times.user + times.system
                 except (psutil.Error, OSError):
                     self.ended_cpu += self.cpu.pop(pid, 0.0)
                     del self.tracked[pid]
+            self.peak_rss = max(self.peak_rss, rss)
 
     def total(self) -> float:
         with self.lock:
@@ -134,6 +142,7 @@ class SuiteProfiler:
         self.workers = set()
         self.worker_ids = set()
         self.worker_cpu = {}
+        self.worker_peak_rss = {}
         self.collected = 0
         self.collection_errors = 0
         self.collection_cpu_seconds = None
@@ -217,6 +226,8 @@ class SuiteProfiler:
         self.worker_errors += int(error is not None)
         if "cpu" in output:
             self.worker_cpu[node.gateway.id] = output["cpu"]
+        if "peak_rss_bytes" in output:
+            self.worker_peak_rss[node.gateway.id] = output["peak_rss_bytes"]
         for key, value in output.get("fixtures", {}).items():
             self.fixtures[key]["count"] += value["count"]
             self.fixtures[key]["seconds"] += value["seconds"]
@@ -239,7 +250,11 @@ class SuiteProfiler:
             "collection_errors": self.collection_errors,
         }
         if hasattr(self.config, "workerinput"):
-            self.config.workeroutput["feedbax_profile"] = {**common, "cpu": own}
+            self.config.workeroutput["feedbax_profile"] = {
+                **common,
+                "cpu": own,
+                "peak_rss_bytes": self.tagged.peak_rss,
+            }
             return
         files = defaultdict(
             lambda: {
@@ -272,6 +287,14 @@ class SuiteProfiler:
             "exitstatus": int(exitstatus),
             **common,
             "cpu": {**own, "workers": dict(sorted(self.worker_cpu.items()))},
+            "memory": {
+                "session_peak_rss_bytes": self.tagged.peak_rss,
+                "worker_peak_rss_bytes": (
+                    dict(sorted(self.worker_peak_rss.items()))
+                    if self.worker_ids
+                    else {"main": self.tagged.peak_rss}
+                ),
+            },
             "worker_count": len(self.worker_ids),
             "active_worker_count": len(self.workers),
             "worker_errors": self.worker_errors,
