@@ -37,6 +37,8 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
+import { mapGroups } from '@/components/pipeline/mapGroups';
+import { stepGroupCommands, type GroupEditing } from './groupCommands';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { labelOf, nameIn, shownDocuments, variantNames, type ShownDocuments, type VariantNames } from './memberLabels';
@@ -61,11 +63,11 @@ import {
   type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioProjectWindowMapProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
-  type StudioClassField, type StudioProjectSnapshot,
+  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
-import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, trialDocumentId } from './authoredEdits';
+import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { stepDocument } from './documentPayload';
 import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
@@ -1953,6 +1955,35 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (windowState.mode === 'map') setWindowState((current) => showProjectWindowView(current, 'runs', focusSlot));
     requestSlotFocus((count) => count + 1);
   };
+  const groups = useMemo(() => mapGroups(plan.steps, saved.presentation?.groups), [plan.steps, saved.presentation?.groups]);
+  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const groupEditing: GroupEditing = {
+    steps: plan.steps, groups, editable: documentEditable,
+    regroup: (name, members, list) => {
+      const files: StudioProjectFilePatch[] = [...members].map(([id, group]) => ({
+        address: { kind: 'step', id }, patches: [group === null ? { op: 'remove', path: '/group' } : { op: 'add', path: '/group', value: group }],
+      }));
+      void perform(async (current) => {
+        const stored = !!current.presentation?.groups?.length;
+        if (list && (stored || list.length)) files.push({ address: presentationAddress, patches: [list.length
+          ? { op: 'add', path: '/groups', value: [...list] } : { op: 'remove', path: '/groups' }] });
+        editor.editFiles(name, files, {
+          reviewedRevision: current.revision, reviewedPresentationRevision: current.presentation_revision,
+        });
+        await editor.flush();
+      }, refuseStep(members.keys().next().value));
+    },
+    present: (list) => {
+      const current = editor.getSnapshot().saved.presentation ?? {};
+      const { groups: _, ...rest } = current;
+      settled();
+      session.savePresentation(list.length ? { ...rest, groups: [...list] } : rest).catch((cause: unknown) => failed(cause));
+    },
+    startRename: setRenamingGroup,
+  };
+  /** The steps a step's Group and Ungroup act on: the selected steps when it is one of them, else itself. */
+  const groupedWith = (target: PlanStepView) => state.selection?.kind === 'steps' && state.selection.stepIds.includes(target.id)
+    ? plan.steps.filter(({ id }) => (state.selection as { stepIds: readonly string[] }).stepIds.includes(id)) : [target];
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -1962,6 +1993,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }),
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
     ...mergeCommand(target),
+    ...stepGroupCommands(groupEditing, groupedWith(target)),
   ];
   /** A wire dragged on the map from `source` to `target` adds a selection of `source` to an input of `target`. */
   function connectSteps(source: string, target: string) {

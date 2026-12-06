@@ -70,7 +70,7 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
 
 export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
   'check' | 'accept' | 'newStep' | 'newSweep' | 'useSet' | 'duplicateStep' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'openRun' | 'resume' | 'forceStop' | 'activity' | 'problems' | 'retry' |
-  'pivot' | 'pin' | 'dismiss' | 'connectPorts' |
+  'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'collapseGroup' | 'hideGroup' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'moveEarlier' | 'moveLater' | 'remove' |
   'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
@@ -79,7 +79,7 @@ const selectionCommands = new Set<StudioCommandId>([
   'run', 'stop', 'forceStop', 'resume', 'openRun', 'check', 'accept', 'newStep', 'newSweep', 'useSet', 'pivot',
   'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'moveEarlier', 'moveLater', 'remove',
   'flip', 'arrange', 'enter', 'leave', 'collapseAll', 'lock', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
-  'renameStep', 'renameElement', 'duplicateStep', 'duplicateRun', 'split', 'merge', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
+  'renameStep', 'renameElement', 'duplicateStep', 'duplicateRun', 'split', 'merge', 'group', 'ungroup', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
   'modelCopy', 'modelCut', 'modelPaste',
 ]);
 
@@ -126,6 +126,8 @@ export type StudioCommand = Command<StudioCommandId> & {
   readonly selectionScoped: boolean;
   /** The object it acts on, such as a step's key, when it acts on one. */
   readonly instance?: string;
+  /** What its accessible name adds to its name, such as the group it puts steps in. */
+  readonly subject?: string;
 };
 
 interface BindingOptions {
@@ -154,7 +156,7 @@ function studioCommand<Id extends StudioCommandId>(
   const label = studioAccessibleName(name, subject);
   const command = {
     id, name, ...enabled ? { enabled } : { enabled, reason }, selectionScoped: selectionCommands.has(id),
-    shortcut: keyboard ? shortcut : undefined, title: studioName(name), label, glyph, instance: instance || undefined,
+    shortcut: keyboard ? shortcut : undefined, title: studioName(name), label, glyph, instance: instance || undefined, subject,
     run: () => invokeGesture(command),
   } as StudioCommand & { readonly id: Id };
   const key = bound ? JSON.stringify([id, name, instance || label]) : '';
