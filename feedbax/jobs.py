@@ -1060,6 +1060,7 @@ class JobService(PlanJobReader):
         parents = {}
         excluded = {}
         retained = {}
+        held = None
         for role, bindings in planned_input_groups(node).items():
             for binding in bindings:
                 reference = binding.member.reference
@@ -1078,6 +1079,18 @@ class JobService(PlanJobReader):
                     if not exact_checkpoint and candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
                         retained[reference.request_id] = ref
                         continue
+                    if exact_checkpoint and candidate is None:
+                        from feedbax.persistence.train_job import held_train_subject
+
+                        updates = (
+                            reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
+                            else (reference.select.batch,)
+                        )
+                        try:
+                            held = held_train_subject(store, reference.request_id, updates)
+                        except OSError as error:
+                            raise ValueError(f"/inputs/{role}: {error}") from error
+                        continue
                     absent = excluded.get(reference.request_id)
                     if absent is None and not exact_checkpoint:
                         absent = self._planned_metric_exclusion(plan, view, reference.request_id)
@@ -1095,7 +1108,7 @@ class JobService(PlanJobReader):
         payload = LightDelivery(
             input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
-            retained=retained,
+            retained=retained, held=held,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )
         profile = self._light_worker

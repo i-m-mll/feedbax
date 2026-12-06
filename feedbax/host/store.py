@@ -1096,7 +1096,7 @@ class Store:
                 best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                 start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                 terminal = canonical_request.get("terminal") if evaluate else None
-                held = canonical_request.get("held") if evaluate else None
+                held = canonical_request.get("held") if evaluate else payload.get("held") if light else None
                 initial = canonical_request.get("initial_model") if evaluate else None
                 synthesized = canonical_request.get("model") if evaluate else None
                 if synthesized is not None:
@@ -1178,19 +1178,21 @@ class Store:
                         })
                         continue
                 elif held is not None:
-                    from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
+                    from feedbax.contracts.effective_success import HeldTrainSubject
                     from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
 
                     try:
-                        launch = BoundEvaluationJobInput.model_validate(payload)
-                        pin = launch.canonical_request.held
-                        assert pin is not None
+                        pin = HeldTrainSubject.model_validate(held)
                         if (
-                            not allow_completion or job["continues"] is not None or job["edges"]
-                            or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
+                            not allow_completion or job["continues"] is not None
+                            or any(edge.get("authenticated_completion") for edge in job["edges"])
+                            or (evaluate and job["edges"])
+                            or selected is None or pin.producer.id != checkpoint.get("request_id")
+                            or tuple(source.pointer.completed_updates for source in pin.checkpoints)
+                            != selected.coordinates
                         ):
                             raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
-                        store = self._success_view(str(launch.manifest_root)).store
+                        store = self._success_view(payload["manifest_root"]).store
                         for source in pin.checkpoints:
                             read_retained_checkpoint(store, source, pin.producer)
                     except (OSError, TypeError, ValueError, KeyError) as error:
