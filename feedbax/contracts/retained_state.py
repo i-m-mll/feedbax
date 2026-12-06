@@ -4,7 +4,7 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from math import prod
 
-from feedbax.contracts.dataset import FieldDType, FieldDescriptor
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor, element_axes
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import ANGLE, LENGTH, TIME, SignalSpace
 from feedbax.contracts.model_delay import ModelDelayCarry
@@ -95,15 +95,12 @@ def delay_state_field(
     shape: tuple[int, ...],
     dtype: FieldDType,
 ) -> RetainedStateField:
-    """Name an independent delay leaf, with its history and signal component axes."""
-    name = "/".join((*scope, delay.model_wire_id, delay.model_delay_id))
-    history = (f"{name}:history",) if delay.steps > 1 else ()
-    signal = name + pointer(path) if path else name
-    axes = (signal,) if len(shape) == 1 else tuple(f"{signal}:axis{axis}" for axis in range(len(shape)))
+    """Name an independent delay leaf by its address; a buffer over several steps puts its history axis first."""
     key = semantic_key("model", "carry", scope, delay.model_delay_id, wire=delay.model_wire_id)
+    key = key + pointer(path) if path else key
+    stored = (delay.steps, *shape) if delay.steps > 1 else shape
     return RetainedStateField(
-        key + pointer(path) if path else key, (*history, *axes), None if path else delay.units, dtype,
-        shape=(delay.steps, *shape) if history else shape,
+        key, element_axes(key, stored), None if path else delay.units, dtype, shape=stored,
     )
 
 

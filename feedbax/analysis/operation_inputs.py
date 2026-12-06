@@ -11,7 +11,7 @@ import jax
 from feedbax.contracts.base import ValidationFailure
 from feedbax.contracts.model_input import DocumentInput, TaskInputSource
 from feedbax.contracts.dataset import FieldDType, FieldDescriptor
-from feedbax.contracts.operation import DatasetInputPort, DatasetPort
+from feedbax.contracts.operation import DatasetInputPort, DatasetPort, stacking_dimensions
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset
 
@@ -43,22 +43,6 @@ def sample_operation_task[Prepared: (TrialExecution, PreparedTrialExecution)](
     key = jax.random.key(seed if seed is not None else 0)
     trials, keys = sample_evaluation_trials(execution.task, TaskParameters(), key=key, trial_ids=ids)
     return SampledTask(prepared, ids, trials, keys)
-
-
-def _leading(name: str, actual: FieldDescriptor | None, required: FieldDescriptor) -> tuple[str, ...]:
-    count = len(actual.dims) - len(required.dims) if actual is not None else -1
-    if (
-        actual is None
-        or count < 0
-        or actual.dims[count:] != required.dims
-        or (required.units is not None and actual.units != required.units)
-        or (required.frame is not None and actual.frame != required.frame)
-    ):
-        raise ValueError(
-            f"Dataset field {name!r} requires {required.dims}, after any stacking dimensions, "
-            "with the declared units and frame."
-        )
-    return actual.dims[:count]
 
 
 class OperationParametersInvalid(ValueError):
@@ -141,12 +125,12 @@ def verify_dataset(
     variables = dict(port.variables)
     if parameters is not None:
         variables.update(port.chosen_variables(parameters))
-    leading = {_leading(name, descriptor.variables.get(name), field) for name, field in variables.items()}
+    leading = {stacking_dimensions(name, descriptor.variables.get(name), field) for name, field in variables.items()}
     if len(leading) > 1:
         raise ValueError(f"Dataset variables have different stacking dimensions: {sorted(leading)}")
     stacking = leading.pop() if leading else ()
     for name, field in port.coordinates.items():
-        dims = _leading(name, descriptor.coords.get(name), field)
+        dims = stacking_dimensions(name, descriptor.coords.get(name), field)
         if [dim for dim in stacking if dim in dims] != list(dims):
             raise ValueError(f"Dataset coordinate {name!r} is stacked on {dims}, outside {stacking}.")
     if check_dtypes:

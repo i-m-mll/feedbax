@@ -334,6 +334,23 @@ def require_dataset_port(actual: DatasetPort, expected: DatasetPort, *, fields: 
     return actual
 
 
+def stacking_dimensions(name: str, actual: FieldDescriptor | None, required: FieldDescriptor) -> tuple[str, ...]:
+    """The dimensions stacked in front of a field that ends in ``required``'s dimensions and metadata."""
+    count = len(actual.dims) - len(required.dims) if actual is not None else -1
+    if (
+        actual is None
+        or count < 0
+        or actual.dims[count:] != required.dims
+        or (required.units is not None and actual.units != required.units)
+        or (required.frame is not None and actual.frame != required.frame)
+    ):
+        raise ValueError(
+            f"Dataset field {name!r} requires {required.dims}, after any stacking dimensions, "
+            "with the declared units and frame."
+        )
+    return actual.dims[:count]
+
+
 def require_dataset_fields(
     actual: Mapping[str, FieldDescriptor],
     expected: Mapping[str, FieldDescriptor],

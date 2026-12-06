@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.model_anchors import anchored_outputs
-from feedbax.contracts.dataset import FieldDType, FieldDescriptor
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor, element_axes
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
@@ -99,7 +99,7 @@ def _per_step(field: FieldDescriptor) -> bool:
 
 
 def _axes(key: str, shape: tuple[int, ...], leading: tuple[str, ...]) -> tuple[str, ...]:
-    return (*leading, *(f"{key}:axis{index}" for index in range(len(shape))))
+    return (*leading, *element_axes(key, shape))
 
 
 def declare_evaluation_fields(

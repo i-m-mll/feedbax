@@ -9,6 +9,8 @@ from feedbax.builtins.operations import TrialSpeedParameters, trial_speed
 from feedbax.compiler.model_signals import boundary_signal_port
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.objective_document import StoredObjectiveDocument
+from feedbax.contracts.dataset import FieldDescriptor
+from feedbax.contracts.operation import chosen_axis, chosen_field, stacking_dimensions
 from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.semantic_values import semantic_key
@@ -397,8 +399,9 @@ def test_studio_edits_an_evaluate_s_kept_fields_by_label(tmp_path):
 
 
 def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
-    """Catches a carry that a retention list cannot name, that Studio cannot offer by label, or that is kept with
-    values other than those a raw-states Evaluate records."""
+    """Catches a carry that a retention list cannot name, that Studio cannot offer by label, that is kept with
+    values other than those a raw-states Evaluate records, whose elements an operation cannot select, or an
+    Analyze that Plan accepts although its chosen field cannot match the kept carry."""
     from fastapi.testclient import TestClient
 
     from feedbax.web.app import create_app
@@ -422,9 +425,17 @@ def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
     narrowed = plan(kept)
     assert not narrowed.diagnostics
     per_trial = {key for key, field in full.items() if not {"transition", "state_time"} & set(field.dims)}
-    assert next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables.keys() == (
-        per_trial | set(kept)
-    )
+    planned = next(run for run in narrowed.runs if run.kind == "evaluate").dataset_port.variables
+    assert planned.keys() == per_trial | set(kept)
+    elements = chosen_field(_HIDDEN, FieldDescriptor(dims=("trial", "state_time", chosen_axis(0))))
+    assert stacking_dimensions(_HIDDEN, planned[_HIDDEN], elements) is not None
+
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _HIDDEN
+    refused = plan(kept)
+    assert [(diagnostic.step, diagnostic.path.split(".")[-2:]) for diagnostic in refused.diagnostics] == [
+        ("analysis-0", ["inputs", "states"]),
+    ]
+    raw["steps"]["analysis-0"]["base"]["inline"]["operations"]["speed"]["params"]["velocity"] = _output("velocity")
 
     write_project(tmp_path / "kept", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
@@ -442,4 +453,5 @@ def test_a_retention_list_keeps_a_recurrent_network_s_hidden_state(tmp_path):
     }
     assert selected.descriptor.variables.keys() == recorded | set(kept)
     np.testing.assert_allclose(selected.data(_HIDDEN), raw_states.data(_HIDDEN), rtol=1e-6)
+    assert stacking_dimensions(_HIDDEN, selected.descriptor.variables[_HIDDEN], elements) is not None
     assert np.abs(selected.data(_HIDDEN)).max() > 0
