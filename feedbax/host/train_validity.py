@@ -221,11 +221,11 @@ def _reprepare(
     from feedbax.contracts.train_settings import normalize_train_method
     from feedbax.persistence.method_checkpoint import materialize_checkpoint_content, verify_method_checkpoint_content
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _decode_train, bind_train_datasets,
-        resolve_training_request_binding, train_dataset_inputs,
+        BoundStudioTrainingJobInput, CanonicalTrainRequestBinding, _decode_train, resolve_training_request_binding,
+        train_dataset_inputs,
     )
     from feedbax.contracts.request_identity import decode_request
-    from feedbax.host.training_worker import _prepare_train
+    from feedbax.host.training_worker import _prepare_train, bind_train_datasets
 
     request = replay.request
     documents = {ref.sha256: ref for ref in request.documents}

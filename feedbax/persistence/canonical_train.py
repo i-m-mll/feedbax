@@ -29,11 +29,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import read_imported_model
 
 if TYPE_CHECKING:
-    from contextlib import ExitStack
-
-    from feedbax.contracts.operation import DatasetPort
     from feedbax.contracts.request_identity import DecodedRequest
-    from feedbax.dataset import Dataset
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
@@ -169,34 +165,6 @@ def train_attempt_path(root: Path, run_id: str) -> Path:
     if re.fullmatch(r"[A-Za-z0-9_-]+", run_id) is None:
         raise ValueError("job id must be a single identifier")
     return root / "checkpoints" / run_id
-
-
-def bind_train_datasets(
-    launch: ResolvedTrainBinding, views: ExitStack, *, ports: Mapping[str, DatasetPort],
-) -> dict[str, Dataset]:
-    """Open the Dataset each declared role reads, from the producer receipts the Host delivered."""
-    from feedbax.analysis.operation_inputs import verify_dataset
-    from feedbax.host.light_jobs import dataset_member
-    from feedbax.persistence.dataset import open_stored_dataset
-    from feedbax.persistence.effective_success import SuccessView
-
-    references = launch.canonical_request.datasets
-    if launch.dataset_inputs.keys() != {reference.request_id for reference in references.values()}:
-        raise ValueError("Train delivery does not bind exactly the producers of its dataset inputs.")
-    store = ImmutableArtifactBlobProvider(launch.manifest_root)
-    view = SuccessView(store)
-    decoded = view.read_request(launch.request)
-    datasets = {}
-    for role, reference in references.items():
-        (member,) = decoded.inputs[role]
-        bound = view.resolve(decoded, member, launch.dataset_inputs[reference.request_id])
-        dataset = views.enter_context(open_stored_dataset(store, dataset_member(bound)))
-        try:
-            verify_dataset(dataset, ports[role], check_dtypes=True)
-        except ValueError as error:
-            raise ValueError(f"/inputs/{role}: {error}") from error
-        datasets[role] = dataset
-    return datasets
 
 
 def read_collected_train_job(launch: ResolvedTrainBinding) -> TrainJobEntry:

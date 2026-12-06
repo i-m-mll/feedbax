@@ -24,7 +24,8 @@ if TYPE_CHECKING:
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
     from feedbax.runtime.graph import Graph
     from feedbax.execution.trial_execution import TrialExecution
-    from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, VerifiedTrainBinding
+    from feedbax.contracts.operation import DatasetPort
+    from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, ResolvedTrainBinding, VerifiedTrainBinding
     from feedbax.training.method_runtime import TrainingLoop
     from feedbax.training.methods import TrainingState
     from feedbax.host.model_checkpoint import SemanticModelWriter
@@ -215,6 +216,35 @@ class _PreparedTrain:
     templates: tuple[Graph, ...]
     starting_validity: ContentTreeRef | None
     starting_metrics: ContentObjectRef | None
+
+
+def bind_train_datasets(
+    launch: ResolvedTrainBinding, views: ExitStack, *, ports: Mapping[str, DatasetPort],
+) -> dict[str, Dataset]:
+    """Open the Dataset each declared role reads, from the producer receipts the Host delivered."""
+    from feedbax.analysis.operation_inputs import verify_dataset
+    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.effective_success import SuccessView
+
+    references = launch.canonical_request.datasets
+    if launch.dataset_inputs.keys() != {reference.request_id for reference in references.values()}:
+        raise ValueError("Train delivery does not bind exactly the producers of its dataset inputs.")
+    store = ImmutableArtifactBlobProvider(launch.manifest_root)
+    view = SuccessView(store)
+    decoded = view.read_request(launch.request)
+    datasets = {}
+    for role, reference in references.items():
+        (member,) = decoded.inputs[role]
+        bound = view.resolve(decoded, member, launch.dataset_inputs[reference.request_id])
+        dataset = views.enter_context(open_stored_dataset(store, dataset_member(bound)))
+        try:
+            verify_dataset(dataset, ports[role], check_dtypes=True)
+        except ValueError as error:
+            raise ValueError(f"/inputs/{role}: {error}") from error
+        datasets[role] = dataset
+    return datasets
 
 
 def _prepare_train(
@@ -457,7 +487,7 @@ def _run(
     from feedbax.runtime._graph_key_schedule import derive_key
     from feedbax.training.methods import labelled_metrics, undeclared_metrics
     from feedbax.persistence.canonical_train import (
-        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, bind_train_datasets, read_collected_train_job,
+        BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
     )
     from feedbax.execution.trial_execution import sample_trial
