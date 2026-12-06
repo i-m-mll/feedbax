@@ -11,7 +11,8 @@ The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FI
 `round` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
 test that is not marked `round` at the call. Starts by a child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
 Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
-`private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
+`private_host` is a started Host there. The session-end sweep fails the run if a Host is left. The default
+Host root (`FEEDBAX_HOST_ROOT`) is a file for the whole session, so nothing reads or writes `~/.feedbax/host`.
 
 `inline_host` is a Host in the pytest process whose jobs run in it too (`tests/support/inline_host.py`); it starts
 no process and is shared and cleaned up like `host`. `local_host` is a Host of the test's own in the pytest
@@ -370,6 +371,16 @@ class _Served:
     def stop(self) -> None:
         if self.started is not None:
             _client(self.started.root).shutdown()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _default_root_is_a_file(tmp_path_factory) -> Iterator[None]:
+    """Make the default Host root a file, so that a Host no fixture gave a root fails at once, here or in a child."""
+    root = tmp_path_factory.getbasetemp() / "default-host-root"
+    root.touch()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("FEEDBAX_HOST_ROOT", str(root))
+        yield
 
 
 @pytest.fixture(scope="session")
