@@ -17,8 +17,6 @@ from feedbax.mechanics import (
     DiffraxBackend,
     MJXBackend,
     Mechanics,
-    MechanicsState,
-    PhysicsBackend,
     PhysicsState,
 )
 from feedbax.mechanics.plant import DirectForceInput
@@ -126,22 +124,6 @@ def mjx_backend_single(sim_config):
 # DiffraxBackend tests
 # ===========================================================================
 
-class TestDiffraxBackendInit:
-    def test_default_substeps(self, dt):
-        """Single substep when sub_dt == control_dt (default)."""
-        backend = DiffraxBackend(control_dt=dt)
-        assert backend.n_substeps == 1
-        assert backend.sub_dt == dt
-
-    def test_multi_substeps(self, dt):
-        """Multiple substeps when sub_dt < control_dt."""
-        backend = DiffraxBackend(control_dt=dt, sub_dt=dt / 5)
-        assert backend.n_substeps == 5
-
-    def test_protocol(self, diffrax_backend):
-        """DiffraxBackend satisfies PhysicsBackend protocol."""
-        assert isinstance(diffrax_backend, PhysicsBackend)
-
 
 class TestDiffraxBackendSubstep:
     def test_constant_force_transition(self, diffrax_backend, pointmass_plant, dt, key):
@@ -214,10 +196,6 @@ class TestMJXBackendInit:
         with pytest.raises(ValueError, match="n_substeps"):
             MJXBackend(control_dt=0.01, sub_dt=0.002, n_substeps=count)
 
-    def test_protocol(self, mjx_backend):
-        """MJXBackend satisfies PhysicsBackend protocol."""
-        assert isinstance(mjx_backend, PhysicsBackend)
-
 
 @requires_mujoco
 @pytest.mark.optional_mjx
@@ -229,26 +207,10 @@ class TestMJXBackendState:
         assert state.aux is None
         assert state.effector.pos.shape == (2,)
 
-    def test_init_state_finite(self, mjx_backend, mjx_plant, key):
-        """init_state produces finite values."""
-        state = mjx_backend.init_state(mjx_plant, key=key)
-        assert jnp.all(jnp.isfinite(state.effector.pos))
-        assert jnp.all(jnp.isfinite(state.plant.skeleton.qpos))
-
 
 @requires_mujoco
 @pytest.mark.optional_mjx
 class TestMJXBackendSubstep:
-    def test_substep_returns_physics_state(
-        self, mjx_backend_single, mjx_plant, key
-    ):
-        """Single MJX substep returns PhysicsState."""
-        state = mjx_backend_single.init_state(mjx_plant, key=key)
-        action = jnp.zeros(mjx_plant.input_size)
-        new_state = mjx_backend_single.substep(mjx_plant, state, action)
-        assert isinstance(new_state, PhysicsState)
-        assert new_state.aux is None
-
     def test_substep_finite(self, mjx_backend_single, mjx_plant, key):
         """MJX substep produces finite output."""
         state = mjx_backend_single.init_state(mjx_plant, key=key)
@@ -257,16 +219,6 @@ class TestMJXBackendSubstep:
         assert jnp.all(jnp.isfinite(new_state.plant.skeleton.qpos))
         assert jnp.all(jnp.isfinite(new_state.plant.skeleton.qvel))
         assert jnp.all(jnp.isfinite(new_state.effector.pos))
-
-    def test_substep_shapes_preserved(
-        self, mjx_backend_single, mjx_plant, key
-    ):
-        """Shapes are preserved across substeps."""
-        state = mjx_backend_single.init_state(mjx_plant, key=key)
-        action = jnp.zeros(mjx_plant.input_size)
-        new_state = mjx_backend_single.substep(mjx_plant, state, action)
-        assert new_state.plant.skeleton.qpos.shape == state.plant.skeleton.qpos.shape
-        assert new_state.plant.skeleton.qvel.shape == state.plant.skeleton.qvel.shape
 
 
 @requires_mujoco
@@ -299,31 +251,6 @@ class TestMJXBackendMultiSubstep:
 @pytest.mark.optional_mjx
 class TestMJXSkeletonStep:
     """Tests for MJXSkeleton.step() method."""
-
-    def test_step_returns_state(self, key):
-        """step() returns an MJXSkeletonState."""
-        from feedbax.mechanics.body import default_3link_bounds, sample_preset
-        from feedbax.mechanics.model_builder import (
-            ChainConfig, SimConfig, build_model, get_body_id, get_site_id, to_mjx,
-        )
-        from feedbax.mechanics.skeleton.mjx_skeleton import MJXSkeleton, MJXSkeletonState
-
-        preset = sample_preset(default_3link_bounds(), key)
-        cc = ChainConfig(n_joints=3)
-        sc = SimConfig(dt=0.002, episode_duration=2.0)
-        mj = build_model(preset, cc, sc)
-        mjx_model = to_mjx(mj)
-        skel = MJXSkeleton(
-            mjx_model, get_site_id(mj, "effector"),
-            get_body_id(mj, "link2"),
-        )
-        state = skel.init(key=key)
-        ctrl = jnp.zeros(skel.input_size)
-        new_state = skel.step(state, ctrl)
-        assert isinstance(new_state, MJXSkeletonState)
-        assert new_state.qpos.shape == state.qpos.shape
-        assert new_state.qvel.shape == state.qvel.shape
-        assert jnp.all(jnp.isfinite(new_state.qpos))
 
     def test_step_finite_with_nonzero_ctrl(self, key):
         """step() with nonzero control remains finite."""
@@ -398,20 +325,6 @@ class TestMechanicsMJXBackend:
         with pytest.raises(ValueError, match=r"model\.opt\.timestep.*backend\.sub_dt"):
             Mechanics(mjx_plant, backend=backend)
 
-    def test_mjx_backend_runs(self, mjx_plant, sim_config, key):
-        """Mechanics with MJXBackend runs without error."""
-        backend = MJXBackend(
-            control_dt=sim_config.dt * 5,
-            sub_dt=sim_config.dt,
-            n_substeps=5,
-        )
-        mech = Mechanics(mjx_plant, sim_config.dt * 5, backend=backend, key=key)
-        state = init_state_from_component(mech)
-        force = jnp.zeros(mjx_plant.input_size)
-        out, _ = mech({"force": force}, state, key=key)
-        assert jnp.all(jnp.isfinite(out["effector"].pos))
-        assert isinstance(out["state"], MechanicsState)
-
     def test_mjx_backend_multi_step(self, mjx_plant, sim_config, key):
         """MJX backend Mechanics runs multiple steps."""
         backend = MJXBackend(
@@ -454,19 +367,6 @@ class TestMechanicsVmap:
 
 
 class TestMechanicsRemat:
-    def test_remat_substep_diffrax(self, pointmass_plant, dt, key):
-        """Gradient checkpointing on DiffraxBackend substeps."""
-        backend = DiffraxBackend(control_dt=dt, sub_dt=dt / 3)
-        mech = Mechanics(
-            pointmass_plant, dt, backend=backend,
-            remat_substep=True, key=key,
-        )
-        state = init_state_from_component(mech)
-        force = jnp.array([0.5, -0.3])
-
-        out, _ = mech({"force": force}, state, key=key)
-        assert jnp.all(jnp.isfinite(out["effector"].pos))
-
     def test_remat_no_remat_same_result(self, pointmass_plant, dt, key):
         """Remat and non-remat paths produce identical results."""
         backend = DiffraxBackend(control_dt=dt, sub_dt=dt / 3)

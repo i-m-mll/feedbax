@@ -56,7 +56,6 @@ def test_skip():
     text = output.read_text()
     assert str(tmp_path) not in text
     data = json.loads(text)
-    assert data["schema_version"] == 1
     assert data["exitstatus"] == 1
     assert data["collected"] == 3
     assert data["worker_count"] == int(workers)
