@@ -94,7 +94,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         remote.observe(folders, local_jobs)
 
     def venue_row(job):
-        (row,) = session.host.jobs(job_id=job)
+        (row,) = session.host.jobs(job_id=job, include_launch=True)
         return row
 
     def entry_at(job, update):
@@ -232,7 +232,8 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         assert entry_at(cut, 48)
         assert taken.sha256 == session.history.custody(request.id)[cut] == held_train_job_ref(destination, cut).sha256
         assert copies and not {ref.sha256 for ref in copies} & earlier, "a later sync moves no object of an earlier checkpoint"
-        assert read_train_job(destination, cut).checkpoints[:1] == held.checkpoints
+        advanced = read_train_job(destination, cut).checkpoints
+        assert advanced[:len(held.checkpoints)] == held.checkpoints, ([c.pointer.completed_updates for c in advanced], [c.pointer.completed_updates for c in held.checkpoints])
 
         # The machine publishes once more, then stops answering while the provider still reports it on.
         released(48)
