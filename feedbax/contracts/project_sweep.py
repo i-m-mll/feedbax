@@ -23,7 +23,7 @@ from feedbax.contracts.expression_values import DrawValue, TextSpan, WeightPart
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_address import FieldElement, ModelAddress, ModelFieldTarget, authored_model_field_target
 from feedbax.contracts.model_attachment import SetField
-from feedbax.contracts.request_refs import UpdateCadence, UpdateRule, axis_values_id
+from feedbax.contracts.request_refs import UpdateRule, axis_values_id, series_updates
 from feedbax.contracts.project_inputs import (
     NonemptyText,
     ProjectName,
@@ -67,7 +67,7 @@ def checkpoint_sweep_refusal(subject: object, sweep: Sweep | None, *, project_sw
     """Why an authored checkpoint rule cannot be moved to an update axis."""
     if project_swept:
         return "Checkpoint sweep edits belong to the step definition."
-    if not isinstance(subject, StepReference) or not isinstance(subject.checkpoint, (tuple, UpdateCadence)):
+    if not isinstance(subject, StepReference) or not isinstance(subject.checkpoint, tuple):
         return "Choose a locally authored checkpoint list or cadence."
     if sweep is not None:
         if sweep.combination not in (None, "cross") or any(sweep.rows.values()):
@@ -1475,8 +1475,6 @@ def _expand_checkpoint_axis(
     max_rows: int, max_axis_values: int, integer_site: IntegerSite | None,
     exception_matches: dict[str, tuple[str, ...]] | None, sets: SweepSets | None,
 ) -> tuple[ExpandedRow, ...]:
-    from feedbax.checkpoint_coordinates import finite_coordinates
-
     path = f"sweep.axes.{name}"
     if sweep.combination not in (None, "cross") or any(sweep.rows.values()):
         raise SweepExpansionError(
@@ -1500,12 +1498,7 @@ def _expand_checkpoint_axis(
         if subject.key not in choices:
             rule = axis.checkpoint_rule
             try:
-                if isinstance(rule, UpdateCadence):
-                    if subject.checkpoint_horizon is None:
-                        raise ValueError("an update cadence requires a planned Train definition")
-                    updates = rule.coordinates(subject.checkpoint_horizon)
-                else:
-                    updates = finite_coordinates(tuple(point.at for point in rule))
+                updates = series_updates(rule, horizon=subject.checkpoint_horizon)
             except ValueError as error:
                 raise SweepExpansionError(SweepExpansionCode.INVALID_GENERATION, path, str(error)) from error
             _check_axis_budget(name, len(updates), max_axis_values)

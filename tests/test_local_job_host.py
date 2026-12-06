@@ -734,7 +734,7 @@ TrainingLoop.run_block = pause_first_update
     app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
     client = TestClient(app)
     raw = document_project(authored_documents())
-    raw["steps"]["train"]["base"]["inline"]["training_config"]["snapshot_interval"] = 1
+    raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"] = [{"every": 1}]
     _save_project(app.state.project_folders, folder, Project.model_validate(raw))
     wrapper = project_root / "metric_wrapper.py"
     wrapper_code = """from feedbax.persistence.train_metrics import MetricDelta

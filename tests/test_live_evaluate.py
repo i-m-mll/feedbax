@@ -33,7 +33,7 @@ from tests.test_saved_update_series import definition
 def test_live_evaluate_replays_prefix_and_backfills_exact_interrupted_checkpoint(host, tmp_path, monkeypatch, family):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    raw = definition({"every": 2})
+    raw = definition([{"every": 2}])
     if family:
         raw["documents"]["task"]["payload"]["validation_trials"] = {
             "held": {"label": "Held trial", "over": {"draw": "0..1"}},

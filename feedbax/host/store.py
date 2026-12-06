@@ -200,14 +200,6 @@ def _managed_store_id(launch: dict, *, initialize: bool = False) -> str | None:
     return store_id
 
 
-def _scheduled_checkpoint(update: int, spec: DocumentTrainingRequestSpec) -> bool:
-    origin = spec.continuation.source_completed_updates if spec.continuation else 0
-    return (
-        origin < update <= spec.target_total
-        and (update == spec.target_total or (update - origin) % spec.training_config.snapshot_interval == 0)
-    )
-
-
 def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Sequence[int]) -> dict:
     state = attempt["state"]
     recovering = state not in LIVE_STATES
@@ -221,11 +213,9 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
         completed = max(published, progress.get("completed_updates", 0))
     payload = json.loads(attempt["launch"])["payload"]
     spec = DocumentTrainingRequestSpec.model_validate(payload["spec"])
-    catalogue = set(payload.get("checkpoint_catalog", ()))
+    saved = set(spec.saved_updates(payload.get("checkpoint_catalog", ())))
     next_update = min((
-        update for update in absent
-        if update > published and update >= completed
-        and (update in catalogue or _scheduled_checkpoint(update, spec))
+        update for update in absent if update > published and update >= completed and update in saved
     ), default=None)
     return {
         "producer_job_id": attempt["id"],
@@ -2520,7 +2510,7 @@ class Store:
             source.get("warm_entrypoint") == TRAINING_ENTRYPOINT
             and producer["continues"] is None
             and spec.checkpoint_initialization is None
-            and all(_scheduled_checkpoint(update, spec) for update in selection.coordinates)
+            and set(selection.coordinates) <= set(spec.saved_updates())
         )
         qualification = None
         if raw := job["data"].pop("validation_qualification", None):

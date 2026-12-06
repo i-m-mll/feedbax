@@ -163,7 +163,7 @@ test('a new revision\'s plan, while read, changes no control and holds a gesture
   const train = await heldEdit(evaluate.revision, () => page.keyboard.press('Meta+Shift+Z'), () => page.keyboard.press('Meta+Z'), '/model/projection');
   expect(train.changes).toEqual([]);
   const { project } = await (await request.get(projectPath)).json();
-  expect(project.steps.evaluate.inputs.subject.checkpoint).toEqual({ every: 2 });
+  expect(project.steps.evaluate.inputs.subject.checkpoint).toEqual([{ every: 2 }]);
 });
 
 /**

@@ -82,7 +82,7 @@ def read_weight(model: Annotated[Graph, ModelPort(label="Model")], params: Setti
     raw = managed_train_project(batches=3).model_dump(mode="json", by_alias=True, exclude_unset=True)
     authored = raw["steps"]["train"]["base"]["inline"]
     authored.update(method="checkpoint_probe.increment", settings={}, seed=7)
-    authored["training_config"].update(n_batches=3, batch_size=1, snapshot_interval=2, replicates=1)
+    authored["training_config"].update(n_batches=3, batch_size=1, checkpoints=[{"every": 2}], replicates=1)
 
     def save():
         for name, data in dump_text_project(

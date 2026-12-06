@@ -516,7 +516,7 @@ class _StepFields:
         self,
         path: _Path,
         label: str,
-        value: _Scalar | list[int | float] | None,
+        value: JsonValue,
         control: StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | None,
         write: Callable[[_Scalar], _Edit],
         *,
@@ -696,6 +696,9 @@ class _StepFields:
             defaults = DocumentTrainingConfig(batch_size=_GRAPH_BATCH_SIZE).model_dump(mode="json")
             for name, schema in DocumentTrainingConfig.model_json_schema()["properties"].items():
                 path = ("training_config", name)
+                if name == "checkpoints":
+                    self.field(path, schema["title"], (raw or defaults).get(name, defaults[name]), None, lambda value: [])
+                    continue
 
                 def write(value: _Scalar, *, name=name, path=path) -> list[OverridePatch]:
                     if raw is not None:

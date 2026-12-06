@@ -97,7 +97,7 @@ def test_sweep_targets_round_trip_compact_typed_fields(composites, parent, parts
 
 
 def test_checkpoint_rule_target_is_disjoint_and_legacy_sweep_addresses_are_refused():
-    axis = CheckpointRuleAxis(checkpoint_rule={"every": 2})
+    axis = CheckpointRuleAxis(checkpoint_rule=[{"every": 2}])
     assert axis.path == CHECKPOINT_RULE_TARGET == "{@subject.checkpoint}"
     assert model_field_target(axis.path) is None
     assert model_field_target("trainer.settings.seed") is None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
@@ -9,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.report_document import ReportDocument
-from feedbax.contracts.request_refs import Name
+from feedbax.contracts.request_refs import Name, UpdateCadence, UpdateCheckpoint, UpdateRule, update_coordinates
 from feedbax.contracts.request_identity_guard import IdentityUntaggedFamily
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TableDocument
@@ -40,8 +41,20 @@ class DocumentTrainingConfig(BaseModel):
 
     n_batches: int = Field(default=2000, gt=0, lt=2**31, title="Batches")
     batch_size: int = Field(default=128, gt=0)
-    snapshot_interval: int = Field(default=100, gt=0, title="Checkpoint Interval")
+    checkpoints: Annotated[UpdateRule, IdentityUntaggedFamily(UpdateCheckpoint)] = Field(
+        default=(UpdateCadence(every=100),), title="Checkpoints",
+    )
+    """The updates a run saves, besides its last and those its readers demand."""
     replicates: int = Field(default=1, gt=0)
+
+
+def saved_updates(
+    rule: UpdateRule, *, origin: int, target: int, demanded: Iterable[int] = (),
+) -> tuple[int, ...]:
+    """The updates a run from ``origin`` to ``target`` saves, in order: those its rule states, those ``demanded``
+    within the run, and its last."""
+    stated = update_coordinates(rule, origin=origin, horizon=target)
+    return tuple(sorted({*stated, *(update for update in demanded if origin < update < target), target}))
 
 
 class TrainContinuation(BaseModel):
@@ -78,8 +91,17 @@ class DocumentTrainingRequestSpec(RequestSpec):
 
     @property
     def target_total(self) -> int:
-        start = self.continuation.source_completed_updates if self.continuation else 0
-        return start + self.training_config.n_batches
+        return self.origin + self.training_config.n_batches
+
+    @property
+    def origin(self) -> int:
+        """The completed-update count the run starts from."""
+        return self.continuation.source_completed_updates if self.continuation else 0
+
+    def saved_updates(self, demanded: Iterable[int] = ()) -> tuple[int, ...]:
+        return saved_updates(
+            self.training_config.checkpoints, origin=self.origin, target=self.target_total, demanded=demanded,
+        )
 
     @model_validator(mode="after")
     def _supported_run_controls(self) -> DocumentTrainingRequestSpec:

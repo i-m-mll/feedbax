@@ -401,7 +401,7 @@ export interface StudioSavedEvaluationRow {
   trials: number;
   subject_rank_key?: string | null;
   checkpoint_series?: StudioEvaluationCheckpointSeries | null;
-  checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateCadence | UpdateCheckpoint[] | UnresolvedValue | null;
+  checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | Array<UpdateCheckpoint | UpdateCadence> | UnresolvedValue | null;
   status: "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt";
   reason: string | null;
   can_run: boolean;
@@ -2495,7 +2495,7 @@ export interface ComponentDefinition {
 export interface DocumentTrainingConfig {
   n_batches?: number;
   batch_size?: number;
-  snapshot_interval?: number;
+  checkpoints?: Array<UpdateCheckpoint | UpdateCadence>;
   replicates?: number;
 }
 
@@ -5387,7 +5387,7 @@ export type StudioAuthoringDeclaration = {
 export type StudioAuthoringField = {
   "id": string;
   "label": string;
-  "value": string | number | Array<number> | null;
+  "value": JsonValue;
   "source": StudioAuthoringSource | null;
   "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
 };
@@ -7072,7 +7072,7 @@ export type UpdateCheckpoint = {
   "at": number;
 };
 
-export type UpdateRule = UpdateCadence | Array<UpdateCheckpoint>;
+export type UpdateRule = Array<UpdateCheckpoint | UpdateCadence>;
 
 export type ValidCheckpointRule = "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateRule;
 
@@ -8315,7 +8315,7 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
       "trials": z.number().int().safe().gte(0),
       "subject_rank_key": z.string().nullable().optional(),
       "checkpoint_series": StudioEvaluationCheckpointSeriesSchema.nullable().optional(),
-      "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.union([UpdateCadenceSchema, z.array(UpdateCheckpointSchema).min(1).max(64)])]), UnresolvedValueSchema]).nullable().optional(),
+      "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)]), UnresolvedValueSchema]).nullable().optional(),
       "status": z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt")]),
       "reason": z.string().nullable(),
       "can_run": z.boolean(),
@@ -12035,7 +12035,7 @@ export const DocumentTrainingConfigSchema: z.ZodType<DocumentTrainingConfig> = z
     .object({
       "n_batches": z.number().int().safe().gt(0).lt(2147483648).optional(),
       "batch_size": z.number().int().safe().gt(0).optional(),
-      "snapshot_interval": z.number().int().safe().gt(0).optional(),
+      "checkpoints": z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1).optional(),
       "replicates": z.number().int().safe().gt(0).optional(),
     })
     .strict()
@@ -16124,7 +16124,7 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
   z.object({
     "id": z.string(),
     "label": z.string(),
-    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.array(z.union([z.number().int().safe(), z.number().finite()])), z.null()]),
+    "value": jsonValueSchema,
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
     "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
   }).strict()
@@ -18297,7 +18297,7 @@ export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint> = z.lazy(() =>
 ) as unknown as z.ZodType<UpdateCheckpoint>;
 
 export const UpdateRuleSchema: z.ZodType<UpdateRule> = z.lazy(() =>
-  z.union([UpdateCadenceSchema, z.array(UpdateCheckpointSchema).min(1).max(64)])
+  z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)
 ) as unknown as z.ZodType<UpdateRule>;
 
 export const ValidCheckpointRuleSchema: z.ZodType<ValidCheckpointRule> = z.lazy(() =>

@@ -1313,8 +1313,8 @@ def _apply_zod_constraints(
     base = _unwrap_annotated(annotation)
     for constraint in metadata:
         name = type(constraint).__name__
-        if name == "Strict":
-            continue
+        if name in ("Strict", "IdentityUntaggedFamily"):
+            continue  # Neither constrains the value: one is enforced by the type, the other names an encoding.
         if name == "AllowInfNan" and base is float and not constraint.allow_inf_nan:
             continue  # The float schema is already finite.
         if name == "Gt":

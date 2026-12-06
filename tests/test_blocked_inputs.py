@@ -97,7 +97,7 @@ def test_window_keeps_conditions_and_batches_of_a_train_row_that_cannot_run(tmp_
 def _at(at: int, *, origin: int = 0):
     """An Evaluate at update ``at`` of a 4-update Train with snapshot interval 2, continuing from ``origin``."""
     raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, snapshot_interval=2)
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
     source = "train"
     if origin:
         raw["steps"]["successor"] = {
@@ -169,7 +169,7 @@ class _FinishedTrain(PlanJobReader):
 def test_an_update_a_finished_train_did_not_save_is_a_problem_on_the_checkpoint_before_anything_runs(tmp_path):
     folders = ProjectFolderService(tmp_path)
     raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, snapshot_interval=2)
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
     for at, expected in ((3, True), (4, False)):
         raw["steps"]["baseline"]["inputs"]["subject"] = {"step": "train", "checkpoint": {"at": at}}
         _save_project(folders, "missing", Project.model_validate(raw))
