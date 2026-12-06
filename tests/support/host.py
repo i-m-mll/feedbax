@@ -8,9 +8,8 @@ is restored. A test that finds a different Host answering, or none, fails and th
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
 The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
-`round` is refused at collection, unless `PENDING` lists it, which gives it the `round` mark. A start by a
-`HostClient` in this process, and the `host` fixture, fail a test that is not marked `round` at the call. Starts by a
-child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
+`round` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
+test that is not marked `round` at the call. Starts by a child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
 Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left.
 
@@ -55,14 +54,6 @@ PRIVATE_HOSTS_ENV = "FEEDBAX_TEST_PRIVATE_HOSTS"
 FRESH_WORKERS_ENV = "FEEDBAX_HOST_FRESH_WORKERS"
 FOLLOWER_THREAD = "studio-job-activity"
 HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
-PENDING_SENTENCE = "Awaits its in-process form."
-PENDING = (
-)
-"""Tests in the round tier until they are converted to run in process.
-
-A file stands for its tests that take a Host fixture; a test id (without parameters) for that test, which
-starts a Host or a Studio server some other way.
-"""
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
 
@@ -654,17 +645,12 @@ def _reached(item: pytest.Item) -> Iterator:
 
 
 def _refusal(item: pytest.Item) -> str | None:
-    """Mark `item` `round` if it is pending; otherwise why its marks refuse it, if they do."""
-    if item.get_closest_marker("round") is None:
-        file, _, test = item.nodeid.partition("::")
-        host = takes_host(item)
-        if f"{file}::{test.split('[', 1)[0]}" in PENDING or (host and file in PENDING):
-            item.add_marker(pytest.mark.round(PENDING_SENTENCE))
-        elif host:
-            return (
-                f"{item.nodeid} takes a Host fixture and is not marked `round`. The fast tier starts no Host"
-                " process: run it in process, or mark it `round` with one sentence saying what must really happen."
-            )
+    """Why `item`'s marks refuse it, if they do."""
+    if item.get_closest_marker("round") is None and takes_host(item):
+        return (
+            f"{item.nodeid} takes a Host fixture and is not marked `round`. The fast tier starts no Host"
+            " process: run it in process, or mark it `round` with one sentence saying what must really happen."
+        )
     for mark in item.iter_markers("round"):
         if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
             return f"{item.nodeid}: `round` takes one sentence saying what must really happen."
@@ -673,7 +659,7 @@ def _refusal(item: pytest.Item) -> str | None:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[pytest.CollectReport]:
-    """Mark the tests of `PENDING` `round`, and fail the collection of a test whose marks `_refusal` refuses.
+    """Fail the collection of a test whose marks `_refusal` refuses.
 
     A refused test does not run, and the session fails.
     """
