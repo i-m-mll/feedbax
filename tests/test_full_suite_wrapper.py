@@ -715,14 +715,14 @@ def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> N
     full_suite = load_full_suite_module()
     monkeypatch.setattr(full_suite.os, "cpu_count", lambda: 14)
     monkeypatch.delenv("FEEDBAX_TEST_AUTO_WORKERS", raising=False)
-    assert full_suite.auto_worker_count() == 12
+    assert full_suite.auto_worker_cap() == 12
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "2")
-    assert full_suite.auto_worker_count() == 2
+    assert full_suite.auto_worker_cap() == 2
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "99")
-    assert full_suite.auto_worker_count() == 14
+    assert full_suite.auto_worker_cap() == 14
     monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "0")
     with pytest.raises(ValueError, match="positive integer"):
-        full_suite.auto_worker_count()
+        full_suite.auto_worker_cap()
 
     monkeypatch.setenv("FEEDBAX_TEST_NATIVE_THREADS", "1")
     for name in full_suite.NATIVE_THREAD_ENV_VARS:
