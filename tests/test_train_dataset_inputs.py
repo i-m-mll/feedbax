@@ -180,3 +180,33 @@ def test_a_new_host_trains_with_a_calibration_an_earlier_host_made(budget_bundle
         assert main(["run", str(projects / "budgets"), *steps, "--start-trains"]) == 0
         jobs = wait_until(lambda: (jobs if (jobs := host.jobs()) and all(job["outcome"] for job in jobs) else None))
         assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
+
+
+
+def test_a_whole_project_run_trains_after_the_calibrations_it_reruns(budget_bundle, private_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(
+        projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
+    )
+    _save_project(folders, "budgets", Project.model_validate(budget_project(arms={"a-low": "low", "a-high": "high"})))
+
+    def submit() -> list[dict]:
+        before = {job["id"] for job in private_host.jobs()}
+        assert main(["run", str(projects / "budgets"), "--start-trains"]) == 0
+        jobs = wait_until(lambda: (
+            jobs if (jobs := [job for job in private_host.jobs() if job["id"] not in before])
+            and all(job["outcome"] for job in jobs) else None
+        ))
+        return jobs
+
+    submit()
+    plugin = tmp_path / "plugins" / "budget_input" / "__init__.py"
+    plugin.write_text(plugin.read_text().replace(
+        'value = params.scale * np.asarray(source.data("level"))',
+        'value = params.scale * np.asarray(source.data("level")) * 1.5',
+    ))
+    rerun = submit()
+    assert sorted(
+        (kind, job["state"]) for job in rerun if (kind := job["request"].partition(":")[0]) in {"analyze", "train"}
+    ) == [("analyze", "succeeded")] * 2 + [("train", "succeeded")] * 2, [job["outcome"] for job in rerun]
