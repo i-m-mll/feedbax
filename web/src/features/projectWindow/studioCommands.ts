@@ -36,6 +36,8 @@ const shortcuts = {
   nextRegion: { key: 'F6' },
   previousRegion: { key: 'F6', shift: true },
   clearFocus: { key: 'Escape' },
+  isolate: { key: 'I' },
+  showAllSteps: { key: 'Escape' },
   addComponent: { key: 'A', shift: true },
   modelSelectAll: primary('A'),
   modelRemove: { key: 'Backspace' },
@@ -73,6 +75,7 @@ export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | Appea
   'pivot' | 'pin' | 'dismiss' | 'connectPorts' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'moveEarlier' | 'moveLater' | 'remove' |
+  'isolateUpstream' | 'isolateDownstream' |
   'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
@@ -80,7 +83,7 @@ const selectionCommands = new Set<StudioCommandId>([
   'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'moveEarlier', 'moveLater', 'remove',
   'flip', 'arrange', 'enter', 'leave', 'collapseAll', 'lock', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
   'renameStep', 'renameElement', 'duplicateStep', 'duplicateRun', 'split', 'merge', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
-  'modelCopy', 'modelCut', 'modelPaste',
+  'modelCopy', 'modelCut', 'modelPaste', 'isolate', 'isolateUpstream', 'isolateDownstream',
 ]);
 
 /**
@@ -92,6 +95,7 @@ const viewCommands = new Set<StudioCommandId>([
   ...projectWindowViews, 'commandPalette', 'settings', 'showMap', 'showBoth', 'showDetails', 'showSteps', 'showDrawer',
   'showInspector', 'splitDetails', 'switchSlot', 'pin', 'back', 'forward', 'nextRegion', 'previousRegion', 'activity', 'problems',
   'fitView', 'zoomIn', 'zoomOut', 'enter', 'leave', 'selectTool', 'relate', 'portTypes', 'editHelp',
+  'isolate', 'isolateUpstream', 'isolateDownstream', 'showAllSteps',
 ]);
 
 function commandShortcut(id: StudioCommandId): Shortcut | undefined {
@@ -214,7 +218,7 @@ export function studioCommandContext(target: EventTarget | null, paletteOpen: bo
 
 /** Commands that act on a canvas's selection; a focused text field keeps their keys. */
 const canvasCommands = new Set<StudioCommandId>([
-  'renameStep', 'renameElement', 'addComponent', 'leave', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup',
+  'renameStep', 'renameElement', 'isolate', 'addComponent', 'leave', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup',
   'modelUngroup', 'modelCopy', 'modelCut', 'modelPaste',
 ]);
 

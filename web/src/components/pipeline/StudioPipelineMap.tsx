@@ -86,6 +86,7 @@ import {
 import { mapInputRows } from './mapInputRows';
 import { distinguishingLabels } from '@/features/pipeline/stepOrder';
 import { StudioName } from '@/help/StudioName';
+import { isolatePlan, type MapIsolation } from './mapIsolation';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
 
@@ -153,6 +154,8 @@ export interface StudioPipelineMapProps {
   onEnterStep?: (stepId: string) => void;
   /** The shown revision's plan is being read. */
   pending?: RegionPending;
+  /** The map drawn with only one step's reach, and the command that shows every step again. */
+  isolation?: { readonly view: MapIsolation; readonly leave: StudioCommand } | null;
 }
 
 export interface MapConnect {
@@ -605,8 +608,17 @@ function MapDiagram({
   selectedWire,
   selectWire,
   wireMenu,
+  scene,
+  shownStep,
+  leave,
 }: {
   layout: MapLayout;
+  /** Which arrangement `layout` draws: each keeps its own view. */
+  scene: string;
+  /** The step whose card a change of selection brings on screen; its card is always full. */
+  shownStep?: string;
+  /** The command that leaves an isolated map, drawn on it. */
+  leave?: StudioCommand;
   card: (step: PlanStepView, compact: boolean) => ReactNode;
   /** In compact density, the steps whose cards stay full: the primary step, and the step whose runs a rule is picking. */
   fullSteps: ReadonlySet<string>;
@@ -697,6 +709,11 @@ function MapDiagram({
   }, [placement, grid]);
   const bounds = useMemo(() => placement ? { x: 0, y: 0, width: placement.width, height: placement.height } : null,
     [placement]);
+  const shownPoint = shownStep ? placement?.cards.get(shownStep) : undefined;
+  const shownFrame = shownStep ? frames.get(shownStep) : undefined;
+  const shown = useMemo(() => shownStep && shownPoint && shownFrame
+    ? { key: shownStep, rect: { ...shownPoint, width: shownFrame.width, height: shownFrame.height } } : null,
+  [shownStep, shownPoint, shownFrame]);
   const local = (x: number, y: number) => {
     const origin = grid!.getBoundingClientRect();
     const { zoom } = getViewport();
@@ -730,9 +747,11 @@ function MapDiagram({
     },
   } : undefined;
   return (
-    <div ref={ref} className="min-h-0 min-w-0 flex-1" data-map-canvas>
+    <div ref={ref} className="relative min-h-0 min-w-0 flex-1" data-map-canvas>
+      {leave && <Button {...commandAttributes(leave)} disabled={!leave.enabled} onClick={leave.run}
+        className="absolute left-2 top-2 z-10"><StudioName id={leave.name} /></Button>}
       <StudioCanvas contentBounds={bounds} viewportRef={viewportRef} navigateContent minZoom={0.02} legibleZoom={mapLegibleZoom}
-        refit="overflow" fitReady={current && !!width && !!height}
+        refit="overflow" scene={scene} shown={shown} fitReady={current && !!width && !!height}
         elementsSelectable={false} nodesFocusable={false} edgesFocusable={false} onPaneClick={clearSelection}>
         <ViewportPortal>
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
@@ -987,6 +1006,7 @@ export function StudioPipelineMap({
   wireMenu,
   onEnterStep,
   pending,
+  isolation,
 }: StudioPipelineMapProps) {
   const region = useRegionPending(pending);
   const [wiringFrom, setWiringFrom] = useState<string | null>(null);
@@ -1015,12 +1035,20 @@ export function StudioPipelineMap({
     if (selection || focus || wire) onSelectionChange(emptyPipelineSelection);
   }, [onSelectionChange]);
   const selectWire = useCallback((wire: MapWire) => onSelectionChange({ selection: null, focus: null, wire }), [onSelectionChange]);
-  const layout = useMemo(() => layoutPipelineMap(plan), [plan]);
+  const fullLayout = useMemo(() => layoutPipelineMap(plan), [plan]);
+  const isolatedPlan = useMemo(() => isolation && mode === 'map' ? isolatePlan(plan, isolation.view, fullLayout) : null,
+    [isolation, mode, plan, fullLayout]);
+  const layout = useMemo(() => isolatedPlan ? layoutPipelineMap(isolatedPlan) : fullLayout, [isolatedPlan, fullLayout]);
+  const scene = isolatedPlan && isolation ? JSON.stringify(isolation.view) : '';
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
   const selectedSteps = state.selection?.kind === 'steps' ? state.selection.stepIds
     : state.selection ? [state.selection.stepId] : [];
   const primaryStep = activeStepId ?? selectedSteps[0];
+  const leaveIsolation = isolatedPlan ? isolation?.leave : undefined;
+  const hiddenPrimary = !!primaryStep && !!isolatedPlan && !isolatedPlan.steps.some(({ id }) => id === primaryStep);
+  // Choosing a step the isolated map does not draw shows every step, to show it.
+  useEffect(() => { if (hiddenPrimary) leaveIsolation?.run(); }, [hiddenPrimary, leaveIsolation]);
   const fullSteps = useMemo(() => new Set([primaryStep, choosing?.step].filter((id): id is string => !!id)),
     [primaryStep, choosing?.step]);
   const firstStep = newStepCommand?.();
@@ -1075,7 +1103,7 @@ export function StudioPipelineMap({
       } : undefined}
     >
       {!plan.steps.length ? null : mode === 'line' ? (
-        <MapLine plan={plan} layout={layout} selection={state.selection} chooseStep={chooseStep} documentScope={documentScope} reached={reached} rename={rename} enterStep={onEnterStep} stepMenu={stepMenu} />
+        <MapLine plan={plan} layout={fullLayout} selection={state.selection} chooseStep={chooseStep} documentScope={documentScope} reached={reached} rename={rename} enterStep={onEnterStep} stepMenu={stepMenu} />
       ) : (
         <>
           {drawDrawer && (
@@ -1094,7 +1122,8 @@ export function StudioPipelineMap({
               stepMenu={stepMenu}
             />
           )}
-          <ReactFlowProvider><MapDiagram layout={layout} clearSelection={clearSelection} fullSteps={fullSteps}
+          <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} leave={leaveIsolation}
+            clearSelection={clearSelection} fullSteps={fullSteps}
             strongEdges={strongEdges} viewportRef={viewportRef} wiring={wiring}
             selectedWire={state.wire} selectWire={selectWire} wireMenu={wireMenu}
             card={(step, compact) => step.adding ? <AddingCard step={step} compact={compact} /> : (

@@ -372,3 +372,23 @@ it('selects a wire by the input it fills, draws it selected, and selects a wire 
   fireEvent.click(view.container.querySelector(`[data-map-step="${train.id}"] button[data-canvas-focus]`)!);
   expect(selectedEdges()).toHaveLength(0);
 });
+
+it('isolates a step with what it reads and what reads it, and not the other readers of its sources', () => {
+  const step = (id: string, kind: PlanStepView['kind'], source?: string): PlanStepView => ({
+    id, label: id, kind, sweeps: [], runs: [], statusCounts: {},
+    inputs: source ? [{ id: 'subject', sourceStepId: source, sourceLabel: source }] : [],
+  });
+  const plan = { edges: [], steps: [step('train', 'train'), step('evaluate', 'evaluate', 'train'),
+    step('report', 'report', 'evaluate'), step('probe', 'evaluate', 'train'), step('train-2', 'train')] };
+  const leave = bindStudioCommand('showAllSteps', () => {});
+  const drawn = (reach: 'lineage' | 'upstream' | 'downstream') => {
+    const { container, unmount } = render(<StudioPipelineMap plan={plan} state={emptyPipelineSelection}
+      onSelectionChange={() => {}} isolation={{ view: { stepId: 'evaluate', reach }, leave }} />);
+    const ids = [...container.querySelectorAll<HTMLElement>('[data-map-step]')].map((card) => card.dataset.mapStep).sort();
+    unmount();
+    return ids;
+  };
+  expect(drawn('lineage')).toEqual(['evaluate', 'report', 'train']);
+  expect(drawn('upstream')).toEqual(['evaluate', 'train']);
+  expect(drawn('downstream')).toEqual(['evaluate', 'report']);
+});
