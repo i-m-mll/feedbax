@@ -1817,11 +1817,15 @@
     "collapsed": {},
     "waypoints": {}
   },
+  "feedbax.contracts.studio_project.GroupPresentation": {
+    "collapsed": null,
+    "hidden": null
+  },
   "feedbax.contracts.studio_project.PresentationCamera": {},
   "feedbax.contracts.studio_project.PresentationDocument": {
     "documents": {},
     "steps": {},
-    "visible_groups": []
+    "groups": []
   },
   "feedbax.contracts.studio_project.PresentationPosition": {},
   "feedbax.contracts.studio_project.StepPresentation": {

@@ -1,5 +1,6 @@
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { layoutPipelineMap } from '../src/components/pipeline/pipelineMapLayout';
+import { mapGroups, mapScene } from '../src/components/pipeline/mapGroups';
 import { mapPlacer } from '../src/components/pipeline/pipelineMapPlacement';
 import type { PlanView } from '../src/features/pipeline/planView';
 import type { VariantNames } from '../src/features/projectFolder/memberLabels';
@@ -20,7 +21,7 @@ const placeMap = mapPlacer(() => elk);
 /** What places a map's cards before any has runs or is measured: their places, the wires, and the rule drawn for each input. */
 async function drawn(plan: PlanView) {
   const layout = layoutPipelineMap(plan);
-  const { cards } = await placeMap(layout, new Map());
+  const { cards } = await placeMap(mapScene(layout, mapGroups(layout.steps)), new Map());
   return {
     cards: layout.steps.map(({ id, inputs }) => ({
       id, at: cards.get(id), rules: inputs.flatMap(({ id, subset }) => subset ? [{ id, terms: subset.terms }] : []),

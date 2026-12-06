@@ -1,7 +1,7 @@
 import { useRef, type KeyboardEvent, type ReactElement, type SyntheticEvent } from 'react';
 import { studioName } from '@/components/activity/studioVocabulary';
 import {
-  ContextMenu, ContextMenuContent, ContextMenuTrigger, MenuItem, openContextMenu, opensContextMenu,
+  ContextMenu, ContextMenuContent, ContextMenuTrigger, MenuItem, MenuSubmenu, openContextMenu, opensContextMenu,
 } from '@/components/ui/Menu';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
 import { useCommandSource } from '@/features/projectWindow/heldGestures';
@@ -20,13 +20,26 @@ export interface StepRename {
   readonly surface: string;
 }
 
-/** A menu's items, read when the menu draws them. */
+/**
+ * A menu's items, read when the menu draws them. Several commands of one id, such as Group into each group, are one
+ * item whose menu lists their subjects, or the name of one without a subject.
+ */
 export function CommandMenuItems({ commands }: { commands: () => readonly StudioCommand[] }) {
-  return commands().map((command) => (
+  const byId = new Map<StudioCommand['id'], StudioCommand[]>();
+  for (const command of commands()) (byId.get(command.id) ?? byId.set(command.id, []).get(command.id)!).push(command);
+  return [...byId.values()].map(([command, ...others]) => !others.length ? (
     <MenuItem key={command.id} data-command-id={command.id} disabled={!command.enabled} onClick={command.run}
       shortcut={command.shortcut && shortcutLabel(command.shortcut)}>
       <StudioName id={command.name} />
     </MenuItem>
+  ) : (
+    <MenuSubmenu key={command.id} data-command-id={command.id} label={studioName(command.id)} help={command.id}>
+      {[command, ...others].map((each) => (
+        <MenuItem key={each.instance ?? each.label} data-command-instance={each.instance} disabled={!each.enabled} onClick={each.run}>
+          {each.subject ?? <StudioName id={each.name} />}
+        </MenuItem>
+      ))}
+    </MenuSubmenu>
   ));
 }
 

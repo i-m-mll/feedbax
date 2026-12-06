@@ -5,6 +5,7 @@ type Subset = NonNullable<PlanInputView['subset']>;
 /** A row on a card: the runs of one step that one or more of the card's inputs read through the same subset. */
 export interface MapInputRow {
   readonly id: string;
+  readonly sourceStepId: string;
   readonly sourceLabel: string;
   readonly subset: Subset;
 }
@@ -20,7 +21,7 @@ export function mapInputRows(step: PlanStepView): MapInputRow[] {
   for (const input of step.inputs) {
     const id = mapInputRowId(input);
     if (id === null || rows.has(id)) continue;
-    rows.set(id, { id, sourceLabel: input.sourceLabel!, subset: input.subset! });
+    rows.set(id, { id, sourceStepId: input.sourceStepId!, sourceLabel: input.sourceLabel!, subset: input.subset! });
   }
   return [...rows.values()];
 }

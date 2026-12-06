@@ -41,10 +41,26 @@ class StepPresentation(StrictModel):
     model_positions: dict[ProjectName, dict[str, PresentationPosition]] = Field(default_factory=dict)
 
 
+class GroupPresentation(StrictModel):
+    """How the map shows one group of steps, named by its label."""
+
+    name: NonemptyText
+    collapsed: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    hidden: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class PresentationDocument(StrictModel):
     documents: dict[ProjectName, DocumentPresentation] = Field(default_factory=dict)
     steps: dict[ProjectName, StepPresentation] = Field(default_factory=dict)
-    visible_groups: list[ProjectName] = Field(default_factory=list)
+    groups: list[GroupPresentation] = Field(default_factory=list)
+    """The author's order of the groups, and which are collapsed or hidden."""
+
+    @model_validator(mode="after")
+    def _one_entry_per_group(self) -> PresentationDocument:
+        names = [group.name for group in self.groups]
+        if len(set(names)) != len(names):
+            raise ValueError("a group is listed once")
+        return self
 
 
 class StudioProjectRevision(StrictModel):

@@ -1,7 +1,8 @@
 import type ELK from 'elkjs/lib/elk-api.js';
 import type { ElkNode } from 'elkjs/lib/elk-api.js';
+import { mapGroupId, type MapScene } from './mapGroups';
 import { mapInputRows } from './mapInputRows';
-import { mapAnchor, mapCardWidth, type MapEdge, type MapLayout, type MapPoint } from './pipelineMapLayout';
+import { mapAnchor, mapCardWidth, type MapEdge, type MapPoint } from './pipelineMapLayout';
 
 /** A drawn card's size, and where each of its anchors sits within it. */
 export interface MapCardFrame {
@@ -11,14 +12,25 @@ export interface MapCardFrame {
   readonly anchors: ReadonlyMap<string, MapPoint>;
 }
 
-/** Where the cards sit: each card's top-left corner, and the extent with padding. */
+export interface MapBox extends MapPoint {
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Where the cards sit: each card's top-left corner, a collapsed group's card among them; each expanded group's frame
+ * (`mapGroupId`); and the extent with padding.
+ */
 export interface MapPlacement {
   readonly cards: ReadonlyMap<string, MapPoint>;
+  readonly frames: ReadonlyMap<string, MapBox>;
   readonly width: number;
   readonly height: number;
 }
 
 export const mapPadding = 16;
+/** The space above a group's cards inside its frame, where its title is drawn at natural scale. */
+export const mapFrameTitle = 28;
 
 const layoutOptions = {
   'elk.algorithm': 'layered',
@@ -33,6 +45,11 @@ const layoutOptions = {
   'elk.spacing.nodeNode': '12',
   'elk.layered.spacing.nodeNodeBetweenLayers': '48',
   'elk.edgeRouting': 'POLYLINE',
+  'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
+};
+
+const frameOptions = {
+  'elk.padding': `[top=${mapFrameTitle + mapPadding / 2},left=${mapPadding},bottom=${mapPadding},right=${mapPadding}]`,
 };
 
 /** The anchor at which an edge ends on its reader: its input's row when the card draws one, else the card's own. */
@@ -44,34 +61,41 @@ function readerAnchor({ to, row }: MapEdge, frame: MapCardFrame | undefined) {
 /** A card's frame before it is measured. */
 export const unmeasuredFrame: MapCardFrame = { width: mapCardWidth, height: 96, anchors: new Map() };
 
+type Sizes = ReadonlyMap<string, { readonly width: number; readonly height: number }>;
+export type MapPlacementInput = Pick<MapScene, 'order' | 'edges'>;
+
 /**
- * The layout's input: one node per card, in the author's order, and one edge per map edge from its source's output
- * port to its reader's input port. A card's ports are its output, its own input and one per input row, in a
- * fixed order whether or not the card draws the rows, so that a card's density changes the space it takes and not
- * the order of the cards.
+ * The layout's input: one node per card in the author's order, an expanded group's cards inside a node of their own,
+ * and one edge per map edge from its source's output port to its reader's input port. A card's ports are its output,
+ * its own input and one per input row, in a fixed order whether or not the card draws the rows, so that a card's
+ * density changes the space it takes and not the order of the cards.
  */
-export function mapElkGraph(
-  layout: Pick<MapLayout, 'steps' | 'edges'>, sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>,
-): ElkNode {
+export function mapElkGraph(scene: MapPlacementInput, sizes: Sizes): ElkNode {
+  const card = (id: string, rows: readonly string[]): ElkNode => {
+    const { width, height } = sizes.get(id) ?? unmeasuredFrame;
+    // Ports are ordered clockwise from the top left, so the west side's run from the bottom up.
+    const west = [mapAnchor(id, 'in'), ...rows.map((row) => mapAnchor(id, 'in', row))].reverse();
+    return {
+      id,
+      width: Math.round(width),
+      height: Math.round(height),
+      layoutOptions: { 'elk.portConstraints': 'FIXED_ORDER', 'elk.alignment': 'LEFT' },
+      ports: [
+        { id: mapAnchor(id, 'out'), layoutOptions: { 'elk.port.side': 'EAST', 'elk.port.index': '0' } },
+        ...west.map((port, index) => ({ id: port, layoutOptions: { 'elk.port.side': 'WEST', 'elk.port.index': String(index + 1) } })),
+      ],
+    };
+  };
+  const step = (shown: MapScene['steps'][number]) => card(shown.id, mapInputRows(shown).map(({ id }) => id));
   return {
     id: 'map',
     layoutOptions,
-    children: layout.steps.map((step) => {
-      const { width, height } = sizes.get(step.id) ?? unmeasuredFrame;
-      // Ports are ordered clockwise from the top left, so the west side's run from the bottom up.
-      const west = [mapAnchor(step.id, 'in'), ...mapInputRows(step).map(({ id }) => mapAnchor(step.id, 'in', id))].reverse();
-      return {
-        id: step.id,
-        width: Math.round(width),
-        height: Math.round(height),
-        layoutOptions: { 'elk.portConstraints': 'FIXED_ORDER', 'elk.alignment': 'LEFT' },
-        ports: [
-          { id: mapAnchor(step.id, 'out'), layoutOptions: { 'elk.port.side': 'EAST', 'elk.port.index': '0' } },
-          ...west.map((id, index) => ({ id, layoutOptions: { 'elk.port.side': 'WEST', 'elk.port.index': String(index + 1) } })),
-        ],
-      };
+    children: scene.order.map((item) => {
+      if (item.kind === 'step') return step(item.step);
+      const id = mapGroupId(item.group.name);
+      return item.group.collapsed ? card(id, []) : { id, layoutOptions: frameOptions, children: item.group.steps.map(step) };
     }),
-    edges: layout.edges.map(({ id, from, to, row }) => ({
+    edges: scene.edges.map(({ id, from, to, row }) => ({
       id,
       sources: [mapAnchor(from, 'out')],
       targets: [mapAnchor(to, 'in', row ?? undefined)],
@@ -80,11 +104,17 @@ export function mapElkGraph(
 }
 
 function readPlacement(result: ElkNode): MapPlacement {
-  return {
-    cards: new Map((result.children ?? []).map(({ id, x = 0, y = 0 }) => [id, { x, y }])),
-    width: result.width ?? 0,
-    height: result.height ?? 0,
-  };
+  const cards = new Map<string, MapPoint>();
+  const frames = new Map<string, MapBox>();
+  for (const { id, x = 0, y = 0, width = 0, height = 0, children } of result.children ?? []) {
+    if (!children) {
+      cards.set(id, { x, y });
+      continue;
+    }
+    frames.set(id, { x, y, width, height });
+    for (const child of children) cards.set(child.id, { x: x + (child.x ?? 0), y: y + (child.y ?? 0) });
+  }
+  return { cards, frames, width: result.width ?? 0, height: result.height ?? 0 };
 }
 
 type Layouter = Pick<InstanceType<typeof ELK>, 'layout'>;
@@ -92,8 +122,8 @@ type Layouter = Pick<InstanceType<typeof ELK>, 'layout'>;
 /** Places cards with an ELK instance, remembering recent placements by their input. */
 export function mapPlacer(elk: () => Layouter, remembered = 32) {
   const placements = new Map<string, Promise<MapPlacement>>();
-  return (layout: Pick<MapLayout, 'steps' | 'edges'>, sizes: ReadonlyMap<string, { readonly width: number; readonly height: number }>) => {
-    const graph = mapElkGraph(layout, sizes);
+  return (scene: MapPlacementInput, sizes: Sizes) => {
+    const graph = mapElkGraph(scene, sizes);
     const key = JSON.stringify(graph);
     const known = placements.get(key);
     if (known) {
@@ -108,10 +138,10 @@ export function mapPlacer(elk: () => Layouter, remembered = 32) {
   };
 }
 
-/** The path of an edge from its source's output anchor to its reader's anchor. */
-export function mapEdgePath(
+/** Where an edge starts, at its source's output anchor, and ends, at its reader's anchor. */
+export function mapEdgeEnds(
   edge: MapEdge, cards: ReadonlyMap<string, MapPoint>, frames: ReadonlyMap<string, MapCardFrame>,
-): string | undefined {
+): { readonly a: MapPoint; readonly b: MapPoint } | undefined {
   const at = (stepId: string, anchor: string) => {
     const card = cards.get(stepId);
     const offset = frames.get(stepId)?.anchors.get(anchor);
@@ -119,7 +149,16 @@ export function mapEdgePath(
   };
   const a = at(edge.from, mapAnchor(edge.from, 'out'));
   const b = at(edge.to, readerAnchor(edge, frames.get(edge.to)));
-  if (!a || !b) return undefined;
+  return a && b ? { a, b } : undefined;
+}
+
+/** The path of an edge from its source's output anchor to its reader's anchor. */
+export function mapEdgePath(
+  edge: MapEdge, cards: ReadonlyMap<string, MapPoint>, frames: ReadonlyMap<string, MapCardFrame>,
+): string | undefined {
+  const ends = mapEdgeEnds(edge, cards, frames);
+  if (!ends) return undefined;
+  const { a, b } = ends;
   const bend = Math.max(16, (b.x - a.x) / 2);
   return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}`;
 }

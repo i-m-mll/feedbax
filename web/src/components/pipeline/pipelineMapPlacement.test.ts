@@ -1,12 +1,13 @@
 import { expect, it } from 'vitest';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { layoutPipelineMap, mapAnchor, mapCardWidth } from './pipelineMapLayout';
+import { mapGroupId, mapGroups, mapScene } from './mapGroups';
 import { mapEdgePath, type MapCardFrame } from './pipelineMapPlacement';
 import { placePipelineMap } from './pipelineMapWorker';
 
 function step(id: string, ...sources: string[]): PlanStepView {
   return {
-    id, label: id, kind: 'evaluate', sweeps: [], runs: [],
+    id, label: id, kind: 'evaluate', sweeps: [], runs: [], group: null,
     inputs: sources.map((source, index) => ({ id: `in-${index}`, sourceStepId: source, sourceLabel: source })),
   };
 }
@@ -19,7 +20,7 @@ function frames(steps: readonly PlanStepView[]) {
 }
 
 async function place(steps: PlanStepView[]) {
-  const placement = await placePipelineMap(layoutPipelineMap({ steps, edges: [] }), frames(steps));
+  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), []), frames(steps));
   return placement.cards;
 }
 
@@ -64,9 +65,22 @@ it('ends an edge into an input with a row at that row, and others at the card', 
   const row = { x: 0, y: 64 };
   const card = drawn.get('evaluate')!;
   const withRow = new Map(drawn).set('evaluate', { ...card, anchors: new Map([...card.anchors, [mapAnchor('evaluate', 'in', edge.row!), row]]) });
-  const cards = (await placePipelineMap(layout, withRow)).cards;
+  const cards = (await placePipelineMap(mapScene(layout, []), withRow)).cards;
   const end = (shown: typeof edge) => mapEdgePath(shown, cards, withRow)!.split(' ').slice(-2).map(Number);
   const target = cards.get('evaluate')!;
   expect(end(edge)).toEqual([target.x + row.x, target.y + row.y]);
   expect(end({ ...edge, row: null })).toEqual([target.x, target.y + 20]);
+});
+
+it('draws a group\'s cards inside its frame, apart from the cards of the other chain it is laid out with', async () => {
+  const grouped = (id: string, group: string, ...sources: string[]) => ({ ...step(id, ...sources), group });
+  const steps = [step('a1'), step('b1'), grouped('a2', 'Imported', 'a1'), step('b2', 'b1', 'a2'), grouped('a3', 'Imported', 'b1')];
+  const placement = await placePipelineMap(mapScene(layoutPipelineMap({ steps, edges: [] }), mapGroups(steps)), frames(steps));
+  const frame = placement.frames.get(mapGroupId('Imported'))!;
+  const inside = (id: string) => {
+    const { x, y } = placement.cards.get(id)!;
+    return x >= frame.x && y >= frame.y && x + mapCardWidth <= frame.x + frame.width && y + 80 <= frame.y + frame.height;
+  };
+  expect(['a2', 'a3'].every(inside)).toBe(true);
+  expect(['a1', 'b1', 'b2'].some(inside)).toBe(false);
 });
