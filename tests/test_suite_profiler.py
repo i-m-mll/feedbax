@@ -160,13 +160,19 @@ def test_profiler_counts_memory_of_a_spawned_process_against_its_worker(tmp_path
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_resident.py").write_text("""import os, subprocess, sys
-HOLD = "import os, sys, time\\nheld = os.urandom(200 * 2**20)\\ntime.sleep(0.5)\\nopen(sys.argv[1], 'w').close()"
+HOLD = "import os, sys\\nheld = os.urandom(200 * 2**20)\\nopen(sys.argv[1], 'w').close()\\nsys.stdin.read()"
 LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
+RELEASE = []
 def test_resident(tmp_path):
-    done = tmp_path / "done"
-    os.mkfifo(done)
-    subprocess.run([sys.executable, "-c", LAUNCH, HOLD, str(done)], check=True)
-    done.read_bytes()
+    # The holder keeps its memory until this process exits and closes its stdin,
+    # so it is alive when the profiler samples at the test's end.
+    ready = tmp_path / "ready"
+    os.mkfifo(ready)
+    read, write = os.pipe()
+    subprocess.run([sys.executable, "-c", LAUNCH, HOLD, str(ready)], stdin=read, check=True)
+    os.close(read)
+    RELEASE.append(write)
+    ready.read_bytes()
 """)
     config = tmp_path / "pytest.ini"
     config.write_text("[pytest]\n")
