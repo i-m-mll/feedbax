@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -179,7 +180,19 @@ def remove_directory(directory: Path) -> None:
                     raise TimeoutError("Venue Host did not exit.")
                 time.sleep(.02)
         socket_path((directory / "host").resolve()).unlink(missing_ok=True)
+    _end_workers(directory)
     shutil.rmtree(directory, ignore_errors=False)
+
+
+def _end_workers(directory: Path) -> None:
+    """End the workers the venue's Host started: they run in process groups of their own and outlive their Host."""
+    names = {str(directory), str(directory.resolve())}
+    listing = subprocess.run(["ps", "-axwwo", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    for line in listing.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if int(pid) != os.getpid() and any(name + os.sep in command for name in names):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
 
 
 if __name__ == "__main__":

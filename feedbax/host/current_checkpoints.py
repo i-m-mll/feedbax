@@ -27,7 +27,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest, verify_method_checkpoint_content
 from feedbax.persistence.receipt_content import verify_success_content
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.train_job import TrainJobEntry, read_held_train, read_train_job
+from feedbax.persistence.train_job import TrainJobEntry, read_held_lineage, read_train_job
 
 if TYPE_CHECKING:
     from feedbax.host.store import Store
@@ -40,7 +40,7 @@ class _Producer:
     tip: str | None
     success: Success | None
     path: tuple[str, ...]
-    held: TrainJobEntry | None = None
+    held: tuple[TrainJobEntry, ...] = ()
 
 
 class CurrentCheckpoints:
@@ -108,17 +108,17 @@ class CurrentCheckpoints:
         ]
         if native:
             return _Producer(native[0], native[0], None, None, (native[0],)) if len(native) == 1 else None
-        if (held := read_held_train(self.view.store, request)) is not None:
-            return _Producer(held.attempt, None, None, None, (held.attempt,), held)
+        if held := read_held_lineage(self.view.store, request):
+            return _Producer(held[0].attempt, None, None, None, tuple(entry.attempt for entry in held), held)
         return None
 
-    def held(self, request: RequestId) -> TrainJobEntry | None:
-        """The Store's held progress when it is the request's current producer on this Host."""
+    def held(self, request: RequestId) -> tuple[TrainJobEntry, ...]:
+        """The Store's held lineage, newest attempt first, when it is the request's current producer on this Host."""
         try:
             producer = self._producer(request)
         except (KeyError, OSError, ValueError):
-            return None
-        return producer.held if producer is not None else None
+            return ()
+        return producer.held if producer is not None else ()
 
     def native_anchor(self, request: RequestId) -> str | None:
         try:
@@ -239,9 +239,7 @@ class CurrentCheckpoints:
             models[producer.success.continuation.clock.completed_updates] = terminal
         requested = set(selection.coordinates)
         for attempt in producer.path:
-            if producer.held is not None and producer.held.attempt == attempt:
-                retained = producer.held
-            else:
+            if (retained := next((entry for entry in producer.held if entry.attempt == attempt), None)) is None:
                 row = self.host.get(attempt)
                 if row is None or not json.loads(row["data"]).get("collected_train"):
                     continue

@@ -1876,13 +1876,15 @@ class Store:
                     if (saved := self._saved_checkpoints(anchor)) is not None:
                         succeeded, coordinates = saved
                         (held if succeeded else retained)[request] = list(coordinates)
-                elif (entry := selection.held(request)) is not None:
+                elif lineage := selection.held(request):
                     producers[request] = list(
-                        StoredTrainBinding.model_validate_json(view.store.get_object(entry.binding)).checkpoint_catalog
+                        StoredTrainBinding.model_validate_json(view.store.get_object(lineage[0].binding)).checkpoint_catalog
                     )
-                    coordinates = [checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints]
+                    coordinates = sorted({
+                        checkpoint.pointer.completed_updates for entry in lineage for checkpoint in entry.checkpoints
+                    })
                     authored = view.authored_ref(request)
-                    finished = authored is not None and view.read_receipt(authored).attempt == entry.attempt
+                    finished = authored is not None and view.read_receipt(authored).attempt == lineage[0].attempt
                     (held if finished else retained)[request] = coordinates
         differences = {}
         for job in rows:

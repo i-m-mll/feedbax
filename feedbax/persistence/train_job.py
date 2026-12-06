@@ -204,28 +204,52 @@ def _held_ref(request: str) -> str:
 
 
 def hold_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
-    """Name a collected attempt's entry as its request's held progress, replacing any earlier attempt's."""
+    """Name a collected attempt's entry as its request's held progress.
+
+    It replaces the held entry unless that one continues this attempt: an older attempt collected late does not
+    displace its continuation.
+    """
     with store._exclusive_lock():
         closure = store.read_ref(_job_ref(entry.attempt))
         if closure is None or _entry_ref(read_store_closure_ref(closure), None) != entry.object_ref:
             raise ValueError("Held Train progress differs from the attempt's retained custody")
         name = _held_ref(entry.request.id)
-        if not store.compare_and_swap_ref(name, expected=store.read_ref(name), replacement=closure):
+        current = store.read_ref(name)
+        if current is not None:
+            lineage = read_held_lineage(store, entry.request.id)
+            if entry.attempt in (held.attempt for held in lineage[1:]):
+                return
+        if not store.compare_and_swap_ref(name, expected=current, replacement=closure):
             raise ValueError(f"Held Train progress changed during collection: {name}")
 
 
-def read_held_train(store: ImmutableArtifactBlobProvider, request: str) -> TrainJobEntry | None:
-    """Read the newest collected attempt's entry for a Train request, or None when none is held."""
+def _closure_entry(store: ImmutableArtifactBlobProvider, raw: dict) -> TrainJobEntry:
+    closure = read_store_closure_ref(raw)
+    entry = TrainJobEntry.model_validate_json(store.get_object(_entry_ref(closure, None)))
+    return _read_entry(store, closure, entry.attempt, expected=None)
+
+
+def read_held_lineage(store: ImmutableArtifactBlobProvider, request: str) -> tuple[TrainJobEntry, ...]:
+    """The newest collected attempt's entry for a Train request, then the held entries of the attempts it continues.
+
+    Empty when nothing is held. The cost follows the length of the lineage, not the Store.
+    """
+    from feedbax.persistence.canonical_train import StoredTrainBinding
+
     with store._exclusive_lock(create=False):
         raw = store.read_ref(_held_ref(request))
         if raw is None:
-            return None
-        closure = read_store_closure_ref(raw)
-        entry = TrainJobEntry.model_validate_json(store.get_object(_entry_ref(closure, None)))
-        entry = _read_entry(store, closure, entry.attempt, expected=None)
-    if entry.request.id != request:
+            return ()
+        lineage = [_closure_entry(store, raw)]
+        while (prior := StoredTrainBinding.model_validate_json(
+            store.get_object(lineage[-1].binding),
+        ).collected_resume) is not None:
+            if (raw := store.read_ref(_job_ref(prior))) is None:
+                break
+            lineage.append(_closure_entry(store, raw))
+    if any(entry.request.id != request for entry in lineage):
         raise ValueError("Held Train progress names a different request")
-    return entry
+    return tuple(lineage)
 
 
 def held_train_subject(
@@ -235,15 +259,18 @@ def held_train_subject(
     from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 
-    entry = read_held_train(store, request)
-    if entry is None:
+    lineage = read_held_lineage(store, request)
+    if not lineage:
         raise FileNotFoundError(f"No held checkpoint for Train request {request!r}")
-    held = {checkpoint.pointer.completed_updates: checkpoint for checkpoint in entry.checkpoints}
+    held = {
+        checkpoint.pointer.completed_updates: (checkpoint, entry)
+        for entry in reversed(lineage) for checkpoint in entry.checkpoints
+    }
     if absent := [update for update in coordinates if update not in held]:
         raise FileNotFoundError(f"Updates {absent} of {request!r} are not held")
     sources = []
     for update in coordinates:
-        checkpoint = held[update]
+        checkpoint, entry = held[update]
         verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
         members = {file.relative_path: file.object for file in store.get_tree(checkpoint.content.tree).files}
         source = CheckpointPublicationSource(
@@ -252,7 +279,7 @@ def held_train_subject(
         )
         read_retained_checkpoint(store, source, entry.request)
         sources.append(source)
-    return HeldTrainSubject(producer=entry.request, checkpoints=tuple(sources))
+    return HeldTrainSubject(producer=lineage[0].request, checkpoints=tuple(sources))
 
 
 def _entry_ref(closure: StoreClosureRef, expected: ContentObjectRef | None) -> ContentObjectRef:
