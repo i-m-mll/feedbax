@@ -260,7 +260,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }, [armedPick, elements]);
   const selectedElements = useStore(elements, (current) => current.selection);
   const mapViewport = useRef<CanvasViewport>(null);
-  const mapIsolation = useMapIsolation();
+  // Isolating a step selects it, so that the step a menu was opened on is the one isolated and shown.
+  const mapIsolation = useMapIsolation((stepId) => {
+    if (selection.stepId !== stepId) selection.select(selectStep(latestState.current, stepId));
+  });
   const plans = useSavedPlan(editor);
   useKeptStepReads(saved.revision, connected);
   const namedDocuments = shownDocuments(snapshot.draft, plans.project.documents);

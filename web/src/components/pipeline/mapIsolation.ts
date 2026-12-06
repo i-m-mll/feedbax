@@ -29,8 +29,8 @@ export function isolatePlan(
   };
 }
 
-/** The window's isolation of the map: the commands that isolate a step, and the one that shows every step again. */
-export function useMapIsolation() {
+/** The window's isolation of the map: the commands that select and isolate a step, and the one that shows every step again. */
+export function useMapIsolation(select: (stepId: string) => void) {
   const [view, setView] = useState<MapIsolation | null>(null);
   const leave = bindStudioCommand('showAllSteps', () => setView(null), { enabled: !!view });
   return {
@@ -38,7 +38,10 @@ export function useMapIsolation() {
     leave,
     commands: (step: { readonly id: string; readonly label: string }) =>
       (Object.keys(reachCommands) as MapIsolationReach[]).map((reach) =>
-        bindStudioCommand(reachCommands[reach], () => setView({ stepId: step.id, reach }), {
+        bindStudioCommand(reachCommands[reach], () => {
+          select(step.id);
+          setView({ stepId: step.id, reach });
+        }, {
           subject: step.label, instance: step.id,
         })),
   };

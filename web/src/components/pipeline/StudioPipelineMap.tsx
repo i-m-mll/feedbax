@@ -78,11 +78,11 @@ import {
   betweenPlacements,
   mapEdgePath,
   mapLegibleZoom,
-  placePipelineMap,
   unmeasuredFrame,
   type MapCardFrame,
   type MapPlacement,
 } from './pipelineMapPlacement';
+import { placePipelineMap } from './pipelineMapWorker';
 import { mapInputRows } from './mapInputRows';
 import { distinguishingLabels } from '@/features/pipeline/stepOrder';
 import { StudioName } from '@/help/StudioName';

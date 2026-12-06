@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { layoutPipelineMap, mapAnchor, mapCardWidth } from './pipelineMapLayout';
-import { mapEdgePath, placePipelineMap, type MapCardFrame } from './pipelineMapPlacement';
+import { mapEdgePath, type MapCardFrame } from './pipelineMapPlacement';
+import { placePipelineMap } from './pipelineMapWorker';
 
 function step(id: string, ...sources: string[]): PlanStepView {
   return {
