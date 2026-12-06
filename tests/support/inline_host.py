@@ -16,6 +16,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager
 import itertools
+import math
 import os
 from pathlib import Path
 import socket
@@ -192,7 +193,7 @@ class InlineHost:
         self._loop = asyncio.get_running_loop()
         self._task = asyncio.current_task()
         try:
-            host = Host(self.root, executor=InlineExecutor())
+            host = Host(self.root, idle_exit_seconds=math.inf, executor=InlineExecutor())
         except BaseException as error:
             self._error = error
             raise
