@@ -641,6 +641,41 @@ def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> N
     assert all(os.environ[name] == "1" for name in full_suite.NATIVE_THREAD_ENV_VARS)
 
 
+REPORT_WORKERS = """def pytest_cmdline_main(config):
+    print("WORKERS", len(config.option.tx or []))
+    return 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("selection", "workers"),
+    [
+        (lambda files: [], 3),
+        (lambda files: ["tests"], 3),
+        (lambda files: [files[0]], 0),
+        (lambda files: [f"{files[0]}::test_x", files[1]], 0),
+        (lambda files: files[:3], 3),
+        (lambda files: ["--collect-only"], 0),
+        (lambda files: ["--collect-only", "tests"], 0),
+    ],
+    ids=["suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory"],
+)
+def test_session_worker_count_follows_what_it_runs(tmp_path, selection, workers) -> None:
+    root = Path(__file__).resolve().parents[1]
+    files = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))]
+    (tmp_path / "report_workers.py").write_text(REPORT_WORKERS, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "report_workers", *selection(files)],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "3"},
+        capture_output=True,
+        text=True,
+        timeout=HANG_SECONDS,
+        check=False,
+    )
+    assert f"WORKERS {workers}\n" in result.stdout, result.stdout + result.stderr
+
+
 def test_worker_and_thread_budgets_are_part_of_memo_identity(monkeypatch, tmp_path) -> None:
     full_suite = load_full_suite_module()
     repo = make_full_suite_repo(tmp_path / "repo")

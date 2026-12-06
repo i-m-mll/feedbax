@@ -152,3 +152,48 @@ def test_idle():
     assert 0.9 < detached["spawned_cpu_seconds"] < 2.0
     assert idle["cpu_seconds"] < 0.5
     assert data["cpu"]["cpu_seconds"] > detached["cpu_seconds"]
+
+
+@pytest.mark.parametrize(("workers", "worker"), [("0", "main"), ("1", "gw0")])
+def test_profiler_counts_memory_of_a_spawned_process_against_its_worker(tmp_path, workers, worker):
+    root = Path(__file__).resolve().parents[1]
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_resident.py").write_text("""import os, subprocess, sys
+HOLD = "import os, sys, time\\nheld = os.urandom(200 * 2**20)\\ntime.sleep(0.5)\\nopen(sys.argv[1], 'w').close()"
+LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
+def test_resident(tmp_path):
+    done = tmp_path / "done"
+    os.mkfifo(done)
+    subprocess.run([sys.executable, "-c", LAUNCH, HOLD, str(done)], check=True)
+    done.read_bytes()
+""")
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n")
+    output = tmp_path / "profile.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(tests),
+            "-c",
+            str(config),
+            "-n",
+            workers,
+            "-p",
+            "scripts.pytest_suite_profile",
+            "-q",
+        ],
+        cwd=root,
+        env={**os.environ, "FEEDBAX_SUITE_PROFILE_RAW": str(output)},
+        capture_output=True,
+        text=True,
+        timeout=HANG_SECONDS,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    memory = json.loads(output.read_text())["memory"]
+    assert set(memory["worker_peak_rss_bytes"]) == {worker}
+    assert memory["worker_peak_rss_bytes"][worker] > 200 * 2**20
+    assert memory["session_peak_rss_bytes"] >= memory["worker_peak_rss_bytes"][worker]

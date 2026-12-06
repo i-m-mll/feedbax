@@ -34,7 +34,11 @@ pytest_plugins = [
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
-    return auto_worker_count()
+    option = config.option
+    if option.collectonly or option.showfixtures or option.show_fixtures_per_test:
+        return auto_worker_count(None)
+    here = config.invocation_params.dir
+    return auto_worker_count([here / arg.split("::", 1)[0] for arg in config.args])
 
 
 @pytest.fixture(scope="session", autouse=True)
