@@ -1463,7 +1463,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return step && <section aria-label={studioName('wire')} className="grid min-w-0 content-start gap-3 text-sm">
       <h3 className="min-w-0 break-words font-semibold">{wireLabel({ source, reader: step.id, inputId })}</h3>
       {edits ? inputEditorOf(position === undefined ? 0 : Number(position))
-        : input && <FieldRow label={input.label}>{inputDetail(input)}</FieldRow>}
+        : input && <FieldRow label={input.id}>{inputDetail(input)}</FieldRow>}
     </section>;
   }
   const evaluatedSubject = evaluateInputs && evaluateSubject(evaluateInputs);
@@ -2467,7 +2467,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
                         {/* A space holds the row's line until the input's name is read. */
                         step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id) || '\u00a0') : <>
-                          <span className="text-shell-muted">{input.label}</span>
+                          <span className="text-shell-muted">{input.id}</span>
                           {source && <>{' · '}{source.label}</>}
                         </>}
                       </InspectorRow>

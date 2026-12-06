@@ -222,7 +222,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     runs: [{ id: 'eval-1', label: 'perturbation', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
     inputs: [{
       id: 'model',
-      label: 'Trained model',
+      sourceLabel: train.label,
       sourceStepId: train.id,
       subset: { terms: ['rate 0.003'], count: { chosen: 2, total: 6 } },
     }],
@@ -234,7 +234,7 @@ it('draws the input subset and follows only linked runs into the drawer and dire
     label: 'summary',
     kind: 'report',
     runs: [{ id: 'report-1', label: 'summary', values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' }],
-    inputs: [{ id: 'results', label: 'Results', sourceStepId: evalStep.id }],
+    inputs: [{ id: 'results', sourceStepId: evalStep.id }],
   };
   const unrelated: PlanStepView = { ...train, id: 'unrelated', label: 'baseline' };
   const plan = {
@@ -294,7 +294,7 @@ it('uses the region at natural scale to decide when full cards fit', () => {
 it('moves the cards downstream of a changed subject together, and none upstream of it', () => {
   const step = (id: string, kind: PlanStepView['kind'], source?: string): PlanStepView => ({
     id, label: id, kind, sweeps: [], runs: [], statusCounts: {},
-    inputs: source ? [{ id: 'subject', label: 'subject', sourceStepId: source }] : [],
+    inputs: source ? [{ id: 'subject', sourceStepId: source }] : [],
   });
   const heights: Record<string, number> = { train: 200, 'train-2': 120, evaluate: 80, report: 60 };
   const place = (subject: string) => {
@@ -362,7 +362,7 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
     runs: probe.values.map((value): PlanRunView => ({
       id: `probe-${value.id}`, label: value.label, values: { probe: value.id }, status: 'not_run', state: 'not_run', results: [], onRun: 'submit',
     })),
-    inputs: [{ id: 'model', label: 'Model', sourceStepId: train.id }],
+    inputs: [{ id: 'model', sourceStepId: train.id }],
     statusCounts: { not_run: 2 },
   };
   mapWithState({
@@ -384,7 +384,7 @@ it('lights the lineage of every selected run, not only the last one clicked', ()
 it('selects a wire by the input it fills, draws it selected, and selects a wire no input stores as one', () => {
   const run = (id: string): PlanRunView => ({ id, label: id, values: {}, status: 'not_run', state: 'not_run', results: [], onRun: 'submit' });
   const reader: PlanStepView = { ...train, id: 'reader', kind: 'evaluate', sweeps: [], runs: [run('r')], statusCounts: {},
-    inputs: [{ id: 'subject', label: 'Subject', sourceStepId: train.id }] };
+    inputs: [{ id: 'subject', sourceStepId: train.id }] };
   const after: PlanStepView = { ...reader, id: 'after', kind: 'analyze', runs: [run('a')], inputs: [] };
   const view = mapWithState({ steps: [train, reader, after], edges: [
     { from: { stepId: reader.id, runId: 'r' }, to: { stepId: after.id, runId: 'a' } },

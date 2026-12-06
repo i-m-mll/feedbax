@@ -73,6 +73,8 @@ import {
   type MapPlacement,
   type PipelineCardPresentation,
 } from './pipelineMapLayout';
+import { mapInputRows } from './mapInputRows';
+import { distinguishingLabels } from '@/features/pipeline/stepOrder';
 import { StudioName } from '@/help/StudioName';
 
 type StepRunSelection = Exclude<PipelineSelection, { kind: 'steps' }>;
@@ -365,6 +367,7 @@ export const StepCard = memo(function StepCard({
   const picked = { kind: 'step', step: step.id } as const;
   const pickable = pick ? pick.accepts(picked) : undefined;
   const sweeps = useMemo(() => orderedMapSweeps(step, presentation), [step, presentation]);
+  const inputRows = useMemo(() => mapInputRows(step), [step]);
   const arrange = useMemo(() => onPresentationChange &&
     ((order: string[]) => onPresentationChange(step.id, { ...presentation, sweepOrder: order })),
   [onPresentationChange, step.id, presentation]);
@@ -461,12 +464,12 @@ export const StepCard = memo(function StepCard({
           arrange={arrange}
         />
       </div>
-      {step.inputs.some((input) => input.subset) && (
+      {inputRows.length > 0 && (
         <ul className="divide-y divide-shell-divider border-t border-shell-divider">
-          {step.inputs.map(({ id, label, subset }) => subset && (
+          {inputRows.map(({ id, sourceLabel, subset }) => (
             <li key={id} className="relative px-3 py-1 text-xs text-shell-muted">
               <span aria-hidden="true" data-map-anchor={mapAnchor(step.id, 'in', id)} className="pointer-events-none absolute -left-px top-1/2" />
-              <strong className="block font-medium">{label}</strong>
+              <strong className="block font-medium">{sourceLabel}</strong>
               <div className="flex min-w-0 flex-wrap items-baseline gap-x-1">
                 {subset.terms.length > 0 && <span className="min-w-0 break-words">{subset.terms.join(' · ')}</span>}
                 <span className="shrink-0 whitespace-nowrap tabular-nums">
@@ -572,9 +575,9 @@ function MapDiagram({
         const bounds = anchor.getBoundingClientRect();
         positions.set(anchor.dataset.mapAnchor!, { x: (bounds.left - origin.left) / zoom, y: (bounds.top - origin.top) / zoom });
       }
-      const paths = layout.edges.flatMap(({ id, from, to, inputId, atInput }) => {
+      const paths = layout.edges.flatMap(({ id, from, to, inputId, row }) => {
         const a = positions.get(mapAnchor(from, 'out'));
-        const b = (atInput ? positions.get(mapAnchor(to, 'in', inputId!)) : undefined) ?? positions.get(mapAnchor(to, 'in'));
+        const b = (row === null ? undefined : positions.get(mapAnchor(to, 'in', row))) ?? positions.get(mapAnchor(to, 'in'));
         if (!a || !b) return [];
         const bend = Math.max(16, (b.x - a.x) / 2);
         return [{ id, wire: { source: from, reader: to, inputId }, d: `M ${a.x} ${a.y} C ${a.x + bend} ${a.y}, ${b.x - bend} ${b.y}, ${b.x} ${b.y}` }];
@@ -714,8 +717,9 @@ function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
 
 const groupId = (group: string) => '\u0000' + group;
 
-function MapDrawer({ steps, newStep, framed = false, pending, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
+function MapDrawer({ steps, edges, newStep, framed = false, pending, selection, related, focusedStepId, chooseStep, applySelection, documentScope, rename, enterStep, stepMenu }: DrawerProps & {
   steps: readonly PlanStepView[];
+  edges: PlanView['edges'];
   newStep?: StudioCommand;
   framed?: boolean;
   pending?: RegionPending;
@@ -729,12 +733,13 @@ function MapDrawer({ steps, newStep, framed = false, pending, selection, related
     const step = steps.find(({ id }) => id === node.id);
     return step && <CommandMenuItems commands={() => commands(step)} />;
   });
+  const distinct = useMemo(() => distinguishingLabels(steps, edges), [steps, edges]);
   const rows = (entries: readonly PlanStepView[]): TreeNode[] => entries.map((step) => {
     const { Icon } = studioStep(step.kind);
     const count = related?.get(step.id)?.size ?? 0;
     const linked = related && focusedStepId !== step.id;
     return {
-      id: step.id, name: step.label, glyph: <Icon aria-hidden="true" />,
+      id: step.id, name: step.label, detail: distinct.get(step.id), glyph: <Icon aria-hidden="true" />,
       description: linked ? studioCountOf(count, step.runs.length) : undefined,
       muted: Boolean(linked && !count) || documentLevel(documentScope, step.id) === 'faint' || step.adding,
       disabled: step.adding,
@@ -789,7 +794,7 @@ export function StudioPipelineMapDrawer({ plan, state, onSelectionChange, newSte
 >) {
   const lineage = useMemo(() => indexPlanLineage(plan.edges), [plan.edges]);
   const applySelection: ApplyMapSelection = (change) => onSelectionChange(change(state));
-  return <MapDrawer steps={plan.steps} selection={state.selection} related={state.focus ? lineage.related(lineageRoots(state)) : null}
+  return <MapDrawer steps={plan.steps} edges={plan.edges} selection={state.selection} related={state.focus ? lineage.related(lineageRoots(state)) : null}
     focusedStepId={state.focus?.stepId} documentScope={documentScope} applySelection={applySelection}
     chooseStep={chooseMapStep(applySelection, onChooseStep)} rename={rename} enterStep={onEnterStep} stepMenu={stepMenu}
     newStep={newStepCommand?.() ?? unboundStudioCommand('newStep')} framed pending={pending} />;
@@ -994,7 +999,8 @@ export function StudioPipelineMap({
         <>
           {drawDrawer && (
             <MapDrawer
-              steps={layout.columns.flat()}
+              steps={plan.steps}
+              edges={plan.edges}
               selection={state.selection}
               related={related}
               focusedStepId={state.focus?.stepId}
