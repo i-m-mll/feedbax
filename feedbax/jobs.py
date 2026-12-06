@@ -1606,6 +1606,23 @@ class JobService(PlanJobReader):
                             edges=tuple(edge for edge in job.edges
                                         if edge.authenticated_completion or edge.job_id not in reused),
                         )
+                elif job.request.startswith("train:") and reused_parents:
+                    pinned = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.dataset_receipts
+                    job = replace(
+                        _with_train_binding(job, dataset_receipts=pinned | {
+                            result.receipt.request.id: result.ref for result in reused_parents.values()
+                        }),
+                        edges=tuple(edge for edge in job.edges if edge.authenticated_completion or edge.job_id not in reused),
+                    )
+                if any(
+                    not edge.authenticated_completion and edge.job_id in reused
+                    and reused[edge.job_id].receipt.attempt not in attempts
+                    for edge in job.edges
+                ):
+                    chosen.append(_rejected(
+                        item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
+                    ))
+                    continue
                 job = replace(job, edges=tuple(
                     replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
                             if edge.authenticated_completion
