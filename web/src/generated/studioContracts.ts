@@ -5371,6 +5371,10 @@ export type StudioAuthoringChange = {
   "value": JsonValue;
 };
 
+export type StudioAuthoringCheckpointRule = {
+  "kind": "checkpoint_rule";
+};
+
 export type StudioAuthoringChoice = {
   "kind": "choice";
   "options": Array<StudioAuthoringOption>;
@@ -5389,7 +5393,7 @@ export type StudioAuthoringField = {
   "label": string;
   "value": JsonValue;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
+  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -16103,6 +16107,12 @@ export const StudioAuthoringChangeSchema: z.ZodType<StudioAuthoringChange> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringChange>;
 
+export const StudioAuthoringCheckpointRuleSchema: z.ZodType<StudioAuthoringCheckpointRule> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("checkpoint_rule"),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringCheckpointRule>;
+
 export const StudioAuthoringChoiceSchema: z.ZodType<StudioAuthoringChoice> = z.lazy(() =>
   z.object({
     "kind": z.literal("choice"),
@@ -16126,7 +16136,7 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
     "label": z.string(),
     "value": jsonValueSchema,
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema, StudioAuthoringCheckpointRuleSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 

@@ -48,7 +48,7 @@ from feedbax.contracts.project_storage import document_difference_basis
 from feedbax.contracts.report_document import ReportDocument
 from feedbax.contracts.request_identity import REQUEST_KINDS, decode_request
 from feedbax.contracts.request_specs import DocumentTrainingConfig, DocumentTrainingRequestSpec, TrainContinuation
-from feedbax.contracts.request_refs import LastMember, ProductRef
+from feedbax.contracts.request_refs import LastMember, ProductRef, UpdateRule
 from feedbax.contracts.studio_authoring import (
     AuthoringCatalog,
     AuthoringRegistry,
@@ -58,6 +58,7 @@ from feedbax.contracts.studio_authoring import (
     StudioTaskCatalog,
     StudioAuthoringCatalog,
     StudioAuthoringChange,
+    StudioAuthoringCheckpointRule,
     StudioAuthoringChoice,
     StudioAuthoringDeclaration,
     StudioAuthoringField,
@@ -696,18 +697,23 @@ class _StepFields:
             defaults = DocumentTrainingConfig(batch_size=_GRAPH_BATCH_SIZE).model_dump(mode="json")
             for name, schema in DocumentTrainingConfig.model_json_schema()["properties"].items():
                 path = ("training_config", name)
-                if name == "checkpoints":
-                    self.field(path, schema["title"], (raw or defaults).get(name, defaults[name]), None, lambda value: [])
-                    continue
 
                 def write(value: _Scalar, *, name=name, path=path) -> list[OverridePatch]:
+                    if name == "checkpoints" and value == defaults[name]:
+                        held = _get(self.current, path[:-1])
+                        return [OverridePatch(op="remove", path=".".join(path))] if isinstance(held, dict) and name in held else []
                     if raw is not None:
                         return [self.set(path, value)]
-                    return [self.set(("training_config",), defaults | {name: value})]
+                    return [self.set(("training_config",), {
+                        key: held for key, held in (defaults | {name: value}).items()
+                        if key != "checkpoints" or held != defaults[key]
+                    })]
 
                 self.field(
                     path, schema["title"], (raw or defaults).get(name, defaults[name]),
-                    StudioAuthoringNumber(kind="number", min=1, step=1), write,
+                    StudioAuthoringCheckpointRule(kind="checkpoint_rule") if name == "checkpoints"
+                    else StudioAuthoringNumber(kind="number", min=1, step=1),
+                    write,
                 )
         if registration is None:
             return
@@ -915,6 +921,8 @@ def project_train_fields(
             if isinstance(control, StudioAuthoringChoice):
                 if value not in {option.value for option in control.options}:
                     raise ValueError(f"{field.view.label} has no choice {value!r}")
+            elif isinstance(control, StudioAuthoringCheckpointRule):
+                value = _UPDATE_RULE.dump_python(_UPDATE_RULE.validate_python(value), mode="json", by_alias=True)
             else:
                 value = _number(field.view, value)
             held = _get(definition.current, tuple(json_pointer_parts(change.field))) if selection.scoped else field.view.value
@@ -1232,6 +1240,9 @@ def training_document_choice(
                       value={"document": document, "pointer": f"/{key}"})
         for key in TRAINING_DOCUMENT_KEYS
     ]
+
+
+_UPDATE_RULE: TypeAdapter[UpdateRule] = TypeAdapter(UpdateRule)
 
 
 def _number(field: StudioAuthoringField, value: _Scalar) -> int | float:

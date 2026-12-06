@@ -63,7 +63,7 @@ export interface CheckpointControl {
   readonly onToSweep?: () => void;
 }
 
-const allKinds: readonly CheckpointKind[] = ['last', 'at', 'list', 'every'];
+const allKinds: readonly CheckpointKind[] = ['last', 'at', 'list', 'every', 'clauses'];
 const singleKinds: readonly CheckpointKind[] = ['last', 'at'];
 
 /**
