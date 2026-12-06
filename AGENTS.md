@@ -54,7 +54,7 @@ Use these words in Studio's text, in documents and plans, and with the owner. St
 - **Run.** What a step makes. A step has one run per combination of its sweeps and the Sets it uses across runs.
 - **Sweep.** One field varied over a list, range or distribution of values, one run per value. Nothing else is a sweep.
 - **Set.** A document: a named list of entries. A step refers to a Set and does not copy it.
-- **Entry.** One named alternative in a Set: changes to a Model, with any Task variables they read. Entries change a Model only, today.
+- **Entry.** One named alternative in a Set: changes to a Model, to a Train step's method settings, or both, with any Task variables they read. In trials, entries change a Model only.
 - **Family.** A Set entry written once as a rule: it declares one or more family indices and stands for one entry per combination of their values. Each of those is a member, and counts as an entry of its own: one run across runs, one alternative in trials. An Objective term or a validation trial can be a family in the same way.
 - **Family index.** A name that one family declares, with its values (`sign`: −, +). Only that family's variables and member names read it. Do not write "index" alone for it, or "axis".
 - **Across runs, in trials.** The two ways a step uses a Set: one run per entry, or its entries given to the trials of each run.

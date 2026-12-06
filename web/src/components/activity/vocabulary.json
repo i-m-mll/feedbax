@@ -931,7 +931,7 @@
     "listed": "Each trial gets one entry. Validation trials run once with each entry; other trials draw one with equal chances.",
     "weighted": "Each trial gets at most one entry, drawn among the entries and None by their parts.",
     "cooccurring": "Each entry has its own draw, so a trial can get any number of entries.",
-    "alters": "What the entry changes in the Model, each change named as the Model view names it.",
+    "alters": "What the entry changes in the Model, named as the Model view names it, and in a Train step's method settings.",
     "leaveEntry": "Shows the step's Model without the Set entry.",
     "betweenRuns": "The change cannot be switched on and off inside one run, so the Set can be used across runs and not in trials.",
     "memberNames": "How the family's members are named: {index} stands for that index's value. Empty, a member is named by the entry's name and its index values.",
