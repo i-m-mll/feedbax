@@ -26,10 +26,10 @@ import math
 import shutil
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import httpx
@@ -41,7 +41,7 @@ from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.examples import load_shipped_projects
 
 if TYPE_CHECKING:
-    from feedbax.orchestration.session import SessionRecord
+    from feedbax.orchestration.session import ProviderResource, SessionRecord
 
 SUBJECT_STEP = "train"
 SUBJECT_SEED = 20261206
@@ -300,16 +300,33 @@ class Studio:
         return value
 
 
-class Machines(Protocol):
-    """The provider, seen from This Mac, for what Studio deliberately does not do."""
+@dataclass(frozen=True)
+class Machines:
+    """The provider, seen from This Mac, for what Studio deliberately does not do: delete a machine mid-Train, and
+    list what remains. It reads the app's session records and never writes them."""
+
+    controller: Path
+    """The session driver's root in the app's state."""
+    remove: Callable[[ProviderResource], None]
+    inventory: Callable[[], Sequence[ProviderResource]]
+
+    def _record(self, session: UUID) -> SessionRecord:
+        from feedbax.orchestration.session import session_records
+
+        (record,) = (record for record in session_records(self.controller) if record.launch.request.id == session)
+        return record
 
     def end(self, session: UUID) -> None:
         """Delete the session's machine at the provider, without Stop and without the Host's Close."""
-        ...
+        venue = self._record(session).venue
+        if venue is None:
+            raise SmokeFailed(f"Session {session} has no machine.")
+        self.remove(venue)
 
     def remaining(self, sessions: tuple[UUID, ...]) -> tuple[str, ...]:
         """The provider resources of ``sessions`` that still exist."""
-        ...
+        intents = {self._record(session).launch.intent for session in sessions}
+        return tuple(f"{item.kind} {item.id}" for item in self.inventory() if item.intent in intents)
 
 
 # The procedure
@@ -443,44 +460,24 @@ class Smoke:
         self.log(f"No machine or secret remains of {len(self.sessions)} sessions.")
 
 
-# RunPod, through the installed app's configuration
+def runpod_machines() -> Machines:
+    """The RunPod account and session records of the installed Studio."""
+    from feedbax._private_json import read_private_json
+    from feedbax.desktop.release import AppPaths
+    from feedbax.desktop.remote_runs import DesktopRunPod
+    from feedbax.orchestration.runpod import SubprocessRunPodTransport, read_runpod_api_key
+    from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
 
-class RunPodMachines:
-    """Delete pods with the account the installed Studio uses; read its session records, never write them."""
-
-    def __init__(self) -> None:
-        from feedbax._private_json import read_private_json
-        from feedbax.desktop.release import AppPaths
-        from feedbax.desktop.remote_runs import DesktopRunPod
-        from feedbax.orchestration.runpod import SubprocessRunPodTransport, read_runpod_api_key
-        from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
-
-        paths = AppPaths.resolve()
-        config = DesktopRunPod.model_validate(read_private_json(paths.control / "runpod.json"))
-        api_key = read_runpod_api_key(config.runpod_config)
-        if not api_key:
-            raise SmokeFailed("Studio has no RunPod API key.")
-        root = paths.state / "jobs" / "runpod"
-        self.controller = root / "controller"
-        self.acquisition = RunPodAcquisition(
-            root / "provider", SubprocessRunPodTransport(), api_key=api_key, ssh_key_path=config.ssh_identity,
-        )
-
-    def _record(self, session: UUID) -> SessionRecord:
-        from feedbax.orchestration.session import session_records
-
-        (record,) = (record for record in session_records(self.controller) if record.launch.request.id == session)
-        return record
-
-    def end(self, session: UUID) -> None:
-        venue = self._record(session).venue
-        if venue is None:
-            raise SmokeFailed(f"Session {session} has no machine.")
-        self.acquisition.remove(venue)
-
-    def remaining(self, sessions: tuple[UUID, ...]) -> tuple[str, ...]:
-        intents = {self._record(session).launch.intent for session in sessions}
-        return tuple(f"{item.kind} {item.id}" for item in self.acquisition.inventory() if item.intent in intents)
+    paths = AppPaths.resolve()
+    config = DesktopRunPod.model_validate(read_private_json(paths.control / "runpod.json"))
+    api_key = read_runpod_api_key(config.runpod_config)
+    if not api_key:
+        raise SmokeFailed("Studio has no RunPod API key.")
+    root = paths.state / "jobs" / "runpod"
+    acquisition = RunPodAcquisition(
+        root / "provider", SubprocessRunPodTransport(), api_key=api_key, ssh_key_path=config.ssh_identity,
+    )
+    return Machines(root / "controller", acquisition.remove, acquisition.inventory)
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
@@ -518,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
             copy_project(subject, control)
             print(json.dumps(studio.quote(studio.project_id(control), arguments.step, target), indent=2))
             return 0
-        smoke = Smoke(studio, RunPodMachines(), arguments.workdir, target, subject, arguments.step, arguments.interval)
+        smoke = Smoke(studio, runpod_machines(), arguments.workdir, target, subject, arguments.step, arguments.interval)
         try:
             checks = smoke.run()
         except Inconclusive as error:

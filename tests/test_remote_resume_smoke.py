@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.project import Project
 from feedbax.web.app import create_app
 from scripts.remote_resume_smoke import (
-    DEFAULT_INTERVAL, DEFAULT_UPDATES, Bounds, Studio, parameter_difference, read_checkpoints, resume_checks, subject_project, write_project,
+    DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Studio, parameter_difference, read_checkpoints, resume_checks, subject_project, write_project,
 )
 
 INTERVAL = DEFAULT_INTERVAL
@@ -89,3 +89,76 @@ def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tm
     print(measured)
     assert measured["exact"] <= Bounds().baseline, measured
     assert all(measured[name] > bound for name in ("optimizer-reset", "schedule-restart", "from-zero")), measured
+
+
+REHEARSAL_UPDATES = 6000
+ISSUER_KEY = b"fixture issuing key for the remote resume smoke"
+
+
+@pytest.mark.round(
+    "The smoke script runs its whole procedure through Studio's HTTP API against three loopback machines: one "
+    "deleted mid-Train, one that resumes and is deleted mid-Train, and This Mac finishing the Train."
+)
+def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
+    import sys
+    import time
+    from functools import partial
+    from pathlib import Path
+
+    from feedbax.contracts.execution_target import SessionTargetProfile
+    from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
+    from feedbax.orchestration.session_jobs import SessionJobs
+    from feedbax.orchestration.venue_jobs import VenueJobs
+    from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
+    from scripts.remote_resume_smoke import Machines, Smoke
+    from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
+    from tests.support.store_transport import loopback_store
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    provider = LocalVenueProvider(tmp_path / "provider")
+    driver = SessionDriver(
+        tmp_path / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
+    )
+    transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
+
+    def venue_jobs(driver, session_id):
+        directory = provider.directory(driver.record(session_id).venue)
+        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+            transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
+            projects_root=directory / "projects", stores_root=directory / "stores",
+        ))
+
+    def authorize(quote, request) -> SessionAuthorization:
+        fields = {
+            "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
+            "expires_at_ms": quote.expires_at_ms, "ceiling_microusd": request.maximum_microusd,
+        }
+        return SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
+
+    profile = SessionTargetProfile(
+        kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
+        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=400_000,
+    )
+    owner = StudioRemoteRuns(
+        (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 600, lambda _: StudioVenueQuote(provider.rate)),),
+        attest=authorize,
+    )
+    projects = tmp_path / "projects"
+    subject = tmp_path / "subject"
+    write_project(subject, subject_project(updates=REHEARSAL_UPDATES, interval=INTERVAL))
+    lines: list[str] = []
+    with TestClient(create_app(projects_dir=projects, remote_runs=owner)) as client:
+        try:
+            smoke = Smoke(
+                Studio(client, poll_seconds=0.2, deadline_seconds=240),
+                Machines(tmp_path / "controller", provider.remove, provider.inventory),
+                projects, profile.id, subject, SUBJECT_STEP, INTERVAL, log=lines.append,
+            )
+            started = time.monotonic()
+            checks = smoke.run()
+            print(f"rehearsal {time.monotonic() - started:.0f} s", *lines, *(check.line() for check in checks), sep="\n")
+        finally:
+            owner.stop_collection()
+    assert all(check.judged and check.passed for check in checks), [check.line() for check in checks]
+    assert len(smoke.sessions) == 3 and not provider.inventory()
