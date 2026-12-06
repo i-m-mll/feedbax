@@ -378,9 +378,15 @@ def _compute_products(
 
     from feedbax.host.synthesis import synthesize_model
 
-    prepared = synthesize_model(spec, registry=operation_application(), artifacts=store)
+    with ExitStack() as stack:
+        prepared = synthesize_model(
+            spec, registry=operation_application(), artifacts=store,
+            datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names),
+        )
     if isinstance(prepared, tuple):
-        raise ValueError("\n".join(f"/{'/'.join(map(str, problem.path))}: {problem.reason}" for problem in prepared))
+        problem = prepared[0]
+        address = problem.model_address
+        raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
     products = {}
     with store._exclusive_lock():
         for name, dataset in sorted(prepared.datasets.items()):

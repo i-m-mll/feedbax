@@ -211,8 +211,8 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             floating_point_bits=64,
         ):
             raise ValueError("Managed Synthesize requires the declared 64-bit environment.")
-        if request.inputs:
-            raise ValueError("Synthesize reads its resolved trial documents.")
+        if request.inputs.keys() != definition.inputs.keys():
+            raise ValueError("Synthesize reads exactly its method's declared Dataset inputs.")
         return "model"
     if isinstance(definition, SynthesisMethodExecution) or definition is not None and not isinstance(spec, AnalysisRequestSpec):
         raise ValueError("Only managed Analyze accepts operation metadata.")

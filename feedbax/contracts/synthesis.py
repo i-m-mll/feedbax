@@ -28,3 +28,4 @@ class SynthesisMethodExecution(StrictModel):
     key: str
     numerical: JaxOperation
     outputs: dict[str, DatasetPort]
+    inputs: dict[str, DatasetPort] = Field(default_factory=dict, exclude_if=lambda value: not value)

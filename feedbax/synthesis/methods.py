@@ -35,6 +35,8 @@ class SynthesisProblem:
     slots: Mapping[str, ParameterSlot]
     """Parameter layouts by canonical ModelAddress text."""
     target: ModelAddress
+    datasets: Mapping[str, Dataset] = field(default_factory=dict)
+    """The Dataset bound to each input role the method declares."""
 
     @property
     def graph(self) -> Graph:
@@ -65,20 +67,23 @@ type SynthesisMethod[S: BaseModel] = Callable[[SynthesisProblem, S], Synthesis |
 class SynthesisMethodDeclaration(CallableDeclaration):
     numerical: JaxOperation
     outputs: Mapping[str, DatasetPort]
+    inputs: Mapping[str, DatasetPort]
 
 
 def synthesis_method[S: BaseModel](
     *, settings: type[S], numerical: JaxOperation, key: str | None = None, label: str | None = None,
     renamed_from: tuple[str, ...] = (), outputs: Mapping[str, DatasetPort] | None = None,
+    inputs: Mapping[str, DatasetPort] | None = None,
 ) -> Callable[[SynthesisMethod[S]], SynthesisMethod[S]]:
-    """Declare a model-parameter producer and any additional Dataset roles."""
+    """Declare a model-parameter producer, the Dataset roles it reads from upstream steps, and any additional
+    Dataset roles it writes."""
     if numerical.floating_point_bits != 64:
         raise ValueError("A synthesis method requires 64-bit floating point.")
     if outputs and "model" in outputs:
         raise ValueError("Synthesis reserves the model product role.")
     declaration = SynthesisMethodDeclaration(
         settings_model=settings, key=key, label=label, renamed_from=renamed_from, numerical=numerical,
-        outputs=dict(outputs or {}),
+        outputs=dict(outputs or {}), inputs=dict(inputs or {}),
     )
     return lambda function: mark_callable(function, declaration)
 
@@ -94,6 +99,7 @@ class RegisteredSynthesisMethod:
     def definition(self) -> SynthesisMethodExecution:
         return SynthesisMethodExecution(
             key=self.key, numerical=self.declaration.numerical, outputs=dict(self.declaration.outputs),
+            inputs=dict(self.declaration.inputs),
         )
 
 
