@@ -26,3 +26,11 @@ if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
 if (typeof window !== 'undefined' && 'jsdom' in window) {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
 }
+
+import { vi } from 'vitest';
+
+// Neither test environment runs workers, so the map is laid out in-process.
+vi.mock('elkjs/lib/elk-api.js', async () => {
+  const { default: InProcess } = await import('elkjs/lib/elk.bundled.js');
+  return { default: class extends InProcess { constructor() { super(); } } };
+});

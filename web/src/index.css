@@ -450,6 +450,13 @@
   border-color: var(--card-tint, var(--card-border-hover));
 }
 
+/* A collapsed group of steps is drawn as a stack of cards, so that it is not taken for one step's card. */
+.studio-card[data-map-group] {
+  box-shadow:
+    4px 4px 0 -1px var(--card-surface), 4px 4px 0 0 var(--card-border),
+    8px 8px 0 -1px var(--card-surface), 8px 8px 0 0 var(--card-border);
+}
+
 .studio-card::after {
   content: '';
   position: absolute;

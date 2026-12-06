@@ -18,6 +18,8 @@ test('Studio visual decisions use shell roles and keep the narrow window usable'
   await page.goto(`/?project=${id}`);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.getByRole('button', { name: 'Show Map', exact: true }).click();
+  // A card is drawn once the map is placed; a key pressed before that reaches no card.
+  await expect(mapStep(page, 'train')).toBeVisible();
   await mapStep(page, 'train').press('Enter');
   const cards = page.locator('[data-map-card]');
   await expect(cards).toHaveCount(4);
