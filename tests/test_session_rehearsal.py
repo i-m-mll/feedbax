@@ -25,7 +25,7 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration, project_declaration_name
 from feedbax.planner.project_plan import RunKey
 from feedbax.host import HostError
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, take_custody
 from feedbax.orchestration.session import (
     KeepOpen, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionRequest,
 )
@@ -350,8 +350,9 @@ TrainingLoop.run_block = execute
         local_jobs = _jobs(host)
 
         def collect(attempt):
-            result = local_jobs.collect_session_attempt(
-                source, attempt, project=project_id, store=destination_store, project_root=local_plan.project_root,
+            take_custody(source, attempt, project=project_id, store=destination_store)
+            result = local_jobs.mirror_session_attempt(
+                attempt, project=project_id, store=destination_store, project_root=local_plan.project_root,
             )
             assert result.activity.target == state.placement
             assert result.activity.submitted_at_ms == attempt["submitted_at_ms"]

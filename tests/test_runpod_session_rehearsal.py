@@ -498,11 +498,11 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
 
     gate.touch()
     local_jobs = _jobs(host)
-    copied = reconnected.collect_project(local_jobs, approved, observed_only=True)
+    copied = reconnected.collect_project(approved, observed_only=True)
     assert {item.attempt_id for item in copied} == {train_id, evaluate_id}
     gate.unlink()
     assert set(reconnected.host.session_status()["pending"]) == {train_id, evaluate_id}
-    assert reconnected.collect_project(local_jobs, approved) == copied
+    assert reconnected.collect_project(approved) == copied
     assert not reconnected.host.session_status()["pending"]
     assert "rsync" in trace.read_text().splitlines()
     assert snapshot_tree_identity(venue / "repo") == (seal.content_sha256, seal.file_count)

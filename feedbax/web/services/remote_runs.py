@@ -33,7 +33,8 @@ from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, SessionJobs, queue_session_stops,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, SessionJobs,
+    freeze_saved_delegation, queue_session_stops,
 )
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
@@ -134,6 +135,9 @@ class StudioRemoteRuns:
         self._version = 0
         self._transfer_progress: dict[tuple[UUID, str], StoreTransferProgress] = {}
         self._collecting: set[tuple[UUID, str]] = set()
+        self._mirror_lock = Lock()
+        self._mirrored: set[tuple[UUID, str]] = set()
+        self._mirrored_at_start = False
         self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=2, thread_name_prefix="venue-collection")
 
     def catalog(self, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
@@ -251,9 +255,9 @@ class StudioRemoteRuns:
             with self._lock:
                 self._awaiting_ack.add(quote_id)
             try:
+                delegated = freeze_saved_delegation(folders, pending.reviewed, pending.keys)
                 openings.stage(
-                    folders, pending.reviewed, run_keys=pending.keys, request=request,
-                    authorization=authorization, hourly_microusd=quote.hourly_microusd,
+                    delegated, request=request, authorization=authorization, hourly_microusd=quote.hourly_microusd,
                 )
             except BaseException:
                 self.acknowledge_opening(quote_id)
@@ -324,20 +328,36 @@ class StudioRemoteRuns:
 
         def collect() -> None:
             try:
-                root = folders.read_authored_snapshot(project, revision=None).root
-                session.collect_delegated(
-                    local, project=project, store=store, project_root=root, progress=report, pending=pending,
-                )
-            except (HostError, OSError, JobConflict, ProjectFolderInvalid, SessionError):
+                session.collect_delegated(project=project, store=store, progress=report, pending=pending)
+            except (HostError, OSError, JobConflict, SessionError, ValueError):
                 log.exception("Result collection is unresolved for %s on %s", project, session_id)
             finally:
                 with self._lock:
                     self._collecting.remove(key)
+            self.mirror_held(local, folders)
 
         with self._lock:
             if self._collector is not None and key not in self._collecting:
                 self._collecting.add(key)
                 self._collector.submit(collect)
+
+    def mirror_held(self, local: JobService, folders: ProjectFolder) -> None:
+        """Make each attempt whose content this Mac holds a local job of its project; a repeat transfers nothing."""
+        with self._mirror_lock:
+            for history in self._history.values():
+                for held in history.held():
+                    key = (held.session, str(held.attempt["id"]))
+                    if key in self._mirrored:
+                        continue
+                    try:
+                        root = folders.read_authored_snapshot(held.project, revision=None).root
+                        local.mirror_session_attempt(held.attempt, project=held.project, store=held.store, project_root=root)
+                    except (HostError, OSError, JobConflict, ProjectFolderInvalid, ValueError):
+                        log.exception("Held result %s is not yet a run of %s", key[1], held.project)
+                        continue
+                    self._mirrored.add(key)
+                    with self._lock:
+                        self._version += 1
 
     def _provider_state(
         self, driver: SessionDriver, record: SessionRecord, previous: _VenueObservation | None,
@@ -390,6 +410,9 @@ class StudioRemoteRuns:
 
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
         """Advance the durable Jobs observations even with no Studio window open."""
+        if not self._mirrored_at_start:
+            self._mirrored_at_start = True
+            self.mirror_held(local_jobs, folders)
         visible_openings = []
         for target, venue in self._venues.items():
             if target not in self._reconciled_openings:

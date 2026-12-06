@@ -22,7 +22,7 @@ from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import Event, EventPage, HostError, JsonObject, StopMode
 from feedbax.host.records import JobsSnapshot
-from feedbax.jobs import JobConflict, JobService
+from feedbax.jobs import JobConflict, JobService, take_custody
 from feedbax.orchestration.session import (
     Digest, Nonnegative, SessionAuthorization, SessionDriver, SessionError, SessionModel,
     SessionOpeningFailed, SessionOpeningRejected, SessionRecord, SessionRequest,
@@ -42,6 +42,7 @@ class Delegation(SessionModel):
     request_ids: tuple[RequestId, ...] | None = None
     files: dict[str, str] | None = None
     local_store: str | None = None
+    project_root: str | None = None
 
 
 def _saved_delegation(
@@ -56,6 +57,7 @@ def _saved_delegation(
         project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
         run_keys=tuple(run_keys), request_ids=tuple(selected[key] for key in run_keys),
         local_store=str(reviewed.store_path) if destination else None,
+        project_root=str(reviewed.project_root) if destination else None,
     )
 
 
@@ -64,6 +66,19 @@ def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegatio
     return request.model_copy(update={
         "files": {name: b64encode(data).decode("ascii") for name, data in text.files.items()},
     })
+
+
+def freeze_saved_delegation(
+    folders: ProjectFolder, reviewed: SettledProjectPlan, run_keys: Sequence[RunKey],
+) -> Delegation:
+    """The approved runs of a reviewed Plan with the authored files they were reviewed at."""
+    runnable = {
+        run.key for run in reviewed.plan.runs
+        if run.kind in SESSION_RUN_KINDS and run.admission_problem is None
+    }
+    if len(set(run_keys)) != len(run_keys) or any(key not in runnable for key in run_keys):
+        raise SessionError("Machine approval requires distinct runnable saved Train and Evaluate rows.")
+    return _freeze_delegation(folders, _saved_delegation(reviewed, run_keys, destination=True))
 
 
 def _create_journal(driver: SessionDriver) -> None:
@@ -136,18 +151,14 @@ class ApprovedSessionRuns:
         _create_journal(driver)
 
     def stage(
-        self, folders: ProjectFolder, reviewed: SettledProjectPlan, *, run_keys: Sequence[RunKey],
+        self, delegated: Delegation, *,
         request: SessionRequest, authorization: SessionAuthorization, hourly_microusd: int,
     ) -> None:
+        """Record an approved, frozen delegation; it reads no project."""
         self.driver._validate(request, authorization)
-        runnable = {
-            run.key: run for run in reviewed.plan.runs
-            if run.kind in SESSION_RUN_KINDS and run.admission_problem is None
-        }
-        if len(set(run_keys)) != len(run_keys) or any(key not in runnable for key in run_keys):
-            raise SessionError("Machine approval requires distinct runnable saved Train and Evaluate rows.")
+        if delegated.files is None or delegated.local_store is None or delegated.project_root is None:
+            raise SessionError("Machine approval requires a frozen delegation with its destination.")
         approval = _OpeningApproval(request=request, authorization=authorization, hourly_microusd=hourly_microusd)
-        delegated = _freeze_delegation(folders, _saved_delegation(reviewed, run_keys, destination=True))
         identity = str(request.id)
         with self.driver.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -422,7 +433,7 @@ class SessionJobs:
         if self._venue_jobs is not None:
             assert self._access is not None
             submission = self._venue_jobs.admit(
-                request.model_copy(update={"local_store": None}), token=token, access=self._access,
+                request.model_copy(update={"local_store": None, "project_root": None}), token=token, access=self._access,
                 placement=self.placement,
             )
         else:
@@ -517,12 +528,8 @@ class SessionJobs:
     ) -> None:
         self.history.record(self.session_id, observed, stream, cursor, snapshot, events)
 
-    def collect_project(
-        self, local_jobs: JobService, reviewed: SettledProjectPlan, *, observed_only: bool = False,
-    ) -> tuple[CollectedAttempt, ...]:
-        """Collect this project's exact results into its reviewed local Store."""
-        if self._venue_jobs is None:
-            raise SessionError("Project collection requires a venue Store transport.")
+    def collect_project(self, reviewed: SettledProjectPlan, *, observed_only: bool = False) -> tuple[CollectedAttempt, ...]:
+        """Take custody of this project's exact results in its reviewed local Store."""
         project, store = reviewed.project_id, reviewed.store_path
         if not store.is_absolute() or store.resolve() != store:
             raise SessionError("The reviewed local Store path must be canonical.")
@@ -535,24 +542,19 @@ class SessionJobs:
             ).fetchall()
         if any(bound is not None and Path(bound) != store for (bound,) in rows):
             raise SessionError("The local Store differs from the saved delegation.")
-        return self._collect_to_store(
-            local_jobs, project, store, project_root=reviewed.project_root, observed_only=observed_only,
-        )
+        return self._collect_to_store(project, store, observed_only=observed_only)
 
     def collect_delegated(
-        self, local_jobs: JobService, *, project: str, store: Path, project_root: Path,
+        self, *, project: str, store: Path,
         progress: Callable[[str, StoreTransferProgress], None] | None = None,
         pending: Mapping[str, str] | None = None,
     ) -> tuple[CollectedAttempt, ...]:
         if self.destination_stores().get(project) != store:
             raise SessionError("The local Store differs from the saved delegation.")
-        return self._collect_to_store(
-            local_jobs, project, store, project_root=project_root, progress=progress, pending=pending,
-        )
+        return self._collect_to_store(project, store, progress=progress, pending=pending)
 
     def _collect_to_store(
-        self, local_jobs: JobService, project: str, store: Path, *,
-        project_root: Path, observed_only: bool = False,
+        self, project: str, store: Path, *, observed_only: bool = False,
         progress: Callable[[str, StoreTransferProgress], None] | None = None,
         pending: Mapping[str, str] | None = None,
     ) -> tuple[CollectedAttempt, ...]:
@@ -565,11 +567,12 @@ class SessionJobs:
                 assert progress is not None
                 progress(str(attempt["id"]), update)
 
-            result = local_jobs.collect_session_attempt(
-                source, attempt, project=project, store=store, project_root=project_root,
+            ref = take_custody(
+                source, attempt, project=project, store=store,
                 progress=transferred if progress is not None else None,
             )
-            return CollectedAttempt(result.activity.job_id, result.evidence_sha256)
+            self.history.record_custody(self.session_id, attempt, store=store, sha256=ref.sha256)
+            return CollectedAttempt(str(attempt["id"]), ref.sha256)
 
         if pending is not None:
             _, snapshot = self.observation()

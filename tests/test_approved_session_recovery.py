@@ -32,6 +32,7 @@ from feedbax.orchestration.runpod_session import RunPodEnvironment
 from feedbax.orchestration.session import ProviderResource, SessionDriver, SessionError, SessionOpeningFailed
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
+from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
@@ -448,32 +449,46 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
         assert edited.revision != reviewed.revision
         assert str(next(run.request_id for run in edited.plan.runs if run.key == TRAIN)) != requests[TRAIN]
 
+        def project_backend_absent(*_args, **_kwargs):
+            raise ConnectionError("the project's backend is not running")
+
         with TestClient(app) as client:
-            accepted = wait_until(lambda: _approval_row(restarted, quote_id)[0])
-            submission = StudioJobSubmission.model_validate_json(accepted)
-            reply = client.post(f"{API}/approve", json={"quote": str(quote_id)})
-            assert reply.status_code == 202 and reply.json() == {"session_id": str(quote_id)}
-            assert submission.target == opened.placement
-            assert submission.project_id == reviewed.project_id
-            assert [item.disposition for item in submission.items] == ["admitted", "admitted"]
-            venue_host = restarted.attach(quote_id)
-            assert len(venue_host.submissions(token=str(quote_id))) == 1
-            assert [row["request"] for row in venue_host.jobs()] == [requests[key] for key in RUNS]
-            installed = venue / "projects" / reviewed.revision / reviewed.project_id
-            assert {name: (installed / name).read_bytes() for name in files} == files
-            assert (venue / "stores" / reviewed.project_id).is_dir()
-            assert set(restarted.inventory()) == {opened.venue, foreign}
-            assert list((tmp_path / "venues").glob(".used-*")) == [tmp_path / "venues" / f".used-{opened.venue.id}"]
+            with monkeypatch.context() as absent:
+                absent.setattr(JobService, "mirror_session_attempt", project_backend_absent)
+                accepted = wait_until(lambda: _approval_row(restarted, quote_id)[0])
+                submission = StudioJobSubmission.model_validate_json(accepted)
+                reply = client.post(f"{API}/approve", json={"quote": str(quote_id)})
+                assert reply.status_code == 202 and reply.json() == {"session_id": str(quote_id)}
+                assert submission.target == opened.placement
+                assert submission.project_id == reviewed.project_id
+                assert [item.disposition for item in submission.items] == ["admitted", "admitted"]
+                venue_host = restarted.attach(quote_id)
+                assert len(venue_host.submissions(token=str(quote_id))) == 1
+                assert [row["request"] for row in venue_host.jobs()] == [requests[key] for key in RUNS]
+                installed = venue / "projects" / reviewed.revision / reviewed.project_id
+                assert {name: (installed / name).read_bytes() for name in files} == files
+                assert (venue / "stores" / reviewed.project_id).is_dir()
+                assert set(restarted.inventory()) == {opened.venue, foreign}
+                assert list((tmp_path / "venues").glob(".used-*")) == [tmp_path / "venues" / f".used-{opened.venue.id}"]
 
-            def acknowledged_both():
-                collections = venue_host.session_status()["collections"]
-                return collections if len(collections) == 2 else None
+                def acknowledged_both():
+                    collections = venue_host.session_status()["collections"]
+                    return collections if len(collections) == 2 else None
 
-            acknowledged = wait_until(acknowledged_both)
-            local = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
+                acknowledged = wait_until(acknowledged_both)
+                local = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
+                for item in submission.items:
+                    ref = local.attempt_ref(item.job_id)
+                    assert ref is not None and ref.sha256 == acknowledged[item.job_id]
+                    assert not host.jobs(job_id=item.job_id)
+            transfers = (tmp_path / "ssh-recover" / "trace").read_text().count("--server")
+            app.state.remote_runs.mirror_held(app.state.job_service, app.state.project_folders)
+            mirrored = {row["id"]: row for row in host.jobs()}
             for item in submission.items:
-                ref = local.attempt_ref(item.job_id)
-                assert ref is not None and ref.sha256 == acknowledged[item.job_id]
+                row = mirrored[item.job_id]
+                assert row["state"] == "succeeded" and row["data"]["manifest_root"] == str(reviewed.store_path)
+                assert row["outcome"]["store_success"]["sha256"] == acknowledged[item.job_id]
+            assert (tmp_path / "ssh-recover" / "trace").read_text().count("--server") == transfers
             assert restarted.close(quote_id).remaining == ()
     finally:
         restarted.provider.remove(opened.venue)
