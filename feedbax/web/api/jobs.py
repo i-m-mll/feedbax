@@ -56,7 +56,7 @@ from feedbax.orchestration.session import SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.project_plan import admit_run_selection
-from feedbax.web.services.remote_runs import StudioRemoteRuns
+from feedbax.web.services.remote_runs import ProjectRemoteRuns
 
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -188,7 +188,7 @@ def accept_saved_result(
     return _result_validity_action(project_id, body, request, response, judgement=body)
 
 
-def _remote_runs(request: Request) -> StudioRemoteRuns:
+def _remote_runs(request: Request) -> ProjectRemoteRuns:
     remote = request.app.state.remote_runs
     if remote is None:
         raise HTTPException(503, detail="Machine approval is unavailable.")

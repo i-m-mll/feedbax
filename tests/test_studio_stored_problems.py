@@ -223,7 +223,7 @@ def _invalid_model_field(studio):
 
 
 def _rule_project():
-    return definition({"every": 2})
+    return definition([{"every": 2}])
 
 
 def _checkpoint_project():

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, field_validator, model_validator
 
 from feedbax.checkpoint_coordinates import finite_coordinates
-from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentObjectRef
+from feedbax.contracts.artifact_custody import ArtifactBlobCustodyError, ContentBinding, ContentObjectRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import RequestObject
@@ -29,12 +29,21 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import read_imported_model
 
 if TYPE_CHECKING:
+    from feedbax.contracts.request_identity import DecodedRequest
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
     from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.application.bundle import ApplicationRegistryBundle
-    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.training.methods import RegisteredTrainingMethod
     from pydantic import BaseModel
+
+
+class StoreTrainStart(StrictModel):
+    """A predecessor Train's committed receipt and its terminal checkpoint content, read with no producer job."""
+
+    receipt: ContentObjectRef
+    pointer: CheckpointLatestPointer
+    content: ContentBinding
 
 
 class CanonicalTrainRequestBinding(StrictModel):
@@ -44,11 +53,21 @@ class CanonicalTrainRequestBinding(StrictModel):
     imported_model: ContentRef | None = Field(default=None, exclude_if=lambda value: value is None)
     model: ProductRef | None = Field(default=None, exclude_if=lambda value: value is None)
     model_receipt: ContentObjectRef | None = Field(default=None, exclude_if=lambda value: value is None)
+    datasets: dict[str, ProductRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The product each Dataset role the method declares reads, by role."""
+    start: StoreTrainStart | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The checkpoint's committed producer when no producer job on this Host delivers it."""
+    dataset_receipts: dict[str, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The committed receipt of each dataset producer that no job on this Host delivers, by producer request."""
 
     @model_validator(mode="after")
     def _one_predecessor(self) -> CanonicalTrainRequestBinding:
         if sum(source is not None for source in (self.checkpoint, self.imported_model, self.model)) > 1:
             raise ValueError("Train accepts one initial model source.")
+        if self.start is not None and not isinstance(self.checkpoint, ProductRef):
+            raise ValueError("A Store start requires a Train checkpoint input.")
+        if not self.dataset_receipts.keys() <= {reference.request_id for reference in self.datasets.values()}:
+            raise ValueError("A pinned dataset receipt names a request the Train does not read.")
         if (self.model is None) != (self.model_receipt is None):
             raise ValueError("A synthesized start requires its exact retained receipt.")
         return self
@@ -72,6 +91,8 @@ class _TrainBinding(StrictModel):
     canonical_request: CanonicalTrainRequestBinding
     checkpoint_catalog: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     collected_resume: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
+    dataset_inputs: dict[str, ContentObjectRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The receipt of each upstream product the method reads, by producer request, as the Host delivered it."""
 
     @field_validator("checkpoint_catalog", mode="before")
     @classmethod
@@ -127,6 +148,7 @@ class StoredTrainBinding(_TrainBinding):
         return cls(
             request_id=launch.request_id, canonical_request=launch.canonical_request,
             checkpoint_catalog=launch.checkpoint_catalog, collected_resume=launch.collected_resume,
+            dataset_inputs=launch.dataset_inputs,
             resume=pointer(launch.resume) if launch.resume is not None else None,
             checkpoint_input=_StoredTrainPredecessor(
                 producer_job_id=checkpoint_input.producer_job_id, receipt=checkpoint_input.receipt,
@@ -147,7 +169,7 @@ class StoredTrainBinding(_TrainBinding):
         return ResolvedTrainBinding(
             request_id=self.request_id, canonical_request=self.canonical_request,
             checkpoint_catalog=self.checkpoint_catalog, collected_resume=self.collected_resume,
-            spec=spec, manifest_root=store.root, resume=published(self.resume) if self.resume is not None else None,
+            dataset_inputs=self.dataset_inputs, spec=spec, manifest_root=store.root, resume=published(self.resume) if self.resume is not None else None,
             checkpoint_input=PinnedTrainCheckpoint(
                 producer_job_id=checkpoint_input.producer_job_id, receipt=checkpoint_input.receipt,
                 checkpoint=published(checkpoint_input.checkpoint),
@@ -184,9 +206,9 @@ def _decode_train(
     checkpoint = None
     imported_model = None
     model = None
-    if decoded.inputs:
-        members = decoded.inputs.get("checkpoint", ())
-        if decoded.inputs.keys() != {"checkpoint"} or len(members) != 1:
+    if "checkpoint" in decoded.inputs:
+        members = decoded.inputs["checkpoint"]
+        if len(members) != 1:
             raise ValueError("/inputs/checkpoint: expected one predecessor checkpoint")
         reference = members[0].reference
         if isinstance(reference, ContentRef) and not reference.tree and reference.media_type == IMPORTED_MODEL_MEDIA_TYPE:
@@ -209,8 +231,20 @@ def _decode_train(
     return decoded.spec, checkpoint, imported_model, model
 
 
+def train_dataset_inputs(decoded: DecodedRequest) -> dict[str, ProductRef]:
+    """The product each Dataset role of a Train request reads: every role but ``checkpoint``, one product each."""
+    datasets = {}
+    for role, members in decoded.inputs.items():
+        if role == "checkpoint":
+            continue
+        if len(members) != 1 or not isinstance(reference := members[0].reference, ProductRef):
+            raise ValueError(f"/inputs/{role}: expected one upstream dataset product")
+        datasets[role] = reference
+    return datasets
+
+
 def _resolve_trial(
-    documents: TrialDocuments, registries: ApplicationRegistryBundle, *, input_driver: TrainingInputDriver | None = None,
+    documents: TrialDocuments, registries: ApplicationRegistryBundle, *, input_driver: InputDriver | None = None,
 ) -> ResolvedTrialExecution:
     from feedbax.execution.trial_resolution import resolve_trial_execution
 
@@ -238,7 +272,7 @@ def _method_binding(spec: DocumentTrainingRequestSpec) -> tuple[str, int | None,
 
 def train_input_driver(
     spec: DocumentTrainingRequestSpec, registries: ApplicationRegistryBundle,
-) -> TrainingInputDriver | None:
+) -> InputDriver | None:
     _, method, settings = normalize_train_method(spec, registries.training_methods)
     return method.input_driver(settings)
 
@@ -262,6 +296,9 @@ def bind_canonical_train(
     spec, method, settings = normalize_train_method(request, registries.training_methods)
     if _method_binding(spec) != _method_binding(request):
         raise ValueError("Train request must carry the resolved method key and normalized settings.")
+    datasets = train_dataset_inputs(decode_request(data, read_document))
+    if datasets.keys() != method.inputs.keys():
+        raise ValueError(f"/inputs: the method reads {sorted(method.inputs)}, the request binds {sorted(datasets)}")
     _resolve_trial(spec.trial_documents, registries, input_driver=method.input_driver(settings))
     model_receipt = None
     if model is not None:
@@ -291,7 +328,7 @@ def bind_canonical_train(
         documents=refs,
         checkpoint=checkpoint,
         imported_model=imported_model,
-        model=model, model_receipt=model_receipt,
+        model=model, model_receipt=model_receipt, datasets=datasets,
     )
 
 
@@ -301,7 +338,7 @@ class VerifiedTrainBinding:
     trial: ResolvedTrialExecution
     method: RegisteredTrainingMethod
     settings: BaseModel
-    input_driver: TrainingInputDriver | None
+    input_driver: InputDriver | None
 
 
 def _verify_train_request(
@@ -326,11 +363,12 @@ def _verify_train_request(
         used.add(digest)
         return read_object(documents[digest])
 
-    request, checkpoint, imported_model, model = _decode_train(
-        request_id, read_object(binding.request), read_document
-    )
+    data = read_object(binding.request)
+    request, checkpoint, imported_model, model = _decode_train(request_id, data, read_document)
     if (checkpoint, imported_model, model) != (binding.checkpoint, binding.imported_model, binding.model):
         raise ValueError("Canonical Train binding does not match its checkpoint input.")
+    if train_dataset_inputs(decode_request(data, read_document)) != binding.datasets:
+        raise ValueError("Canonical Train binding does not match its dataset inputs.")
     if used != documents.keys():
         raise ValueError("Canonical Train binding does not name its exact document closure.")
     return request

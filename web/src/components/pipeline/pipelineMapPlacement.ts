@@ -44,7 +44,9 @@ const layoutOptions = {
   'elk.spacing.componentComponent': '56',
   'elk.spacing.nodeNode': '12',
   'elk.layered.spacing.nodeNodeBetweenLayers': '48',
-  'elk.edgeRouting': 'POLYLINE',
+  // The map draws its own curves. Unlike polyline routing, spline routing does not widen a gap between columns for
+  // steeper edges, so a card that grows taller moves no column.
+  'elk.edgeRouting': 'SPLINES',
   'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
 };
 

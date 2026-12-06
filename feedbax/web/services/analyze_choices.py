@@ -10,13 +10,14 @@ from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetPort, DependentDatasetSelector, DirectDatasetSelector, ModelPort,
     WholeDimensions,
-    require_dataset_fields,
+    chosen_field, require_dataset_fields,
 )
 from feedbax.contracts.studio_analyze import (
     StudioChoice, StudioCoordinateChoice, StudioDependentChoices, StudioDirectSettingChoices, StudioListedValues,
     StudioMemberChoices, StudioNameChoices, StudioRunValues, StudioSettingChoices, StudioValueChoices,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.planner.model_state import state_name
 from feedbax.planner.project_plan import PlannedAnalyzeRun
 from feedbax.plugins.declarations import UnknownDeclaration
@@ -25,7 +26,7 @@ from feedbax.plugins.declarations import UnknownDeclaration
 
 def setting_choices(
     analysis: AnalysisDocument, registry: OperationRegistry, row: PlannedAnalyzeRun,
-    models: list[ModelDocument],
+    models: list[ModelDocument], authority: ModelRegistryPorts,
 ) -> dict[str, dict[str, StudioSettingChoices]]:
     """Each operation element's choices for the settings its inputs declare: a dataset selector's from the port its
     input is bound to, a Model selector's from the members Plan lists for the element. A setting whose input is
@@ -54,7 +55,7 @@ def setting_choices(
             if port is None:
                 continue
             bound[role] = (expected, port)
-            choices.update(_port_choices(registered, expected, port, models))
+            choices.update(_port_choices(registered, expected, port, models, authority))
         for expected, port in bound.values():
             for setting, selector in expected.selectors.items():
                 if not isinstance(selector, DependentDatasetSelector):
@@ -77,13 +78,14 @@ def setting_choices(
 
 def _port_choices(
     registered: RegisteredOperation, expected: DatasetInputPort, port: DatasetPort, models: list[ModelDocument],
+    authority: ModelRegistryPorts,
 ) -> dict[str, StudioSettingChoices]:
     choices: dict[str, StudioSettingChoices] = {}
     for setting, required in expected.for_dimensions(port.dimensions).selected_variables.items():
         choices[setting] = StudioNameChoices(kind="variable", choices=[
             StudioChoice(value=name, label=label) for name, field in port.variables.items()
             if _fits(registered, setting, expected, name, field, required)
-            and (label := _variable_label(name, field, models)) is not None
+            and (label := _variable_label(name, field, models, authority)) is not None
         ])
     if isinstance(expected.takes, WholeDimensions):
         choices[expected.takes.parameter] = StudioNameChoices(kind="dimensions", choices=_dimensions(port))
@@ -122,14 +124,16 @@ def _fits(
     if expected.schema_ids == "any":
         return actual.dtype is None or required.dtype is None or actual.dtype == required.dtype
     try:
-        require_dataset_fields({"field": actual}, {"field": required})
+        require_dataset_fields({name: actual}, {name: chosen_field(name, required)})
     except ValueError:
         return False
     return True
 
 
-def _variable_label(name: str, field: FieldDescriptor, models: list[ModelDocument]) -> str | None:
-    labels = {label for model in models if (label := state_name(model, name)) is not None}
+def _variable_label(
+    name: str, field: FieldDescriptor, models: list[ModelDocument], authority: ModelRegistryPorts,
+) -> str | None:
+    labels = {label for model in models if (label := state_name(model, name, authority)) is not None}
     if len(labels) == 1:
         return labels.pop()
     return field.label or field.quantity

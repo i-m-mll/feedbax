@@ -22,13 +22,15 @@ from feedbax.contracts.artifact_custody import (
 )
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef
 from feedbax.contracts.method_checkpoint import (
     CheckpointLatestPointer,
     MethodCheckpointManifest,
     method_checkpoint_extra_path,
+    method_checkpoint_manifest_path,
 )
 from feedbax.contracts.strict_json import strict_model_validate_json
-from feedbax.contracts.store_closure import StoreClosureRef
+from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.content_materialization import (
     acquire_content_projection_lease,
@@ -117,6 +119,15 @@ def _local_manifest(
     return relative, parse_method_checkpoint_manifest(raw, pointer), _checkpoint_ref(raw)
 
 
+def occurrence_pointer(root: Path, occurrence: CheckpointOccurrenceRef) -> CheckpointLatestPointer:
+    """The pointer of a checkpoint occurrence held in the attempt directory ``root``."""
+    raw = read_checkpoint_file(root / method_checkpoint_manifest_path(occurrence.transaction_id))
+    pointer = method_checkpoint_pointer(strict_model_validate_json(MethodCheckpointManifest, raw), raw)
+    if (pointer.run_id, pointer.manifest_sha256) != (occurrence.run_id, occurrence.manifest_sha256):
+        raise CheckpointCustodyError("Checkpoint manifest differs from its receipt occurrence")
+    return pointer
+
+
 def read_method_checkpoint_manifest(root: Path, pointer: CheckpointLatestPointer) -> MethodCheckpointManifest:
     return _local_manifest(root, pointer)[1]
 
@@ -193,6 +204,30 @@ def bind_method_checkpoint_content(
             members, root_id=f"{kind}:{pointer.transaction_id}", root_kind="logical-ref",
         )
     return ContentBinding(binding_name=pointer.transaction_id, root_kind=kind, tree=tree)
+
+
+def checkpoint_content_ref(transaction_id: str) -> str:
+    """The Store ref naming a Train checkpoint's content, for a Train that starts from it with no producer job."""
+    return f"train-checkpoints/{transaction_id}"
+
+
+def read_named_checkpoint_content(
+    store: ImmutableArtifactBlobProvider, transaction_id: str,
+) -> tuple[CheckpointLatestPointer, ContentBinding] | None:
+    """The verified checkpoint content the Store names for ``transaction_id``, if it names one."""
+    value = store.read_ref(checkpoint_content_ref(transaction_id))
+    if value is None:
+        return None
+    roots = read_store_closure_ref(value).roots
+    if len(roots) != 1 or not isinstance(tree := roots[0], ContentTreeRef):
+        raise CheckpointCustodyError("A named checkpoint must be one content tree")
+    binding = ContentBinding(binding_name=transaction_id, root_kind=_content_kind(True), tree=tree)
+    latest = {file.relative_path: file.object for file in store.get_tree(tree).files}.get(LATEST_NAME)
+    if latest is None:
+        raise CheckpointCustodyError("Checkpoint binding differs from its exact published pointer")
+    pointer = strict_model_validate_json(CheckpointLatestPointer, store.get_object(latest))
+    verify_method_checkpoint_content(store, pointer, binding)
+    return pointer, binding
 
 
 def verify_method_checkpoint_content(

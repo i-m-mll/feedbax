@@ -26,8 +26,8 @@ from feedbax.contracts.matrix_core import (
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, SetField
 from feedbax.contracts.project_storage import (
-    apply_document_differences, document_difference_basis, stored_expression_site, stored_keyed_collection, stored_step_expression_site,
-    stored_step_keyed_collection,
+    apply_document_differences, declared_basis, document_difference_basis, stored_document_models, stored_expression_site,
+    stored_keyed_collection, stored_step_expression_site, stored_step_keyed_collection,
 )
 from feedbax.contracts.project import (
     DifferenceNotApplied,
@@ -696,8 +696,9 @@ class _Documents:
                         basis = draft
                         if document.schema_id == TRAINING_DOCUMENT_SCHEMA_ID and item.patch.op == "replace":
                             basis = train_sweep_basis(basis, item.patch.path, self.training_methods)
-                        parents = tuple(item.patch.path.split(".")[:-1])
-                        basis = document_difference_basis(document.schema_id, basis, (parents,), registries=self.regions)
+                        parts = tuple(item.patch.path.split("."))
+                        exposed = parts if item.patch.op == "replace" else parts[:-1]
+                        basis = document_difference_basis(document.schema_id, basis, (exposed,), registries=self.regions)
                         physical, expression = prepare_stored_patch(
                             basis, item.patch, expression_site=expression_site, keyed_collection=keyed_collection,
                         )
@@ -1347,6 +1348,8 @@ class _Resolver:
                 )
                 if train_setting:
                     payload = train_sweep_basis(payload, patch.path, self.training_methods)
+                elif patch.op == "replace":
+                    payload = self.declared_basis(state, name, payload, tuple(patch.path.split(".")))
                 physical, expression = prepare_stored_patch(
                     payload, patch, expression_site=expression_site, keyed_collection=keyed_collection,
                 )
@@ -1411,6 +1414,20 @@ class _Resolver:
                 document: tuple(patches) for document, patches in documents.items()
             },
         )
+
+    def declared_basis(self, state: _StepState, name: str, payload: Payload, path: tuple[str, ...]) -> Payload:
+        """The payload with the declared default a sweep replaces at ``path`` exposed, where the payload omits it."""
+        from feedbax.contracts.stored_regions import step_inline_model
+
+        if state.root_document is None:
+            model = step_inline_model(self.project.steps[name].kind, payload)
+        elif not state.root_pointer and (document := (self.read_document or self.project.documents.get)(
+            state.root_document,
+        )) is not None:
+            model = stored_document_models().get(document.schema_id)
+        else:
+            model = None
+        return declared_basis(model, payload, (path,), registries=self.readers.stored_regions) if model else payload
 
     def row_documents(self, name: str, state: _StepState, *, partial_figures: bool = False) -> _Documents:
         return _Documents(
@@ -1601,7 +1618,7 @@ class StepTemplate:
 
     def resolve(
         self, row: ExpandedRow | None = None, *, include_sources: bool = False, partial_figures: bool = False,
-        trial_resolution: _TrialResolution | None = None,
+        trial_resolution: _TrialResolution | None = None, check_requires: bool = True,
     ) -> ResolvedStep | ProjectDiagnostic:
         try:
             state = self.composition._state
@@ -1611,6 +1628,7 @@ class StepTemplate:
                 state = self._resolver.apply_row(self.composition.name, state, row)
             return self._resolver.finish(
                 self.composition.name, state, partial_figures=partial_figures, trial_resolution=trial_resolution,
+                check_requires=check_requires,
             )
         except _Problem as error:
             if row is not None:

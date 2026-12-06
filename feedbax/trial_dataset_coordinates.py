@@ -5,10 +5,10 @@ from collections.abc import Mapping
 import numpy as np
 
 from feedbax.contracts.dataset import FieldDescriptor
-from feedbax.contracts.expression_units import UNITS, canonical_unit
-from feedbax.contracts.expression_values import LiteralValue
 from feedbax.contracts.rollout import trial_indices
-from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key, trial_variable_fields, trial_variable_key
+from feedbax.contracts.rollout_dataset import (
+    listed_family_columns, listed_set_entry_key, listed_set_family_key, trial_variable_fields, trial_variable_key,
+)
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.dataset import Array, Variable
 from feedbax.tasks.document import DocumentTask, TaskInterface, TrialSource
@@ -17,15 +17,6 @@ from feedbax.tasks.document import DocumentTask, TaskInterface, TrialSource
 def _dataset_trial_values(values: Array, listed_entries: tuple[str, ...] | None) -> np.ndarray:
     array = np.asarray(values)
     return np.asarray(listed_entries)[array - 1] if listed_entries is not None else array
-
-
-def _index_value(index: str | LiteralValue) -> tuple[str | int | float, str | None]:
-    if isinstance(index, str):
-        return index, None
-    if index.unit is None:
-        return index.value, None
-    unit = UNITS[index.unit]
-    return index.value * unit.scale, canonical_unit(unit.dimensions)
 
 
 def _set_coordinates(
@@ -49,24 +40,15 @@ def _set_coordinates(
             FieldDescriptor(dims=dims, dtype="text", label=f"{axis_label} entry" if axis_label else None),
             np.asarray(entry)[choose],
         )
-        indices = {name: {} for member in members.values() for name in member.family}
-        for key, member in members.items():
-            for name, index in member.family.items():
-                indices[name][key] = _index_value(index)
-        for name, choices in indices.items():
-            kinds = {type(value) for value, _ in choices.values()}
-            units = {unit for _, unit in choices.values()}
-            dtype = ("text" if kinds == {str} else "int" if kinds == {int}
-                     else "float" if kinds <= {int, float} else None)
+        for name, column in listed_family_columns(variable.set_choices, ordered).items():
             field = FieldDescriptor(
-                dims=dims, dtype=dtype, units=next(iter(units)) if len(units) == 1 else None,
+                dims=dims, dtype=column.dtype, units=column.units,
                 label=name.replace("-", " ").capitalize() if labels is not None else None,
             )
-            column = [choices[key][0] if key in choices else None for key in ordered]
             # Null is a missing family coordinate, not a member of that coordinate's domain.
-            all_present = all(value is not None for value in column)
+            exact = None not in column.values and column.dtype is not None
             fields[listed_set_family_key(axis, name)] = (
-                field, np.asarray(column, dtype=None if all_present and dtype is not None else object)[choose],
+                field, np.asarray(column.values, dtype=None if exact else object)[choose],
             )
     return fields
 

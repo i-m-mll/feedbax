@@ -86,7 +86,7 @@ def terminal(host, job_id, state):
 
 
 def series_definition(updates):
-    raw = definition({"every": 2})
+    raw = definition([{"every": 2}])
     source = raw["steps"]["train"]["base"]["inline"]
     source["training_config"]["n_batches"] = updates
     return Project.model_validate(raw)
@@ -174,7 +174,7 @@ def timing_definition(scenario, batch_size, trial_count):
     project = managed_train_project(batches=36, scenario=scenario)
     train = project.steps["train"].base
     assert isinstance(train, InlineBase)
-    train.inline["training_config"].update(batch_size=batch_size, snapshot_interval=1)
+    train.inline["training_config"].update(batch_size=batch_size, checkpoints=[{"every": 1}])
     task_id = train.inline["trial_documents"]["task"]["document"]
     task = TaskDocument.model_validate(project.documents[task_id].payload)
     assert len(task.condition_ids) >= trial_count
@@ -182,7 +182,7 @@ def timing_definition(scenario, batch_size, trial_count):
     raw["steps"]["check"] = {
         "label": "Check",
         "kind": "evaluate",
-        "inputs": {"subject": {"step": "train", "checkpoint": {"every": 1}}},
+        "inputs": {"subject": {"step": "train", "checkpoint": [{"every": 1}]}},
         "base": {"inline": {
             "evaluation_type": "feedbax.rollout",
             "params": {

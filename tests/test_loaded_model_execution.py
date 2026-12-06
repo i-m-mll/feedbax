@@ -33,7 +33,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
     raw = _saved_light_definition()
     train = raw["steps"]["train"]
     train_payload = train["base"]["inline"]
-    train_payload["training_config"]["snapshot_interval"] = 1
+    train_payload["training_config"]["checkpoints"] = [{"every": 1}]
     baseline = raw["steps"]["baseline"]
     model_name = train_payload["trial_documents"]["model"]["document"]
     model = raw["documents"][model_name]

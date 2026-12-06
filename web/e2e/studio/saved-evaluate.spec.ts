@@ -554,7 +554,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   });
   const subject = async (revision: string, variant = 'default') =>
     (await mappedStep(request, projectPath, revision, 'evaluate', variant)).inputs.find(({ id }) => id === 'subject');
-  expect(await subject(cadence.revision)).toMatchObject({ source_step_id: 'train', checkpoint: { every: 2 } });
+  expect(await subject(cadence.revision)).toMatchObject({ source_step_id: 'train', checkpoint: [{ every: 2 }] });
   const cadencePlan = await plan(cadence.revision);
   const [planned] = cadencePlan.window_map!.evaluations!;
   expect(planned.checkpoint_series?.requested).toEqual([2, 4]);
@@ -721,7 +721,7 @@ test('edits the checkpoint rule in the selected authored variant', async ({ page
   const subject = async (variant: string) =>
     (await mappedStep(request, projectPath, after.revision, 'evaluate', variant)).inputs.find(({ id }) => id === 'subject');
   expect(await subject('base')).toMatchObject({ checkpoint: 'last' });
-  expect(await subject('comparison')).toMatchObject({ checkpoint: { every: 2, from: 3 } });
+  expect(await subject('comparison')).toMatchObject({ checkpoint: [{ every: 2, from: 3 }] });
   const revised = await plan(after.revision);
   const [base, comparison] = ['base', 'comparison'].map((variant) =>
     revised.window_map!.evaluations!.find(({ key }) => key.variant === variant)!);

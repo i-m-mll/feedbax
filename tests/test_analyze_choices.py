@@ -9,6 +9,8 @@ from typing import Annotated
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax.component_registry import ComponentRegistry
+from feedbax.compiler.model_ports import ModelRegistryPorts
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration, OperationRegistry
 from feedbax.contracts.analysis_document import AnalysisDocument
 from feedbax.contracts.base import StrictModel
@@ -28,6 +30,8 @@ from tests.test_evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, L
 from tests.test_project_analyze_plan import _operations
 from tests.test_trial_gain import _DRIVE, _MODULATION, _RESPONSE, _managed_project
 
+_NO_MODELS = ModelRegistryPorts(ComponentRegistry())
+
 
 def _choices(raw):
     analysis = raw["documents"]["speed-analysis"]["payload"]
@@ -39,7 +43,7 @@ def _choices(raw):
     operations = _operations()
     plan = compile_project(Project.model_validate(raw), operations=operations)
     row = plan.row(RunKey("default", "analyze", "default"))
-    return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [])
+    return setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS)
 
 
 def _named(setting):
@@ -189,7 +193,7 @@ def test_stacked_operation_outputs_offer_trials_in_cohort_order():
     plan = compile_project(Project.model_validate(raw), operations=operations)
     assert not plan.diagnostics, plan.diagnostics
     row = plan.row(RunKey("default", "comparison", "default"))
-    baseline = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [])["change"]["baseline"]
+    baseline = setting_choices(AnalysisDocument.model_validate(analysis), operations, row, [], _NO_MODELS)["change"]["baseline"]
     assert [choice.value for choice in _values(baseline, "trial").values] == [
         f"reach-{member}-{bearing}--load={load}"
         for member in range(12) for bearing in ("left", "right") for load in ("quiet", "shift")
@@ -286,3 +290,46 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(hos
     assert [problem.path for problem in plan.diagnostics if problem.element == "gain"] == [
         "payload.operations.gain.params.openings.0",
     ]
+
+
+class _CommandSettings(StrictModel):
+    command: str
+
+
+def test_a_chosen_model_output_meets_a_port_that_declares_its_element_axis():
+    """The test bank reads a Model output by name; a field with a second element axis is not a command vector."""
+    import numpy as np
+
+    from feedbax.analysis.operation_inputs import verify_dataset
+    from feedbax.contracts.operation import chosen_axis
+    from feedbax.dataset import Variable
+    from feedbax.web.services.analyze_choices import _port_choices
+
+    command, matrix = "/v1/model/output/command", "/v1/model/output/gain"
+    expected = DatasetInputPort(label="Trials", schema_ids=("tests.data",), selected_variables={
+        "command": FieldDescriptor(dims=("trial", "transition", chosen_axis(0))),
+    })
+
+    def respond(
+        data: Annotated[Dataset, expected], params: _CommandSettings,
+    ) -> Annotated[Dataset, DatasetOutput("result", DatasetPort(schema_ids=("tests.result",)), label="Result")]:
+        return data
+
+    registry = OperationRegistry()
+    registry.register_declaration(
+        respond, OperationDeclaration(settings_model=_CommandSettings), key="tests.respond",
+        source=DistributionSource("tests", "tests", "0"),
+    )
+    dataset = Dataset.from_arrays({
+        command: Variable(np.zeros((3, 4, 2)), ("trial", "transition", f"{command}:axis0")),
+        matrix: Variable(np.zeros((3, 4, 2, 2)), ("trial", "transition", f"{matrix}:axis0", f"{matrix}:axis1")),
+    }, schema_id="tests.data")
+    assert verify_dataset(dataset, expected, _CommandSettings(command=command)) == ()
+    with pytest.raises(ValueError):
+        verify_dataset(dataset, expected, _CommandSettings(command=matrix))
+
+    registered = registry.resolve("tests.respond").value
+    port = DatasetPort(schema_ids=("tests.data",), variables={
+        name: field.model_copy(update={"label": name}) for name, field in dataset.descriptor.variables.items()
+    })
+    assert _named(_port_choices(registered, expected, port, [], _NO_MODELS)["command"]) == {command: command}

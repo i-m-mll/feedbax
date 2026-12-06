@@ -46,10 +46,11 @@ from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_member
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, ModelSelector, WholeDimensions, carried_coordinates,
-    operation_input_port, require_dataset_fields, require_dataset_port,
+    chosen_field, operation_input_port, require_dataset_fields, require_dataset_port, stacking_dimensions,
     with_coordinate_value_labels,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
+from feedbax.contracts.trial_bindings import InputDriver
 from feedbax.planner.project_plan import (
     ElementKey,
     LabelName,
@@ -63,9 +64,11 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
 from feedbax.contracts.project_sweep import SweepInputMember, sweep_value_name
-from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef
+from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
+from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
+    DocumentTrainingRequestSpec,
     EvaluationRequestSpec,
     RenderRequestSpec,
     RequestSpec,
@@ -127,10 +130,15 @@ class _ElementIssue(ValueError):
 
 
 type _Entries = tuple[SweepInputMember, ...]
-type _TaskTrialFields = Callable[[str, PlannedInput, PlannedInput, str], tuple[dict[str, FieldDescriptor], TrialValueNames]]
-type _ModelStateField = Callable[[str, PlannedInput, PlannedInput, str], tuple[FieldDescriptor, dict[str, str]]]
+type _TaskTrialFields = Callable[
+    [str, PlannedInput, PlannedInput, str, InputDriver | None], tuple[dict[str, FieldDescriptor], TrialValueNames]
+]
+type _ModelStateField = Callable[
+    [str, PlannedInput, PlannedInput, str, InputDriver | None], tuple[FieldDescriptor, dict[str, str]]
+]
 type _ModelAddressChoices = Callable[
-    [str, PlannedInput | None, PlannedInput, RegisteredOperation, str, ModelSelector], tuple[tuple[JsonValue, str], ...]
+    [str, PlannedInput | None, PlannedInput, RegisteredOperation, str, ModelSelector, InputDriver | None],
+    tuple[tuple[JsonValue, str], ...],
 ]
 type ModelSelectorChoices = dict[str, dict[str, tuple[tuple[JsonValue, str], ...]]]
 
@@ -375,7 +383,7 @@ class _Lowerer:
             assert isinstance(reference, ProductRef) and binding.producer is not None
             producer = self.datasets[binding.producer]
             evaluation = producer.spec
-            if isinstance(evaluation, SynthesisRequestSpec):
+            if isinstance(evaluation, (SynthesisRequestSpec, DocumentTrainingRequestSpec)):
                 if (port := producer.ports.get(reference.role)) is None:
                     raise _ElementIssue(path, f"{producer.step_label} declares no Dataset product {reference.role!r}.")
                 ports.append(port)
@@ -741,6 +749,7 @@ class _Lowerer:
                 try:
                     fields, names = self.task_trial_fields(
                         task_source.input, inputs[port.carries][0], model, port.member_dimension,
+                        registered.input_driver(params),
                     )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{port.carries}", str(error)) from error
@@ -758,6 +767,7 @@ class _Lowerer:
                 try:
                     coordinate, labels = self.model_state_field(
                         model_source.input, inputs[task_role][0], model, port.model_state_dimension,
+                        registered.input_driver(params),
                     )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{model_role}", str(error)) from error
@@ -765,7 +775,18 @@ class _Lowerer:
                     fitted.model_copy(update={"coordinates": fitted.coordinates | {STATE_FIELD: coordinate}}),
                     {STATE_FIELD: labels},
                 )
-            outputs[role] = fitted.with_replicate_axis(replica) if replica is not None else fitted
+            fitted = fitted.with_replicate_axis(replica) if replica is not None else fitted
+            if model is not None and isinstance(model.member.reference, ProductRef) and isinstance(
+                model.member.reference.select, UpdateSeriesMember,
+            ):
+                fitted = fitted.model_copy(update={
+                    "variables": {
+                        name: field.model_copy(update={"dims": (UPDATE, *field.dims), "inline_values": None})
+                        for name, field in fitted.variables.items()
+                    },
+                    "coordinates": {UPDATE: UPDATE_COORDINATE, **fitted.coordinates},
+                })
+            outputs[role] = fitted
         return outputs
 
     def _operation_datasets(
@@ -806,10 +827,14 @@ class _Lowerer:
             operation_output = any(binding.producer_element is not None for binding in source.bindings)
             try:
                 fitted = require_dataset_port(source.port, expected, fields=operation_output)
-                if operation_output and expected.schema_ids != "any":
+                if expected.schema_ids != "any":
                     for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
                         if parameter not in registered.variable_refusals:
-                            require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
+                            name = getattr(params, parameter)
+                            if operation_output:
+                                require_dataset_fields(fitted.variables, {name: chosen_field(name, requirement)})
+                            elif (field := fitted.variables.get(name)) is not None:
+                                stacking_dimensions(name, field, chosen_field(name, requirement))
             except ValueError as error:
                 raise _ElementIssue(path, diagnostic_detail(error)) from error
             for setting, selector in expected.selectors.items():
@@ -828,7 +853,7 @@ class _Lowerer:
 
     def _collect_model_choices(
         self, name: str, element: OperationElement, registered: RegisteredOperation,
-        inputs: Mapping[str, tuple[PlannedInput, ...]],
+        inputs: Mapping[str, tuple[PlannedInput, ...]], driver: InputDriver | None,
     ) -> None:
         definition = registered.definition
         task = None
@@ -846,10 +871,14 @@ class _Lowerer:
                     if kind == "model_states":
                         (output,) = definition.outputs.values()
                         assert task is not None and output.model_state_dimension is not None
-                        _, labels = self.model_state_field(source.input, task, models[0], output.model_state_dimension)
+                        _, labels = self.model_state_field(
+                            source.input, task, models[0], output.model_state_dimension, driver,
+                        )
                         choices = tuple(labels.items())
                     else:
-                        choices = self.model_address_choices(source.input, task, models[0], registered, setting, kind)
+                        choices = self.model_address_choices(
+                            source.input, task, models[0], registered, setting, kind, driver,
+                        )
                 except (KeyError, ValueError) as error:
                     raise _ElementIssue(f"inputs.{role}", str(error)) from error
                 literals = tuple((choice.value, choice.label) for choice in port.literal_choices.get(setting, ()))
@@ -882,8 +911,12 @@ class _Lowerer:
                 for role, port in definition.inputs.items()
                 if not isinstance(port, DatasetPort) and role in element.inputs
             }
-            self._collect_model_choices(name, element, registered.value, inputs)
-            params = registered.value.parameter_model.model_validate(element.params)
+            try:
+                params = registered.value.parameter_model.model_validate(element.params)
+            except ValidationError:
+                self._collect_model_choices(name, element, registered.value, inputs, None)
+                raise
+            self._collect_model_choices(name, element, registered.value, inputs, registered.value.input_driver(params))
             self._check_model_choices(name, params)
             requires_objective = definition.requires_objective(params)
             self.objective_required |= requires_objective

@@ -13,7 +13,7 @@ from jax.tree_util import DictKey, GetAttrKey, KeyPath, SequenceKey, keystr
 import numpy as np
 from pydantic import ValidationError
 
-from feedbax.contracts.dataset import FieldDType
+from feedbax.contracts.dataset import element_axes
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_delay import ModelDelayCarry
 from feedbax.contracts.project_sources import pointer
@@ -84,8 +84,7 @@ def _leaf_reader(index: StateIndex, fields: KeyPath) -> Callable[[State, dict | 
 
 
 def _bind_owner(
-    name: str, graph: Graph, authored: GraphSpec, initial: State, *,
-    selected: frozenset[str] | None, scope: tuple[str, ...] = (),
+    name: str, graph: Graph, authored: GraphSpec, initial: State, *, scope: tuple[str, ...] = (),
 ) -> tuple[BoundStateValue, ...]:
     component = graph.nodes[name]
     binding = graph.component_bindings[name]
@@ -145,8 +144,7 @@ def _bind_owner(
                 )
             except ValueError as error:
                 raise StateLayoutError(path, str(error)) from error
-            if selected is None or field.key in selected:
-                values.append(BoundStateValue(field, _leaf_reader(index, fields), (*scope, name)))
+            values.append(BoundStateValue(field, _leaf_reader(index, fields), (*scope, name)))
     if covered != leaves.keys():
         raise StateLayoutError(path, "runtime state leaves differ from the owner declaration")
     return tuple(values)
@@ -184,7 +182,7 @@ def _delay_reader(target, scope, wire_id: str, leaf: DelayLeaf, steps: int, inde
 
 
 def _bind_carries(
-    graph: Graph, authored: GraphSpec, scope: tuple[str, ...], owner_dtypes: Mapping[str, FieldDType],
+    graph: Graph, authored: GraphSpec, scope: tuple[str, ...], owners: Mapping[str, RetainedStateField],
 ) -> tuple[BoundStateValue, ...]:
     """Bind explicit model delays and recurrent reads of declared reset state."""
     path = "/inputs/subject/graph/wires"
@@ -257,18 +255,18 @@ def _bind_carries(
                 scope,
                 (delay.model_wire_id, delay.model_delay_id),
             ))
-    return tuple(delays) + tuple(
-        BoundStateValue(
+    loops = []
+    for (node, port), state in state_loops.items():
+        key = semantic_key("model", "carry", scope, state.symbol, wire=f"{node}:{port}")
+        owner = owners[semantic_key("model", "state", (*scope, node), state.symbol)]
+        loops.append(BoundStateValue(
             RetainedStateField(
-                semantic_key("model", "carry", scope, state.symbol, wire=f"{node}:{port}"),
-                (f"{'/'.join((*scope, node))}:{state.axis}",), state.units,
-                owner_dtypes[semantic_key("model", "state", (*scope, node), state.symbol)], space=state.space,
+                key, element_axes(key, owner.shape), state.units, owner.dtype, space=state.space, shape=owner.shape,
             ),
             _carry_reader((node, port), scope),
             (*scope, node),
-        )
-        for (node, port), state in state_loops.items()
-    )
+        ))
+    return (*delays, *loops)
 
 
 def bind_raw_state(
@@ -282,7 +280,7 @@ def bind_raw_state(
     def bind(current: Graph, spec: GraphSpec, scope: tuple[str, ...]):
         if current.nodes.keys() != spec.nodes.keys() or current.nodes.keys() != current.component_bindings.keys():
             raise StateLayoutError("/inputs/subject/graph/nodes", "runtime occurrences differ from declared owners")
-        owner_dtypes = {}
+        owners = {}
         for name in current.nodes:
             child = (spec.subgraphs or {}).get(name)
             if isinstance(child, GraphSpec):
@@ -291,13 +289,14 @@ def bind_raw_state(
                     raise StateLayoutError("/inputs/subject/graph/nodes", "runtime composite is missing")
                 yield from bind(runtime, child, (*scope, name))
             else:
-                values = _bind_owner(name, current, spec, initial, selected=selected, scope=scope)
-                owner_dtypes.update((value.field.key, value.field.dtype) for value in values)
+                values = _bind_owner(name, current, spec, initial, scope=scope)
+                owners.update((value.field.key, value.field) for value in values)
                 yield from values
-        if selected is None:
-            yield from _bind_carries(current, spec, scope, owner_dtypes)
+        yield from _bind_carries(current, spec, scope, owners)
 
-    values = tuple(bind(graph, authored, ()))
+    values = tuple(
+        value for value in bind(graph, authored, ()) if selected is None or value.field.key in selected
+    )
     if selected is not None and selected != {value.field.key for value in values}:
         raise StateLayoutError("/params/retention", "selected observations are unavailable")
     return RawStateLayout(values)

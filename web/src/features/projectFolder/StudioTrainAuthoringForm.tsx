@@ -7,7 +7,7 @@ import { RegionSkeleton, StudioRegion, studioReadState } from '@/components/acti
 import {
   catalogEntries, projectTrainFields, readStudioTrainAuthoring, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
-import { studioName } from '@/components/activity/studioVocabulary';
+import { studioBytes, studioName } from '@/components/activity/studioVocabulary';
 import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { labelOf } from './memberLabels';
 import { CatalogPicker } from '@/components/ui/CatalogPicker';
@@ -25,6 +25,7 @@ import type {
   AuthoredFileAddress, FieldResetEdit, JsonValue, StudioAuthoringField, StudioClassField, StudioSavedTrainKey, StudioTrainAuthoringRequest,
   TrainFieldRequest, TrainFieldView,
 } from '@/generated/studioContracts';
+import { UpdateRuleSchema } from '@/generated/studioContracts';
 import type { ChangeMark, FieldCommit, FieldKindOffer, FieldModel } from '@/components/values/fieldModel';
 import { reasonOf } from '@/components/values/fieldModel';
 import { baseOf } from './documentPayload';
@@ -32,6 +33,8 @@ import type { ClassProjection } from '@/components/values/adapters/jsonSchema';
 import { sameAuthoredFile, type AuthoredProject } from './authoredEdits';
 import { ProjectEditConflictError, type ProjectEditController, type ProjectEditValidation } from './projectEditController';
 import { stepRead } from './stepReads';
+import { checkpointRuleText } from './evaluateAuthoring';
+import { CheckpointEditor } from './StudioEvaluateAuthoring';
 import { filesRemoval, sweepValueRuns, useRunRemoval } from './runRemoval';
 import { sendWithStore, useAskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
@@ -71,6 +74,7 @@ interface Props {
 const settingsPrefix = '/settings';
 
 /** The help of the fields the Service names outside a method's settings, by the pointer each edits. */
+const checkpointsField = '/training_config/checkpoints';
 const fieldHelp: Readonly<Record<string, HelpId>> = {
   '/method': 'trainingMethod',
   '/seed': 'seed',
@@ -80,7 +84,7 @@ const fieldHelp: Readonly<Record<string, HelpId>> = {
   '/params/retention': declarationHelpId('feedbax.rollout', { section: 'params', name: 'retention' }),
   '/training_config/n_batches': 'batches',
   '/training_config/batch_size': 'batchSize',
-  '/training_config/snapshot_interval': 'checkpointInterval',
+  [checkpointsField]: 'checkpoints',
   '/training_config/replicates': 'trainReplicates',
 };
 
@@ -265,17 +269,23 @@ export function sequenceValue(text: string): JsonValue {
 
 const sequenceText = (value: JsonValue) => Array.isArray(value) ? `[${value.join(', ')}]` : rawText(value);
 
-/** A field of the step's definition, drawn by its control: a choice, a sequence typed as a list or a rule, or read-only. */
+/**
+ * A field of the step's definition, drawn by its control: a choice, a list of choices, a sequence typed as a list or a
+ * rule, or read-only.
+ */
 function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue) => Promise<string | undefined>, changed?: ChangeMark): FieldModel {
   const { control } = field;
   const change = control ? commit : undefined;
   const model = rawField({
     id: field.id, label: field.label, help: fieldHelp[field.id], value: field.value, changed,
-    type: control?.kind === 'choice' ? { kind: 'choice', options: control.options }
+    type: control?.kind === 'choice' || control?.kind === 'choices' ? { kind: control.kind, options: control.options.map(
+      ({ value, label, size_bytes }) => ({ value, label, detail: size_bytes == null ? undefined : studioBytes(size_bytes) }),
+    ) }
       : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
     change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
   });
-  return { ...model, text: sequenceText(field.value), anchor: field.id };
+  const rule = control ? undefined : UpdateRuleSchema.safeParse(field.value);
+  return { ...model, text: rule?.success ? checkpointRuleText(rule.data) : sequenceText(field.value), anchor: field.id };
 }
 
 /**
@@ -451,17 +461,38 @@ function useTrainForm(props: Props) {
       },
     }) : [],
   ];
+  /** Writes `value` in the field at `anchor`, for the fields the form draws with an editor of their own. */
+  const write = editable ? (model: FieldModel, value: JsonValue) => apply({ change: { field: model.anchor!, value } }, model.label) : undefined;
   return {
     shown, refusal, editable, methodField, methods, methodChange, methodReason, setMethodReason, methodLabel, methodChangeId,
-    isMixed, apply, fields, definition, numeric, catalog,
+    isMixed, apply, fields, definition, numeric, catalog, write,
   };
+}
+
+type FieldWrite = (model: FieldModel, value: JsonValue) => Promise<string | undefined>;
+
+/** A Train's checkpoint rule, edited as its clauses; a value that is no rule is drawn as it is, with its Problem. */
+function TrainCheckpointRule({ model, write }: { model: FieldModel; write?: FieldWrite }) {
+  const [refusal, setRefusal] = useState<string>();
+  const rule = UpdateRuleSchema.safeParse(model.value);
+  if (!rule.success) return <ValueField model={model} />;
+  return <div data-field={model.anchor} className="contents">
+    <CheckpointEditor key={JSON.stringify(rule.data)} initial={rule.data} kinds={['clauses']} name={model.label} help={model.help}
+      disabled={!write} problem={refusal ?? model.reason}
+      onSave={(next) => { void write?.(model, next as JsonValue).then(setRefusal); }} />
+  </div>;
+}
+
+/** `model` drawn by its own editor where it has one. */
+function TrainField({ model, write }: { model: FieldModel; write?: FieldWrite }) {
+  return model.anchor === checkpointsField ? <TrainCheckpointRule model={model} write={write} /> : <ValueField model={model} />;
 }
 
 export function StudioTrainAuthoringForm(props: Props) {
   const { editor, stepId } = props;
   const {
     shown, refusal, editable, methodField, methods, methodChange, methodReason, setMethodReason, methodLabel, methodChangeId,
-    isMixed, apply, fields, definition, numeric, catalog,
+    isMixed, apply, fields, definition, numeric, catalog, write,
   } = useTrainForm(props);
   if (refusal !== undefined) return null;
   return (
@@ -483,7 +514,7 @@ export function StudioTrainAuthoringForm(props: Props) {
             onChoose={(key) => { void apply({ change: { field: '/method', value: key } }, methodField.label).then(setMethodReason); }} />
         </FieldRow></div>}
         {fields.filter(({ anchor }) => !anchor || !props.omitted?.includes(anchor))
-          .map((model) => <ValueField key={model.id} model={model} />)}
+          .map((model) => <TrainField key={model.id} model={model} write={write} />)}
       </section>
     </StudioRegion>
   );
@@ -491,9 +522,9 @@ export function StudioTrainAuthoringForm(props: Props) {
 
 /** One field of the step's form, at `anchor`, drawn inside another editor under its own `label`. */
 export function StudioStepField({ anchor, label, help, ...props }: Props & { anchor: string; label: string; help?: HelpId }) {
-  const { fields, shown, definition, numeric } = useTrainForm({ ...props, onRefused: undefined });
+  const { fields, shown, definition, numeric, write } = useTrainForm({ ...props, onRefused: undefined });
   const model = fields.find((field) => field.anchor === anchor);
-  if (model) return <ValueField model={{ ...model, label, help }} />;
+  if (model) return <TrainField model={{ ...model, label, help }} write={write} />;
   // The form says why a read failed.
   return shown && numeric.fields.data || definition.error || numeric.fields.error ? null
     : <StudioRegion state={{ kind: 'loading' }} skeleton={<RegionSkeleton className="h-control" />} />;

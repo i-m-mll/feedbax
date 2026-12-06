@@ -33,6 +33,7 @@ from feedbax.contracts.request_refs import (
     ReferenceValue,
     RequestId,
     Sha256,
+    UpdateSeriesMember,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.strict_json import strict_model_validate_json
@@ -76,7 +77,7 @@ EVALUATION_SUBJECT_MEDIA_TYPE = "application/vnd.feedbax.evaluate-subject.v1+tre
 
 
 class EvaluationGap(ReferenceValue):
-    update: int = Field(gt=0)
+    update: int = Field(ge=0)
     reason: Literal["checkpoint_unavailable"]
 
 
@@ -100,7 +101,7 @@ class EvaluationSubjectValue(ReferenceValue):
         absent = set(missing)
         observed = tuple(member.coordinate for member in self.resolved.members) if self.resolved else ()
         if (
-            len(set(self.requested)) != len(self.requested) or any(update <= 0 for update in self.requested)
+            len(set(self.requested)) != len(self.requested) or any(update < 0 for update in self.requested)
             or missing != tuple(update for update in self.requested if update in absent)
             or observed != tuple(update for update in self.requested if update not in absent)
             or (self.gaps and self.axis != "update")
@@ -164,6 +165,41 @@ class CheckpointModelSourceEvidence(ReferenceValue):
     publication: CheckpointPublicationSource
 
 
+CHECKPOINT_SERIES_MEDIA_TYPE = "application/vnd.feedbax.checkpoint-series.v1+json"
+
+
+class CheckpointSeriesValue(ReferenceValue):
+    """The updates a model input requested, those its Train did not save, and the model of each saved one."""
+
+    requested: Annotated[tuple[int, ...], Field(min_length=1)]
+    gaps: tuple[EvaluationGap, ...]
+    models: tuple[Product, ...]
+
+    @property
+    def updates(self) -> tuple[int, ...]:
+        absent = {gap.update for gap in self.gaps}
+        return tuple(update for update in self.requested if update not in absent)
+
+    @model_validator(mode="after")
+    def _ordered_coverage(self) -> CheckpointSeriesValue:
+        absent = {gap.update for gap in self.gaps}
+        if (
+            len(set(self.requested)) != len(self.requested)
+            or tuple(gap.update for gap in self.gaps) != tuple(update for update in self.requested if update in absent)
+            or len(self.models) != len(self.requested) - len(absent)
+        ):
+            raise ValueError("A checkpoint series does not account for its exact ordered coverage")
+        return self
+
+
+class CheckpointSeriesSourceEvidence(ReferenceValue):
+    """The publications a series bound, in update order, and the Train's closure when updates are missing."""
+
+    producer: RequestObject
+    checkpoints: tuple[CheckpointPublicationSource, ...]
+    closure: EvaluationClosure | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class BoundMember(EffectiveInputMember):
     selection: Selection | None = None
     evaluation_subject: EvaluationSubjectSource | None = Field(
@@ -172,10 +208,20 @@ class BoundMember(EffectiveInputMember):
     checkpoint_model: CheckpointModelSourceEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    checkpoint_series: CheckpointSeriesSourceEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+    @property
+    def checkpoint_bound(self) -> bool:
+        """Whether the Host bound this member to exact checkpoint publications."""
+        return self.checkpoint_model is not None or self.checkpoint_series is not None
 
     @model_validator(mode="after")
     def _one_source(self) -> BoundMember:
-        if sum(value is not None for value in (self.selection, self.evaluation_subject, self.checkpoint_model)) > 1:
+        if sum(value is not None for value in (
+            self.selection, self.evaluation_subject, self.checkpoint_model, self.checkpoint_series,
+        )) > 1:
             raise ValueError("Input has conflicting source evidence")
         return self
 
@@ -227,7 +273,7 @@ def exact_model_checkpoint_input(
         for role, members in request.inputs.items()
         for member in members
         if isinstance(reference := member.reference, ProductRef)
-        and reference.role == "checkpoint" and isinstance(reference.select, BatchMember)
+        and reference.role == "checkpoint" and isinstance(reference.select, (BatchMember, UpdateSeriesMember))
     ]
     if len(matches) > 1:
         raise ValueError("Analyze requires at most one exact model checkpoint input")

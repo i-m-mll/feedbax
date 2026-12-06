@@ -121,7 +121,7 @@ _DOCUMENT_FIXTURES = {
     }},
     "feedbax.spec.training_document": {
         "method": _METHOD, "settings": _TRAIN_SETTINGS,
-        "training_config": {"batch_size": 128, "snapshot_interval": 100, "replicates": 1},
+        "training_config": {"batch_size": 128, "checkpoints": [{"at": 10}, {"every": 50, "from": 100}], "replicates": 1},
     },
     LOADED_MODEL_SCHEMA_ID: {
         "model": {"document": "model"}, "model_revision": _OBJECT, "archive": None,
@@ -142,11 +142,12 @@ _DOCUMENT_FIXTURES = {
 
 _TRIALS = {"model": _MODEL, "task": _TASK, "objective": _DOCUMENT_FIXTURES[STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID]}
 _STEP_FIXTURES = {
-    "train": {"method": _METHOD, "training_config": {"n_batches": 3, "replicates": 1}, "settings": _TRAIN_SETTINGS,
+    "train": {"method": _METHOD, "training_config": {"n_batches": 3, "replicates": 1, "checkpoints": [{"at": 2}]},
+              "settings": _TRAIN_SETTINGS,
               "trial_documents": _TRIALS | {"input_bindings": {}}},
     "synthesize": _TRIALS | {"method": "feedbax.constant_parameters", "settings": {"value": 0.0}},
     "evaluate": {"evaluation_type": ROLLOUT_TYPE, "params": {
-        "seed": 7, "trial_policy": "paired", "variation": [], "retention": "raw_states",
+        "seed": 7, "trial_policy": "paired", "variation": [], "retention": ["/v1/model/state/cell/hidden"],
         "trial_set": {"kind": "every_condition"},
     }},
     "analyze": _ANALYSIS,

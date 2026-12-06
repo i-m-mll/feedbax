@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -100,6 +101,7 @@ from feedbax.persistence.canonical_train import (
     CanonicalTrainRequestBinding,
     bind_canonical_train,
 )
+from feedbax.persistence.train_start import store_train_start
 
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -337,8 +339,6 @@ class PlanJobReader:
         from feedbax.persistence.canonical_evaluate import decode_rollout_request
         from feedbax.contracts.rollout import CannotRun
 
-        if run.requires:
-            raise CannotRun("/requires", "Evaluate has unresolved capabilities.")
         _, params, checkpoint = decode_rollout_request(run.request_id, plan.requests[run.request_id])
         if isinstance(checkpoint, ProductRef) and checkpoint.request_id in plan.requests:
             if checkpoint.request_id.partition(":")[0] not in {"train", "synthesize"}:
@@ -706,7 +706,9 @@ class JobService(PlanJobReader):
         runs = {}
         checkpoints = {}
         synthesized: dict[str, tuple[RunKey | None, RequestId]] = {}
+        datasets: dict[str, tuple[tuple[RunKey | ElementKey | None, RequestId], ...]] = {}
         names_by_key = {key: name for name, key in selected.items()}
+        known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         with folders.admission_plan(project) as current:
             if current.store_path != reviewed.store_path:
@@ -715,6 +717,7 @@ class JobService(PlanJobReader):
             current_catalogs = _planned_checkpoint_catalogs(current.plan) if train else {}
             view = ResultView(current.store_path)
             store = view.store
+            free = None
             heavy_selection = {
                 name: key for name, key in selected.items()
                 if key not in refused and key not in light_rows and key not in light
@@ -767,6 +770,12 @@ class JobService(PlanJobReader):
                     except (ValueError, KeyError, OSError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
+                    if run.kept_size is not None:
+                        free = store_free_space(current.store_path) if free is None else free
+                        if run.kept_size.total > free:
+                            items[name] = _rejected(name, f"cannot_run /params/retention: {_too_large(run.kept_size.total, free)}")
+                            continue
+                        free -= run.kept_size.total
                     if is_synthesized_model_product(checkpoint):
                         synthesized[name] = planned.producer, checkpoint.request_id
                     elif terminal is None and not isinstance(checkpoint, ContentRef):
@@ -790,9 +799,6 @@ class JobService(PlanJobReader):
                     path = _changed_request_path(reviewed.plan, old.request_id, current.plan, run.request_id)
                     items[name] = _rejected(name, f"The selected Train request changed at {path}.")
                     continue
-                if run.requires:
-                    items[name] = _rejected(name, "/requires: Train has unresolved capabilities.")
-                    continue
                 try:
                     spec, binding = bind_canonical_train(
                         run.request_id,
@@ -814,11 +820,30 @@ class JobService(PlanJobReader):
                     except ValueError as error:
                         items[name] = _rejected(name, f"/checkpoint_catalog: {error}")
                         continue
+                if binding.datasets:
+                    datasets[name] = tuple(
+                        (run.inputs[role].element or run.inputs[role].producer, reference.request_id)
+                        for role, reference in binding.datasets.items()
+                    )
                 if binding.checkpoint is not None:
                     planned = run.inputs.get("checkpoint")
                     if planned is None or planned.member.reference != binding.checkpoint:
                         raise ValueError("The saved Plan disagrees with the encoded checkpoint input.")
-                    checkpoints[name] = ((planned.producer, binding.checkpoint.request_id),)
+                    start = None
+                    if planned.producer not in names_by_key and isinstance(binding.checkpoint, ProductRef):
+                        request = binding.checkpoint.request_id
+                        anchor = self._checkpoint_producer(project, current.store_path, request)
+                        known_anchors[request] = anchor
+                        if anchor is None:
+                            try:
+                                start = store_train_start(store, binding.checkpoint)
+                            except (ValueError, KeyError, OSError) as error:
+                                items[name] = _rejected(name, f"/inputs/checkpoint: {diagnostic_detail(error)}")
+                                continue
+                    if start is not None:
+                        binding = binding.model_copy(update={"start": start})
+                    else:
+                        checkpoints[name] = ((planned.producer, binding.checkpoint.request_id),)
                 data = _plan_run_data(name, current.plan, run)
                 runs[name] = data | {"request_id": run.request_id}
                 items[name] = self._training_item(
@@ -839,6 +864,8 @@ class JobService(PlanJobReader):
                         if producer in names_by_key:
                             source = items[names_by_key[producer]].job
                             anchor = source.id if source is not None else None
+                        elif request_id in known_anchors:
+                            anchor = known_anchors[request_id]
                         else:
                             anchor = self._checkpoint_producer(project, current.store_path, request_id)
                         anchors[request_id] = anchor
@@ -886,6 +913,31 @@ class JobService(PlanJobReader):
                     assert item.job is not None
                     runs[name] = item.job.data | {"request_id": node.request_id}
             synthesis_predecessors = set()
+            for name, sources in datasets.items():
+                if name not in runs:
+                    continue
+                edges = []
+                pinned = {}
+                for producer, request in sources:
+                    candidate_name = plan_attempt_key(producer) if producer is not None else None
+                    candidate = items.get(candidate_name) if candidate_name is not None else None
+                    anchor = self._product_anchor(project, view, request, candidate)
+                    if anchor is not None:
+                        edges.append(Edge(anchor))
+                        if candidate is not None:
+                            synthesis_predecessors.add(candidate_name)
+                    elif candidate is None and (receipt := _committed_receipt(view, request)) is not None:
+                        pinned[request] = receipt
+                    else:
+                        break
+                item = items[name]
+                assert item.job is not None
+                if len(edges) + len(pinned) < len(sources):
+                    items[name] = _rejected(name, "cannot_run /inputs: run the steps this Train reads first.")
+                    runs.pop(name)
+                else:
+                    job = replace(item.job, edges=(*item.job.edges, *edges))
+                    items[name] = replace(item, job=_with_train_binding(job, dataset_receipts=pinned) if pinned else job)
             for name, (producer, request) in synthesized.items():
                 candidate_name = plan_attempt_key(producer) if producer is not None else None
                 candidate = items.get(candidate_name) if candidate_name is not None else None
@@ -982,8 +1034,6 @@ class JobService(PlanJobReader):
         from feedbax.persistence.effective_success import store_document_inputs, store_request
 
         store = view.store
-        if isinstance(row, (PlannedRun, PlannedAnalyzeRun)) and row.requires:
-            raise ValueError("/requires: unresolved capabilities.")
         if isinstance(row, PlannedRun) and (problem := row.admission_problem) is not None:
             raise ValueError(f"{problem.path}: {problem.detail}")
         raw = plan.requests[node.request_id]
@@ -1005,7 +1055,9 @@ class JobService(PlanJobReader):
                     continue
                 source = binding.element or binding.producer
                 candidate = items.get(plan_attempt_key(source)) if source is not None else None
-                exact_checkpoint = reference.role == "checkpoint" and isinstance(reference.select, BatchMember)
+                exact_checkpoint = reference.role == "checkpoint" and isinstance(
+                    reference.select, (BatchMember, UpdateSeriesMember),
+                )
                 if candidate is None and exact_checkpoint:
                     anchor = self._checkpoint_producer(project, store.root, reference.request_id)
                 else:
@@ -1562,6 +1614,19 @@ class JobService(PlanJobReader):
                             edges=tuple(edge for edge in job.edges
                                         if edge.authenticated_completion or edge.job_id not in reused),
                         )
+                elif job.request.startswith("train:") and reused_parents:
+                    pinned = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.dataset_receipts
+                    job = replace(
+                        _with_train_binding(job, dataset_receipts=pinned | {
+                            result.receipt.request.id: result.ref for result in reused_parents.values()
+                        }),
+                        edges=tuple(edge for edge in job.edges if edge.authenticated_completion or edge.job_id not in reused),
+                    )
+                foreign = any(
+                    not edge.authenticated_completion and edge.job_id in reused
+                    and reused[edge.job_id].receipt.attempt not in attempts
+                    for edge in job.edges
+                )
                 job = replace(job, edges=tuple(
                     replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
                             if edge.authenticated_completion
@@ -1623,6 +1688,10 @@ class JobService(PlanJobReader):
                     ))
                     runs[item.run_key]["reused_job_id"] = retained
                     runs[item.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
+                elif foreign:
+                    chosen.append(_rejected(
+                        item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
+                    ))
                 else:
                     if (
                         unconfirmed_trains is not None and item.run_key in unconfirmed_trains
@@ -1832,33 +1901,17 @@ class JobService(PlanJobReader):
             for job_id in ids
         ]
 
-    def collect_session_attempt(
-        self, source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
-        project_root: Path,
-        progress: Callable[[StoreTransferProgress], None] | None = None,
+    def mirror_session_attempt(
+        self, attempt: Mapping[str, Any], *, project: str, store: Path, project_root: Path,
     ) -> CollectedSessionAttempt:
-        """Collect one terminal Jobs snapshot attempt and identify the verified custody for acknowledgement."""
-        from feedbax.contracts.artifact_custody import ContentObjectRef
+        """Turn an attempt whose content is already held in ``store`` into this project's local job."""
         from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
         from feedbax.persistence.effective_success import SuccessView
         from feedbax.persistence.train_job import read_train_job
 
-        kind = attempt["request"].partition(":")[0]
-        state = attempt["state"]
-        outcome = attempt["outcome"]
-        if (
-            attempt["project"] != project or attempt["data"].get("manifest_root") != str(source.root)
-            or not isinstance(outcome, dict) or outcome.get("outcome") != state
-        ):
-            raise JobConflict("Collection requires an exact terminal Jobs observation from its source Store.")
-        if state == "succeeded" and kind in {"train", "evaluate"}:
-            evidence_key = "store_success"
-        elif state == "stopped" and kind == "train":
-            evidence_key = "store_job_entry"
-        else:
-            raise JobConflict("Only successful Train or Evaluate and checkpoint-stopped Train can be collected.")
-        ref = ContentObjectRef.model_validate(outcome.get(evidence_key))
+        kind, state, ref = _terminal_evidence(attempt, project=project)
         attempt_id = attempt["id"]
+        destination = ImmutableArtifactBlobProvider(store)
         existing = self.host.jobs(job_id=attempt_id, include_launch=kind == "train")
         if existing:
             (local,) = existing
@@ -1871,57 +1924,40 @@ class JobService(PlanJobReader):
                 or local_data.get(f"collected_{kind}") is not True
                 or (kind == "train" and local["launch"].get("project_root") != str(project_root))
                 or attempt_target(local_data.get("target")) != attempt_target(attempt["data"].get("target"))
-                or not isinstance(local_outcome, dict) or local_outcome.get(evidence_key) != ref.model_dump(mode="json")
-                or (kind == "evaluate" and local_outcome.get("receipt") != outcome.get("receipt"))
+                or not isinstance(local_outcome, dict)
+                or local_outcome.get(_EVIDENCE_KEY[state]) != ref.model_dump(mode="json")
+                or (kind == "evaluate" and local_outcome.get("receipt") != attempt["outcome"].get("receipt"))
             ):
                 raise JobConflict("The local Host already has different evidence for this attempt.")
-            destination = ImmutableArtifactBlobProvider(store)
             if state == "succeeded":
                 SuccessView(destination).read_owned_success(ref)
             else:
                 entry = read_train_job(destination, attempt_id, expected=ref)
-                stopped = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
+                stopped = PublishedTrainingCheckpoint.model_validate(attempt["outcome"]["checkpoint"])
                 if entry.recovery.pointer != stopped.pointer:
                     raise JobConflict("The local Train entry differs from the observed Stop checkpoint.")
             activity = self._activity_rows(existing)[attempt_id]
         elif kind == "train":
-            activity = self.collect_train_attempt(
-                source, attempt, project=project, store=store, project_root=project_root, progress=progress,
-            )
+            activity = self._mirror_train(attempt, ref, project=project, destination=destination, project_root=project_root)
         else:
-            activity = self._collect_evaluate_attempt(source, attempt, project=project, store=store, ref=ref, progress=progress)
+            activity = self._mirror_evaluate(attempt, ref, project=project, destination=destination)
         if activity.status != JobStatus(state):
             raise JobConflict("The locally retained attempt differs from the observed terminal status.")
         return CollectedSessionAttempt(activity, ref.sha256)
 
-    def _collect_evaluate_attempt(
-        self, source: StoreEndpoint, attempt: Mapping[str, Any], *,
-        project: str, store: Path, ref: ContentObjectRef,
-        progress: Callable[[StoreTransferProgress], None] | None = None,
+    def _mirror_evaluate(
+        self, attempt: Mapping[str, Any], ref: ContentObjectRef, *,
+        project: str, destination: ImmutableArtifactBlobProvider,
     ) -> StudioActivityJob:
-        from feedbax.persistence.store_sync import collect_success
         from feedbax.persistence.canonical_evaluate import (
-            BoundEvaluationJobInput, EvaluationRequestBinding, decode_rollout_request, evaluation_manifest_id,
+            BoundEvaluationJobInput, EvaluationRequestBinding, decode_rollout_request,
         )
+        from feedbax.persistence.effective_success import SuccessView
 
         attempt_id, request_id = attempt["id"], attempt["request"]
         placement = attempt_target(attempt["data"].get("target"))
-        observed = JobReceipt.model_validate(attempt["outcome"]["receipt"])
-
-        def verify(success: Success) -> None:
-            manifest = success.evaluation_manifest
-            if (
-                success.attempt != attempt_id or success.request.id != request_id or manifest is None
-                or (observed.manifest_id, observed.manifest_sha256)
-                != (evaluation_manifest_id(attempt_id), manifest.sha256)
-            ):
-                raise JobConflict("Evaluate observation differs from its exact Store receipt.")
-
-        destination = ImmutableArtifactBlobProvider(store)
-        success = collect_success(
-            source, destination, ref, attempt=attempt_id, request_id=request_id,
-            expected_target=placement, verify=verify, progress=progress,
-        ).receipt
+        success = SuccessView(destination).read_owned_success(ref).receipt
+        _verify_evaluate_receipt(attempt, success)
         _, _, subject = decode_rollout_request(request_id, destination.get_object(success.request.object))
         payload = BoundEvaluationJobInput(
             project_id=project, request_id=request_id, manifest_root=Path(destination.root),
@@ -1949,54 +1985,36 @@ class JobService(PlanJobReader):
         )
         return self._activity_rows(self.host.jobs(job_id=attempt_id))[attempt_id]
 
-    def collect_train_attempt(
-        self, source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
-        project_root: Path,
-        progress: Callable[[StoreTransferProgress], None] | None = None,
+    def _mirror_train(
+        self, attempt: Mapping[str, Any], ref: ContentObjectRef, *,
+        project: str, destination: ImmutableArtifactBlobProvider, project_root: Path,
     ) -> StudioActivityJob:
-        """Collect an observed terminal Train and durably mirror its original attempt."""
-        from feedbax.contracts.artifact_custody import ContentObjectRef
         from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
-        from feedbax.persistence.store_sync import collect_success
-        from feedbax.persistence.train_job import collect_train_job
+        from feedbax.persistence.effective_success import SuccessView
+        from feedbax.persistence.train_job import read_train_job
 
         attempt_id, request_id, state = attempt["id"], attempt["request"], attempt["state"]
         data = attempt["data"]
-        outcome = attempt["outcome"]
-        if (
-            attempt["project"] != project or data.get("manifest_root") != str(source.root)
-            or state not in {"succeeded", "stopped"} or not request_id.startswith("train:")
-            or not isinstance(outcome, dict) or outcome.get("outcome") != state
-        ):
-            raise JobConflict("Collection requires an exact terminal Train observation from its source Store.")
-        destination = ImmutableArtifactBlobProvider(store)
         placement = attempt_target(data.get("target"))
         if state == "succeeded":
-            receipt = ContentObjectRef.model_validate(outcome["store_success"])
-            result = collect_success(
-                source, destination, receipt, attempt=attempt_id, request_id=request_id,
-                expected_target=placement, verify=_require_train_continuation, progress=progress,
-            )
-            request = result.receipt.request
+            success = SuccessView(destination).read_owned_success(ref).receipt
+            _require_train_continuation(success)
+            request = success.request
         else:
-            stopped = PublishedTrainingCheckpoint.model_validate(outcome["checkpoint"])
-            receipt = ContentObjectRef.model_validate(raw) if (raw := outcome.get("store_job_entry")) else None
-            entry = collect_train_job(
-                source, destination, attempt=attempt_id, request_id=request_id, pointer=stopped.pointer,
-                expected=receipt, progress=progress,
-            )
+            entry = read_train_job(destination, attempt_id, expected=ref)
+            if entry.recovery.pointer != PublishedTrainingCheckpoint.model_validate(attempt["outcome"]["checkpoint"]).pointer:
+                raise JobConflict("The collected Train entry differs from the observed Stop checkpoint.")
             request = entry.request
-
         spec, binding = bind_canonical_train(
             request_id, destination.get_object(request.object),
-            {ref.sha256: destination.get_object(ref) for ref in request.documents},
+            {document.sha256: destination.get_object(document) for document in request.documents},
             destination, registries=self.registries,
         )
         item = self._training_item(
             project, request_id, spec,
             {key: data[key] for key in ("run_key", "stage_id", "scenario_id", "label", "coordinates")}
             | ({"revision": data["revision"]} if "revision" in data else {})
-            | {"collected_train": True, "target": placement.model_dump(mode="json")}, store,
+            | {"collected_train": True, "target": placement.model_dump(mode="json")}, Path(destination.root),
             canonical_request=binding,
             checkpoint_catalog=tuple(attempt["launch"]["payload"].get("checkpoint_catalog", ())),
         )
@@ -2004,7 +2022,7 @@ class JobService(PlanJobReader):
         assert item.job is not None
         job = replace(item.job, id=attempt_id, continues=attempt["continues"])
         self.host.mirror_collected_train(
-            job, state=state, receipt=receipt.model_dump(mode="json") if receipt is not None else None,
+            job, state=state, receipt=ref.model_dump(mode="json"),
             progress=attempt["progress"], delivery=attempt["delivery"],
             submitted_at_ms=attempt["submitted_at_ms"], ended_at_ms=attempt["ended_at_ms"],
         )
@@ -2435,6 +2453,25 @@ def _changed_request_path(before: ProjectPlan, old: str, after: ProjectPlan, new
     return first_request_change(earlier, current).path
 
 
+def store_free_space(store: Path) -> int:
+    """The bytes free on the volume that holds ``store``, or would hold it once it is made."""
+    path = store
+    while not path.exists():
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def _byte_text(count: int) -> str:
+    scale = 0
+    while scale < 4 and float(f"{count:.3g}") >= 1000 ** (scale + 1):
+        scale += 1
+    return f"{count / 1000 ** scale:.3g} {('B', 'kB', 'MB', 'GB', 'TB')[scale]}"
+
+
+def _too_large(expected: int, free: int) -> str:
+    return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
+
+
 def _rejected(run_key: str, reason: str) -> AdmissionItem:
     return AdmissionItem(run_key=run_key, disposition="rejected", reason=reason)
 
@@ -2550,6 +2587,77 @@ def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]
     return catalogs
 
 
+_EVIDENCE_KEY = {"succeeded": "store_success", "stopped": "store_job_entry"}
+
+
+def _terminal_evidence(attempt: Mapping[str, Any], *, project: str) -> tuple[str, str, ContentObjectRef]:
+    kind = attempt["request"].partition(":")[0]
+    state = attempt["state"]
+    outcome = attempt["outcome"]
+    if attempt["project"] != project or not isinstance(outcome, dict) or outcome.get("outcome") != state:
+        raise JobConflict("Collection requires an exact terminal Jobs observation.")
+    if not (state == "succeeded" and kind in {"train", "evaluate"} or state == "stopped" and kind == "train"):
+        raise JobConflict("Only successful Train or Evaluate and checkpoint-stopped Train can be collected.")
+    return kind, state, ContentObjectRef.model_validate(outcome.get(_EVIDENCE_KEY[state]))
+
+
+def _verify_evaluate_receipt(attempt: Mapping[str, Any], success: Success) -> None:
+    from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+
+    observed = JobReceipt.model_validate(attempt["outcome"]["receipt"])
+    manifest = success.evaluation_manifest
+    if (
+        success.attempt != attempt["id"] or success.request.id != attempt["request"] or manifest is None
+        or (observed.manifest_id, observed.manifest_sha256)
+        != (evaluation_manifest_id(attempt["id"]), manifest.sha256)
+    ):
+        raise JobConflict("Evaluate observation differs from its exact Store receipt.")
+
+
+def take_custody(
+    source: StoreEndpoint, attempt: Mapping[str, Any], *, project: str, store: Path,
+    progress: Callable[[StoreTransferProgress], None] | None = None,
+) -> ContentObjectRef:
+    """Copy and verify one terminal attempt's content into ``store``; it reads no project and no registry.
+
+    The destination Store answers whether custody is already held, so a repeat transfers nothing.
+    """
+    from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.store_sync import collect_success
+    from feedbax.persistence.train_job import collect_train_job, read_train_job
+
+    kind, state, ref = _terminal_evidence(attempt, project=project)
+    if attempt["data"].get("manifest_root") != str(source.root):
+        raise JobConflict("Collection requires an exact terminal Jobs observation from its source Store.")
+    attempt_id, request_id = attempt["id"], attempt["request"]
+    destination = ImmutableArtifactBlobProvider(store)
+    if state == "stopped":
+        pointer = PublishedTrainingCheckpoint.model_validate(attempt["outcome"]["checkpoint"]).pointer
+        if destination.read_ref(f"jobs/{attempt_id}") is None:
+            collect_train_job(
+                source, destination, attempt=attempt_id, request_id=request_id, pointer=pointer,
+                expected=ref, progress=progress,
+            )
+        elif read_train_job(destination, attempt_id, expected=ref).recovery.pointer != pointer:
+            raise JobConflict("The held Train entry differs from the observed Stop checkpoint.")
+        return ref
+    view = SuccessView(destination)
+    held = view.attempt_ref(attempt_id)
+    if held is None:
+        collect_success(
+            source, destination, ref, attempt=attempt_id, request_id=request_id,
+            expected_target=attempt_target(attempt["data"].get("target")),
+            verify=_require_train_continuation if kind == "train" else partial(_verify_evaluate_receipt, attempt),
+            progress=progress,
+        )
+    elif held != ref:
+        raise JobConflict("The destination Store holds different evidence for this attempt.")
+    else:
+        view.read_owned_success(ref)
+    return ref
+
+
 def _require_train_continuation(success: Success) -> None:
     if success.continuation is None:
         raise JobConflict("Collected Train success lacks its typed continuation.")
@@ -2595,6 +2703,23 @@ def _best_subject(job: dict[str, Any]) -> StudioBoundBestSubject | None:
         )
     except (KeyError, ValueError, TypeError):
         return None
+
+
+def _committed_receipt(view: ResultView, request: RequestId) -> ContentObjectRef | None:
+    """The authored receipt of ``request`` in the Store, when it is intact."""
+    if (ref := view.authored_ref(request)) is None or isinstance(view.account(request, ref), str):
+        return None
+    return ref
+
+
+def _with_train_binding(job: Job, **update: Any) -> Job:
+    """``job`` with its canonical Train binding updated."""
+    payload = BoundStudioTrainingJobInput.model_validate(job.launch.payload)
+    binding = CanonicalTrainRequestBinding.model_validate(payload.canonical_request.model_dump() | update)
+    launch = replace(job.launch, payload=payload.model_copy(update={"canonical_request": binding}).model_dump(
+        mode="json", exclude_none=True,
+    ))
+    return replace(job, launch=launch)
 
 
 def _result_intact(view: ResultView, job: dict[str, Any]) -> bool:

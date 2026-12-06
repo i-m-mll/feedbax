@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import type { Step } from '@/generated/studioContracts';
 import { applyAuthoredEdits, type ProjectEditContent } from './authoredEdits';
 import {
-  checkpointDraft, checkpointDraftRule, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits,
+  checkpointDraft, checkpointDraftRule, checkpointRuleText, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits,
   selectionCheckpoints,
   type EvaluateSubject,
 } from './evaluateAuthoring';
@@ -16,8 +16,8 @@ it('keeps explicit update order and distinguishes a series from one checkpoint',
 });
 
 it('keeps open and bounded cadences as authored rules', () => {
-  expect(checkpointDraftRule({ kind: 'every', every: 7, from: null, through: null })).toEqual({ rule: { every: 7 } });
-  const bounded = { every: 7, from: 8, through: 21 };
+  expect(checkpointDraftRule({ kind: 'every', every: 7, from: null, through: null })).toEqual({ rule: [{ every: 7 }] });
+  const bounded = [{ every: 7, from: 8, through: 21 }];
   expect(checkpointDraftRule(checkpointDraft(bounded))).toEqual({ rule: bounded });
   expect(editableCheckpointRule({ every_k: 7, through: 21 })).toBeUndefined();
   expect(editableCheckpointRule({ batches: [14, 7] })).toBeUndefined();
@@ -27,7 +27,7 @@ it('keeps open and bounded cadences as authored rules', () => {
 it('saves nothing for an empty draft, a list that says no rule as its text, and an invalid number not at all', () => {
   expect(checkpointDraftRule({ kind: 'at', at: null })).toEqual({});
   expect(checkpointDraftRule({ kind: 'every', every: null, from: 3, through: null })).toEqual({});
-  for (const updates of ['7, 14, 7', '7, 0', '7 14']) {
+  for (const updates of ['7, 14, 7', '7, 9007199254740992', '7 14']) {
     expect(checkpointDraftRule({ kind: 'list', updates })).toMatchObject({
       rule: { kind: 'unresolved', text: updates }, problem: { field: 'updates' },
     });
@@ -108,4 +108,35 @@ it('refuses an update outside the range every run read has, on its field, naming
   const early = checkpointDraftRule({ kind: 'list', updates: '100, 200' }, range);
   expect(early).toMatchObject({ rule: [{ at: 100 }, { at: 200 }], problem: { field: 'updates', reason: expect.stringMatching(/^train · .*101\b.*8000/) } });
   expect(checkpointDraftRule({ kind: 'last' }, range)).toEqual({ rule: 'last' });
+});
+
+// Catches a Train's checkpoint rule shown as its stored keys rather than as text, or a clause left out.
+it('shows every clause of a checkpoint rule without its stored keys', () => {
+  const text = checkpointRuleText([{ at: 10 }, { at: 50 }, { every: 100 }, { every: 7, from: 3, through: 40 }]);
+  for (const value of ['10', '50', '100', '7', '3', '40']) expect(text).toMatch(new RegExp(`\\b${value}\\b`));
+  expect(text).not.toMatch(/[{}:"]/);
+});
+
+// Catches the editor refusing a fresh Train's starting state, or accepting a continuation's origin, which its source
+// saved.
+it('reads update 0 of a fresh run and not the origin of a continuation', () => {
+  const range = (after: number) => ({ after: { step: 'train', update: after }, through: { step: 'train', update: 8 } });
+  expect(checkpointDraftRule({ kind: 'at', at: 0 }, range(0))).toEqual({ rule: { at: 0 } });
+  expect(checkpointDraftRule({ kind: 'at', at: 4 }, range(4))).toHaveProperty('problem.field', 'at');
+  expect(checkpointDraftRule({ kind: 'at', at: 5 }, range(4))).toEqual({ rule: { at: 5 } });
+});
+
+// Catches a rule of several clauses losing a clause, or an empty cadence row saved as a clause, when the editor holds it.
+it('keeps every clause of a rule through its editor and leaves out an empty cadence', () => {
+  const rule = [{ at: 10 }, { at: 50 }, { every: 100, from: 0 }, { every: 7, through: 40 }];
+  expect(checkpointDraftRule(checkpointDraft(editableCheckpointRule(rule)!))).toEqual({ rule });
+  const draft = checkpointDraft([{ every: 100 }], ['clauses']);
+  expect(draft.kind).toBe('clauses');
+  if (draft.kind !== 'clauses') return;
+  const added = { ...draft, cadences: [...draft.cadences, { every: null, from: null, through: null }] };
+  expect(checkpointDraftRule(added)).toEqual({ rule: [{ every: 100 }] });
+  const unbounded = { ...draft, cadences: [{ every: null, from: 5, through: null }] };
+  expect(checkpointDraftRule(unbounded).rule).toBeUndefined();
+  const reversed = { ...draft, cadences: [{ every: 5, from: 20, through: 10 }] };
+  expect(checkpointDraftRule(reversed).problem?.field).toBe('through.0');
 });

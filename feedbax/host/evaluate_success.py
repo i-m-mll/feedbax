@@ -3,7 +3,7 @@
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
-    EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember, EvaluationClosure,
+    EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember,
     EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, success_content_ref,
 )
 from feedbax.contracts.dataset import DatasetDescriptor
@@ -12,11 +12,12 @@ from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.live_evaluate import (
     BoundLiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage, rollout_slot,
 )
-from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.persistence.completion import completion_checkpoint
 from feedbax.persistence.checkpoint_selection import verify_dependency_files
-from feedbax.host.model_checkpoint_input import retain_checkpoint, retain_checkpoint_model
+from feedbax.host.model_checkpoint_input import (
+    checkpoint_producer, retain_checkpoint, retain_checkpoint_closure, retain_checkpoint_model, retain_train_receipt,
+)
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import open_array_container
 from feedbax.persistence.effective_success import SuccessView
@@ -27,7 +28,6 @@ from feedbax.persistence.canonical_evaluate import (
     BoundEvaluationJobInput, evaluation_checkpoint_coordinates,
     exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials, states_product, states_ref, verify_evaluation_receipt,
 )
-from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
 
 
@@ -131,15 +131,10 @@ def publish_evaluate_success(
             selected = binding["checkpoint_selection"]
             publications = selected["members"]
             if settled := selected.get("closure"):
-                data = settled["product"]
-                checkpoint = completion_checkpoint(root, data["checkpoint"])
-                closure = EvaluationClosure(
-                    kind=settled["kind"], checkpoint=retain_checkpoint(store, checkpoint, data),
-                    receipt=_retain_train_receipt(store, data) if settled["kind"] == "completion" else None,
-                )
+                closure = retain_checkpoint_closure(store, settled)
         else:
             completion = binding["completion"]
-            terminal_receipt = _retain_train_receipt(store, completion)
+            terminal_receipt = retain_train_receipt(store, completion)
             checkpoint = completion_checkpoint(root, completion["checkpoint"])
             coordinates = (checkpoint.completed_updates,)
             publications = (completion,)
@@ -175,7 +170,7 @@ def publish_evaluate_success(
         for publication in publications:
             checkpoint = completion_checkpoint(root, publication["checkpoint"])
             pinned = retain_checkpoint(store, checkpoint, publication)
-            current = _producer(store, publication, pinned.train_binding)
+            current = checkpoint_producer(store, publication, pinned.train_binding)
             if producer is not None and current != producer:
                 raise ValueError("Evaluate series changes the exact Train definition")
             producer = current
@@ -184,7 +179,7 @@ def publish_evaluate_success(
             checkpoints.append(pinned)
             trees.append(tree)
         if closure is not None:
-            closing = _producer(store, selected["closure"]["product"], closure.checkpoint.train_binding)
+            closing = checkpoint_producer(store, selected["closure"]["product"], closure.checkpoint.train_binding)
             if producer is not None and producer != closing:
                 raise ValueError("Evaluate closure changes the exact Train definition")
             producer = closing
@@ -199,8 +194,8 @@ def publish_evaluate_success(
             source = retain_checkpoint(store, checkpoint, completion)
             ranked_candidates.append(BestCandidateEvidence(
                 attempt=completion["producer_job_id"],
-                producer=_producer(store, completion, source.train_binding),
-                receipt=_retain_train_receipt(store, completion),
+                producer=checkpoint_producer(store, completion, source.train_binding),
+                receipt=retain_train_receipt(store, completion),
                 checkpoint=source,
             ))
         bound = BoundMember(
@@ -244,21 +239,3 @@ def _release_adopted_points(store: ImmutableArtifactBlobProvider, receipt: Succe
             release_staged_evidence(store, receipt.attempt, scope=point.root_id)
 
 
-def _retain_train_receipt(store: ImmutableArtifactBlobProvider, publication: dict) -> ContentObjectRef:
-    receipt = JobReceipt.model_validate(publication["receipt"])
-    path = canonical_manifest_path("TrainingRunManifest", receipt.manifest_id, root=store.root)
-    digest, size = _files(publication)[path.relative_to(store.root).as_posix()]
-    if digest != receipt.manifest_sha256:
-        raise ValueError("Train receipt is absent from the exact Host binding")
-    return store._store_file(path, sha256=digest, size_bytes=size)
-
-
-def _files(publication: dict) -> dict[str, tuple[str, int]]:
-    return {file["path"]: (file["sha256"], file["size_bytes"]) for file in publication["files"]}
-
-
-def _producer(store: ImmutableArtifactBlobProvider, publication: dict, ref: ContentObjectRef) -> RequestObject:
-    binding = StoredTrainBinding.model_validate_json(store.get_object(ref))
-    if binding.request_id != publication["request_id"]:
-        raise ValueError("Checkpoint lacks its canonical Train request")
-    return binding.request

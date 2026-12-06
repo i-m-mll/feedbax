@@ -65,6 +65,8 @@ export interface PlanRunView {
   readonly etaSeconds?: number;
   /** What an Evaluate run's retained result records. */
   readonly record?: PlanEvaluationRecord;
+  /** The bytes an Evaluate run's result will store, as Plan expects them. */
+  readonly keptBytes?: number;
   readonly variant?: string;
   /** What Run does with the run: start it, join its live attempt, keep its result, or nothing, as it cannot run. */
   readonly onRun?: RunAction;

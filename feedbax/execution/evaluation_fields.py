@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from math import prod
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from feedbax.compiler.model_anchors import anchored_outputs
-from feedbax.contracts.dataset import FieldDType, FieldDescriptor
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor, element_axes
 from feedbax.contracts.expression_units import canonical_unit
 from feedbax.contracts.expression_values import Level, ValueType
 from feedbax.contracts.model_attachment import is_trial_binding
@@ -16,7 +18,7 @@ from feedbax.contracts.rollout_dataset import (
     XY, XY_NAMES, RolloutModelOutput, UpdateAxis, intervention_key, point_field, rollout_coordinates,
     rollout_leading, rollout_signal_field, task_field, term_field, trial_variable_key, value_dtype,
 )
-from feedbax.contracts.semantic_values import model_state_address, semantic_key
+from feedbax.contracts.semantic_values import model_state_address, model_state_key_parts, semantic_key
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.execution.trial_places import TrialPlacePlan, bind_trial_places
 from feedbax.execution.trial_resolution import objective_observation_sources
@@ -40,12 +42,43 @@ def rollout_places(
     return bind_trial_places(objective, task, anchored_outputs(model, components, scope.leaves))
 
 
+_ITEM_BYTES: Mapping[FieldDType, int] = MappingProxyType({"bool": 1, "int": 4, "float": 4, "complex": 8})
+"""The bytes of one stored value of each dtype, at the rollout's 32-bit precision."""
+
+
+@dataclass(frozen=True)
+class KeptSize:
+    """The bytes an Evaluate run stores: of each field its retention list may name, and of the whole run."""
+
+    fields: Mapping[str, int]
+    """Each per-step field a retention list may name, with the masks kept with it, by key."""
+    total: int
+    """Every field the run keeps."""
+
+    def times(self, copies: int) -> KeptSize:
+        return KeptSize(MappingProxyType({key: size * copies for key, size in self.fields.items()}), self.total * copies)
+
+    def most(self, other: KeptSize) -> KeptSize:
+        """The larger of two runs' sizes, field by field, for a run that evaluates one of them."""
+        fields = {key: max(size, other.fields.get(key, 0)) for key, size in self.fields.items()}
+        return KeptSize(MappingProxyType({**other.fields, **fields}), max(self.total, other.total))
+
+
 @dataclass(frozen=True)
 class EvaluationFields:
     port: DatasetPort
     stored_variables: Mapping[str, FieldDescriptor]
     clock: Mapping[str, FieldDescriptor]
     source: str
+    dropped: frozenset[str] = frozenset()
+    """Per-step fields the Evaluate computes but does not keep."""
+    retainable: Mapping[str, FieldDescriptor] = MappingProxyType({})
+    """The per-step fields a retention list may name, each without the masks kept with it."""
+    size: KeptSize = KeptSize(MappingProxyType({}), 0)
+    """The bytes the run stores for one Model: one replicate at one update."""
+
+    def kept(self, key: str) -> bool:
+        return key not in self.dropped
 
     def variable(self, key: str, values: ArrayLike, leading: tuple[str, ...]) -> Variable:
         """Place one emitted field on its declared axes, preserving its existing stored metadata."""
@@ -76,8 +109,22 @@ class EvaluationFields:
                     raise ValueError(f"Evaluate of {self.source} field {key!r} has dtype {dtype}, declared {field.dtype}.")
 
 
+class UnkeepableFields(ValueError):
+    """A retention list names fields that are not per-step fields of the Evaluate."""
+
+    def __init__(self, index: int, key: str, always: bool):
+        self.index = index
+        super().__init__(
+            "This field is kept on every trial." if always else "This Evaluate does not record this field."
+        )
+
+
+def _per_step(field: FieldDescriptor) -> bool:
+    return "transition" in field.dims or "state_time" in field.dims
+
+
 def _axes(key: str, shape: tuple[int, ...], leading: tuple[str, ...]) -> tuple[str, ...]:
-    return (*leading, *(f"{key}:axis{index}" for index in range(len(shape))))
+    return (*leading, *element_axes(key, shape))
 
 
 def declare_evaluation_fields(
@@ -97,12 +144,22 @@ def declare_evaluation_fields(
     objective_units: Mapping[str, str | None] | None = None,
     output_labels: Mapping[str, str] | None = None,
     value_labels: Mapping[str, Mapping[str, str]] | None = None,
+    kept: tuple[str, ...] | None = None,
+    opaque_owners: tuple[tuple[str, ...], ...] = (),
 ) -> EvaluationFields:
+    """Declare a saved Evaluate's fields: with ``kept``, the listed per-step fields and every per-trial one.
+
+    With ``kept``, ``model_states`` may be the whole layout or the kept leaves only, ``model_outputs`` are every root
+    output, the Objective's observed outputs are recorded when listed, and ``retainable`` lists what ``kept`` may name. A listed state of an ``opaque_owners`` member,
+    whose leaves are known only once the Model is realized, is accepted undeclared, as a raw layout leaves it. Raises
+    ``UnkeepableFields`` for a listed key that is per-trial or absent.
+    """
     leading = rollout_leading(update_axis)
     trial = (*leading, "trial")
     transition = (*trial, "transition")
     stored = {}
     variables = {}
+    companions: dict[str, tuple[str, ...]] = {}
     def member_label(name: str, authored: str | None, kind: str, number: int) -> str:
         label = authored or name
         return f"{kind} {number}" if is_trial_binding(label) else label
@@ -117,16 +174,25 @@ def declare_evaluation_fields(
         label = member_label(variable.name, (variable_labels or {}).get(variable.id), "Task variable", number)
         task_names[variable.id] = f"{label} · Variable" if label in signal_name_set else label
 
-    def add(key: str, field: FieldDescriptor, saved: FieldDescriptor | None = None) -> None:
+    shapes: dict[str, tuple[int, ...]] = {}
+    """Each field's element shape: the sizes of its dimensions after those of the trial and its samples."""
+
+    def add(
+        key: str, field: FieldDescriptor, saved: FieldDescriptor | None = None, shape: tuple[int, ...] = (),
+    ) -> None:
         variables[key] = field
         stored[key] = FieldDescriptor(dims=field.dims) if saved is None else saved
+        shapes[key] = shape
 
-    def simple(key: str, dims: tuple[str, ...], dtype: FieldDType, label: str, units: str | None = None) -> None:
-        add(key, FieldDescriptor(dims=dims, dtype=dtype, label=label, units=units))
+    def simple(
+        key: str, dims: tuple[str, ...], dtype: FieldDType, label: str, units: str | None = None,
+        shape: tuple[int, ...] = (),
+    ) -> None:
+        add(key, FieldDescriptor(dims=dims, dtype=dtype, label=label, units=units), shape=shape)
 
     def typed(key: str, dims: tuple[str, ...], type_: ValueType, label: str, *, list_count: int | None = None) -> None:
         shape = type_.shape if list_count is None else (list_count, *type_.shape)
-        simple(key, _axes(key, shape, dims), value_dtype(type_), label, canonical_unit(type_.dimensions))
+        simple(key, _axes(key, shape, dims), value_dtype(type_), label, canonical_unit(type_.dimensions), shape)
 
     for key, label in (("epoch_start", "Epoch start"), ("epoch_end", "Epoch end"), ("epoch_outcome", "Epoch outcome")):
         simple(key, (*trial, "epoch"), "int", label)
@@ -141,8 +207,9 @@ def declare_evaluation_fields(
         key, saved = rollout_signal_field(signal.id, signal.type, leading)
         label = signal_names[signal.id]
         add(key, saved.model_copy(update={"label": label, "units": canonical_unit(signal.type.dimensions)}),
-            saved.model_copy(update={"dtype": None}))
+            saved.model_copy(update={"dtype": None}), signal.type.shape)
         simple(task_field("presence", signal.id), transition, "bool", f"{label} · Present")
+        companions[key] = (task_field("presence", signal.id),)
 
     trial_coordinates = planned_trial_variable_fields(
         task, trial, task=documented_task, trials=trials, labels=task_names,
@@ -155,6 +222,7 @@ def declare_evaluation_fields(
             typed(key, dims, variable.type, label, list_count=variable.list_count)
         if variable.level == Level.STEP:
             simple(task_field("variable_defined", variable.id), transition, "bool", f"{label} · Defined")
+            companions[key] = (task_field("variable_defined", variable.id),)
 
     if documented_task is not None:
         declared_signals = {signal.id for signal in task.interface.signals}
@@ -162,7 +230,8 @@ def declare_evaluation_fields(
             if signal.id in declared_signals and (address := intervention_key(signal)) is not None:
                 label = (intervention_labels or {}).get(signal.id, signal_names[signal.id])
                 key = task_field("intervention_window", address)
-                simple(key, _axes(key, signal.type.shape, transition), "bool", f"{label} · Intervention window")
+                simple(key, _axes(key, signal.type.shape, transition), "bool", f"{label} · Intervention window",
+                       shape=signal.type.shape)
 
     if objective is not None:
         simple("objective/total", leading, "float", "Objective total")
@@ -173,39 +242,76 @@ def declare_evaluation_fields(
             simple(term_field("terms", key), leading, "float", f"{label} · Value", unit)
             simple(term_field("coverage", key), leading, "int", f"{label} · Covered trials")
             simple(term_field("steps", key), transition, "bool", f"{label} · Scored step")
+            steps = term_field("steps", key)
             if trace.samples:
                 simple(term_field("values", key), transition, "float", f"{label} · Step value", unit)
+                companions[term_field("values", key)] = (steps,)
             if trace.weights:
                 simple(term_field("weights", key), transition, "float", f"{label} · Weight")
                 simple(term_field("weight_defined", key), transition, "bool", f"{label} · Weight defined")
+                companions[term_field("weights", key)] = (steps, term_field("weight_defined", key))
             simple(term_field("trial_coverage", key), trial, "bool", f"{label} · Trial covered")
             simple(term_field("trial_values", key), trial, "float", f"{label} · Trial value", unit)
             for ordinal in range(trace.points):
                 field = FieldDescriptor(dims=(*transition, "xy"), dtype="float", units="m", frame="world",
                                         label=f"{label} · Observed point {ordinal + 1}")
-                add(point_field(key, ordinal, "values"), field, field.model_copy(update={"dtype": None, "label": None}))
+                add(point_field(key, ordinal, "values"), field, field.model_copy(update={"dtype": None, "label": None}),
+                    (2,))
                 simple(point_field(key, ordinal, "defined"), transition, "bool", f"{label} · Point {ordinal + 1} defined")
-        if raw_states:
-            state_addresses = {model_state_address(field.key).to_text() for field in model_states
-                               if field.key.startswith("/v1/model/state/")}
-            for operand, _, origin, _ in objective_observation_sources(objective, scope, model_outputs):
-                key = semantic_key("model", "output", (), origin)
-                if origin not in state_addresses and key not in variables:
-                    typed(key, transition, operand.type, operand.name)
+                companions[point_field(key, ordinal, "values")] = (steps, point_field(key, ordinal, "defined"))
 
     for state in model_states:
         descriptor = state.descriptor(trial)
-        add(state.key, descriptor.model_copy(update={"dtype": state.dtype}), descriptor)
+        add(state.key, descriptor.model_copy(update={"dtype": state.dtype}), descriptor, state.shape)
     if not raw_states:
         for output in model_outputs:
             descriptor = output.descriptor(leading)
             label = ".".join(((output_labels or {}).get(output.port, output.port), *map(str, output.path)))
-            add(output.key, descriptor.model_copy(update={"label": label}), descriptor)
+            add(output.key, descriptor.model_copy(update={"label": label}), descriptor, output.type.shape)
+    if objective is not None and (raw_states or kept is not None):
+        state_addresses = {model_state_address(field.key).to_text() for field in model_states
+                           if field.key.startswith("/v1/model/state/") and (kept is None or field.key in kept)}
+        for operand, _, origin, _ in objective_observation_sources(objective, scope, model_outputs):
+            key = semantic_key("model", "output", (), origin)
+            if origin not in state_addresses and key not in variables:
+                typed(key, transition, operand.type, operand.name)
+
+    masks = {mask for group in companions.values() for mask in group}
+    retainable = MappingProxyType({
+        key: field for key, field in variables.items()
+        if _per_step(field) and key not in masks
+    })
+    extents = {"condition": 1, "trial": len(trials), "transition": task.n_steps, "state_time": task.n_steps + 1,
+               "epoch": len(task.epochs)}
+
+    def size(key: str) -> int:
+        """The bytes of one field for one Model, from the sizes of its dimensions; update axes count once."""
+        field = variables[key]
+        shape = shapes[key]
+        outer = field.dims[:len(field.dims) - len(shape)]
+        return prod(extents.get(dim, 1) for dim in outer) * prod(shape) * _ITEM_BYTES[field.dtype]
+
+    field_sizes = MappingProxyType({
+        key: size(key) + sum(map(size, companions.get(key, ()))) for key in retainable
+    })
+    dropped: frozenset[str] = frozenset()
+    if kept is not None:
+        for index, key in enumerate(kept):
+            parts = model_state_key_parts(key)
+            if key not in variables and parts[:1] == ("state",) and parts[1:-1] in opaque_owners:
+                continue
+            if key not in retainable and key not in masks:
+                raise UnkeepableFields(index, key, key in variables and not _per_step(variables[key]))
+        keep = set(kept).union(*(companions.get(key, ()) for key in kept))
+        dropped = frozenset(key for key, field in variables.items() if _per_step(field) and key not in keep)
+        for key in dropped:
+            del variables[key], stored[key]
 
     clock = rollout_coordinates(update_axis)
     coordinates = clock | trial_coordinates | {
         axis: FieldDescriptor(dims=(axis,), dtype="int", label=f"Component {number}")
-        for state in model_states for number, axis in enumerate(state.axes, 1) if axis != "xy"
+        for state in model_states if state.key in variables
+        for number, axis in enumerate(state.axes, 1) if axis != "xy"
     }
     coordinates["trial"] = clock["trial"].model_copy(update={"inline_values": trials})
     names = dict(value_labels or {})
@@ -215,4 +321,7 @@ def declare_evaluation_fields(
     port = DatasetPort(schema_ids=(schema,), variables=variables, coordinates=coordinates,
                        singleton_dimensions=("condition",))
     source = documented_task.id if documented_task is not None else type(task).__name__
-    return EvaluationFields(with_coordinate_value_labels(port, names), stored, clock, source)
+    return EvaluationFields(
+        with_coordinate_value_labels(port, names), stored, clock, source, dropped, retainable,
+        KeptSize(field_sizes, sum(map(size, variables))),
+    )

@@ -46,6 +46,19 @@ it('draws unconnected chains apart, though the author interleaved them', async (
   expect(overlap).toBe(false);
 });
 
+it('keeps every column in its place as cards grow taller', async () => {
+  const steps = [step('train'), step('train_b'), step('conditions', 'train'), step('conditions_b', 'train'), step('analyze', 'conditions')];
+  const scene = mapScene(layoutPipelineMap({ steps, edges: [] }), []);
+  const columns = async (height: (id: string) => number) => {
+    const sized = new Map([...frames(steps)].map(([id, frame]) => [id, { ...frame, height: height(id) }]));
+    const { cards } = await placePipelineMap(scene, sized);
+    return steps.map(({ id }) => cards.get(id)!.x);
+  };
+  const short = await columns(() => 36);
+  const tall = await columns((id) => id === 'train' ? 68 : 89);
+  tall.forEach((x, index) => expect(x).toBeCloseTo(short[index], 3));
+});
+
 it('keeps the author order between steps nothing else orders', async () => {
   const above = async (first: string, second: string) => {
     const cards = await place([step(first), step(second), step('compare', 'one', 'two')]);

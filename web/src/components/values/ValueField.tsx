@@ -224,7 +224,8 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
         const held = Array.isArray(value) ? value : [];
         const key = (item: JsonValue | undefined) => JSON.stringify(item);
         const heldKeys = new Set(held.map(key));
-        const optionLabel = (item: JsonValue) => type.options.find((option) => key(option.value) === key(item))?.label;
+        const optionOf = (item: JsonValue) => type.options.find((option) => key(option.value) === key(item));
+        const optionLabel = (item: JsonValue) => optionOf(item)?.label;
         const storedOf = (item: JsonValue) => {
           const stored = model.storedChoice?.(item);
           return sent && stored?.kind === 'loading' && optionLabel(item) !== undefined ? undefined : stored;
@@ -242,6 +243,7 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
                 {...helpAttributes(storedHelp[storedOf(item)?.kind ?? 'named'])}>
                 {labelOf(item) ?? <NameLoading />}
               </span>
+              {optionOf(item)?.detail && <span className="shrink-0 tabular-nums text-shell-muted">{optionOf(item)!.detail}</span>}
               {!readOnly && <IconButton variant="ghost" size="mark" label={studioAccessibleName('remove', labelOf(item) ?? label)}
                 icon={<X aria-hidden="true" />}
                 onClick={() => void submit({ kind: 'set', value: held.filter((other) => key(other) !== key(item)) })} />}
@@ -249,7 +251,9 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
           </ol>}
           {!readOnly && offered.length > 0 && <Select aria-label={studioAccessibleName('add', label)} className="w-full"
             value={null} placeholder={studioName('add')} trailing={marks}
-            items={offered.map((option, position) => ({ value: String(position), label: option.label, help: option.help }))}
+            items={offered.map((option, position) => ({
+              value: String(position), label: option.label, help: option.help, detail: option.detail,
+            }))}
             onValueChange={(position) => void submit({ kind: 'set', value: [...held, offered[Number(position)].value] })} />}
         </div>;
       }

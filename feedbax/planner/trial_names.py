@@ -8,7 +8,7 @@ from feedbax.contracts.expression_values import NameValue, ValueBase
 from feedbax.contracts.member_family import NamedIndexValue, member_selections
 from feedbax.contracts.project import Document
 from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW, TrialSetField
-from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key, trial_variable_key
+from feedbax.contracts.rollout_dataset import listed_family_columns, listed_set_entry_key, listed_set_family_key, trial_variable_key
 from feedbax.contracts.set_document import read_set
 from feedbax.contracts.task_document import StoredTaskDocument, TaskDocument
 
@@ -54,12 +54,11 @@ def _listed_coordinate_labels(task: TaskDocument, read: Callable[[str], Document
             member.source_key: authored[member.source_key].label for member in selected
         }
         names: dict[str, dict[str, set[str]]] = {}
-        for member in selected:
-            rules = authored[member.source_key].over or {}
-            for name, key in member.coordinates.items():
-                if isinstance(rules[name], dict):
-                    coordinate = listed_set_family_key(axis, name)
-                    names.setdefault(coordinate, {}).setdefault(key, set()).add(member.coordinate_names[name])
+        for name, column in listed_family_columns(variable.set_choices, selectors[axis]).items():
+            coordinate = listed_set_family_key(axis, name)
+            for member, value in zip(selected, column.values, strict=True):
+                if value is not None and isinstance((authored[member.source_key].over or {})[name], dict):
+                    names.setdefault(coordinate, {}).setdefault(str(value), set()).add(member.coordinate_names[name])
         labels.update({coordinate: {key: next(iter(values)) for key, values in members.items() if len(values) == 1}
                        for coordinate, members in names.items()})
     return labels

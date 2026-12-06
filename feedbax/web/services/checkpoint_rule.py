@@ -16,7 +16,6 @@ from feedbax.planner.project_plan import BlockedRow, PlannedRun, PlanSourceIndex
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET, CheckpointRuleAxis, NamedAxis, authored_row, checkpoint_sweep_refusal,
 )
-from feedbax.contracts.request_refs import UpdateCadence
 from feedbax.contracts.studio_checkpoint_rule import (
     StudioCheckpointRuleEdit, StudioCheckpointRuleRequest, StudioCheckpointRuleSet, StudioCheckpointRuleToSweep,
 )
@@ -251,7 +250,7 @@ def prepare_checkpoint_rule_edit(
         local = step.inputs.get("subject")
         if refusal := checkpoint_sweep_refusal(local, sweep, project_swept=project.sweep is not None):
             raise ProjectFolderInvalid(refusal)
-        assert isinstance(local, StepReference) and isinstance(local.checkpoint, (tuple, UpdateCadence))
+        assert isinstance(local, StepReference) and isinstance(local.checkpoint, tuple)
         authored_sweep = raw.get("sweep") or {}
         axis = CheckpointRuleAxis(checkpoint_rule=local.checkpoint)
         axes = authored_sweep.get("axes", {}) | {"update": axis.model_dump(mode="json", by_alias=True)}

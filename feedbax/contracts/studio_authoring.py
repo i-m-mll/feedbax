@@ -132,10 +132,19 @@ class AuthoringCatalog(_AuthoringCatalog[dict[str, AuthoringRegistry[
 class StudioAuthoringOption(StrictModel):
     value: str
     label: str
+    size_bytes: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """The bytes choosing the option stores: for a kept field, what keeping it adds across the step's runs."""
 
 
 class StudioAuthoringChoice(StrictModel):
     kind: Literal["choice"]
+    options: list[StudioAuthoringOption]
+
+
+class StudioAuthoringChoices(StrictModel):
+    """A list of distinct options, held in the order they were chosen."""
+
+    kind: Literal["choices"]
     options: list[StudioAuthoringOption]
 
 
@@ -150,6 +159,12 @@ class StudioAuthoringSequence(StrictModel):
     kind: Literal["sequence"]
 
 
+class StudioAuthoringCheckpointRule(StrictModel):
+    """A list of update clauses, as a Train step's checkpoint rule."""
+
+    kind: Literal["checkpoint_rule"]
+
+
 class StudioAuthoringSource(StrictModel):
     kind: Literal["document", "step", "variant"]
     name: str
@@ -159,11 +174,12 @@ class StudioAuthoringSource(StrictModel):
 class StudioAuthoringField(StrictModel):
     id: str
     label: str
-    value: str | int | float | list[int | float] | None
+    value: JsonValue
     source: StudioAuthoringSource | None
     control: (
         Annotated[
-            StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence,
+            StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence
+            | StudioAuthoringCheckpointRule,
             Field(discriminator="kind"),
         ] | None
     )

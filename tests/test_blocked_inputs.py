@@ -97,7 +97,7 @@ def test_window_keeps_conditions_and_batches_of_a_train_row_that_cannot_run(tmp_
 def _at(at: int, *, origin: int = 0):
     """An Evaluate at update ``at`` of a 4-update Train with snapshot interval 2, continuing from ``origin``."""
     raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, snapshot_interval=2)
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
     source = "train"
     if origin:
         raw["steps"]["successor"] = {
@@ -118,7 +118,7 @@ def _at(at: int, *, origin: int = 0):
 
 
 def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train():
-    for at in (2, 3, 4):
+    for at in (0, 2, 3, 4):
         plan = _at(at)
         assert not plan.diagnostics
         by_step = {run.key.step: run for run in plan.runs}
@@ -127,8 +127,7 @@ def test_a_checkpoint_in_the_subjects_range_plans_and_is_demanded_of_the_train()
 
 def test_a_checkpoint_outside_the_subjects_range_is_a_problem_on_the_row():
     for plan, at, step, first, last in (
-        (_at(5), 5, "'train'", "1", "4"), (_at(0), 0, "'train'", "1", "4"),
-        (_at(3, origin=4), 3, "'successor'", "5", "8"),
+        (_at(5), 5, "'train'", "0", "4"), (_at(4, origin=4), 4, "'successor'", "5", "8"),
     ):
         assert not any(run.key.step == "baseline" for run in plan.runs)
         (problem,) = [problem for problem in plan.diagnostics if problem.step == "baseline"]
@@ -169,7 +168,7 @@ class _FinishedTrain(PlanJobReader):
 def test_an_update_a_finished_train_did_not_save_is_a_problem_on_the_checkpoint_before_anything_runs(tmp_path):
     folders = ProjectFolderService(tmp_path)
     raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, snapshot_interval=2)
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
     for at, expected in ((3, True), (4, False)):
         raw["steps"]["baseline"]["inputs"]["subject"] = {"step": "train", "checkpoint": {"at": at}}
         _save_project(folders, "missing", Project.model_validate(raw))
