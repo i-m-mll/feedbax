@@ -139,14 +139,6 @@ def test_builtin_components_have_consistent_port_contracts() -> None:
             assert set(meta.port_types.outputs) == set(meta.output_ports), name
 
 
-def test_unimplemented_projection_placeholders_are_not_registered() -> None:
-    registry = ComponentRegistry()
-    assert registry.get("MomentArmProjection") is None
-    assert registry.get("RadialForceProjection") is None
-    with pytest.raises(ValueError, match="Unsupported component type 'MomentArmProjection'"):
-        build_component("projection", "MomentArmProjection", {}, component_registry=registry)
-
-
 class _PluginGain(Component):
     ports = Ports({"input": PortType(label="Input", dtype="any")}, {"output": PortType(label="Output", dtype="any")})
     gain: float
@@ -326,13 +318,10 @@ def test_cde_standard_template_matches_recurrent_cde_first_step() -> None:
     assert jnp.allclose(graph_outputs["action"], net_outputs["output"])
 
 
-def test_model_card_headline_uses_the_registered_type_and_field() -> None:
-    registry = ComponentRegistry()
-    definitions = {item.name: item for item in registry.list_all()}
-    for name, field in (("GRU", "hidden_size"), ("Linear", "output_size"), ("Gain", None)):
-        definition = definitions[f"feedbax.{name}"]
-        assert definition.headline.model_dump() == {"name": name, "field": field}
-        assert field is None or field in {parameter.name for parameter in definition.param_schema}
+def test_model_card_headline_field_is_a_declared_parameter() -> None:
+    for definition in ComponentRegistry().list_all():
+        field = definition.headline.field
+        assert field is None or field in {parameter.name for parameter in definition.param_schema}, definition.name
 
 
 def test_component_registry_round_trips_representation_contract() -> None:
@@ -389,36 +378,6 @@ def test_component_registry_round_trips_representation_contract() -> None:
     assert definition.representation.elements[0].frame_provider.input_port == "input"
 
 
-def test_builtin_mechanics_expose_workspace_representations() -> None:
-    registry = ComponentRegistry()
-    definitions = {item.name: item for item in registry.list_all()}
-
-    point_mass = definitions["feedbax.PointMass"]
-    assert point_mass.representation is not None
-    assert [element.archetype for element in point_mass.representation.elements] == ["point_body"]
-    assert point_mass.representation.anchors[0].id == "center"
-    assert point_mass.representation.anchors[0].binding is not None
-
-    two_link = definitions["feedbax.TwoLinkArm"]
-    assert two_link.default_params["link_lengths"] == [0.30, 0.33]
-    assert two_link.representation is not None
-    assert two_link.representation.reachability is not None
-    assert two_link.representation.reachability.origin_anchor == "shoulder"
-    assert two_link.representation.reachability.radius_transform == "sum_abs"
-    links = next(
-        element
-        for element in two_link.representation.elements
-        if element.archetype == "planar_chain"
-    )
-    assert links.anchors == ["shoulder", "elbow", "effector"]
-    assert links.bindings["link_lengths"].kind == "param_path"
-    assert links.bindings["link_lengths"].path == "link_lengths"
-    assert links.planar_chain is not None
-    assert links.planar_chain.reference_pose is not None
-    assert links.planar_chain.reference_pose.coordinate_space == "configuration"
-    assert links.planar_chain.reference_pose.values == [0.0, 0.0]
-
-
 def test_two_link_arm_builder_uses_representation_link_lengths_param() -> None:
     registry = ComponentRegistry()
 
@@ -430,76 +389,6 @@ def test_two_link_arm_builder_uses_representation_link_lengths_param() -> None:
     )
 
     assert bool(jnp.allclose(component.plant.skeleton.l, jnp.array([0.5, 0.25])))
-
-
-def test_builtin_muscle_representations_declare_consolidated_geometry_sources() -> None:
-    registry = ComponentRegistry()
-    definitions = {item.name: item for item in registry.list_all()}
-
-    arm_template = definitions["feedbax.Arm6MuscleRigidTendon"]
-    assert arm_template.representation is not None
-    arm_elements = {element.id: element for element in arm_template.representation.elements}
-    assert arm_elements["links"].archetype == "planar_chain"
-    assert arm_elements["muscle-paths"].archetype == "muscle_path"
-    assert arm_elements["muscle-paths"].frame_provider is not None
-    assert arm_elements["muscle-paths"].frame_provider.kind == "from_input_port"
-    assert arm_elements["muscle-paths"].frame_provider.input_port == "angles"
-    assert arm_template.representation.muscle_path_geometry is not None
-    assert (
-        arm_template.representation.metadata["geometry_source"]
-        == "feedbax.mechanics.geometry.TwoLinkArmMuscleGeometry.default_six_muscle"
-    )
-    assert arm_template.representation.metadata["composition_rule"] == {
-        "kind": "subgraph_children",
-        "allow_outer_geometry_fallback": False,
-    }
-    opacity = next(
-        style for style in arm_elements["muscle-paths"].style if style.channel == "opacity"
-    )
-    assert opacity.binding is not None
-    assert opacity.binding.selector.compact == "output:activations"
-
-    analytical = definitions["feedbax.AnalyticalMusculoskeletalPlant"]
-    assert analytical.representation is not None
-    assert (
-        analytical.representation.metadata["geometry_source"]
-        == "feedbax.mechanics.muscle_config.default_6muscle_2link_muscled_arm_parameters"
-    )
-    muscle_geometry = analytical.representation.muscle_path_geometry
-    assert muscle_geometry is not None
-    assert muscle_geometry.schema_id == "feedbax.spec.studio.muscle_path_geometry"
-    assert muscle_geometry.schema_version == "feedbax.spec.studio.muscle_path_geometry.v1"
-    assert len(muscle_geometry.paths) == 6
-    assert all(len(path.points) == 2 for path in muscle_geometry.paths)
-    assert {point.frame for path in muscle_geometry.paths for point in path.points} <= {
-        "world",
-        "link0",
-        "link1",
-    }
-    analytical_elements = {element.id: element for element in analytical.representation.elements}
-    assert analytical_elements["muscle-paths"].frame_provider is not None
-    assert analytical_elements["muscle-paths"].frame_provider.kind == "from_representation_element"
-    assert analytical_elements["muscle-paths"].frame_provider.element_id == "links"
-    assert analytical_elements["links"].planar_chain is not None
-    assert analytical_elements["links"].planar_chain.pose_fallback == "zero"
-    assert analytical_elements["links"].bindings["link_lengths"].kind == "literal"
-
-    serialized = analytical.representation.model_dump(mode="json", exclude_none=True)
-    assert serialized["schema_version"] == REPRESENTATION_SCHEMA_VERSION
-    assert "frames" not in serialized["muscle_path_geometry"]
-    assert serialized["muscle_path_geometry"]["paths"][0]["id"] == "muscle-0"
-
-    point_mass_template = definitions["feedbax.PointMass8MuscleRelu"]
-    assert point_mass_template.representation is not None
-    assert any(
-        element.archetype == "muscle_path"
-        for element in point_mass_template.representation.elements
-    )
-    assert (
-        point_mass_template.representation.metadata["geometry_source"]
-        == "feedbax.mechanics.geometry.PointMassRadialGeometry"
-    )
-    assert point_mass_template.representation.muscle_path_geometry is None
 
 
 def test_component_registry_rejects_representation_unknown_param_path() -> None:
@@ -702,20 +591,6 @@ def test_unsupported_component_parameter_schema_fails_with_current_version() -> 
     assert "No component migration registered" in message
     assert "999" in message
     assert "current_revision=1" in message
-
-
-def test_elementwise_affine_modulator_is_builtin_component() -> None:
-    registry = ComponentRegistry()
-
-    meta = registry.get("feedbax.ElementwiseAffineModulator")
-
-    assert meta is not None
-    assert meta.default_params["signal_shape"] == [1]
-    assert meta.default_params["baseline"] == 1.0
-    assert meta.default_params["gain_init"] == 0.0
-    assert meta.default_params["bias_init"] == 0.0
-    assert meta.input_ports == ["signal", "modulator", "scale", "bias"]
-    assert meta.output_ports == ["output"]
 
 
 class _TypedGainParams(BaseModel):

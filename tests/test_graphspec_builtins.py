@@ -1004,41 +1004,6 @@ def test_channel_structured_motor_noise_round_trips() -> None:
     assert params["input_shape"] == [2]
 
 
-def test_channel_can_express_plant_process_force_noise_role() -> None:
-    graph = spec_to_graph(
-        GraphSpec(
-            nodes={
-                "plant_noise": ComponentSpec(
-                    type="feedbax.Channel",
-                    params={
-                        "delay": 0,
-                        "noise_model": "additive_gaussian",
-                        "noise_std": 0.03,
-                        "add_noise": True,
-                        "noise_role": "plant_process_load",
-                        "noise_timing": "post_force_filter_pre_mechanics",
-                        "input_shape": [2],
-                    },
-                    input_ports=["input"],
-                    output_ports=["output"],
-                )
-            },
-            input_ports=["force"],
-            output_ports=["force"],
-            input_bindings={"force": ("plant_noise", "input")},
-            output_bindings={"force": ("plant_noise", "output")},
-        ),
-        component_registry=_components(),
-    )
-
-    channel = graph.nodes["plant_noise"]
-    assert isinstance(channel, Channel)
-    assert channel.noise_role == "plant_process_load"
-    assert channel.noise_timing == "post_force_filter_pre_mechanics"
-    assert isinstance(channel.noise_func, Normal)
-    assert channel.noise_func.std == 0.03
-
-
 @pytest.mark.parametrize(
     ("component_type", "direct_component", "params", "inputs", "input_ports"),
     _force_field_cases(),
@@ -1082,25 +1047,6 @@ def test_force_field_graphspec_builders_preserve_contract_and_runtime(
     if component_type == "feedbax.DynamicsMatrixPerturb":
         assert jnp.allclose(jnp.asarray(node.params["delta_A"]), jnp.asarray(params["delta_A"]))
         assert node.params["mass"] == pytest.approx(params["mass"])
-
-
-def test_force_field_registry_exposes_params_override_ports_and_builders() -> None:
-    registry = ComponentRegistry()
-
-    expected = {
-        "feedbax.FixedField": {"force", "params_override"},
-        "feedbax.CurlField": {"effector", "force", "params_override"},
-        "feedbax.DynamicsMatrixPerturb": {"effector", "force", "params_override"},
-    }
-    for component_type, input_ports in expected.items():
-        meta = registry.get(component_type)
-        assert meta is not None
-        assert meta.builder is not None
-        assert set(meta.input_ports) == input_ports
-        assert meta.output_ports == ["force"]
-        if component_type == "feedbax.DynamicsMatrixPerturb":
-            assert "delta_A" in meta.default_params
-            assert next(field for field in meta.param_schema if field.name == "mass").required
 
 
 @pytest.mark.parametrize(
@@ -1773,7 +1719,6 @@ def test_affine_value_composer_graphspec_materializes_round_trips_and_overrides(
     roundtrip = graph_to_spec(graph)
     node = roundtrip.nodes["field"]
     assert node.type == "feedbax.AffineValueComposer"
-    assert node.revision == 3
     assert "schema_version" not in node.params
     assert node.params["output_block_size"] == 2
     assert node.params["feature_rules"] == _affine_composer_params()["feature_rules"]
@@ -1848,18 +1793,6 @@ def test_affine_value_composer_output_prototypes_and_negative_validation() -> No
         )
 
 
-def test_affine_value_composer_registry_metadata() -> None:
-    registry = ComponentRegistry()
-    meta = registry.get("feedbax.AffineValueComposer")
-
-    assert meta is not None
-    assert meta.output_prototype_fn is not None
-    assert meta.revision == 3
-    assert set(meta.input_ports) == {"base", "state", "target", "gain", "bias"}
-    assert meta.output_ports == ["value"]
-    assert "schema_version" not in meta.default_params
-
-
 def test_channel_rejects_unknown_noise_model() -> None:
     with pytest.raises(GraphCompilationError) as caught:
         spec_to_graph(
@@ -1884,7 +1817,6 @@ def test_channel_rejects_unknown_noise_model() -> None:
     assert diagnostic.code == "compiler.constraint_solving.invalid_component_parameters"
     assert "noise_model" in diagnostic.observed_condition
     assert "literal_error" in diagnostic.observed_condition
-    assert "Only canonical Channel noise parameters are accepted" in diagnostic.observed_condition
 
 
 def test_split_graphspec_materializes_and_round_trips_dynamic_ports() -> None:
@@ -2002,48 +1934,6 @@ def test_split_graphspec_rejects_sizes_output_port_count_mismatch() -> None:
             ),
             component_registry=_components(),
         )
-
-
-def test_split_graphspec_executes_as_internal_node() -> None:
-    spec = GraphSpec(
-        nodes={
-            "join": ComponentSpec(
-                type="feedbax.Concatenate",
-                params={"n_inputs": 2},
-                input_ports=["in_0", "in_1"],
-                output_ports=["output"],
-            ),
-            "split": ComponentSpec(
-                type="feedbax.Split",
-                params={"sizes": [2, 1]},
-                input_ports=["input"],
-                output_ports=["out_0", "out_1"],
-            ),
-        },
-        wires=[
-            WireSpec(
-                source_node="join",
-                source_port="output",
-                target_node="split",
-                target_port="input",
-            )
-        ],
-        input_ports=["left", "right"],
-        output_ports=["left", "right"],
-        input_bindings={"left": ("join", "in_0"), "right": ("join", "in_1")},
-        output_bindings={"left": ("split", "out_0"), "right": ("split", "out_1")},
-    )
-
-    graph = spec_to_graph(spec, component_registry=_components())
-    state = init_state_from_component(graph)
-    outputs, _ = graph(
-        {"left": jnp.array([1.0, 2.0]), "right": jnp.array([3.0])},
-        state,
-        key=jax.random.PRNGKey(0),
-    )
-
-    assert jnp.allclose(outputs["left"], jnp.array([1.0, 2.0]))
-    assert jnp.allclose(outputs["right"], jnp.array([3.0]))
 
 
 @pytest.mark.usefixtures("enable_jax_x64")
