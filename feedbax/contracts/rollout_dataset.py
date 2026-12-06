@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping
 from typing import Literal
 from dataclasses import dataclass
 
-from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime
+from feedbax.contracts.dataset import FieldDType, FieldDescriptor, TrialFigureTime, element_axes
 from feedbax.contracts.expression_units import UNITS, canonical_unit
 from feedbax.contracts.expression_values import LENGTH, Level, LiteralValue, ScopedValue, ValueBase, ValueType
 from feedbax.contracts.project_sources import pointer
@@ -68,8 +68,7 @@ def rollout_signal_field(
     axes = (*leading, "trial", "transition")
     if type_.shape == (2,) and type_.dimensions == LENGTH:
         return key, FieldDescriptor(dims=(*axes, "xy"), dtype=_SIGNAL_DTYPES[type_.base], units="m", frame="world")
-    components = tuple(f"{key}:axis{index}" for index in range(len(type_.shape)))
-    return key, FieldDescriptor(dims=(*axes, *components), dtype=_SIGNAL_DTYPES[type_.base])
+    return key, FieldDescriptor(dims=(*axes, *element_axes(key, type_.shape)), dtype=_SIGNAL_DTYPES[type_.base])
 
 
 @dataclass(frozen=True)
@@ -90,9 +89,7 @@ class RolloutModelOutput:
 
     def descriptor(self, leading: tuple[str, ...], *, label: str | None = None) -> FieldDescriptor:
         spatial = self.type.space is not None
-        axes = ("xy",) if spatial and self.type.shape == (2,) else tuple(
-            f"{self.key}:axis{index}" for index in range(len(self.type.shape))
-        )
+        axes = ("xy",) if spatial and self.type.shape == (2,) else element_axes(self.key, self.type.shape)
         return FieldDescriptor(
             dims=(*leading, "trial", "state_time" if self.reset_readable else "transition", *axes),
             dtype=_SIGNAL_DTYPES[self.type.base], units=self.units, label=label,
