@@ -1,0 +1,90 @@
+"""A Train delegated to a rented machine reads the checkpoint and dataset its upstream steps made on This Mac."""
+
+import secrets
+import sys
+
+import pytest
+
+from feedbax.cli import main
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.project import Project
+from feedbax.examples import load_shipped_projects
+from feedbax.orchestration.session_jobs import SessionJobs
+from feedbax.orchestration.venue_jobs import VenueJobs
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.host import wait_until
+from tests.support.session_venue import LocalVenueProvider
+from tests.support.store_transport import loopback_store
+from tests.test_canonical_evaluate_admission import _save_project
+from tests.test_session_rehearsal import _authorization, _driver, _request
+from tests.test_train_dataset_inputs import budget_project
+
+
+def _project() -> dict:
+    """A calibration and a prefix Train, and a Train that starts from the prefix and reads the calibration."""
+    raw = budget_project(arms={"a-low": "low"})
+    shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["steps"]["prefix"] = shipped["steps"]["simple-reaches"] | {"label": "Prefix"}
+    campaign = raw["steps"]["campaign"]
+    del campaign["sweep"]
+    (budget,) = campaign["inputs"]["budget"]
+    campaign["inputs"] = {"budget": budget, "checkpoint": {"step": "prefix", "checkpoint": "last"}}
+    campaign["base"]["inline"]["checkpoint_initialization"] = "initialize_from"
+    return raw
+
+
+@pytest.mark.round(
+    "A real venue Host trains a delegated Train from a checkpoint and a dataset made by this Mac's Host."
+)
+def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bundle, tmp_path, monkeypatch):
+    host = request.getfixturevalue("private_host")
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    host.policy(compute=1, light=1)
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(
+        projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
+    )
+    _save_project(folders, "budgets", Project.model_validate(_project()))
+    reviewed = folders.read_plan("budgets", revision=None)
+    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
+    (campaign,) = [run for run in reviewed.plan.runs if run.key.step == "campaign"]
+
+    assert main(["run", str(projects / "budgets")]) == 0
+    local = wait_until(lambda: (
+        jobs if (jobs := host.jobs(project=reviewed.project_id)) and all(job["outcome"] for job in jobs) else None
+    ))
+    assert all(job["state"] == "succeeded" for job in local), [job["outcome"] for job in local]
+    (control,) = [job for job in local if job["request"] == campaign.request_id]
+    store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
+    expected = store.read_receipt(ContentObjectRef.model_validate(control["outcome"]["store_success"])).inputs
+
+    provider = LocalVenueProvider(tmp_path / "venues", host_environment={"PYTHONPATH": str(tmp_path / "plugins")})
+    driver = _driver(tmp_path / "controller", provider)
+    opening = _request(provider)
+    transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
+    try:
+        state = driver.open(opening, _authorization(opening), adoption_token=secrets.token_urlsafe())
+        assert state.venue is not None
+        venue = provider.directory(state.venue)
+        unlocked = tmp_path / "venue-cwd"  # The plugin is installed beside the lock, so no lock holds the venue to it.
+        unlocked.mkdir()
+        session = SessionJobs(driver, opening.id, venue_jobs=VenueJobs(
+            transport, python=sys.executable, cwd=unlocked, host_root=venue / "host",
+            projects_root=venue / "projects", stores_root=venue / "stores",
+        ))
+        (item,) = session.delegate(folders, reviewed, run_keys=(campaign.key,), token="delegate-campaign").items
+        assert item.disposition == "admitted", item.reason
+        ran = wait_until(lambda: (
+            rows if (rows := session.host.jobs()) and all(row["outcome"] for row in rows) else None
+        ))
+        assert [(row["id"], row["state"]) for row in ran] == [(item.job_id, "succeeded")], [row["outcome"] for row in ran]
+        delegated = SuccessView(ImmutableArtifactBlobProvider(venue / "stores" / reviewed.project_id))
+        receipt = delegated.read_receipt(ContentObjectRef.model_validate(ran[0]["outcome"]["store_success"]))
+        assert receipt.target == state.placement
+        assert receipt.inputs == expected
+    finally:
+        for resource in provider.inventory():
+            provider.remove(resource)
