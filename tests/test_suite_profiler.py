@@ -104,3 +104,53 @@ def test_profiler_retains_worker_crash_without_worker_output(tmp_path):
     assert data["worker_errors"] == 1
     assert data["worker_count"] == 1
     assert "AttributeError" not in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("workers", ["0", "1"])
+def test_profiler_counts_cpu_of_processes_that_leave_the_pytest_tree(tmp_path, workers):
+    root = Path(__file__).resolve().parents[1]
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_detached.py").write_text("""import subprocess, sys, time
+from pathlib import Path
+BURN = "import time, pathlib, sys\\nwhile time.process_time() < 1.0: pass\\npathlib.Path(sys.argv[1]).touch()"
+LAUNCH = "import subprocess, sys\\nsubprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], start_new_session=True)"
+def test_detached(tmp_path):
+    done = tmp_path / "done"
+    subprocess.run([sys.executable, "-c", LAUNCH, BURN, str(done)], check=True)
+    while not done.exists():
+        time.sleep(0.05)
+def test_idle():
+    pass
+""")
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\n")
+    output = tmp_path / "profile.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(tests),
+            "-c",
+            str(config),
+            "-n",
+            workers,
+            "-p",
+            "scripts.pytest_suite_profile",
+            "-q",
+        ],
+        cwd=root,
+        env={**os.environ, "FEEDBAX_SUITE_PROFILE_RAW": str(output)},
+        capture_output=True,
+        text=True,
+        timeout=HANG_SECONDS,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = json.loads(output.read_text())
+    detached = data["tests"]["tests/test_detached.py::test_detached"]
+    idle = data["tests"]["tests/test_detached.py::test_idle"]
+    assert 0.9 < detached["spawned_cpu_seconds"] < 2.0
+    assert idle["cpu_seconds"] < 0.5
+    assert data["cpu"]["cpu_seconds"] > detached["cpu_seconds"]
