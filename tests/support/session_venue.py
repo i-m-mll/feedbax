@@ -187,13 +187,13 @@ def remove_directory(directory: Path) -> None:
 def _kill_workers(directory: Path) -> None:
     """End the Host's workers, each in its own session, as a deleted machine ends them: their command names a
     file under the venue's Host."""
-    marker = str(directory.resolve() / "host")
+    markers = {str(directory / "host"), str(directory.resolve() / "host")}
     listing = subprocess.run(
         ["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True, timeout=HANG_SECONDS,
     )
     workers = [
         int(pid) for pid, _, command in (line.strip().partition(" ") for line in listing.stdout.splitlines())
-        if marker in command and int(pid) != os.getpid()
+        if any(marker in command for marker in markers) and int(pid) != os.getpid()
     ]
     for worker in workers:
         with contextlib.suppress(ProcessLookupError):

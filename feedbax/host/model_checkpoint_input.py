@@ -9,12 +9,13 @@ from feedbax.contracts.artifact_custody import ContentLeaseRecord, ContentObject
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
     CHECKPOINT_SERIES_MEDIA_TYPE, Bindings, BoundMember, CheckpointModelSourceEvidence, CheckpointPublicationSource,
+    HeldTrainSubject,
     CheckpointSeriesSourceEvidence, CheckpointSeriesValue, EvaluationClosure, Product, RequestObject,
     ExcludedInputs, ExcludedProduct, exact_model_checkpoint_input, excluded_inputs,
 )
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import canonical_manifest_path
-from feedbax.contracts.request_refs import BatchMember, ContentRef, EffectiveBindingId, RequestId, UpdateSeriesMember
+from feedbax.contracts.request_refs import BatchMember, ContentRef, EffectiveBindingId, ProductRef, RequestId, UpdateSeriesMember
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host.job_completion import load_bound_checkpoint_selection
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -98,28 +99,36 @@ def retain_checkpoint_model(
 def bind_managed_inputs(
     view: SuccessView, request: RequestObject, *,
     origins: Mapping[RequestId, ContentObjectRef | ExcludedProduct], checkpoint_bindings: Sequence[dict],
+    held: HeldTrainSubject | None = None,
 ) -> Iterator[tuple[EffectiveBindingId, Bindings, ExcludedInputs]]:
     decoded = view.read_request(request)
     exact = exact_model_checkpoint_input(decoded)
     excluded = excluded_inputs(decoded, origins)
     chosen = {key: origin for key, origin in origins.items() if isinstance(origin, ContentObjectRef)}
     if exact is None:
-        if checkpoint_bindings:
+        if checkpoint_bindings or held is not None:
             raise ValueError("Unexpected Host checkpoint binding")
         effective, bindings = view.bind(request, origins=chosen, excluded=excluded)
         yield effective, bindings, excluded
         return
-    if len(checkpoint_bindings) != 1:
+    if len(checkpoint_bindings) + (held is not None) != 1:
         raise ValueError("Analyze requires one exact Host checkpoint binding")
     _, member, reference = exact
-    (binding,) = checkpoint_bindings
     store = view.store
     with store._exclusive_lock():
-        if isinstance(reference.select, UpdateSeriesMember):
+        if held is not None:
+            bound = _held_member(store, held, member.key, reference)
+            refs = (
+                checkpoint_series_objects(store, member, bound) if bound.checkpoint_series is not None
+                else checkpoint_model_objects(store, member, bound)
+            )
+        elif isinstance(reference.select, UpdateSeriesMember):
+            (binding,) = checkpoint_bindings
             bound = _retain_series(store, binding, member.key, reference.request_id, reference.select.updates)
             refs = checkpoint_series_objects(store, member, bound)
         else:
             assert isinstance(reference.select, BatchMember)
+            (binding,) = checkpoint_bindings
             ((checkpoint, launch),) = load_bound_checkpoint_selection(
                 binding, root=store.root, producer_request=reference.request_id,
                 coordinates=(reference.select.batch,),
@@ -147,6 +156,36 @@ def bind_managed_inputs(
         yield effective, bindings, excluded
     finally:
         store.release_lease(lease.lease_id)
+
+
+def _held_member(
+    store: ImmutableArtifactBlobProvider, held: HeldTrainSubject, key: str, reference: ProductRef,
+) -> BoundMember:
+    """Bind the pinned held checkpoints of a Train as the model input an operation reads."""
+    updates = reference.select.updates if isinstance(reference.select, UpdateSeriesMember) else (
+        (reference.select.batch,) if isinstance(reference.select, BatchMember) else None
+    )
+    if (
+        held.producer.id != reference.request_id or updates is None
+        or tuple(source.pointer.completed_updates for source in held.checkpoints) != updates
+    ):
+        raise ValueError("Held Train checkpoints differ from the authored model input")
+    models = []
+    for source in held.checkpoints:
+        manifest, _ = read_retained_checkpoint(store, source, held.producer)
+        models.append(model_product(manifest))
+    if isinstance(reference.select, BatchMember):
+        (product,) = models
+        return BoundMember(
+            key=key, content=product.content, descriptor=product.descriptor,
+            checkpoint_model=CheckpointModelSourceEvidence(producer=held.producer, publication=held.checkpoints[0]),
+        )
+    value = CheckpointSeriesValue(requested=updates, gaps=(), models=tuple(models))
+    ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
+    return BoundMember(
+        key=key, content=ContentRef(sha256=ref.sha256, size=ref.size_bytes, media_type=CHECKPOINT_SERIES_MEDIA_TYPE),
+        checkpoint_series=CheckpointSeriesSourceEvidence(producer=held.producer, checkpoints=held.checkpoints),
+    )
 
 
 def _retain_series(

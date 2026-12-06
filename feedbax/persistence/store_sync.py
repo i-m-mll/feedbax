@@ -34,7 +34,7 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
 from feedbax.persistence.train_job import (
     TrainJobEntry, _closure, _entry_ref, _job_ref, _origins, _read_entry, _verify_added, _verify_entry,
-    advance_train_job, extends, held_train_job_ref,
+    advance_train_job, extends, held_train_job_ref, hold_train_job,
 )
 
 type StoreEndpoint = ImmutableArtifactBlobProvider | RemoteStore
@@ -498,6 +498,7 @@ def _collect_train_job(
         entry = _admit_train_entry(destination, inventory, selection)
         if entry.object_ref != ref:
             raise ValueError("Collected Train entry differs from its source closure")
+        hold_train_job(destination, entry)
         return entry
 
 

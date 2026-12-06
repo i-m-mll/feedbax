@@ -309,7 +309,9 @@ class HostClient:
             if any(edge.authenticated_completion for edge in job.edges):
                 return True
             request = job.launch.payload.get("canonical_request")
-            return isinstance(request, dict) and request.get("terminal") is not None
+            return job.launch.payload.get("held") is not None or (
+                isinstance(request, dict) and (request.get("terminal") is not None or request.get("held") is not None)
+            )
 
         requires_authentication = any(
             item.terminal_reuse is not None or (item.job is not None and authenticated(item.job))

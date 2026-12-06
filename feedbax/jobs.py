@@ -75,7 +75,9 @@ from feedbax.planner.project_plan import (
 )
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.receipt_validity import CodeDifference, InputDifference, ReceiptValidity, ValidityJudgement
-from feedbax.contracts.effective_success import EvaluationSubjectValue, ExcludedProduct, MetricExclusion, TerminalTrainSubject
+from feedbax.contracts.effective_success import (
+    EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, TerminalTrainSubject,
+)
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember,
     is_synthesized_model_product,
@@ -397,10 +399,7 @@ class PlanJobReader:
             if job["data"].get("manifest_root") == manifest_root
             or (store_id is not None and job.get("store_id") == store_id and job["state"] in _LIVE_STATES)
         }
-        catalogs = {
-            request: tuple(by_id[anchor]["launch"]["payload"].get("checkpoint_catalog", ()))
-            for request, anchor in snapshot.get("checkpoint_producers", {}).items()
-        }
+        catalogs = {request: tuple(catalog) for request, catalog in snapshot.get("checkpoint_catalogs", {}).items()}
         admitted_addresses = snapshot.get("attempt_addresses", {})
         for job in by_id.values():
             if job["state"] == "reused":
@@ -763,9 +762,22 @@ class JobService(PlanJobReader):
                             from feedbax.persistence.effective_success import terminal_train_subject
 
                             terminal = terminal_train_subject(store, checkpoint.request_id)
+                        from feedbax.persistence.canonical_evaluate import evaluation_checkpoint_coordinates
+                        from feedbax.persistence.train_job import held_train_subject
+
+                        held = None
+                        if (
+                            terminal is None and isinstance(checkpoint, ProductRef)
+                            and not isinstance(checkpoint, ConditionalProduct)
+                            and not is_synthesized_model_product(checkpoint)
+                            and (coordinates := evaluation_checkpoint_coordinates(checkpoint)) is not None
+                            and planned.producer not in names_by_key
+                            and self._checkpoint_producer(project, current.store_path, checkpoint.request_id) is None
+                        ):
+                            held = held_train_subject(store, checkpoint.request_id, coordinates)
                         item = self._evaluation_item(
                             project, run.request_id, current.plan.requests[run.request_id], data, store,
-                            checkpoint, params, terminal=terminal, documents=current.plan.documents,
+                            checkpoint, params, terminal=terminal, held=held, documents=current.plan.documents,
                         )
                     except (ValueError, KeyError, OSError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
@@ -778,7 +790,7 @@ class JobService(PlanJobReader):
                         free -= run.kept_size.total
                     if is_synthesized_model_product(checkpoint):
                         synthesized[name] = planned.producer, checkpoint.request_id
-                    elif terminal is None and not isinstance(checkpoint, ContentRef):
+                    elif terminal is None and held is None and not isinstance(checkpoint, ContentRef):
                         checkpoints[name] = (
                             tuple(
                                 (key, candidate.reference.request_id)
@@ -1048,6 +1060,7 @@ class JobService(PlanJobReader):
         parents = {}
         excluded = {}
         retained = {}
+        held = None
         for role, bindings in planned_input_groups(node).items():
             for binding in bindings:
                 reference = binding.member.reference
@@ -1066,6 +1079,18 @@ class JobService(PlanJobReader):
                     if not exact_checkpoint and candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
                         retained[reference.request_id] = ref
                         continue
+                    if exact_checkpoint and candidate is None:
+                        from feedbax.persistence.train_job import held_train_subject
+
+                        updates = (
+                            reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
+                            else (reference.select.batch,)
+                        )
+                        try:
+                            held = held_train_subject(store, reference.request_id, updates)
+                        except OSError as error:
+                            raise ValueError(f"/inputs/{role}: {error}") from error
+                        continue
                     absent = excluded.get(reference.request_id)
                     if absent is None and not exact_checkpoint:
                         absent = self._planned_metric_exclusion(plan, view, reference.request_id)
@@ -1083,7 +1108,7 @@ class JobService(PlanJobReader):
         payload = LightDelivery(
             input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root), request=store_request(store, encoded), excluded=excluded,
-            retained=retained,
+            retained=retained, held=held,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )
         profile = self._light_worker
@@ -1137,6 +1162,7 @@ class JobService(PlanJobReader):
         self, project: str, request_id: str, raw: bytes, data: dict[str, Any],
         store: ImmutableArtifactBlobProvider, subject: ProductRef | BestRank | ContentRef, params: RolloutParameters,
         *, terminal: TerminalTrainSubject | None, documents: Mapping[str, bytes],
+        held: HeldTrainSubject | None = None,
     ) -> AdmissionItem:
         from feedbax.persistence.canonical_evaluate import (
             BoundEvaluationJobInput,
@@ -1157,6 +1183,7 @@ class JobService(PlanJobReader):
                 model=subject if is_synthesized_model_product(subject) else None,
                 initial_model=subject if isinstance(subject, ContentRef) else None,
                 terminal=terminal,
+                held=held,
             ),
         )
         launch = replace(self._evaluation_worker, payload=payload.model_dump(mode="json", by_alias=True))

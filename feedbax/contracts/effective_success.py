@@ -129,6 +129,13 @@ class CheckpointPublicationSource(ReferenceValue):
         return self
 
 
+class HeldTrainSubject(ReferenceValue):
+    """Checkpoints of a Train lineage held in the Store, pinned in requested order on an Evaluate or Analyze input."""
+
+    producer: RequestObject
+    checkpoints: Annotated[tuple[CheckpointPublicationSource, ...], Field(min_length=1)]
+
+
 class EvaluationClosure(ReferenceValue):
     kind: Literal["completion", "recovery"]
     checkpoint: CheckpointPublicationSource

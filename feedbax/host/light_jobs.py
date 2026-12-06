@@ -24,6 +24,7 @@ from feedbax.contracts.effective_success import (
     Bindings,
     BoundMember,
     ExcludedProduct,
+    HeldTrainSubject,
     LightOrigins,
     Product,
     Products,
@@ -96,6 +97,8 @@ class LightDelivery(StrictModel):
     """The admitted operation or synthesis method; a Figure or Report delivery has none."""
     input_names: dict[str, DatasetInputNames] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Current printed names by dataset role, for reader diagnostics."""
+    held: HeldTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The exact checkpoint input, pinned from a Train's progress held in the Store."""
 
     @field_validator("manifest_root")
     @classmethod
@@ -492,6 +495,7 @@ def publish_light_success(
         ordered = tuple(result[name][0] for name in order)
         with bind_managed_inputs(
             view, delivery.request, origins=exact_origins, checkpoint_bindings=checkpoint_bindings,
+            held=delivery.held,
         ) as (_, bindings, excluded):
             if view.attempt_ref(job_id) is None:
                 (root,) = read_active_roots(store, (root_id,))
