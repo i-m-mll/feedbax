@@ -63,7 +63,8 @@ class JobsSnapshot(TypedDict):
     attempt_addresses: NotRequired[dict[str, list[str]]]
     terminal_train_receipts: NotRequired[dict[str, ContentObjectRef]]
     checkpoint_differences: NotRequired[dict[str, JsonObject]]
-    checkpoint_producers: NotRequired[dict[str, str]]
+    checkpoint_catalogs: NotRequired[dict[str, list[int]]]
+    """The coordinates each current Train producer publishes, native or held in the Store, by request."""
     finished_checkpoints: NotRequired[dict[str, list[int]]]
     """The checkpoint coordinates each finished Train producer published, by request."""
     retained_checkpoints: NotRequired[dict[str, list[int]]]

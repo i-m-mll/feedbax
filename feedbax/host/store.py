@@ -694,6 +694,8 @@ class Store:
             binding = {}
         elif payload["canonical_request"].get("model") is not None:
             binding = {"model_subject": self.synthesized_subject(row, payload).model_dump(mode="json")}
+        elif (held := payload["canonical_request"].get("held")) is not None:
+            binding = {"held": held}
         elif terminal is None:
             (binding,) = self.completion_bindings(row["id"])
         else:
@@ -1062,6 +1064,7 @@ class Store:
                 best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
                 start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
                 terminal = canonical_request.get("terminal") if evaluate else None
+                held = canonical_request.get("held") if evaluate else None
                 initial = canonical_request.get("initial_model") if evaluate else None
                 synthesized = canonical_request.get("model") if evaluate else None
                 if synthesized is not None:
@@ -1142,6 +1145,28 @@ class Store:
                             "reason": f"{input_path}: {error}",
                         })
                         continue
+                elif held is not None:
+                    from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
+                    from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
+
+                    try:
+                        launch = BoundEvaluationJobInput.model_validate(payload)
+                        pin = launch.canonical_request.held
+                        assert pin is not None
+                        if (
+                            not allow_completion or job["continues"] is not None or job["edges"]
+                            or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
+                        ):
+                            raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
+                        store = self._success_view(str(launch.manifest_root)).store
+                        for source in pin.checkpoints:
+                            read_retained_checkpoint(store, source, pin.producer)
+                    except (OSError, TypeError, ValueError, KeyError) as error:
+                        results.append({
+                            "run_key": run_key, "job_id": None, "disposition": "rejected",
+                            "reason": f"{input_path}: {error}",
+                        })
+                        continue
                 elif start is not None:
                     from feedbax.persistence.canonical_train import StoreTrainStart
                     from feedbax.persistence.train_start import verify_train_start
@@ -1173,7 +1198,10 @@ class Store:
                     checkpoint is None or job["continues"] is not None or len(job["edges"]) != 1
                 ):
                     raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
-                if terminal is None and start is None and not best and checkpoint is not None and job["continues"] is None:
+                if (
+                    terminal is None and held is None and start is None and not best and checkpoint is not None
+                    and job["continues"] is None
+                ):
                     edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
                     if len(edges) != 1 or not isinstance(checkpoint, dict):
                         raise HostError("invalid_request", f"{input_path}: requires one authenticated checkpoint edge.")
@@ -1790,6 +1818,7 @@ class Store:
         self, rows: list[dict], project: str, root: str, requests: list[str], *, include_producers: bool,
     ) -> tuple[dict, dict, dict, dict]:
         from feedbax.host.current_checkpoints import CurrentCheckpoints
+        from feedbax.persistence.canonical_train import StoredTrainBinding
 
         view = self._success_view(root)
         selection = CurrentCheckpoints(self, view, project)
@@ -1798,12 +1827,24 @@ class Store:
         held = {}
         retained = {}
         if include_producers:
-            for request in {job["request"] for job in rows if job["request"].startswith("train:")}:
+            trains = {request for request in requests if request.startswith("train:")}
+            trains.update(job["request"] for job in rows if job["request"].startswith("train:"))
+            for request in trains:
                 if (anchor := selection.native_anchor(request)) is not None:
-                    producers[request] = anchor
+                    producers[request] = list(
+                        json.loads(self.get(anchor)["launch"])["payload"].get("checkpoint_catalog", ())
+                    )
                     if (saved := self._saved_checkpoints(anchor)) is not None:
                         succeeded, coordinates = saved
                         (held if succeeded else retained)[request] = list(coordinates)
+                elif (entry := selection.held(request)) is not None:
+                    producers[request] = list(
+                        StoredTrainBinding.model_validate_json(view.store.get_object(entry.binding)).checkpoint_catalog
+                    )
+                    coordinates = [checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints]
+                    authored = view.authored_ref(request)
+                    finished = authored is not None and view.read_receipt(authored).attempt == entry.attempt
+                    (held if finished else retained)[request] = coordinates
         differences = {}
         for job in rows:
             if (
@@ -1905,7 +1946,7 @@ class Store:
                 include_producers=bool(filters.get("include_launch")),
             )
             snapshot.update(
-                checkpoint_differences=differences, checkpoint_producers=producers, finished_checkpoints=held,
+                checkpoint_differences=differences, checkpoint_catalogs=producers, finished_checkpoints=held,
                 retained_checkpoints=retained,
             )
         if attempt_addresses is not None:

@@ -34,7 +34,7 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
 from feedbax.persistence.train_job import (
-    TrainJobEntry, _entry_ref, _job_ref, _origins, _read_entry, _verify_checkpoints, _verify_entry,
+    TrainJobEntry, _entry_ref, _job_ref, _origins, _read_entry, _verify_checkpoints, _verify_entry, hold_train_job,
 )
 
 type StoreEndpoint = ImmutableArtifactBlobProvider | RemoteStore
@@ -481,6 +481,7 @@ def _collect_train_job(
             )
         SuccessView(destination).verify_bindings(entry.request, entry.inputs)
         _publish(destination, inventory, update, current)
+        hold_train_job(destination, entry)
         return entry
 
 

@@ -14,7 +14,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import ParentRef, Provenance, StrictModel, validation_failures
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
-from feedbax.contracts.effective_success import TerminalTrainSubject
+from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject
 from feedbax.contracts.jobs import (
     JobReceipt, ReplayAggregate, ReplayMean, ReplaySelection, ReplayTrial,
     StudioEvaluationCheckpoint, StudioEvaluationCheckpointGap,
@@ -86,13 +86,22 @@ class EvaluationRequestBinding(StrictModel):
     initial_model: ContentRef | None = Field(default=None, exclude_if=lambda value: value is None)
     model: ProductRef | None = Field(default=None, exclude_if=lambda value: value is None)
     terminal: TerminalTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+    held: HeldTrainSubject | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _one_model_source(self) -> EvaluationRequestBinding:
         if sum(source is not None for source in (self.initial_model, self.checkpoint, self.model)) != 1:
             raise ValueError("Evaluate requires exactly one model subject")
-        if self.terminal is not None and self.checkpoint is None:
-            raise ValueError("A terminal Train receipt requires its checkpoint selection")
+        if (self.terminal is not None or self.held is not None) and self.checkpoint is None:
+            raise ValueError("A pinned Train subject requires its checkpoint selection")
+        if self.terminal is not None and self.held is not None:
+            raise ValueError("Evaluate pins one Train subject")
+        if self.held is not None and (
+            not isinstance(self.checkpoint, ProductRef) or self.held.producer.id != self.checkpoint.request_id
+            or tuple(item.pointer.completed_updates for item in self.held.checkpoints)
+            != evaluation_checkpoint_coordinates(self.checkpoint)
+        ):
+            raise ValueError("Held Train checkpoints differ from the selected updates")
         if self.model is not None and not is_synthesized_model_product(self.model):
             raise ValueError("Synthesize supplies one model without a selector")
         if self.initial_model is not None and (
@@ -469,6 +478,28 @@ def evaluation_subject_provenance(binding: dict) -> tuple[list[ParentRef], Prove
     return train, Provenance(parents=parents, metadata=metadata)
 
 
+def held_train_provenance(pin: HeldTrainSubject) -> tuple[list[ParentRef], Provenance]:
+    """Project pinned held Train checkpoints into an Evaluate receipt."""
+    return [], Provenance(
+        parents=[
+            ParentRef(
+                kind="TrainingCheckpointTransactionManifest", id=source.pointer.transaction_id, role="checkpoint",
+                metadata={
+                    "manifest_sha256": source.pointer.manifest_sha256,
+                    "completed_updates": source.pointer.completed_updates,
+                    "producer_job_id": source.pointer.run_id,
+                    "producer_request_id": pin.producer.id,
+                    "binding_sha256": source.train_binding.sha256,
+                },
+            )
+            for source in pin.checkpoints
+        ],
+        metadata={"checkpoint_selection": {
+            "requested": [source.pointer.completed_updates for source in pin.checkpoints],
+        }},
+    )
+
+
 def decode_evaluation_manifest(
     store: ImmutableArtifactBlobProvider, raw: bytes, ref: ContentObjectRef,
     job_id: str, request_id: str, receipt: JobReceipt,
@@ -542,6 +573,25 @@ def verify_evaluation_receipt(
         train, provenance = terminal_train_provenance(pin, success)
         if manifest.input_training_runs != train or manifest.provenance != provenance or "placement" in manifest.metadata:
             raise ValueError("Evaluate receipt differs from its exact Store subject provenance")
+        return result
+    if "held" in binding:
+        from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
+
+        pin = HeldTrainSubject.model_validate(binding["held"])
+        if (
+            not isinstance(subject, ProductRef) or pin.producer.id != subject.request_id
+            or tuple(item.pointer.completed_updates for item in pin.checkpoints)
+            != evaluation_checkpoint_coordinates(subject)
+        ):
+            raise ValueError("Held Train checkpoints differ from the authored Evaluate subject")
+        for source in pin.checkpoints:
+            read_retained_checkpoint(store, source, pin.producer)
+        train, provenance = held_train_provenance(pin)
+        if (
+            manifest.input_training_runs != train or manifest.provenance != provenance
+            or manifest.metadata.get("placement", "ordinary") != "ordinary"
+        ):
+            raise ValueError("Evaluate receipt differs from its exact held Train provenance")
         return result
     selected_subject = exact_evaluation_subject(subject, binding)
     if (coordinates := evaluation_checkpoint_coordinates(selected_subject)) is not None:

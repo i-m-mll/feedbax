@@ -129,6 +129,19 @@ class CheckpointPublicationSource(ReferenceValue):
         return self
 
 
+class HeldTrainSubject(ReferenceValue):
+    """Checkpoints of a Train attempt held in the Store, pinned in requested order on an Evaluate edge."""
+
+    producer: RequestObject
+    checkpoints: Annotated[tuple[CheckpointPublicationSource, ...], Field(min_length=1)]
+
+    @model_validator(mode="after")
+    def _one_attempt(self) -> HeldTrainSubject:
+        if len({checkpoint.pointer.run_id for checkpoint in self.checkpoints}) != 1:
+            raise ValueError("Held Train checkpoints name more than one attempt")
+        return self
+
+
 class EvaluationClosure(ReferenceValue):
     kind: Literal["completion", "recovery"]
     checkpoint: CheckpointPublicationSource

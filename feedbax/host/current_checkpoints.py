@@ -27,7 +27,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest, verify_method_checkpoint_content
 from feedbax.persistence.receipt_content import verify_success_content
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.persistence.train_job import read_train_job
+from feedbax.persistence.train_job import TrainJobEntry, read_held_train, read_train_job
 
 if TYPE_CHECKING:
     from feedbax.host.store import Store
@@ -40,6 +40,7 @@ class _Producer:
     tip: str | None
     success: Success | None
     path: tuple[str, ...]
+    held: TrainJobEntry | None = None
 
 
 class CurrentCheckpoints:
@@ -96,25 +97,28 @@ class CurrentCheckpoints:
             if anchor is not None:
                 return _Producer(live["id"], anchor, None, None, path)
 
-        native, collected = [], []
-        for row in self.host.db.execute(
-            "SELECT * FROM jobs WHERE project=? AND request=? ORDER BY seq DESC",
-            (self.project, request),
-        ):
-            if row["state"] == "reused" or not self._belongs(row, request):
-                continue
-            data = json.loads(row["data"])
-            if data.get("collected_train") and row["state"] == "stopped":
-                collected.append(row["id"])
-            elif row["continues"] is None and is_checkpoint_producer(
-                json.loads(row["launch"]), continues=None, manifest_root=self.root,
-            ):
-                native.append(row["id"])
-        if len(native) == 1:
-            return _Producer(native[0], native[0], None, None, (native[0],))
-        if not native and len(collected) == 1:
-            return _Producer(collected[0], None, None, None, (collected[0],))
+        native = [
+            row["id"] for row in self.host.db.execute(
+                "SELECT * FROM jobs WHERE project=? AND request=? AND continues IS NULL ORDER BY seq DESC",
+                (self.project, request),
+            )
+            if row["state"] != "reused" and self._belongs(row, request)
+            and not json.loads(row["data"]).get("collected_train")
+            and is_checkpoint_producer(json.loads(row["launch"]), continues=None, manifest_root=self.root)
+        ]
+        if native:
+            return _Producer(native[0], native[0], None, None, (native[0],)) if len(native) == 1 else None
+        if (held := read_held_train(self.view.store, request)) is not None:
+            return _Producer(held.attempt, None, None, None, (held.attempt,), held)
         return None
+
+    def held(self, request: RequestId) -> TrainJobEntry | None:
+        """The Store's held progress when it is the request's current producer on this Host."""
+        try:
+            producer = self._producer(request)
+        except (KeyError, OSError, ValueError):
+            return None
+        return producer.held if producer is not None else None
 
     def native_anchor(self, request: RequestId) -> str | None:
         try:
@@ -235,10 +239,16 @@ class CurrentCheckpoints:
             models[producer.success.continuation.clock.completed_updates] = terminal
         requested = set(selection.coordinates)
         for attempt in producer.path:
-            row = self.host.get(attempt)
-            if row is None or row["state"] != "stopped" or not json.loads(row["data"]).get("collected_train"):
-                continue
-            retained = read_train_job(self.view.store, attempt)
+            if producer.held is not None and producer.held.attempt == attempt:
+                retained = producer.held
+            else:
+                row = self.host.get(attempt)
+                if row is None or not json.loads(row["data"]).get("collected_train"):
+                    continue
+                try:
+                    retained = read_train_job(self.view.store, attempt)
+                except FileNotFoundError:
+                    continue
             if retained.request.id != request:
                 raise _SelectionUnavailable("collected Train custody names a different request")
             for checkpoint in retained.checkpoints:
