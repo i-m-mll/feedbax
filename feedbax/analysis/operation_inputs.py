@@ -140,7 +140,7 @@ def verify_dataset(
     port = port.for_dimensions(descriptor.dimensions)
     variables = dict(port.variables)
     if parameters is not None:
-        variables.update({getattr(parameters, parameter): field for parameter, field in port.selected_variables.items()})
+        variables.update(port.chosen_variables(parameters))
     leading = {_leading(name, descriptor.variables.get(name), field) for name, field in variables.items()}
     if len(leading) > 1:
         raise ValueError(f"Dataset variables have different stacking dimensions: {sorted(leading)}")

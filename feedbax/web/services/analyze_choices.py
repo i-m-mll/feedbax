@@ -10,7 +10,7 @@ from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetPort, DependentDatasetSelector, DirectDatasetSelector, ModelPort,
     WholeDimensions,
-    require_dataset_fields,
+    chosen_field, require_dataset_fields,
 )
 from feedbax.contracts.studio_analyze import (
     StudioChoice, StudioCoordinateChoice, StudioDependentChoices, StudioDirectSettingChoices, StudioListedValues,
@@ -122,7 +122,7 @@ def _fits(
     if expected.schema_ids == "any":
         return actual.dtype is None or required.dtype is None or actual.dtype == required.dtype
     try:
-        require_dataset_fields({"field": actual}, {"field": required})
+        require_dataset_fields({name: actual}, {name: chosen_field(name, required)})
     except ValueError:
         return False
     return True

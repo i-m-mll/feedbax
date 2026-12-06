@@ -46,7 +46,7 @@ from feedbax.contracts.member_stack import MEMBER, OmittedField, labelled_member
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.operation import (
     CoordinateValues, DatasetInputPort, DatasetOutputPort, DatasetPort, ModelPort, ModelSelector, WholeDimensions, carried_coordinates,
-    operation_input_port, require_dataset_fields, require_dataset_port,
+    chosen_field, operation_input_port, require_dataset_fields, require_dataset_port,
     with_coordinate_value_labels,
 )
 from feedbax.contracts.project import Document, Payload, json_pointer_parts
@@ -830,7 +830,8 @@ class _Lowerer:
                 if operation_output and expected.schema_ids != "any":
                     for parameter, requirement in expected.for_dimensions(fitted.dimensions).selected_variables.items():
                         if parameter not in registered.variable_refusals:
-                            require_dataset_fields(fitted.variables, {getattr(params, parameter): requirement})
+                            name = getattr(params, parameter)
+                            require_dataset_fields(fitted.variables, {name: chosen_field(name, requirement)})
             except ValueError as error:
                 raise _ElementIssue(path, diagnostic_detail(error)) from error
             for setting, selector in expected.selectors.items():
