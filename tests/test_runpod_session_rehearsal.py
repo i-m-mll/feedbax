@@ -41,7 +41,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_opening_rows
 from tests.support.runpod_native import ACCOUNT_KEY, NativeLoopbackRunPod
 from tests.support.runpod_session import runpod_resources
 from tests.support.session_venue import verify_authorization
@@ -369,7 +369,7 @@ def observe(state, ctx):
             assert approved.status_code == 202, approved.text
 
             def terminal():
-                opening = remote.opening_rows(reviewed).get(TRAIN)
+                opening = remote_opening_rows(remote.state(), reviewed).get(TRAIN)
                 assert opening is None or opening.status != "failed", opening.reason if opening else None
                 return _terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
 
