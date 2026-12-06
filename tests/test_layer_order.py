@@ -22,7 +22,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs", "feedbax._vendor",
         "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
-        "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
+        "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
         "feedbax.host.protocol", "feedbax.host.python", "feedbax.host.source_roster", "feedbax.host.watchdog",
     ),
     ("feedbax.contracts",),
