@@ -13,7 +13,6 @@ import os
 import stat
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from enum import Enum
@@ -447,7 +446,7 @@ class _HeldDirectory:
         self.parent = parent
         self.children: set[_HeldDirectory] = set()
         self.users = 0
-        self.used = 0.0
+        self.used = 0
 
     def still_named(self) -> bool:
         """Whether this directory's name in its held parent, or the anchor itself, is still this directory."""
@@ -462,23 +461,22 @@ class _HeldDirectory:
 
 
 class _HeldDirectories:
-    """The directory chains this process is using, kept open while in use and for a short idle time.
+    """The directories this process has used most recently, held open up to a limit.
 
     A chain is reused only after every held directory in it is proved to be still named by its
     path, by the same no-follow descriptor-relative stat a fresh open checks; any other directory
-    is opened as `open_directory_chain` opens it. A held directory is never closed while in use.
+    is opened as `open_directory_chain` opens it. Past the limit the least recently used
+    directories are closed; a directory is never closed while in use.
     """
 
-    def __init__(self, *, limit: int, idle_seconds: float) -> None:
+    def __init__(self, *, limit: int) -> None:
         self._limit = limit
-        self._idle_seconds = idle_seconds
         self._reset()
 
     def _reset(self) -> None:
-        self._lock = threading.Condition()
+        self._lock = threading.Lock()
         self._held: dict[tuple[str, ...], _HeldDirectory] = {}
-        self._reaper: threading.Thread | None = None
-        self._reaper_idle = False
+        self._clock = 0
 
     def after_fork_in_child(self) -> None:
         held = list(self._held.values())
@@ -513,19 +511,14 @@ class _HeldDirectories:
                 raise error from exc
             for held in chain:
                 held.users += 1
-            if self._reaper is None:
-                self._reaper = threading.Thread(
-                    target=self._reap, name="feedbax-held-directories", daemon=True,
-                )
-                self._reaper.start()
         return chain
 
     def release(self, chain: list[_HeldDirectory]) -> None:
-        now = time.monotonic()
         with self._lock:
+            self._clock += 1
             for held in chain:
                 held.users -= 1
-                held.used = now
+                held.used = self._clock
                 if held.users == 0 and self._held.get(held.key) is not held:
                     os.close(held.descriptor)
             while len(self._held) > self._limit:
@@ -533,8 +526,6 @@ class _HeldDirectories:
                 if not idle:
                     break
                 self._forget(min(idle, key=lambda held: held.used))
-            if self._reaper_idle:
-                self._lock.notify()
 
     def _open(
         self, key: tuple[str, ...], name: str, parent: _HeldDirectory | None, *, create: bool,
@@ -570,26 +561,8 @@ class _HeldDirectories:
         if held.users == 0:
             os.close(held.descriptor)
 
-    def _reap(self) -> None:
-        with self._lock:
-            while True:
-                idle = [held for held in self._held.values() if held.users == 0]
-                if not idle:
-                    self._reaper_idle = True
-                    self._lock.wait()
-                    self._reaper_idle = False
-                    continue
-                expires = min(held.used for held in idle) + self._idle_seconds
-                now = time.monotonic()
-                if expires > now:
-                    self._lock.wait(expires - now)
-                    continue
-                for held in idle:
-                    if self._held.get(held.key) is held and held.used + self._idle_seconds <= now:
-                        self._forget(held)
 
-
-_HELD_DIRECTORIES = _HeldDirectories(limit=64, idle_seconds=5.0)
+_HELD_DIRECTORIES = _HeldDirectories(limit=64)
 os.register_at_fork(after_in_child=_HELD_DIRECTORIES.after_fork_in_child)
 
 
