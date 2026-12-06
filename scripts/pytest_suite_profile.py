@@ -1,16 +1,18 @@
 """Opt-in, local pytest timing diagnostics; no public artifact contract.
 
-CPU and resident memory are counted for each pytest process, for every process that inherits its
+CPU and memory are counted for each pytest process, for every process that inherits its
 `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
 descendant of those, which includes children started with an environment that drops the tag. Each
 Host and Studio server a test not marked `round` spawned is listed under the test's `servers`.
 """
 
 from collections import Counter, defaultdict
+import ctypes
 import json
 import os
 from pathlib import Path
 import resource
+import sys
 import threading
 import time
 import uuid
@@ -22,6 +24,30 @@ from scripts.full_suite import PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
 
 TAG_ENV = "FEEDBAX_SUITE_PROFILE_TAG"
 POLL_SECONDS = 0.1
+
+
+def _memory_reader():
+    """A function of a pid that returns the memory it charges the machine, in bytes.
+
+    On macOS that is the physical footprint (what `/usr/bin/time -l` reports as memory footprint),
+    which keeps counting pages the kernel has compressed or swapped out; resident memory drops
+    them, so under memory pressure it misses most of a process that holds memory without touching it.
+    Elsewhere it is resident memory.
+    """
+    if sys.platform != "darwin":
+        return lambda pid: psutil.Process(pid).memory_info().rss
+    proc_pid_rusage = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
+    # `struct rusage_info_v2`: a 16-byte uuid, then `uint64_t` fields; `ri_phys_footprint` is the eighth.
+    buffer = (ctypes.c_uint64 * 20)()
+
+    def footprint(pid: int) -> int:
+        if proc_pid_rusage(pid, 2, buffer) != 0:
+            raise OSError(ctypes.get_errno(), f"proc_pid_rusage({pid})")
+        return buffer[2 + 7]
+
+    return footprint
+
+
 SERVER_MODULES = {
     "feedbax.host": "Host",
     "feedbax.web.serve": "Studio server",
@@ -47,8 +73,8 @@ def _rusage_seconds(who: int) -> float:
 
 class TaggedProcesses:
     """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it
-    or that descend from this process or one of those, and the peak resident memory of this process and
-    those together.
+    or that descend from this process or one of those, and the peak memory (`_memory_reader`) of this
+    process and those together.
 
     The environment read is the one a process was started with, so an xdist worker carries its
     controller's tag, and a nested pytest session's tag lies under the tag of the test that ran it.
@@ -59,8 +85,8 @@ class TaggedProcesses:
     def __init__(self, tag: str):
         self.tag = tag
         self.me = os.getpid()
-        self.own = psutil.Process()
-        self.peak_rss = 0
+        self.memory = _memory_reader()
+        self.peak_memory = 0
         self.untagged: set[int] = set()
         self.tracked: dict[int, psutil.Process] = {}
         self.cpu: dict[int, float] = {}
@@ -124,17 +150,16 @@ class TaggedProcesses:
                 owners |= found
                 found = {pid for pid, (_, ppid) in new.items() if ppid in owners}
             self.untagged |= new.keys()
-            rss = self.own.memory_info().rss
+            memory = self.memory(self.me)
             for pid, process in list(self.tracked.items()):
                 try:
-                    with process.oneshot():
-                        times = process.cpu_times()
-                        rss += process.memory_info().rss
+                    times = process.cpu_times()
+                    memory += self.memory(pid)
                     self.cpu[pid] = times.user + times.system
                 except (psutil.Error, OSError):
                     self.ended_cpu += self.cpu.pop(pid, 0.0)
                     del self.tracked[pid]
-            self.peak_rss = max(self.peak_rss, rss)
+            self.peak_memory = max(self.peak_memory, memory)
 
     def total(self) -> float:
         with self.lock:
@@ -181,7 +206,7 @@ class SuiteProfiler:
         self.workers = set()
         self.worker_ids = set()
         self.worker_cpu = {}
-        self.worker_peak_rss = {}
+        self.worker_peak_memory = {}
         self.collected = 0
         self.collection_errors = 0
         self.collection_cpu_seconds = None
@@ -279,8 +304,8 @@ class SuiteProfiler:
         self.worker_errors += int(error is not None)
         if "cpu" in output:
             self.worker_cpu[node.gateway.id] = output["cpu"]
-        if "peak_rss_bytes" in output:
-            self.worker_peak_rss[node.gateway.id] = output["peak_rss_bytes"]
+        if "peak_memory_bytes" in output:
+            self.worker_peak_memory[node.gateway.id] = output["peak_memory_bytes"]
         for key, value in output.get("fixtures", {}).items():
             self.fixtures[key]["count"] += value["count"]
             self.fixtures[key]["seconds"] += value["seconds"]
@@ -306,7 +331,7 @@ class SuiteProfiler:
             self.config.workeroutput["feedbax_profile"] = {
                 **common,
                 "cpu": own,
-                "peak_rss_bytes": self.tagged.peak_rss,
+                "peak_memory_bytes": self.tagged.peak_memory,
             }
             return
         files = defaultdict(
@@ -341,11 +366,11 @@ class SuiteProfiler:
             **common,
             "cpu": {**own, "workers": dict(sorted(self.worker_cpu.items()))},
             "memory": {
-                "session_peak_rss_bytes": self.tagged.peak_rss,
-                "worker_peak_rss_bytes": (
-                    dict(sorted(self.worker_peak_rss.items()))
+                "session_peak_memory_bytes": self.tagged.peak_memory,
+                "worker_peak_memory_bytes": (
+                    dict(sorted(self.worker_peak_memory.items()))
                     if self.worker_ids
-                    else {"main": self.tagged.peak_rss}
+                    else {"main": self.tagged.peak_memory}
                 ),
             },
             "worker_count": len(self.worker_ids),

@@ -126,7 +126,13 @@ def test_detached(tmp_path):
     done.read_bytes()
 def test_untagged(tmp_path):
     env = {key: value for key, value in os.environ.items() if not key.startswith("FEEDBAX_")}
-    subprocess.run([sys.executable, "-c", BURN, str(tmp_path / "done")], env=env, check=True)
+    done = tmp_path / "done"
+    os.mkfifo(done)
+    read, write = os.pipe()
+    subprocess.Popen([sys.executable, "-c", BURN, str(done)], env=env, stdin=read)
+    os.close(read)
+    RELEASE.append(write)
+    done.read_bytes()
 def test_idle():
     pass
 """)
@@ -211,6 +217,6 @@ def test_resident(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     memory = json.loads(output.read_text())["memory"]
-    assert set(memory["worker_peak_rss_bytes"]) == {worker}
-    assert memory["worker_peak_rss_bytes"][worker] > 200 * 2**20
-    assert memory["session_peak_rss_bytes"] >= memory["worker_peak_rss_bytes"][worker]
+    assert set(memory["worker_peak_memory_bytes"]) == {worker}
+    assert memory["worker_peak_memory_bytes"][worker] > 200 * 2**20
+    assert memory["session_peak_memory_bytes"] >= memory["worker_peak_memory_bytes"][worker]
