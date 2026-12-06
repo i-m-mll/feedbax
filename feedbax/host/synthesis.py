@@ -49,12 +49,14 @@ def _slot_problem(address: str, reason: str) -> Problem:
 
 def synthesize_model(
     spec: SynthesisRequestSpec, *, registry: ApplicationRegistryBundle,
-    artifacts: ArtifactBlobProvider,
+    artifacts: ArtifactBlobProvider, datasets: Mapping[str, Dataset] = MappingProxyType({}),
 ) -> PreparedSynthesis | tuple[Problem, ...]:
-    """Fit a method result to every parameter before publishing."""
+    """Fit a method result to every parameter before publishing. ``datasets`` binds the method's declared inputs."""
     method = registry.synthesis_methods.resolve(spec.method)
     if method.key != spec.method:
         raise ValueError(f"Use the canonical synthesis method key {method.key!r} in a managed request.")
+    if datasets.keys() != method.declaration.inputs.keys():
+        raise ValueError(f"Synthesis method {method.key!r} reads exactly the Dataset inputs {sorted(method.declaration.inputs)!r}.")
     settings = method.declaration.settings_model.model_validate(spec.settings)
     documents = spec.trial_documents
 
@@ -96,7 +98,7 @@ def synthesize_model(
             for address, slot in layout.addresses.items()
         })
         result = method.method(SynthesisProblem(
-            prepared=prepared, slots=slots, target=spec.target,
+            prepared=prepared, slots=slots, target=spec.target, datasets=MappingProxyType(dict(datasets)),
         ), settings)
         if isinstance(result, tuple):
             return result

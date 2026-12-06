@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from inspect import Parameter, signature
-from typing import TYPE_CHECKING, Annotated, Literal, get_args, get_origin, get_type_hints
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
 
@@ -18,6 +18,7 @@ from feedbax.contracts.operation import (
     OperationInputPort, TaskPort, WholeDimensions, require_restricted_output, with_coordinate_value_labels,
 )
 from feedbax.contracts.retained_state import STATE_FIELD
+from feedbax.contracts.trial_bindings import DrivenInputs, InputDriver, input_driver
 from feedbax.dataset import Dataset
 from feedbax.contracts.task_document import TaskDocument
 from feedbax.plugins.declarations import (
@@ -62,6 +63,7 @@ class OperationDeclaration(CallableDeclaration):
     signal_predicates: Mapping[str, ModelSignalPredicate] = field(default_factory=dict)
     variable_refusals: Mapping[str, VariableRefusal] = field(default_factory=dict)
     choice_predicates: Mapping[str, ChoicePredicate] = field(default_factory=dict)
+    driven_inputs: DrivenInputs[Any] = ()
 
 
 def operation(
@@ -74,13 +76,19 @@ def operation(
     signal_predicates: Mapping[str, ModelSignalPredicate] | None = None,
     variable_refusals: Mapping[str, VariableRefusal] | None = None,
     choice_predicates: Mapping[str, ChoicePredicate] | None = None,
+    driven_inputs: DrivenInputs[Any] = (),
 ):
-    """Declare a dataset-producing function for discovery by the package scanner."""
+    """Declare a dataset-producing function for discovery by the package scanner.
+
+    An operation with a Model and a prepared Task may drive Model inputs in place of the Task, as a training method
+    does: declare their keys directly, or derive them from the validated settings. Each driven input keeps its default
+    unless the operation overrides it in a rollout.
+    """
     declaration = OperationDeclaration(
         key=key, label=label, settings_model=settings,
         renamed_from=renamed_from, numerical=numerical, signal_predicates=dict(signal_predicates or {}),
         variable_refusals=dict(variable_refusals or {}),
-        choice_predicates=dict(choice_predicates or {}),
+        choice_predicates=dict(choice_predicates or {}), driven_inputs=driven_inputs,
     )
     return lambda function: mark_callable(function, declaration)
 
@@ -97,6 +105,11 @@ class RegisteredOperation:
     choice_predicates: Mapping[str, ChoicePredicate] = field(default_factory=dict)
     named_settings: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     setting_paths: Mapping[str, SettingPath] = field(default_factory=dict)
+    driven_inputs: DrivenInputs[Any] = ()
+
+    def input_driver(self, params: BaseModel) -> InputDriver | None:
+        """The Model inputs this operation drives under ``params``."""
+        return input_driver(self.definition.label, self.driven_inputs, params)
 
     def variable_problem(self, setting: str, name: str, field: FieldDescriptor | None) -> str | None:
         predicate = self.variable_refusals.get(setting)
@@ -247,6 +260,8 @@ class OperationRegistry:
             raise TypeError("the Objective reaches an operation through its prepared Task")
         if prepared_task is not None and not any(isinstance(port, ModelPort) for port in inputs.values()):
             raise TypeError("a prepared Task input requires a model input")
+        if declaration.driven_inputs and prepared_task is None:
+            raise TypeError("driven Model inputs require a prepared Task")
         if declaration.numerical is None and any(isinstance(port, ModelPort) for port in inputs.values()):
             raise TypeError("a model-consuming operation requires a numerical worker declaration")
         signal_settings = {
@@ -365,7 +380,7 @@ class OperationRegistry:
             key, source, function, RegisteredOperation(
                 model, definition, task_parameters, prepared_task, output.resolve,
                 declaration.signal_predicates, declaration.variable_refusals,
-                declaration.choice_predicates, named_settings, setting_paths,
+                declaration.choice_predicates, named_settings, setting_paths, declaration.driven_inputs,
             ),
             renamed_from=declaration.renamed_from,
         )

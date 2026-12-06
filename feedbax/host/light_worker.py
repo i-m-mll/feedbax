@@ -22,12 +22,14 @@ from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
 from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, OmittedDatasetField, OperationReads
 from feedbax.contracts.effective_success import Bindings, BoundMember, Product, Products, success_content_ref
 from feedbax.contracts.figure_document import PLOTLY_MEDIA_TYPE, FigureBindingError, FigureDocument
+from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.operation import DatasetInputPort
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import DecodedRequest
 from feedbax.contracts.model_input import read_document_input
 from feedbax.contracts.request_refs import ContentRef
+from feedbax.contracts.rollout import CannotRun
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     RenderRequestSpec,
@@ -41,7 +43,8 @@ from feedbax.contracts.trial_clock import TrialMeanOptions, TrialMeanSelection
 from feedbax.contracts.table_document import TABLE_MEDIA_TYPE, TableDocument
 from feedbax.dataset import Dataset
 from feedbax.contracts.member_stack import labelled_members
-from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
+from feedbax.dataset_sweep import dataset_entries, stack_dataset_members, stack_updates
+from feedbax.persistence.checkpoint_publication import checkpoint_series_members
 from feedbax.persistence.completion import read_completion_bindings
 from feedbax.execution.trial_clock import TrialClockRecord
 from feedbax.host.io import append
@@ -58,6 +61,7 @@ from feedbax.host.light_jobs import (
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
+from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evaluation_trial_records import read_trial_clock, read_trial_layout
 from feedbax.plot.dataset_figure import render as render_figure
@@ -91,6 +95,16 @@ def _decoded_dataset(root: Path, digest: str, size: int, descriptor_sha256: str)
     )
 
 
+def _open_input(store: ImmutableArtifactBlobProvider, member: BoundMember, stack: ExitStack) -> Dataset:
+    if member.content.media_type == TRAIN_METRIC_HISTORY_MEDIA_TYPE:
+        return stack.enter_context(open_metric_dataset(store, member.content))
+    ref = dataset_member(member)
+    # The Store binds and verifies the exact object before every cache lookup.
+    if ref.content.size <= _MAX_CACHED_DATASET_BYTES:
+        return _decoded_dataset(store.root, ref.content.sha256, ref.content.size, ref.descriptor_sha256)
+    return stack.enter_context(open_stored_dataset(store, ref))
+
+
 def _dataset_inputs(
     store: ImmutableArtifactBlobProvider,
     request: DecodedRequest,
@@ -106,16 +120,7 @@ def _dataset_inputs(
         labelled = {member.key: member for member in labelled_members(request.inputs[role])}
         inputs = []
         for member in members:
-            ref = dataset_member(member)
-            # The Store binds and verifies the exact object before every cache lookup.
-            dataset = (
-                _decoded_dataset(
-                    store.root, ref.content.sha256, ref.content.size, ref.descriptor_sha256
-                )
-                if ref.content.size <= _MAX_CACHED_DATASET_BYTES
-                else stack.enter_context(open_stored_dataset(store, ref))
-            )
-            inputs.append((labelled[member.key], dataset))
+            inputs.append((labelled[member.key], _open_input(store, member, stack)))
         if len(inputs) == 1 and not inputs[0][0].coordinates:
             ((_, datasets[role]),) = inputs
         else:
@@ -230,7 +235,9 @@ def figure_source_runs(
     producers: dict[str, tuple[FigureRun, ...]] = {}
 
     def lineage(member: BoundMember) -> tuple[FigureRun, ...]:
-        if member.selection is None or member.content.media_type != DATASET_MEDIA_TYPE:
+        if member.selection is None or member.content.media_type not in {
+            DATASET_MEDIA_TYPE, TRAIN_METRIC_HISTORY_MEDIA_TYPE,
+        }:
             return ()
         ref = member.selection.receipt
         if ref.sha256 not in producers:
@@ -281,10 +288,23 @@ def _compute(
         dataset_bindings = {name: bindings[name] for name in readers}
         with ExitStack() as stack:
             datasets = _dataset_inputs(store, request, dataset_bindings, stack, readers, input_names)
-            dataset = run_operation(
-                operation, parameters, bindings, datasets,
-                registry=registry, artifacts=store,
-            )
+            series = next((
+                (name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None
+            ), None)
+            if series is None:
+                dataset = run_operation(operation, parameters, bindings, datasets, registry=registry, artifacts=store)
+            else:
+                name, bound = series
+                members = checkpoint_series_members(store, bound)
+                if not members:
+                    raise CannotRun(f"/inputs/{name}/checkpoint", "None of the selected updates is saved.")
+                dataset = stack_updates([
+                    (update, run_operation(
+                        operation, parameters, bindings | {name: (member,)}, datasets,
+                        registry=registry, artifacts=store,
+                    ))
+                    for update, member in members
+                ])
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
                 content = ref.content.model_copy(update={"media_type": DATASET_MEDIA_TYPE})
@@ -358,9 +378,15 @@ def _compute_products(
 
     from feedbax.host.synthesis import synthesize_model
 
-    prepared = synthesize_model(spec, registry=operation_application(), artifacts=store)
+    with ExitStack() as stack:
+        prepared = synthesize_model(
+            spec, registry=operation_application(), artifacts=store,
+            datasets=_dataset_inputs(store, request, bindings, stack, input_names=input_names),
+        )
     if isinstance(prepared, tuple):
-        raise ValueError("\n".join(f"/{'/'.join(map(str, problem.path))}: {problem.reason}" for problem in prepared))
+        problem = prepared[0]
+        address = problem.model_address
+        raise CannotRun(pointer(("model", *address.stored_path()) if address is not None else problem.path), problem.reason)
     products = {}
     with store._exclusive_lock():
         for name, dataset in sorted(prepared.datasets.items()):
@@ -415,6 +441,11 @@ def main(_argv: list[str]) -> int:
     except FigureBindingError as error:
         append(log, "result", {"outcome": "failed", "error": {
             "code": "cannot_run", "path": pointer(path_parts(error.path)), "message": str(error),
+        }}, sync=True)
+        return 1
+    except CannotRun as error:
+        append(log, "result", {"outcome": "failed", "error": {
+            "code": "cannot_run", "path": error.path, "message": error.reason,
         }}, sync=True)
         return 1
     except OperationParametersInvalid as error:

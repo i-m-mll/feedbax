@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
-import { UpdateCadenceSchema, type StudioSavedEvaluationRow } from '@/generated/studioContracts';
+import { UpdateRuleSchema, type StudioSavedEvaluationRow } from '@/generated/studioContracts';
 import { Button } from '@/components/ui/Button';
 import { Table, TableCell, TableHeaderCell, TableRowHeader } from '@/components/ui/Table';
 import { studioCheckpointStatus, studioEvaluationPlacement, studioFormat, studioFormatParts, studioName, studioReason, studioReplayLabel } from '@/components/activity/studioVocabulary';
@@ -35,10 +35,11 @@ export function StudioEvaluationAttemptDetails({ evaluation, stepName, onShowSte
   let budgetNotice: string | undefined;
   if (attempt?.placement.reason === 'over_budget' && attempt.placement.predicted_update_fraction != null) {
     const fraction = percent.format(attempt.placement.predicted_update_fraction);
-    const cadence = UpdateCadenceSchema.safeParse(evaluation.checkpoint_rule);
-    budgetNotice = cadence.success
+    const rule = UpdateRuleSchema.safeParse(evaluation.checkpoint_rule);
+    const cadence = rule.success && rule.data.length === 1 ? rule.data[0] : undefined;
+    budgetNotice = cadence && 'every' in cadence
       ? studioFormat('checkpointCadenceBudget', {
-        cadence: studioFormat('checkpointCadence', { count: cadence.data.every }), fraction,
+        cadence: studioFormat('checkpointCadence', { count: cadence.every }), fraction,
       })
       : studioFormat('checkpointBudget', { fraction });
   }

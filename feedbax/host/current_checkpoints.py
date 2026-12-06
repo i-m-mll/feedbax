@@ -9,12 +9,16 @@ from pathlib import Path
 from sqlite3 import Row
 from typing import TYPE_CHECKING
 
-from feedbax.contracts.effective_success import BoundMember, EvaluationSubjectValue, Product, Success
+from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.effective_success import (
+    BoundMember, CheckpointSeriesValue, EvaluationSubjectValue, Product, Success, success_content_ref,
+)
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.manifest import training_run_manifest_id
 from feedbax.contracts.receipt_validity import InputDifference
 from feedbax.contracts.request_refs import BestRank, ContentRef, RequestId
 from feedbax.contracts.rollout import ResolvedRolloutMember
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.best_selection import completion_score, rank_train_metric, ranked_requests
 from feedbax.persistence.checkpoint_selection import CheckpointSelection, is_checkpoint_producer, requested_checkpoint_selection
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
@@ -141,7 +145,7 @@ class CurrentCheckpoints:
     def compare(self, receipt: Success, launch: dict) -> InputDifference | None:
         for role, members in receipt.inputs.items():
             for bound in members:
-                source = bound.checkpoint_model or bound.evaluation_subject
+                source = bound.checkpoint_model or bound.checkpoint_series or bound.evaluation_subject
                 if source is None:
                     continue
                 try:
@@ -152,18 +156,19 @@ class CurrentCheckpoints:
                     elif selection is not None:
                         request = source.producer.id
                         current = request, self._models(request, selection, bound)
-                    elif bound.checkpoint_model is not None or source.terminal_receipt is None:
+                    elif bound.checkpoint_bound or bound.evaluation_subject is None or source.terminal_receipt is None:
                         raise _SelectionUnavailable("the receipt has no verifiable selection rule")
                     else:
                         return None  # Terminal subjects are compared as ordinary current products.
                 except (KeyError, OSError, ValueError) as error:
                     return _input_change(role, bound, f"Current checkpoint selection is unavailable: {error}")
-                return self._compare_member(role, bound, current)
+                return self._compare_member(self.view.store, role, bound, current)
         return None
 
     @staticmethod
     def _compare_member(
-        role: str, bound: BoundMember, current: tuple[RequestId, tuple[tuple[int, Product], ...]],
+        store: ImmutableArtifactBlobProvider, role: str, bound: BoundMember,
+        current: tuple[RequestId, tuple[tuple[int, Product], ...]],
     ) -> InputDifference | None:
         request, members = current
         if bound.checkpoint_model is not None:
@@ -171,6 +176,15 @@ class CurrentCheckpoints:
             if (model.content, model.descriptor) == (bound.content, bound.descriptor):
                 return None
             return _input_change(role, bound, "The selected Train checkpoint model changed.", after=model.content)
+        after = tuple((coordinate, model.content.sha256) for coordinate, model in members)
+        if (series := bound.checkpoint_series) is not None:
+            value = _series_value(store, bound)
+            before = tuple(
+                (update, model.content.sha256) for update, model in zip(value.updates, value.models, strict=True)
+            )
+            if (request, after) == (series.producer.id, before):
+                return None
+            return _input_change(role, bound, "The selected Train checkpoints or their models changed.")
 
         subject = bound.evaluation_subject
         assert subject is not None
@@ -180,7 +194,6 @@ class CurrentCheckpoints:
             for member in (previous.resolved.members if previous.resolved is not None else ())
             if isinstance(member, ResolvedRolloutMember)
         )
-        after = tuple((coordinate, model.content.sha256) for coordinate, model in members)
         if (request, after) == (subject.producer.id, before):
             return None
         return _input_change(role, bound, "The selected Train subject, checkpoint coverage, or model changed.")
@@ -199,11 +212,14 @@ class CurrentCheckpoints:
         portable = self._portable_models(request, producer, selection, bound)
         if all(update in portable for update in selection.coordinates):
             return tuple((update, portable[update]) for update in selection.coordinates)
-        subject = bound.evaluation_subject
+        subject = bound.evaluation_subject or bound.checkpoint_series
         if selection.allows_gaps and subject is not None and subject.closure is not None:
             terminal = subject.closure.checkpoint.occurrence.run_id
             if terminal == producer.attempt:
-                value = EvaluationSubjectValue.model_validate(bound.descriptor)
+                value = (
+                    EvaluationSubjectValue.model_validate(bound.descriptor) if bound.evaluation_subject is not None
+                    else _series_value(self.view.store, bound)
+                )
                 gaps = {gap.update for gap in value.gaps}
                 if set(selection.coordinates) <= (set(portable) | gaps):
                     return tuple((update, portable[update]) for update in selection.coordinates if update in portable)
@@ -234,7 +250,7 @@ class CurrentCheckpoints:
 
         if (evidence := bound.checkpoint_model) is not None:
             candidates = ((evidence.producer, evidence.publication),)
-        elif (subject := bound.evaluation_subject) is not None:
+        elif (subject := bound.evaluation_subject or bound.checkpoint_series) is not None:
             candidates = tuple((subject.producer, source) for source in subject.checkpoints)
         else:
             candidates = ()
@@ -289,7 +305,7 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
         return None  # Ordinary product comparison uses the pinned terminal receipt.
     for role, members in receipt.inputs.items():
         for bound in members:
-            if bound.checkpoint_model is None and bound.evaluation_subject is None:
+            if not bound.checkpoint_bound and bound.evaluation_subject is None:
                 continue
             if "best_rank" in binding:
                 completion = binding["completion"]
@@ -299,7 +315,7 @@ def compare_pinned_checkpoint(root: Path, receipt: Success, binding: dict) -> In
                 publications = selection["members"]
                 source = publications[0] if publications else selection["closure"]["product"]
                 selected = source["request_id"], tuple(_native_model(root, member) for member in publications)
-            return CurrentCheckpoints._compare_member(role, bound, selected)
+            return CurrentCheckpoints._compare_member(ImmutableArtifactBlobProvider(root), role, bound, selected)
     raise ValueError("The retained result does not name an authenticated checkpoint input.")
 
 
@@ -311,3 +327,9 @@ def _native_model(root: Path, publication: dict) -> tuple[int, Product]:
 
 def _input_change(role: str, bound: BoundMember, detail: str, *, after: ContentRef | None = None) -> InputDifference:
     return InputDifference(role=role, member=bound.key, before=bound.content, after=after, detail=detail)
+
+
+def _series_value(store: ImmutableArtifactBlobProvider, bound: BoundMember) -> CheckpointSeriesValue:
+    ref = success_content_ref(bound.content)
+    assert isinstance(ref, ContentObjectRef)
+    return CheckpointSeriesValue.model_validate_json(store.get_object(ref))

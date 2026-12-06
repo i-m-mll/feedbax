@@ -25,7 +25,7 @@ def test_checkpoint_draft_is_only_raw_text_in_a_saved_reference():
     assert reference.model_dump(mode="json", exclude_unset=True) == {"step": "train", "checkpoint": text}
     with pytest.raises(ValueError, match="Save an invalid checkpoint rule as its text"):
         StepReference.model_validate({"step": "train", "checkpoint": {"kind": "unresolved", "text": text}})
-    for rule in ("last", {"at": 3}, [{"at": 3}], {"every": 2, "through": 8}):
+    for rule in ("last", {"at": 3}, [{"at": 3}], [{"every": 2, "through": 8}]):
         reference = StepReference.model_validate({"step": "train", "checkpoint": rule})
         assert reference.model_dump(mode="json", exclude_unset=True, exclude_none=True)["checkpoint"] == rule
 
@@ -36,7 +36,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
     project = "bad-rule"
     route = f"/api/projects/{project}"
     folders = ProjectFolderService(tmp_path)
-    raw = definition({"every": 2})
+    raw = definition([{"every": 2}])
     if site == "checkpoint":
         raw["sweep"] = {"rows": {"case": {}}}
     _save_project(folders, project, Project.model_validate(raw))
@@ -123,7 +123,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
 
 def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_path):
     folders = ProjectFolderService(tmp_path / "projects")
-    raw = definition({"every": 2})
+    raw = definition([{"every": 2}])
     train = raw["steps"]["train"]
     train["sweep"] = {"axes": {"budget": {"values": {
         "short": {},
@@ -169,7 +169,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
     control = next(row for row in axis_rows.values() if row.key.step == "baseline"
                    and row.coordinates["replicate"].value_id == "control")
     row_edit = prepare(after_axis, control, {
-        "kind": "set", "scope": {"kind": "rows", "rows": [control.key.row]}, "rule": [{"at": 5}],
+        "kind": "set", "scope": {"kind": "rows", "rows": [control.key.row]}, "rule": [{"at": 4}],
     })
     _save_project(folders, "series", preview_authored_files(named, row_edit.files))
     assert {
@@ -230,7 +230,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
     assert {row.coordinates["update"].value_id for row in grown.runs if row.kind == "evaluate"
             and row.coordinates["budget"].value_id == "long"} == {"2", "4", "6", "8"}
 
-    inherited = definition({"every": 2})
+    inherited = definition([{"every": 2}])
     inherited["steps"]["baseline"]["sweep"] = {"rows": {
         "chosen": {"patches": {CHECKPOINT_RULE_TARGET: {"value": [{"at": 3}]}}},
     }}

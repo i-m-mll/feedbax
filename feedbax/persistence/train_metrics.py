@@ -22,6 +22,7 @@ from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.run_rule import metric_condition_holds
 from feedbax.persistence.array_container import decode_array_container, encode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.training.methods import MetricDescription
 
 MetricPath = tuple[str, ...]
 MetricArrays = dict[MetricPath, np.ndarray]
@@ -66,21 +67,16 @@ def _metric_layout(arrays: MetricArrays) -> dict[MetricPath, tuple[np.dtype, tup
 
 
 def _read_segment(store: ImmutableArtifactBlobProvider, node: TrainMetricPrefix) -> MetricArrays:
+    return _read_described_segment(store, node)[0]
+
+
+def _read_described_segment(
+    store: ImmutableArtifactBlobProvider, node: TrainMetricPrefix,
+) -> tuple[MetricArrays, dict[MetricPath, MetricDescription]]:
     decoded = decode_array_container(
         store.get_object(node.container), expected_descriptor_sha256=node.descriptor_sha256,
     )
-    metadata = decoded.descriptor.metadata
-    if not isinstance(metadata, list):
-        raise ValueError("Invalid Train metric paths")
-    paths = []
-    for path in metadata:
-        if not isinstance(path, list) or not path or any(not isinstance(key, str) for key in path):
-            raise ValueError("Invalid Train metric path")
-        paths.append(tuple(cast(list[str], path)))
-    if paths != sorted(set(paths)) or any(
-        previous == following[:len(previous)] for previous, following in zip(paths, paths[1:])
-    ):
-        raise ValueError("Train metric paths must name distinct, ordered leaves")
+    paths, descriptions = segment_paths(decoded.descriptor.metadata)
     names = [str(index) for index in range(len(paths))]
     if decoded.tensors.keys() != set(names):
         raise ValueError("Train metric paths differ from the array container")
@@ -88,7 +84,43 @@ def _read_segment(store: ImmutableArtifactBlobProvider, node: TrainMetricPrefix)
     count = node.end_inclusive - node.start_exclusive
     if any(not array.ndim or len(array) != count or array.dtype.kind not in "biuf" for array in arrays.values()):
         raise ValueError("Train metric arrays differ from their checkpoint coordinates or have a non-real dtype")
-    return arrays
+    if any(arrays[path].ndim - len(description.dims) not in (1, 2) for path, description in descriptions.items()):
+        raise ValueError("Train metric arrays differ from their declared dimensions")
+    return arrays, descriptions
+
+
+def segment_paths(metadata: object) -> tuple[list[MetricPath], dict[MetricPath, MetricDescription]]:
+    """The metric paths of one stored segment, in tensor order, and what it states about the described ones."""
+    if not isinstance(metadata, list):
+        raise ValueError("Invalid Train metric paths")
+    paths = []
+    descriptions = {}
+    for entry in metadata:
+        if isinstance(entry, dict):
+            try:
+                description = MetricDescription.from_record(entry)
+            except (KeyError, TypeError, AttributeError) as error:
+                raise ValueError("Invalid Train metric description") from error
+            descriptions[description.path] = description
+            entry = entry["path"]
+        if not isinstance(entry, list) or not entry or any(not isinstance(key, str) for key in entry):
+            raise ValueError("Invalid Train metric path")
+        paths.append(tuple(cast(list[str], entry)))
+    if paths != sorted(set(paths)) or any(
+        previous == following[:len(previous)] for previous, following in zip(paths, paths[1:])
+    ):
+        raise ValueError("Train metric paths must name distinct, ordered leaves")
+    return paths, descriptions
+
+
+def metric_descriptions(store: ImmutableArtifactBlobProvider, history: MetricHistory) -> dict[MetricPath, MetricDescription]:
+    """What the history states about each metric it describes, from its latest segment.
+
+    A stored array's axes are the update, then the replica when the Train has more than one, then the declared dims.
+    """
+    if not history.chunks:
+        return {}
+    return _read_described_segment(store, history.chunks[-1][1])[1]
 
 
 def metric_segments(store: ImmutableArtifactBlobProvider, history: MetricHistory) -> Iterator[MetricArrays]:
@@ -126,7 +158,9 @@ def read_last_train_metrics(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, *, completed: int,
 ) -> tuple[dict[str, Any], tuple[ContentObjectRef, ContentObjectRef]]:
     node = _read_node(store, ref, completed)
-    return summary_metrics(_read_segment(store, node)), (ref, node.container)
+    arrays, descriptions = _read_described_segment(store, node)
+    shown = {path: array for path, array in arrays.items() if path not in descriptions or not descriptions[path].dims}
+    return summary_metrics(shown), (ref, node.container)
 
 
 def train_metric_artifact(ref: ContentObjectRef, replicas: tuple[str, ...]) -> ArtifactRef:
@@ -161,12 +195,16 @@ def train_metric_product(ref: ContentObjectRef) -> Product:
 
 
 def metric_product_prefix(product: Product) -> ContentObjectRef:
-    if (
-        product.name != TRAIN_METRIC_HISTORY_NAME or product.content.media_type != TRAIN_METRIC_HISTORY_MEDIA_TYPE
-        or product.content.tree or product.descriptor is not None
-    ):
+    if product.name != TRAIN_METRIC_HISTORY_NAME or product.descriptor is not None:
         raise ValueError("The exact Train receipt has no supported metric history")
-    ref = success_content_ref(product.content)
+    return metric_prefix(product.content)
+
+
+def metric_prefix(content: ContentRef) -> ContentObjectRef:
+    """The last segment of a saved metric history."""
+    if content.media_type != TRAIN_METRIC_HISTORY_MEDIA_TYPE or content.tree:
+        raise ValueError("The exact Train receipt has no supported metric history")
+    ref = success_content_ref(content)
     assert isinstance(ref, ContentObjectRef)
     return ref
 
@@ -224,7 +262,11 @@ def _metric_arrays(metrics: Mapping[str, Any], replicas: int, path: MetricPath =
 
 
 class MetricDelta:
-    def __init__(self, *, start: int, previous: ContentObjectRef | None, inherited: MetricArrays) -> None:
+    def __init__(
+        self, *, start: int, previous: ContentObjectRef | None, inherited: MetricArrays,
+        descriptions: tuple[MetricDescription, ...] = (),
+    ) -> None:
+        self.descriptions = {description.path: description for description in descriptions}
         self.previous = previous
         self.start = self.completed = start
         self._layout = _metric_layout(inherited) if previous is not None else None
@@ -238,10 +280,30 @@ class MetricDelta:
             layout = _metric_layout(arrays)
             if self._layout is not None and self._layout != layout:
                 raise ValueError("Train metric paths, dtypes or shapes changed between blocks")
+            if not self._blocks:
+                self._check_dimensions(arrays, leading=1 if replicas == 1 else 2)
             self._layout = layout
             self._blocks.append(arrays)
             self.completed = end
         return arrays
+
+    def _check_dimensions(self, arrays: MetricArrays, *, leading: int) -> None:
+        for path, array in arrays.items():
+            description = self.descriptions.get(path)
+            if description is None or not description.dims:
+                continue
+            shape = array.shape[leading:]
+            if len(shape) != len(description.dims):
+                raise ValueError(
+                    f"{description.label} has {len(shape)} axes on each update but declares {len(description.dims)} "
+                    f"dimensions ({', '.join(description.dims)})."
+                )
+            for dim, size in zip(description.dims, shape, strict=True):
+                if dim in description.coords and len(description.coords[dim]) != size:
+                    raise ValueError(
+                        f"{description.label} has {size} values along {dim} but declares "
+                        f"{len(description.coords[dim])} coordinates."
+                    )
 
     def checkpoint(
         self, store: ImmutableArtifactBlobProvider, completed: int,
@@ -255,7 +317,9 @@ class MetricDelta:
                 str(index): np.concatenate([block[path] for block in self._blocks])
                 for index, path in enumerate(self._blocks[0])
             },
-            metadata=[list(path) for path in self._blocks[0]],
+            metadata=[
+                self.descriptions[path].record() if path in self.descriptions else list(path) for path in self._blocks[0]
+            ],
         )
         container = store.store_object(encoded.data)
         node = TrainMetricPrefix(

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import TypeAdapter
 
 from feedbax.contracts.base import ParentRef
-from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
+from feedbax.contracts.method_checkpoint import CheckpointLatestPointer, MethodCheckpointIdentity
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.manifest import (
@@ -87,7 +87,10 @@ def _checkpoint_matches_request(identity: MethodCheckpointIdentity, launch: Reso
     return (identity.request_id, identity.method_key) == (launch.request_id, launch.spec.method)
 
 def checkpoint_reference(checkpoint: PublishedTrainingCheckpoint) -> ParentRef:
-    pointer = checkpoint.pointer
+    return pointer_reference(checkpoint.pointer)
+
+
+def pointer_reference(pointer: CheckpointLatestPointer) -> ParentRef:
     return ParentRef(
         kind="TrainingCheckpointTransactionManifest",
         id=pointer.transaction_id,
@@ -166,14 +169,17 @@ def verify_training_completion(
         provenance = manifest.provenance.metadata
         if (provenance.get("request_id"), provenance.get("binding_sha256")) != (launch.request_id, binding_sha256):
             raise CompletionFileError("Receipt does not bind the admitted Train request and launch.")
+        start = launch.canonical_request.start
+        initial = launch.checkpoint_input.checkpoint.pointer if launch.checkpoint_input is not None else (
+            start.pointer if start is not None else None
+        )
         if launch.collected_resume == producer_job_id or (
-            launch.collected_resume is None and (launch.canonical_request.checkpoint is None) != (launch.checkpoint_input is None)
+            launch.collected_resume is None and (launch.canonical_request.checkpoint is None) != (initial is None)
         ):
             raise CompletionFileError("Completion does not bind its declared Train checkpoint.")
-        if launch.checkpoint_input is not None and launch.resume is None:
-            expected = checkpoint_reference(launch.checkpoint_input.checkpoint)
+        if initial is not None and launch.resume is None:
             observed = manifest.provenance.metadata.get("checkpoint_initialization")
-            if observed != expected.model_dump(mode="json"):
+            if observed != pointer_reference(initial).model_dump(mode="json"):
                 raise CompletionFileError("Completion initialized from a different checkpoint.")
         if checkpoint is None:
             raise CompletionUnavailable("Successful producer has no terminal checkpoint.")

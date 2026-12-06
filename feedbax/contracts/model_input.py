@@ -15,7 +15,9 @@ from feedbax.contracts.model_document import ModelDocument, restore_model_displa
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, ModelParameterModels, StoredModelDocument
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument
 from feedbax.contracts.project_inputs import DocumentInputReference, InitialModelReference, LoadedModelReference, ObjectiveDocumentReference
-from feedbax.contracts.request_refs import ContentRef, ReferenceValue
+from feedbax.contracts.request_refs import (
+    BatchMember, ContentRef, LastMember, ProductRef, ReferenceValue, UpdateSeriesMember, is_synthesized_model_product,
+)
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json, strict_validate_json
 from feedbax.contracts.task_document import (
     PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument, TaskDocument,
@@ -30,6 +32,19 @@ INITIAL_MODEL_MEDIA_TYPE = "application/vnd.feedbax.initial-model+json"
 TASK_INPUT_MEDIA_TYPE = "application/vnd.feedbax.task-input+json"
 OBJECTIVE_INPUT_MEDIA_TYPE = "application/vnd.feedbax.objective-input+json"
 MODEL_INITIALIZATION_POLICY = "feedbax.model.initialization.v1"
+
+
+def model_port_reference(reference: object) -> bool:
+    """Whether an operation's model port reads this reference: one Train checkpoint, a Synthesize step's model, or an
+    initial or imported Model document. Plan and admission both ask this."""
+    return (
+        isinstance(reference, ProductRef) and reference.request_id.startswith("train:")
+        and reference.role == "checkpoint"
+        and isinstance(reference.select, (LastMember, BatchMember, UpdateSeriesMember))
+    ) or is_synthesized_model_product(reference) or (
+        isinstance(reference, ContentRef) and not reference.tree
+        and reference.media_type in {INITIAL_MODEL_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE}
+    )
 
 
 class InitialModelSource(ReferenceValue):

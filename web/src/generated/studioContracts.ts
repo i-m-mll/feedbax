@@ -399,9 +399,10 @@ export interface StudioSavedEvaluationRow {
   key: StudioSavedTrainKey;
   request_id: string;
   trials: number;
+  kept_bytes?: number | null;
   subject_rank_key?: string | null;
   checkpoint_series?: StudioEvaluationCheckpointSeries | null;
-  checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateCadence | UpdateCheckpoint[] | UnresolvedValue | null;
+  checkpoint_rule?: "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | Array<UpdateCheckpoint | UpdateCadence> | UnresolvedValue | null;
   status: "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt";
   reason: string | null;
   can_run: boolean;
@@ -2495,7 +2496,7 @@ export interface ComponentDefinition {
 export interface DocumentTrainingConfig {
   n_batches?: number;
   batch_size?: number;
-  snapshot_interval?: number;
+  checkpoints?: Array<UpdateCheckpoint | UpdateCadence>;
   replicates?: number;
 }
 
@@ -4408,7 +4409,7 @@ export type Rest = {
 export type RolloutSettings = {
   "seed": number;
   "trial_policy"?: "paired";
-  "retention"?: "raw_states" | "observations";
+  "retention"?: "raw_states" | "observations" | Array<string>;
   "variation"?: VariationEdits;
   "input_bindings"?: Record<string, string | null>;
 };
@@ -5377,8 +5378,17 @@ export type StudioAuthoringChange = {
   "value": JsonValue;
 };
 
+export type StudioAuthoringCheckpointRule = {
+  "kind": "checkpoint_rule";
+};
+
 export type StudioAuthoringChoice = {
   "kind": "choice";
+  "options": Array<StudioAuthoringOption>;
+};
+
+export type StudioAuthoringChoices = {
+  "kind": "choices";
   "options": Array<StudioAuthoringOption>;
 };
 
@@ -5393,9 +5403,9 @@ export type StudioAuthoringDeclaration = {
 export type StudioAuthoringField = {
   "id": string;
   "label": string;
-  "value": string | number | Array<number> | null;
+  "value": JsonValue;
   "source": StudioAuthoringSource | null;
-  "control": StudioAuthoringChoice | StudioAuthoringNumber | StudioAuthoringSequence | null;
+  "control": StudioAuthoringChoice | StudioAuthoringChoices | StudioAuthoringNumber | StudioAuthoringSequence | StudioAuthoringCheckpointRule | null;
 };
 
 export type StudioAuthoringNumber = {
@@ -5408,6 +5418,7 @@ export type StudioAuthoringNumber = {
 export type StudioAuthoringOption = {
   "value": string;
   "label": string;
+  "size_bytes"?: number | null;
 };
 
 export type StudioAuthoringOrigin = {
@@ -5897,6 +5908,7 @@ export type StudioPlanEvaluationRow = {
   "key": StudioSavedTrainKey;
   "request_id": string;
   "trials": number;
+  "kept_bytes"?: number | null;
   "subject_rank_key"?: string | null;
   "checkpoint_series"?: StudioEvaluationCheckpointSeries | null;
   "checkpoint_rule"?: CheckpointRule | null;
@@ -7078,7 +7090,7 @@ export type UpdateCheckpoint = {
   "at": number;
 };
 
-export type UpdateRule = UpdateCadence | Array<UpdateCheckpoint>;
+export type UpdateRule = Array<UpdateCheckpoint | UpdateCadence>;
 
 export type ValidCheckpointRule = "last" | BestCheckpoint | BatchCheckpoint | BarrierCheckpoint | CheckpointBatches | CheckpointCadence | UpdateRule;
 
@@ -8256,7 +8268,7 @@ export const StudioEvaluationCheckpointSchema: z.ZodType<StudioEvaluationCheckpo
 export const StudioEvaluationCheckpointGapSchema: z.ZodType<StudioEvaluationCheckpointGap> = z.lazy(() =>
   z
     .object({
-      "update": z.number().int().safe().gt(0),
+      "update": z.number().int().safe().gte(0),
       "reason": z.literal("checkpoint_unavailable"),
     })
     .strict()
@@ -8319,9 +8331,10 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
       "key": StudioSavedTrainKeySchema,
       "request_id": z.string(),
       "trials": z.number().int().safe().gte(0),
+      "kept_bytes": z.number().int().safe().gte(0).nullable().optional(),
       "subject_rank_key": z.string().nullable().optional(),
       "checkpoint_series": StudioEvaluationCheckpointSeriesSchema.nullable().optional(),
-      "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.union([UpdateCadenceSchema, z.array(UpdateCheckpointSchema).min(1).max(64)])]), UnresolvedValueSchema]).nullable().optional(),
+      "checkpoint_rule": z.union([z.union([z.literal("last"), BestCheckpointSchema, BatchCheckpointSchema, BarrierCheckpointSchema, CheckpointBatchesSchema, CheckpointCadenceSchema, z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)]), UnresolvedValueSchema]).nullable().optional(),
       "status": z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt")]),
       "reason": z.string().nullable(),
       "can_run": z.boolean(),
@@ -12041,7 +12054,7 @@ export const DocumentTrainingConfigSchema: z.ZodType<DocumentTrainingConfig> = z
     .object({
       "n_batches": z.number().int().safe().gt(0).lt(2147483648).optional(),
       "batch_size": z.number().int().safe().gt(0).optional(),
-      "snapshot_interval": z.number().int().safe().gt(0).optional(),
+      "checkpoints": z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1).optional(),
       "replicates": z.number().int().safe().gt(0).optional(),
     })
     .strict()
@@ -13297,14 +13310,14 @@ export const CheckDomainSchema: z.ZodType<CheckDomain> = z.lazy(() =>
 
 export const CheckpointBatchesSchema: z.ZodType<CheckpointBatches> = z.lazy(() =>
   z.object({
-    "batches": z.array(z.number().int().safe().gt(0).max(9007199254740991)).min(1).max(64),
+    "batches": z.array(z.number().int().safe().min(0).max(9007199254740991)).min(1).max(64),
   }).strict()
 ) as unknown as z.ZodType<CheckpointBatches>;
 
 export const CheckpointCadenceSchema: z.ZodType<CheckpointCadence> = z.lazy(() =>
   z.object({
     "every_k": z.number().int().safe().gt(0).max(9007199254740991),
-    "through": z.number().int().safe().gt(0).max(9007199254740991),
+    "through": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 ) as unknown as z.ZodType<CheckpointCadence>;
 
@@ -14801,7 +14814,7 @@ export const RolloutSettingsSchema: z.ZodType<RolloutSettings> = z.lazy(() =>
   z.object({
     "seed": z.number().int().safe().min(0).lt(4294967296),
     "trial_policy": z.literal("paired").optional(),
-    "retention": z.union([z.literal("raw_states"), z.literal("observations")]).optional(),
+    "retention": z.union([z.union([z.literal("raw_states"), z.literal("observations")]), z.array(z.string().min(1))]).optional(),
     "variation": VariationEditsSchema.optional(),
     "input_bindings": z.record(z.string(), z.union([z.string(), z.null()])).optional(),
   }).strict()
@@ -16117,12 +16130,25 @@ export const StudioAuthoringChangeSchema: z.ZodType<StudioAuthoringChange> = z.l
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringChange>;
 
+export const StudioAuthoringCheckpointRuleSchema: z.ZodType<StudioAuthoringCheckpointRule> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("checkpoint_rule"),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringCheckpointRule>;
+
 export const StudioAuthoringChoiceSchema: z.ZodType<StudioAuthoringChoice> = z.lazy(() =>
   z.object({
     "kind": z.literal("choice"),
     "options": z.array(StudioAuthoringOptionSchema),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringChoice>;
+
+export const StudioAuthoringChoicesSchema: z.ZodType<StudioAuthoringChoices> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("choices"),
+    "options": z.array(StudioAuthoringOptionSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioAuthoringChoices>;
 
 export const StudioAuthoringDeclarationSchema: z.ZodType<StudioAuthoringDeclaration> = z.lazy(() =>
   z.object({
@@ -16138,9 +16164,9 @@ export const StudioAuthoringFieldSchema: z.ZodType<StudioAuthoringField> = z.laz
   z.object({
     "id": z.string(),
     "label": z.string(),
-    "value": z.union([z.string(), z.number().int().safe(), z.number().finite(), z.array(z.union([z.number().int().safe(), z.number().finite()])), z.null()]),
+    "value": jsonValueSchema,
     "source": z.union([StudioAuthoringSourceSchema, z.null()]),
-    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema]), z.null()]),
+    "control": z.union([z.union([StudioAuthoringChoiceSchema, StudioAuthoringChoicesSchema, StudioAuthoringNumberSchema, StudioAuthoringSequenceSchema, StudioAuthoringCheckpointRuleSchema]), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringField>;
 
@@ -16157,6 +16183,7 @@ export const StudioAuthoringOptionSchema: z.ZodType<StudioAuthoringOption> = z.l
   z.object({
     "value": z.string(),
     "label": z.string(),
+    "size_bytes": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAuthoringOption>;
 
@@ -16405,8 +16432,8 @@ export const StudioEvaluationPendingCheckpointSchema: z.ZodType<StudioEvaluation
     "producer_job_id": z.string(),
     "producer_request_id": z.string(),
     "state": z.union([z.literal("queued"), z.literal("assigned"), z.literal("running"), z.literal("stopping"), z.literal("resumable")]),
-    "next_update": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
-    "recovery_update": z.union([z.number().int().safe().gt(0), z.null()]).optional(),
+    "next_update": z.union([z.number().int().safe().min(0), z.null()]).optional(),
+    "recovery_update": z.union([z.number().int().safe().min(0), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluationPendingCheckpoint>;
 
@@ -16612,7 +16639,7 @@ export const StudioLoadedModelExportRequestSchema: z.ZodType<StudioLoadedModelEx
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "key": ModelProductKeySchema,
     "job_id": z.string().min(1),
-    "completed_updates": z.union([z.number().int().safe().gt(0).max(9007199254740991), z.null()]).optional(),
+    "completed_updates": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioLoadedModelExportRequest>;
 
@@ -16806,6 +16833,7 @@ export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> =
     "key": StudioSavedTrainKeySchema,
     "request_id": z.string(),
     "trials": z.number().int().safe().min(0),
+    "kept_bytes": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "subject_rank_key": z.union([z.string(), z.null()]).optional(),
     "checkpoint_series": z.union([StudioEvaluationCheckpointSeriesSchema, z.null()]).optional(),
     "checkpoint_rule": z.union([CheckpointRuleSchema, z.null()]).optional(),
@@ -18220,7 +18248,7 @@ export const TrainedModelOriginSchema: z.ZodType<TrainedModelOrigin> = z.lazy(()
     "job_id": z.string().min(1),
     "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
     "kind": z.literal("trained"),
-    "completed_updates": z.number().int().safe().gt(0).max(9007199254740991),
+    "completed_updates": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 ) as unknown as z.ZodType<TrainedModelOrigin>;
 
@@ -18299,19 +18327,19 @@ export const UntilSchema: z.ZodType<Until> = z.lazy(() =>
 export const UpdateCadenceSchema: z.ZodType<UpdateCadence> = z.lazy(() =>
   z.object({
     "every": z.number().int().safe().gt(0).max(9007199254740991),
-    "from": z.union([z.number().int().safe().gt(0).max(9007199254740991), z.null()]).optional(),
-    "through": z.union([z.number().int().safe().gt(0).max(9007199254740991), z.null()]).optional(),
+    "from": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
+    "through": z.union([z.number().int().safe().min(0).max(9007199254740991), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<UpdateCadence>;
 
 export const UpdateCheckpointSchema: z.ZodType<UpdateCheckpoint> = z.lazy(() =>
   z.object({
-    "at": z.number().int().safe().gt(0).max(9007199254740991),
+    "at": z.number().int().safe().min(0).max(9007199254740991),
   }).strict()
 ) as unknown as z.ZodType<UpdateCheckpoint>;
 
 export const UpdateRuleSchema: z.ZodType<UpdateRule> = z.lazy(() =>
-  z.union([UpdateCadenceSchema, z.array(UpdateCheckpointSchema).min(1).max(64)])
+  z.array(z.union([UpdateCheckpointSchema, UpdateCadenceSchema])).min(1)
 ) as unknown as z.ZodType<UpdateRule>;
 
 export const ValidCheckpointRuleSchema: z.ZodType<ValidCheckpointRule> = z.lazy(() =>

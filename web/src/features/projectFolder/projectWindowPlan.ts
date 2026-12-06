@@ -453,6 +453,7 @@ export function projectWindowPlan(
       progress: training?.attempts?.at(-1)?.progress ?? undefined,
       collectionProgress: row.collection_progress ?? undefined,
       record: evaluationRecord(evaluation?.result ?? evaluation?.previous),
+      keptBytes: evaluation?.kept_bytes ?? undefined,
     });
   }
   const steps = (map?.steps ?? []).filter((step) => step.variant === scope).map((projected): PlanStepView => {

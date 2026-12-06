@@ -530,7 +530,7 @@ def _worker_cfg(**overrides) -> SimpleNamespace:
         "n_reach_steps": 4,
         "learning_rate": 0.1,
         "grad_clip": 1.0,
-        "snapshot_interval": 10,
+        "checkpoints": [{"every": 10}],
     }
     values.update(overrides)
     return SimpleNamespace(**values)

@@ -95,7 +95,7 @@ def _dynamics_project():
     return project
 
 
-@pytest.mark.parametrize(("axis", "checkpoint"), [("checkpoint", "last"), ("update", {"every": 1})])
+@pytest.mark.parametrize(("axis", "checkpoint"), [("checkpoint", "last"), ("update", [{"every": 1}])])
 def test_pca_authoring_offers_only_the_bound_rollout_clock(host, tmp_path, monkeypatch, axis, checkpoint):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     project = _dynamics_project()

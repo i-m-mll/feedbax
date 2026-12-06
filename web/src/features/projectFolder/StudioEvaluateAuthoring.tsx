@@ -3,7 +3,9 @@ import { useId, useRef, type ReactNode } from 'react';
 import { useDraft } from '@/hooks/useDraft';
 import { studioAccessibleName, studioFormat, studioName, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { StudioRegion, studioReadState } from '@/components/activity/StudioRegion';
-import { Button } from '@/components/ui/Button';
+import { Button, IconButton } from '@/components/ui/Button';
+import { X } from 'lucide-react';
+import type { HelpId } from '@/help/studioHelp';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { NumberField } from '@/components/ui/NumberField';
 import { Select } from '@/components/ui/Select';
@@ -14,7 +16,8 @@ import { Section } from '@/components/ui/Section';
 import { ReferenceField } from '@/components/values/ReferenceField';
 import {
   checkpointDraft, checkpointDraftRule, emptyCheckpointDraft, validTrialSet,
-  type CheckpointDraft, type CheckpointDraftField, type CheckpointKind, type CheckpointRange, type EditableCheckpointRule,
+  type CadenceDraft, type CadenceField, type CheckpointDraft, type CheckpointDraftField, type CheckpointKind, type CheckpointRange,
+  type EditableCheckpointRule,
   type TrialDomain, type TrialSet,
 } from './evaluateAuthoring';
 import type { AuthoredProject } from './authoredEdits';
@@ -32,21 +35,27 @@ export type StepField = 'input' | 'objective' | 'checkpoint' | `subset.${number}
 
 /** A field group's members, one step in; no space at all when the group's control is all there is. */
 const members = 'value-field-parts grid gap-1 empty:hidden';
-const checkpointKinds: readonly CheckpointKind[] = ['last', 'at', 'list', 'every'];
-const checkpointKindNames = { last: 'lastCheckpoint', at: 'at', list: 'checkpointList', every: 'every' } as const satisfies Record<CheckpointKind, StudioNameId>;
+const checkpointKinds: readonly CheckpointKind[] = ['last', 'at', 'list', 'every', 'clauses'];
+const checkpointKindNames = {
+  last: 'lastCheckpoint', at: 'at', list: 'checkpointList', every: 'every', clauses: 'checkpointClauses',
+} as const satisfies Record<CheckpointKind, StudioNameId>;
+const emptyCadence: CadenceDraft = { every: null, from: null, through: null };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The field of each kind that a refusal of the step lands on. */
 const firstMember: Record<CheckpointKind, CheckpointDraftField | undefined> = {
-  last: undefined, at: 'at', list: 'updates', every: 'every',
+  last: undefined, at: 'at', list: 'updates', every: 'every', clauses: 'updates',
 };
 
 /**
- * Which updates of the subject's training the Evaluate tests: the kind of rule as the group's control, its updates
- * beneath. A kind with updates saves once they are written, a list that says no rule as its text; Escape restores the
- * saved one.
+ * Which updates of a training a rule states: the kind of rule as the group's control, where there is a choice, its
+ * updates beneath. A kind with updates saves once they are written, a list that says no rule as its text; Escape
+ * restores the saved one.
  */
-export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range, disabled, readOnly, problem, onSave, onToSweep }: {
+export function CheckpointEditor({ initial, step, name, help = 'checkpoint', kinds = checkpointKinds, range, disabled, readOnly, problem, onSave, onToSweep }: {
   initial: EditableCheckpointRule;
+  /** The group's name, where it is not the Checkpoint an input reads. */
+  name?: string;
+  help?: HelpId;
   /** The kinds of rule the input takes. */
   kinds?: readonly CheckpointKind[];
   /** The name of the one step whose selection this editor holds, beside other selections' editors. */
@@ -59,12 +68,12 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
   onSave(rule: EditableCheckpointRule): void;
   onToSweep?(): void;
 }) {
-  const saved = checkpointDraft(initial);
+  const saved = checkpointDraft(initial, kinds);
   const [draft, setDraft] = useDraft(saved);
   const ids = useId();
   const first = useRef<HTMLInputElement>(null);
   const held = checkpointDraftRule(draft, range);
-  const name = studioName('checkpoint');
+  const title = name ?? studioName('checkpoint');
   const fixed = disabled || readOnly;
   /** The draft's own problem while it is written; once saved, the plan's problem on the saved rule. */
   const reason = (field: CheckpointDraftField) => held.problem?.field === field ? held.problem.reason
@@ -79,11 +88,12 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
     sent.current = { initial, rule };
     onSave(rule);
   }
-  function number(field: 'at' | 'every' | 'from' | 'through', value: number | null, next: (value: number | null) => CheckpointDraft) {
+  function number(field: CheckpointDraftField, value: number | null, next: (value: number | null) => CheckpointDraft) {
     const why = reason(field);
-    return <FieldRow key={field} {...studioLabel(field === 'at' ? 'update' : field)} htmlFor={`${ids}-${field}`}>
+    const named = field.split('.')[0] as 'at' | CadenceField;
+    return <FieldRow key={field} {...studioLabel(named === 'at' ? 'update' : named)} htmlFor={`${ids}-${field}`}>
       <NumberField ref={field === firstMember[draft.kind] ? first : undefined} id={`${ids}-${field}`}
-        min={field === 'at' ? 0 : 1} step={1} value={value} invalid={why !== undefined} disabled={disabled} readOnly={readOnly}
+        min={named === 'every' ? 1 : 0} step={1} value={value} invalid={why !== undefined} disabled={disabled} readOnly={readOnly}
         aria-describedby={why ? `${ids}-${field}-problem` : undefined}
         trailing={why && <FieldProblem reason={why} id={`${ids}-${field}-problem`} />}
         onValueChange={(changed) => setDraft(next(changed))} onValueCommitted={(changed) => commit(next(changed))} />
@@ -95,8 +105,8 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
     event.preventDefault();
     event.stopPropagation();
     setDraft(saved);
-  }}><Section level="field" name={step ?? name} help="checkpoint" bodyClassName={members}
-    control={<>
+  }}><Section level="field" name={step ?? title} help={help} bodyClassName={members}
+    control={kinds.length > 1 ? <>
       <Select aria-label={studioAccessibleName('checkpoint', step)} value={draft.kind}
         disabled={fixed}
         aria-invalid={draft.kind === 'last' && problem !== undefined}
@@ -105,14 +115,14 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
         items={kinds.map((kind) => ({ value: kind, ...studioLabel(checkpointKindNames[kind]) }))}
         finalFocus={() => first.current}
         onValueChange={(kind) => commit(kind === saved.kind ? saved : emptyCheckpointDraft(kind))} />
-    </>}>
+    </> : undefined}>
       {draft.kind === 'at' && number('at', draft.at, (at) => ({ kind: 'at', at }))}
-      {draft.kind === 'list' && <FieldRow {...studioLabel('updates')} htmlFor={`${ids}-updates`}>
+      {(draft.kind === 'list' || draft.kind === 'clauses') && <FieldRow {...studioLabel('updates')} htmlFor={`${ids}-updates`}>
         <TextField ref={first} id={`${ids}-updates`} value={draft.updates} spellCheck={false} readOnly={readOnly}
           disabled={disabled} invalid={updatesReason !== undefined}
           aria-describedby={updatesReason ? `${ids}-updates-problem` : undefined}
           trailing={updatesReason && <FieldProblem reason={updatesReason} id={`${ids}-updates-problem`} />}
-          onChange={(event) => setDraft({ kind: 'list', updates: event.currentTarget.value })}
+          onChange={(event) => setDraft({ ...draft, updates: event.currentTarget.value })}
           onBlur={() => commit(draft)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
@@ -126,6 +136,24 @@ export function CheckpointEditor({ initial, step, kinds = checkpointKinds, range
         {number('from', draft.from, (from) => ({ ...draft, from }))}
         {number('through', draft.through, (through) => ({ ...draft, through }))}
       </div>}
+      {draft.kind === 'clauses' && <>
+        {draft.cadences.map((cadence, index) => {
+          const changed = (values: Partial<CadenceDraft>): CheckpointDraft =>
+            ({ ...draft, cadences: draft.cadences.map((held, at) => at === index ? { ...held, ...values } : held) });
+          return <div key={index} className="grid grid-cols-[1fr_1fr_1fr_auto] items-end gap-1">
+            {number(`every.${index}`, cadence.every, (every) => changed({ every }))}
+            {number(`from.${index}`, cadence.from, (from) => changed({ from }))}
+            {number(`through.${index}`, cadence.through, (through) => changed({ through }))}
+            <IconButton variant="ghost" size="mark" disabled={fixed} label={studioName('removeCadence')}
+              icon={<X aria-hidden="true" />}
+              onClick={() => commit({ ...draft, cadences: draft.cadences.filter((_, at) => at !== index) })} />
+          </div>;
+        })}
+        <Button className="justify-self-start" disabled={fixed}
+          onClick={() => setDraft({ ...draft, cadences: [...draft.cadences, emptyCadence] })}>
+          <StudioName id="addCadence" />
+        </Button>
+      </>}
       {onToSweep && <Button className="justify-self-start" disabled={disabled || !same(draft, saved)} onClick={onToSweep}>
         <StudioName id="sweepCheckpoints" />
       </Button>}

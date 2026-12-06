@@ -28,29 +28,29 @@ from tests.support.finite_train import install_finite_gate
 
 def definition(rule):
     raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, snapshot_interval=2)
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
     raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = rule
     return raw
 
 
 def test_update_series_expands_per_train_definition_without_store(tmp_path):
     folders = ProjectFolderService(tmp_path / "projects")
-    raw = definition({"every": 2})
+    raw = definition([{"every": 2}])
     raw["steps"]["explicit"] = deepcopy(raw["steps"]["baseline"])
     raw["steps"]["explicit"]["inputs"]["subject"]["checkpoint"] = [{"at": 4}, {"at": 1}]
     raw["steps"]["bounded"] = deepcopy(raw["steps"]["baseline"])
-    raw["steps"]["bounded"]["inputs"]["subject"]["checkpoint"] = {"every": 2, "from": 3}
+    raw["steps"]["bounded"]["inputs"]["subject"]["checkpoint"] = [{"every": 2, "from": 3}]
     raw["steps"]["empty"] = deepcopy(raw["steps"]["baseline"])
-    raw["steps"]["empty"]["inputs"]["subject"]["checkpoint"] = {"every": 5}
-    raw["steps"]["duplicate"] = deepcopy(raw["steps"]["baseline"])
-    raw["steps"]["duplicate"]["inputs"]["subject"]["checkpoint"] = [{"at": 2}, {"at": 2}]
+    raw["steps"]["empty"]["inputs"]["subject"]["checkpoint"] = [{"every": 5}]
+    raw["steps"]["mixed"] = deepcopy(raw["steps"]["baseline"])
+    raw["steps"]["mixed"]["inputs"]["subject"]["checkpoint"] = [{"every": 2}, {"at": 1}]
     _save_project(folders, "series", Project.model_validate(raw))
     plan = folders.read_plan("series", revision=None)
     assert not plan.store_path.exists()
     stored = (folders.root / "series/steps/bounded.json").read_text()
     assert '"from": 3' in stored and '"from_"' not in stored
     rows = {run.key.step: run for run in plan.plan.runs}
-    for step, updates in (("baseline", (2, 4)), ("explicit", (4, 1)), ("bounded", (4,))):
+    for step, updates in (("baseline", (2, 4)), ("explicit", (1, 4)), ("bounded", (4,)), ("mixed", (1, 2, 4))):
         run = rows[step]
         payload = plan.plan.requests[run.request_id]
         decoded = decode_request(payload, plan.plan.documents.__getitem__)
@@ -63,7 +63,7 @@ def test_update_series_expands_per_train_definition_without_store(tmp_path):
         assert selector.rule == Project.model_validate(raw).steps[step].inputs["subject"].checkpoint
         assert decoded.inputs["subject"][0].reference.request_id == rows["train"].request_id
         assert encode_request(decoded.spec, decoded.inputs).data == payload
-    assert {problem.step for problem in plan.plan.diagnostics} == {"empty", "duplicate"}
+    assert {problem.step for problem in plan.plan.diagnostics} == {"empty"}
     assert all(problem.path == "inputs.subject.checkpoint" for problem in plan.plan.diagnostics)
 
 
@@ -121,7 +121,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
     registry = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects")
     project = "series"
-    raw = definition({"every": 2})
+    raw = definition([{"every": 2}])
     _save_project(folders, project, Project.model_validate(raw))
     first = folders.read_plan(project, revision=None)
     train = next(run for run in first.plan.runs if run.kind == "train")
@@ -131,9 +131,9 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
     finished = wait_until(lambda: job_row(host, producer.job_id, "succeeded"))
     assert "checkpoint_catalog" not in host.jobs(job_id=producer.job_id, include_launch=True)[0]["launch"]["payload"]
 
-    raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = [{"at": 4}, {"at": 1}, {"at": 2}, {"at": 6}]
+    raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = [{"at": 4}, {"at": 1}, {"at": 2}, {"at": 3}]
     raw["steps"]["empty"] = deepcopy(raw["steps"]["baseline"])
-    raw["steps"]["empty"]["inputs"]["subject"]["checkpoint"] = [{"at": 1}, {"at": 5}]
+    raw["steps"]["empty"]["inputs"]["subject"]["checkpoint"] = [{"at": 1}, {"at": 3}]
     _save_project(folders, project, Project.model_validate(raw))
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics
@@ -143,7 +143,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
 
     run_keys = (rows["baseline"].key, rows["empty"].key)
     submission = jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("evaluation"))
-    for item, expected, observed in zip(submission.items, ([4, 1, 2, 6], [1, 5]), ([4, 2], []), strict=True):
+    for item, expected, observed in zip(submission.items, ([1, 2, 3, 4], [1, 3]), ([2, 4], []), strict=True):
         assert item.disposition == "admitted"
         row = wait_until(lambda: (
             row if (row := job_row(host, item.job_id))["outcome"] is not None else None
@@ -191,7 +191,7 @@ def test_saved_series_settles_late_partial_and_all_gap_results(host, tmp_path, m
     projected = service.response(service.read(project, revision=plan.revision), include_window_map=True)
     results = {row.key.step: row for row in projected.window_map.evaluations}
     curves = {}
-    for step, expected, observed in (("baseline", [4, 1, 2, 6], [4, 2]), ("empty", [1, 5], [])):
+    for step, expected, observed in (("baseline", [1, 2, 3, 4], [2, 4]), ("empty", [1, 3], [])):
         evaluation = results[step]
         assert evaluation.checkpoint_series.requested == expected
         assert evaluation.checkpoint_series.subject.step == "train"
@@ -261,7 +261,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
     project = "resumed-series"
-    _save_project(folders, project, Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}, {"at": 5}])))
+    _save_project(folders, project, Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}])))
     plan = folders.read_plan(project, revision=None)
     rows = {run.kind: run for run in plan.plan.runs}
     host.policy(compute=1)
@@ -294,7 +294,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     evaluation = saved_evaluation()
     attempt = evaluation.checkpoint_attempt.model_dump(mode="json")
     assert evaluation.request_id == rows["evaluate"].request_id
-    assert evaluation.checkpoint_series.requested == [1, 2, 4, 5]
+    assert evaluation.checkpoint_series.requested == [1, 2, 4]
     assert attempt == {
         "job_id": evaluate.job_id,
         "placement": queued.placement.model_dump(mode="json"),
@@ -323,7 +323,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     assert selection["lineage"] == [producer.job_id, resumed.job_id]
     assert selection["closure"]["product"]["producer_job_id"] == resumed.job_id
     assert selection["gaps"] == [
-        {"update": update, "reason": "checkpoint_unavailable"} for update in (1, 5)
+        {"update": 1, "reason": "checkpoint_unavailable"},
     ]
     assert [member["producer_job_id"] for member in selection["members"]] == [producer.job_id, resumed.job_id]
     evaluation = saved_evaluation()
@@ -340,3 +340,112 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     assert [point.checkpoint.transaction_root_sha256 for point in curve.points] == [
         member["checkpoint"]["transaction_root_sha256"] for member in selection["members"]
     ]
+
+
+# Catches a Train that saves only its readers' single-update demands and a cadence, so a listed update a later step
+# reads is a gap, or that saves updates its rule does not state.
+def test_a_train_saves_exactly_the_updates_its_rule_states_and_its_last(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    jobs = JobService(host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects")
+    raw = definition([{"every": 1}])
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(
+        n_batches=7, checkpoints=[{"at": 1}, {"at": 3}, {"every": 5}],
+    )
+    raw["steps"]["listed"] = deepcopy(raw["steps"]["baseline"])
+    raw["steps"]["listed"]["inputs"]["subject"]["checkpoint"] = [{"at": 1}, {"at": 3}]
+    _save_project(folders, "rule", Project.model_validate(raw))
+    plan = folders.read_plan("rule", revision=None)
+    assert not plan.plan.diagnostics
+    rows = {run.key.step: run for run in plan.plan.runs}
+    (train,) = jobs.admit_plan(folders, plan, run_keys=(rows["train"].key,), token=token("train")).items
+    wait_until(lambda: job_row(host, train.job_id, "succeeded"))
+    submission = jobs.admit_plan(folders, plan, run_keys=(rows["baseline"].key, rows["listed"].key), token=token("read"))
+    for item, observed in zip(submission.items, ([1, 3, 5, 7], [1, 3]), strict=True):
+        row = wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] is not None else None)
+        assert row["state"] == "succeeded", row["outcome"]
+        selection = row["edges"][0]["binding"]["checkpoint_selection"]
+        assert [gap["update"] for gap in selection.get("gaps", [])] == [
+            update for update in selection["requested"] if update not in observed
+        ]
+        with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
+            assert dataset.data("update").tolist() == observed
+
+
+# Catches a cadence counted from a continuation's start instead of the absolute update clock, and a step without a
+# rule that stops saving every 100 updates.
+def test_plan_states_the_updates_each_train_saves_on_the_absolute_clock():
+    from feedbax.planner.project_plan import ProjectPlanMemo, compile_project
+
+    raw = definition([{"every": 2}])
+    del raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"]
+    raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 250
+    raw["steps"]["successor"] = {
+        "label": "Successor", "kind": "train", "base": {"step": "train"},
+        "inputs": {"checkpoint": {"step": "train", "checkpoint": "last"}},
+        "deltas": [{"layer_id": "continue", "patches": [
+            {"path": "checkpoint_initialization", "op": "add", "value": {
+                "mode": "continue_from", "source_completed_updates": 250,
+                "state": "preserve", "schedule": "continue", "rng": "carry",
+            }},
+            {"path": "training_config.n_batches", "op": "replace", "value": 270},
+        ]}],
+    }
+    plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
+    saved = {row.key.step: row.train.saved_updates for row in plan.rows if row.train is not None}
+    assert saved == {"train": (0, 100, 200, 250), "successor": (300, 400, 500, 520)}
+
+
+# Catches a Train that does not save the state it starts from, an update-0 read that returns trained weights, runs
+# whose starting weights depend on their method settings, and a Train initialised from a checkpoint that starts from
+# freshly built weights instead.
+def test_each_train_saves_its_starting_state_as_update_zero(host, tmp_path, monkeypatch):
+    import numpy as np
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    jobs = JobService(host, new_application_registry_bundle())
+    folders = ProjectFolderService(tmp_path / "projects")
+    raw = definition([{"at": 0}, {"at": 4}])
+    train = raw["steps"]["train"]
+    train["base"]["inline"]["settings"]["optimizer"]["learning_rate"]["value"] = 0.05
+    train["sweep"] = {"axes": {"rate": {"values": {"base": {}, "fast": {"patches": {
+        "settings.optimizer.learning_rate.value": {"value": 0.2},
+    }}}}}}
+    raw["steps"]["baseline"]["sweep"] = {"axes": {"subject": {"input": "subject"}}}
+    successor = deepcopy(train)
+    del successor["sweep"]
+    successor["label"] = "Successor"
+    successor["base"]["inline"]["checkpoint_initialization"] = "initialize_from"
+    successor["inputs"] = {"checkpoint": {"step": "train", "where": {"rule": "rate=base"}, "checkpoint": "last"}}
+    raw["steps"]["successor"] = successor
+    raw["steps"]["started"] = deepcopy(raw["steps"]["baseline"])
+    del raw["steps"]["started"]["sweep"]
+    raw["steps"]["started"]["inputs"]["subject"] = {"step": "successor", "checkpoint": [{"at": 0}]}
+    _save_project(folders, "origin", Project.model_validate(raw))
+    plan = folders.read_plan("origin", revision=None)
+    assert not plan.plan.diagnostics, plan.plan.diagnostics
+    trains = tuple(run.key for run in plan.plan.runs if run.kind == "train")
+    for item in jobs.admit_plan(folders, plan, run_keys=trains, token=token("train")).items:
+        wait_until(lambda: job_row(host, item.job_id, "succeeded"))
+    evaluations = {run.key: run for run in plan.plan.runs if run.kind == "evaluate"}
+    states = {}
+    for item, key in zip(
+        jobs.admit_plan(folders, plan, run_keys=tuple(evaluations), token=token("read")).items, evaluations, strict=True,
+    ):
+        row = wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] is not None else None)
+        assert row["state"] == "succeeded", row["outcome"]
+        producer = evaluations[key].inputs["subject"].producer
+        with jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id).open_states() as dataset:
+            position = next(name for name in dataset.descriptor.variables if name.endswith("effector~1position"))
+            hand = np.asarray(dataset.data(position))
+            states[producer.step, producer.row] = dataset.data("update").tolist(), hand
+    assert states.keys() == {("train", "rate=base"), ("train", "rate=fast"), ("successor", "default")}
+    (base_updates, base), (fast_updates, fast) = states["train", "rate=base"], states["train", "rate=fast"]
+    assert base_updates == fast_updates == [0, 4]
+    assert not np.allclose(base[0], base[1])
+    assert np.allclose(base[0], fast[0]) and not np.allclose(base[1], fast[1])
+    started_updates, started = states["successor", "default"]
+    assert started_updates == [0]
+    assert np.allclose(started[0], base[1]) and not np.allclose(started[0], base[0])

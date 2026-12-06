@@ -52,8 +52,8 @@ class TrainSchedule:
     start: int
     target: int
     segment_start: int
-    checkpoint_interval: int
     checkpoints: tuple[int, ...]
+    """The updates the run saves, in order; its last is ``target``."""
 
     @property
     def prefix_end(self) -> int:
@@ -62,21 +62,18 @@ class TrainSchedule:
     def blocks(self, *, end: int | None = None) -> Iterator[TrainBlock]:
         """Yield the blocks of a successful segment from its actual start."""
         end = self.target if end is None else end
-        if not self.segment_start <= self.start <= end <= self.target or self.checkpoint_interval < 1:
+        if not self.segment_start <= self.start <= end <= self.target:
             raise ValueError("Train block coordinates do not follow the segment schedule")
         completed = self.start
-        requested = iter(sorted({step for step in self.checkpoints if completed < step < self.target}))
-        next_requested = next(requested, self.target)
+        saved = iter(update for update in self.checkpoints if completed < update < self.target)
+        checkpoint = next(saved, self.target)
         while completed < end:
-            segment_updates = completed - self.segment_start
-            cadence = completed + self.checkpoint_interval - segment_updates % self.checkpoint_interval
-            checkpoint = min(cadence, next_requested, self.target)
             count = min(16, checkpoint - completed)
             limit = min(count, end - completed)
             yield TrainBlock(completed, count, limit, completed + limit == checkpoint)
             completed += limit
-            if completed == next_requested:
-                next_requested = next(requested, self.target)
+            if completed == checkpoint:
+                checkpoint = next(saved, self.target)
 
 
 class CommittedBlock[State](Protocol):

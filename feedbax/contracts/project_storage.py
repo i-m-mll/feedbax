@@ -410,7 +410,7 @@ def _projected_file(
                 if (isinstance(value, Step) and name == "sweep" and isinstance(raw, Sweep)
                     and not observed and not sweep_refines_parent(raw)):
                     continue
-                needed = parent_needed and isinstance(child, dict)
+                needed = parent_needed
                 if key not in encoded and not (observed or needed):
                     continue
                 region = None
@@ -466,12 +466,20 @@ def difference_parent_paths(differences: Differences) -> Iterator[StoredPath]:
 
 
 def document_difference_basis(
-    schema_id: str, base: Payload, parent_paths: Iterable[StoredPath], *, registries: StoredRegionResolver | None = None,
+    schema_id: str, base: Payload, paths: Iterable[StoredPath], *, registries: StoredRegionResolver | None = None,
 ) -> Payload:
-    """Expose the declared object defaults required to apply a based document's paths."""
+    """Expose the declared defaults at ``paths`` (and the objects that hold them) that ``base`` leaves unwritten."""
+    model = stored_document_models().get(schema_id)
+    return declared_basis(model, base, paths, registries=registries) if model is not None else base
+
+
+def declared_basis(
+    model: type[BaseModel], base: Payload, paths: Iterable[StoredPath], *, registries: StoredRegionResolver | None = None,
+) -> Payload:
+    """``base`` with the declared value of ``model`` at each of ``paths`` it leaves unwritten, outermost first."""
     missing: dict[StoredPath, None] = {}
     parents: set[StoredPath] = set()
-    for parts in parent_paths:
+    for parts in paths:
         current: JsonValue = base
         for index, part in enumerate(parts):
             if not isinstance(current, dict):
@@ -481,7 +489,7 @@ def document_difference_basis(
                 parents.update(parts[:end] for end in range(index + 1, len(parts) + 1))
                 break
             current = current[part]
-    if not missing or (model := stored_document_models().get(schema_id)) is None:
+    if not missing:
         return base
     try:
         typed = model.model_validate(base)
@@ -491,13 +499,12 @@ def document_difference_basis(
     if not isinstance(projected, dict):
         return base
 
-    # Insert only declared objects that were absent from the authored base.
     result = deepcopy(base)
     for path in missing:
         candidate: JsonValue = projected
         for part in path:
             candidate = candidate.get(part) if isinstance(candidate, dict) else None
-        if isinstance(candidate, dict):
+        if candidate is not None:
             target = result
             for part in path[:-1]:
                 target = target[part]

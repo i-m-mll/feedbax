@@ -50,6 +50,8 @@ class BackendRecord(StrictModel):
     preferences: Path
     last_seen: Path
     folders: tuple[OpenedFolder, ...]
+    remote_runs: Path | None = None
+    """The app's control socket, where its one owner of remote runs answers; None when the app has no machines."""
 
     @classmethod
     def read(cls, path: Path) -> BackendRecord:
@@ -116,8 +118,12 @@ def _call(control: Path, action: str, body: dict, *, timeout: float) -> dict:
 class Backends:
     """One backend per uv project and one Host for the Studio home."""
 
-    def __init__(self, paths: AppPaths, release: Release, on_exit: Callable[[int | Exception], None]) -> None:
+    def __init__(
+        self, paths: AppPaths, release: Release, on_exit: Callable[[int | Exception], None],
+        *, remote_runs: Path | None = None,
+    ) -> None:
         self._paths = paths
+        self._remote_runs = remote_runs
         self._uv = str(release.resource("uv"))
         self._frontend = release.resource("studio")
         self._host = HostClient(paths.host, interpreter=release.resource("python"))
@@ -188,7 +194,7 @@ class Backends:
             record = BackendRecord(
                 port=endpoint.port, generation=endpoint.generation, session=secrets.token_urlsafe(32),
                 frontend=self._frontend, preferences=self._paths.settings / "studio.json",
-                last_seen=self._paths.last_seen, folders=(),
+                last_seen=self._paths.last_seen, folders=(), remote_runs=self._remote_runs,
             )
             record.write(record_path)
 

@@ -1,13 +1,12 @@
 """Project current Task names onto a saved figure."""
 
 from collections.abc import Mapping
-from string import Formatter
 
 from pydantic import JsonValue
 
 from feedbax.contracts.dataset import CoordinateScalar
 from feedbax.contracts.figure_document import (
-    FigureDocument, FigureLayer, FigurePanel, VariableBinding, dash_coordinate, position_encodings,
+    FigureDocument, FigureLayer, FigurePanel, VariableBinding, dash_coordinate, label_fields, position_encodings,
 )
 from feedbax.contracts.member_stack import MEMBER
 from feedbax.contracts.studio_figure import FigureNames, FigureProduct
@@ -73,12 +72,7 @@ def categorical_axis_fields(panel: FigurePanel, layer: FigureLayer) -> dict[str,
 
 
 def _template_fields(layer: FigureLayer) -> frozenset[str]:
-    if layer.style.label is None:
-        return frozenset()
-    return frozenset(
-        field for _, field, specification, conversion in Formatter().parse(layer.style.label)
-        if field is not None and not specification and not conversion
-    )
+    return frozenset(name for name, plain in label_fields(layer).items() if plain)
 
 
 def legend_coordinate_fields(layer: FigureLayer) -> frozenset[str]:

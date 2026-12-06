@@ -1070,3 +1070,38 @@ def test_equations_balance_diagnostic_uses_authored_names():
     assert "43f0f537" not in detail
     assert "equations=" in detail and "unknowns=" in detail
     assert error.value.address.composites == ("equations",)
+
+
+def test_a_new_document_whose_difference_passes_through_a_list_is_refused_when_written(tmp_path):
+    """Caught: create_files saved a difference through a list index, which failed only later, at composition."""
+    project = _Project(tmp_path, _data())
+    with project.client:
+        def create(path):
+            return project.client.post(f"{_URL}/files", json={"revision": project.snapshot()["revision"], "files": [{
+                "kind": "document", "id": f"{TASK}-2", "document": {
+                    "schema": "feedbax.spec.task_document.v2", "label": "Edited reaches", "base": {"document": TASK},
+                    "differences": {path: {"value": 3}},
+                },
+            }]})
+
+        refused = create("/variables/start/type/shape/0")
+        assert 400 <= refused.status_code < 500, refused.text
+        assert f"{TASK}-2" not in project.project().documents
+        made = create("/fixed_steps")
+        assert made.status_code == 201, made.text
+
+
+def test_a_train_step_s_task_view_opens_while_a_setting_it_requires_is_unbound(tmp_path):
+    """Caught: Studio refused the Task view of a Train step whose required method setting was not yet given."""
+    data = _data()
+    data["steps"]["fee"]["requires"] = ["settings.clip"]
+    project = _Project(tmp_path, data)
+    with project.client:
+        problems = [(problem.step, problem.path) for problem in project.plan().diagnostics if problem.step == "fee"]
+        assert problems == [("fee", "settings.clip")]
+        response = project.client.post(f"{_URL}/authoring/trials", json={
+            "revision": project.snapshot()["revision"], "run": project.run("fee"),
+        })
+        assert response.status_code == 200, response.text
+        assert {variable["id"] for variable in response.json()["variables"]} == {"start", "target"}
+        assert not response.json()["problems"]

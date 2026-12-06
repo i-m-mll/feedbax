@@ -1,6 +1,7 @@
 """The Unix-socket client exercises the detached host and real command workers."""
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -734,7 +735,7 @@ TrainingLoop.run_block = pause_first_update
     app.state.project_plan = ProjectPlanService(app.state.project_folders, service)
     client = TestClient(app)
     raw = document_project(authored_documents())
-    raw["steps"]["train"]["base"]["inline"]["training_config"]["snapshot_interval"] = 1
+    raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"] = [{"every": 1}]
     _save_project(app.state.project_folders, folder, Project.model_validate(raw))
     wrapper = project_root / "metric_wrapper.py"
     wrapper_code = """from feedbax.persistence.train_metrics import MetricDelta
@@ -1201,6 +1202,94 @@ def test_a_host_exits_with_its_owner_and_ends_its_workers(tmp_path, private_host
         owner.kill()
         owner.wait()
     assert wait_until(lambda: not any(psutil.pid_exists(pid) for pid in processes))
+
+
+def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_finds_them(
+    tmp_path, private_hosts, monkeypatch,
+):
+    import math
+
+    from feedbax.host.daemon import Host
+    from feedbax.host.io import OWNER_ENV
+
+    root = private_hosts / "host"
+    client = HostClient(root, interpreter=None)
+    queued = run_job("queued", "")
+
+    def ended(pid):
+        # The Host ran in this process, so its ended workers stay zombies of this process.
+        try:
+            return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
+
+    async def main():
+        monkeypatch.delenv(OWNER_ENV)
+        host = Host(root, idle_exit_seconds=math.inf)
+        monkeypatch.setenv(OWNER_ENV, str(os.getpid()))
+        ticks = 0
+        tick = host._tick
+
+        def counted(**kwargs):
+            nonlocal ticks
+            ticks += 1
+            tick(**kwargs)
+
+        host._tick = counted
+        task = asyncio.create_task(host.run())
+        workers = []
+        try:
+            await wait_until_async(host.address.exists)
+            await asyncio.to_thread(client.policy, compute=1)
+            held, processes = await asyncio.to_thread(_started_with_a_live_job, client, tmp_path)
+            workers.extend(pid for pid in processes if pid != os.getpid())
+            await asyncio.to_thread(admit, client, "queued", queued)
+            host.idle_exit_seconds = 0
+            seen = ticks
+            await wait_until_async(lambda: ticks >= seen + 3 or task.done())
+            assert not task.done()
+            await asyncio.to_thread(client.stop, [held.id], "force")
+            await asyncio.wait_for(task, HANG_SECONDS)
+            await wait_until_async(lambda: all(ended(pid) for pid in workers))
+            return held
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            for pid in workers:
+                # A group whose leader is a zombie refuses signals on macOS.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(pid, signal.SIGKILL)
+
+    held = asyncio.run(main())
+    successor = HostClient(root, interpreter=Path(sys.executable))
+    assert job_row(successor, held.id, "stopped")
+    assert job_row(successor, queued.id, "succeeded")
+
+
+def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(private_hosts, monkeypatch):
+    """As when a client arrives while an idle Host is exiting: its first start finds the root held."""
+    import fcntl
+
+    from feedbax.host import client as client_module
+
+    root = private_hosts / "host"
+    root.mkdir(mode=0o700)
+    launched = []
+    launch = client_module.launch_host
+
+    def recorded(*args, **kwargs):
+        launched.append(launch(*args, **kwargs))
+        return launched[-1]
+
+    monkeypatch.setattr(client_module, "launch_host", recorded)
+    client = HostClient(root, interpreter=Path(sys.executable))
+    with ThreadPoolExecutor(1) as pool:
+        with (root / "host.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            answer = pool.submit(client.ping)
+            wait_until(lambda: launched and launched[0].poll() is not None)
+        assert answer.result(timeout=HANG_SECONDS)["pid"] == launched[-1].pid
+    assert len(launched) == 2
 
 
 @pytest.mark.parametrize("removal", ["rename", "delete"])

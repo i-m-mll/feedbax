@@ -392,7 +392,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     definition = _saved_light_definition()
     definition["steps"] = {step: definition["steps"][step] for step in ("train", "baseline")}
     training = definition["steps"]["train"]["base"]["inline"]["training_config"]
-    training.update(n_batches=6, snapshot_interval=2)
+    training.update(n_batches=6, checkpoints=[{"every": 2}])
     subject = definition["steps"]["baseline"]["inputs"]["subject"]
     subject["checkpoint"] = "last"
     train = RunKey("default", "train", "default")

@@ -357,7 +357,7 @@ def encode(
     if isinstance(value, (tuple, list)):
         shape = _container_annotation(annotation, type(value))
         return [
-            encode(item, _sequence_annotation(shape, index), pins, explicit=explicit)
+            encode(item, _sequence_annotation(shape, index), pins, explicit=explicit, untagged_family=untagged_family)
             for index, item in enumerate(value)
         ]
     if isinstance(value, Enum):
@@ -431,7 +431,7 @@ def decode(
         if get_origin(shape) is not list:
             shape = _container_annotation(annotation, tuple)
         return [
-            decode(item, _sequence_annotation(shape, index), pins)
+            decode(item, _sequence_annotation(shape, index), pins, untagged_family=untagged_family)
             for index, item in enumerate(value)
         ]
     return value
@@ -494,7 +494,7 @@ def describe_models(roots: Iterable[type[BaseModel]]) -> dict[str, Any]:
             if families := _union_families(member):
                 row["families"] = sorted(families)
             if (untagged := _untagged_family(annotation, name)) is not None:
-                if untagged not in _model_choices(member) or _family(untagged) not in families:
+                if _family(untagged) not in families:
                     raise ValueError(f"Unknown untagged family in {annotation.__name__}.{name}")
                 row["untagged_family"] = _family(untagged)
             if values := _enumerated_values(member):

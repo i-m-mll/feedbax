@@ -17,7 +17,7 @@ from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.host import HostClient
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, take_custody
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -71,7 +71,7 @@ def _write_project(folders, project, store, *, evaluate_request=None):
         settings={"learning_rate": 0.03, "limit": 0.25},
         seed=19,
     )
-    authored["training_config"].update(n_batches=_TOTAL, batch_size=2, snapshot_interval=2, replicates=_REPLICATES)
+    authored["training_config"].update(n_batches=_TOTAL, batch_size=2, checkpoints=[{"every": 2}], replicates=_REPLICATES)
     task = raw["documents"][authored["trial_documents"]["task"]["document"]]["payload"]
     task["epochs"]["move"]["end"]["length"] = "6 st"
     receiver = deepcopy(authored)
@@ -213,9 +213,10 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     local_plan = _write_project(folders, project, tmp_path / "local-results")
     destination = ImmutableArtifactBlobProvider(local_plan.store_path)
     local_jobs = JobService(local, registries)
-    collected = local_jobs.collect_train_attempt(
-        source, stopped, project=local_plan.project_id, store=destination.root, project_root=local_plan.project_root,
-    )
+    take_custody(source, stopped, project=local_plan.project_id, store=local_plan.store_path)
+    collected = local_jobs.mirror_session_attempt(
+        stopped, project=local_plan.project_id, store=local_plan.store_path, project_root=local_plan.project_root,
+    ).activity
     assert collected.can_resume and collected.job_id == stopped_id
     stopped_entry = read_train_job(destination, stopped_id)
     stopped_prefix = stopped_entry.recovery.metrics_prefix

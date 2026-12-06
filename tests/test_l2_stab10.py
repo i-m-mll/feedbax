@@ -18,6 +18,7 @@ from feedbax.builtins.training import StandardTrainingSettings
 from feedbax.contracts.method_checkpoint import MethodCheckpointClock, MethodCheckpointIdentity
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelDocument
+from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource
 from feedbax.contracts.model_values import model_owner_problem
 from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.semantic_values import semantic_key
@@ -25,6 +26,8 @@ from feedbax.contracts.task_document import TaskDocument
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.host.method_checkpoint import read_method_checkpoint, write_method_checkpoint
 from feedbax.host.model_checkpoint import SemanticModelWriter
+from feedbax.host.model_input import prepare_model_task
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.array_container import decode_array_container
 from feedbax.runtime.raw_state import bind_raw_state
 from feedbax.tasks.document import TaskParameters
@@ -259,6 +262,40 @@ def test_stab10_trains_and_restores_a_semantic_checkpoint(tmp_path):
         return trial.retained, trial.history
 
     assert eqx.tree_equal(rollout(trained), rollout(restored), typematch=True)
+
+
+def test_a_float32_checkpoint_restores_into_a_64_bit_pairing(tmp_path):
+    """A 64-bit Analyze pairs a float32-trained checkpoint, whose stored graph records float32 delay carries, with its
+    Task, and computes with the checkpoint's values in 64 bits."""
+    model, task, objective = _model(), _task(), _objective()
+    bundle = load_application().bundle
+
+    def readout(graph):
+        return graph.nodes["controller"].nodes["readout"].layer.weight
+
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    with jax.enable_x64(False):
+        trained = _realize(model, task, objective, bundle, 19).executable
+        learned = jnp.linspace(-0.5, 0.5, readout(trained.graph).size).reshape(readout(trained.graph).shape)
+        writer = SemanticModelWriter.for_graph(trained.resolved.graph, store, bundle.components)
+        assert writer is not None
+        published = writer.publish_to(
+            store, (eqx.tree_at(readout, trained.graph, learned),), templates=(trained.graph,),
+            replica_ids=("0",), root_id="learned", root_kind="logical-ref",
+        )
+    source = CheckpointModelSource(
+        tree=published.tree, encoding=published.encoding, initial=InitialModelSource(document=model),
+    )
+    with jax.enable_x64(True):
+        paired = prepare_model_task(source, task, registry=bundle, artifacts=store, objective=objective)
+        assert not isinstance(paired, tuple), paired
+        restored = readout(paired.model.graph)
+        assert restored.dtype == jnp.float64
+        np.testing.assert_allclose(restored, learned, rtol=1e-7)
+        trial = paired.paired.execution.evaluate(
+            paired.model.graph, paired.paired.objective, TaskParameters(), key=jax.random.key(13), trial_ids=("0",),
+        )
+        assert trial.objective.loss.dtype == jnp.float64 and np.isfinite(trial.objective.loss)
 
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])

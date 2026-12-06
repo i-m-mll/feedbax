@@ -30,7 +30,7 @@ def _train_definition():
     target["value"] = "[0.18 m, 0.05 m]"
     model = documents[trial["model"]["document"]]["payload"]
     model["interior"]["components"]["plant"]["fields"]["mass"] = 1.25
-    inline["training_config"]["snapshot_interval"] = 1
+    inline["training_config"]["checkpoints"] = [{"every": 1}]
     return project
 
 

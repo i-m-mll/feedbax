@@ -26,12 +26,14 @@ if TYPE_CHECKING:
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
     from feedbax.runtime.graph import Graph
     from feedbax.execution.trial_execution import TrialExecution
-    from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, VerifiedTrainBinding
+    from feedbax.contracts.operation import DatasetPort
+    from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, ResolvedTrainBinding, VerifiedTrainBinding
     from feedbax.training.method_runtime import TrainingLoop
     from feedbax.training.methods import TrainingState
     from feedbax.host.model_checkpoint import SemanticModelWriter
     from feedbax.training.train_driver import TrainSchedule
     from feedbax.persistence.train_metrics import MetricArrays
+    from feedbax.dataset import Dataset
 
 
 _warm_registries: ApplicationRegistryBundle | None = None
@@ -219,11 +221,40 @@ class _PreparedTrain:
     starting_metrics: ContentObjectRef | None
 
 
+def bind_train_datasets(
+    launch: ResolvedTrainBinding, views: ExitStack, *, ports: Mapping[str, DatasetPort],
+) -> dict[str, Dataset]:
+    """Open the Dataset each declared role reads, from the producer receipts the Host delivered."""
+    from feedbax.analysis.operation_inputs import verify_dataset
+    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import open_stored_dataset
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.persistence.effective_success import SuccessView
+
+    references = launch.canonical_request.datasets
+    if launch.dataset_inputs.keys() != {reference.request_id for reference in references.values()}:
+        raise ValueError("Train delivery does not bind exactly the producers of its dataset inputs.")
+    store = ImmutableArtifactBlobProvider(launch.manifest_root)
+    view = SuccessView(store)
+    decoded = view.read_request(launch.request)
+    datasets = {}
+    for role, reference in references.items():
+        (member,) = decoded.inputs[role]
+        bound = view.resolve(decoded, member, launch.dataset_inputs[reference.request_id])
+        dataset = views.enter_context(open_stored_dataset(store, dataset_member(bound)))
+        try:
+            verify_dataset(dataset, ports[role], check_dtypes=True)
+        except ValueError as error:
+            raise ValueError(f"/inputs/{role}: {error}") from error
+        datasets[role] = dataset
+    return datasets
+
+
 def _prepare_train(
     launch: BoundStudioTrainingJobInput, *, binding: VerifiedTrainBinding,
     registries: ApplicationRegistryBundle, producer: PublishedTrainingCheckpoint | None,
     resumed: bool, source_spec: DocumentTrainingRequestSpec | None, phase: Callable[[str], None],
-    producer_model_store: ImmutableArtifactBlobProvider | None = None,
+    producer_model_store: ImmutableArtifactBlobProvider | None = None, datasets: Mapping[str, Dataset] | None = None,
 ) -> _PreparedTrain:
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.loaded_model import ImportedModelSource, decode_imported_model_document
@@ -398,12 +429,16 @@ def _prepare_train(
     phase("compiling")
     schedule = TrainSchedule(
         start=clock.completed_updates, target=spec.target_total, segment_start=clock.segment_start,
-        checkpoint_interval=config.snapshot_interval, checkpoints=launch.checkpoint_catalog,
+        checkpoints=tuple(
+            update for update in spec.saved_updates(launch.checkpoint_catalog)
+            if update > clock.completed_updates or not resumed
+        ),
     )
     with numerical_work():
         loop = TrainingLoop(
             method, settings, execution=execution, objective=objective, batch_size=config.batch_size,
             seed=clock.seed, replica_ids=replica_ids, start_step=clock.schedule_origin, sample_at=schedule.prefix_end,
+            datasets=datasets,
         )
 
     return _PreparedTrain(
@@ -426,6 +461,7 @@ def _run(
     from feedbax.contracts.base import Provenance, sha256_file, utc_now
     from feedbax.contracts.canonical_json import canonical_json_v2_bytes
     from feedbax.contracts.effective_success import RequestObject
+    from feedbax.contracts.request_refs import ProductRef
     from feedbax.contracts.manifest import (
         InheritedTerminalCheckpoint,
         TrainingRunCertification,
@@ -435,6 +471,7 @@ def _run(
         training_run_manifest_id,
     )
     from feedbax.persistence.manifest_index import write_manifest
+    from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.method_checkpoint import MethodCheckpointIdentity
     from feedbax.contracts.strict_json import strict_json_loads
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
@@ -492,13 +529,16 @@ def _run(
     if launch.checkpoint_input is not None:
         raise ValueError("The Host delivery owns the resolved Train checkpoint input.")
 
-    dependencies = (
-        read_completion_bindings()["bindings"] if current_delivery().completion_bindings is not None else []
-    )
+    delivered = read_completion_bindings() if current_delivery().completion_bindings is not None else {}
+    dependencies = delivered.get("bindings", [])
+    launch = launch.model_copy(update={"dataset_inputs": {
+        request: ContentObjectRef.model_validate(receipt) for request, receipt in delivered.get("origins", {}).items()
+    }})
     resume = launch.resume
-    source_launch = None
+    source_spec = source_request = started = None
     collected = None
     checkpoint_ref = launch.canonical_request.checkpoint
+    start = launch.canonical_request.start
     if launch.collected_resume is not None:
         if dependencies or launch.collected_resume == job_id:
             raise CompletionFileError("Collected Resume has conflicting recovery authority.")
@@ -512,6 +552,21 @@ def _run(
             collected.recovery.content, store, owner=job_id,
         ))
         resume = PublishedTrainingCheckpoint(checkpoint_root=source, completed_updates=updates, pointer=pointer)
+    elif start is not None:
+        if dependencies:
+            raise CompletionFileError("A Train started from the Store has no predecessor delivery.")
+        if resume is None:
+            from feedbax.persistence.train_start import verify_train_start
+
+            assert isinstance(checkpoint_ref, ProductRef)
+            parent, source_spec = verify_train_start(store, start, checkpoint_ref)
+            source_request = parent.request
+            started = PublishedTrainingCheckpoint(
+                checkpoint_root=recovery_views.enter_context(
+                    materialize_checkpoint_content(start.content, store, owner=job_id),
+                ),
+                completed_updates=start.pointer.completed_updates, pointer=start.pointer,
+            )
     elif checkpoint_ref is not None:
         if len(dependencies) != 1:
             raise CompletionFileError("Train requires one bound predecessor checkpoint.")
@@ -521,6 +576,11 @@ def _run(
         if resume is None:
             scope = "full" if policy is not None and policy.state == "preserve" else "model_only"
             source_launch = verify_bound_training_completion(manifest_root, product, scope=scope)
+            source_spec = source_launch.spec
+            source_request = RequestObject(
+                id=source_launch.request_id, object=source_launch.canonical_request.request,
+                documents=source_launch.canonical_request.documents,
+            )
         launch = launch.model_copy(update={"checkpoint_input": PinnedTrainCheckpoint(
             producer_job_id=product["producer_job_id"],
             receipt=product["receipt"],
@@ -552,11 +612,17 @@ def _run(
     checkpoints = []
     checkpoint_proofs: dict[str, tuple[ContentTreeRef | None, ContentObjectRef | None]] = {}
     latest_metric_arrays: MetricArrays = {}
+    dimensioned: set[tuple[str, ...]] = set()
+
+    def shown_summary(arrays: MetricArrays) -> dict[str, Any]:
+        return summary_metrics({path: array for path, array in arrays.items() if path not in dimensioned})
+
     metric_prefix = None
     method_provenance = asdict(method.source) | {"key": method.key}
     provenance = {"method": method_provenance, "request_id": launch.request_id, "binding_sha256": binding_sha256}
-    if launch.checkpoint_input is not None:
-        provenance["checkpoint_initialization"] = checkpoint_reference(launch.checkpoint_input.checkpoint).model_dump(mode="json")
+    initial = launch.checkpoint_input.checkpoint if launch.checkpoint_input is not None else started
+    if initial is not None:
+        provenance["checkpoint_initialization"] = checkpoint_reference(initial).model_dump(mode="json")
     if resume is not None:
         provenance["recovery"] = checkpoint_reference(resume).model_dump(mode="json")
 
@@ -574,7 +640,7 @@ def _run(
             failure_kind="nan_guard" if kind == "diverged" else None,
             checkpoint_custody=committed,
             artifacts=[train_metric_artifact(metric_prefix, replica_ids)] if metric_prefix is not None else [],
-            summary_metrics=summary_metrics(latest_metric_arrays), metadata={"error": error} if error else {},
+            summary_metrics=shown_summary(latest_metric_arrays), metadata={"error": error} if error else {},
             provenance=Provenance(metadata=provenance),
             inherited_terminal_checkpoint=inherited,
             terminal_certification=TrainingRunCertification(
@@ -590,17 +656,20 @@ def _run(
         return {"manifest_id": manifest_id, "manifest_sha256": sha256(raw).hexdigest()}
 
     try:
-        producer = resume or (launch.checkpoint_input.checkpoint if launch.checkpoint_input is not None else None)
+        producer = resume or initial
         prepared = _prepare_train(
             launch, binding=trial_binding, registries=registries, producer=producer, resumed=resume is not None,
-            source_spec=source_launch.spec if source_launch is not None else None, phase=events.phase,
+            source_spec=source_spec, phase=events.phase,
             producer_model_store=store if collected is None else None,
+            datasets=bind_train_datasets(launch, recovery_views, ports=method.inputs),
         )
         state, loop = prepared.state, prepared.loop
         execution, writer, templates = prepared.execution, prepared.model_writer, prepared.templates
         completed = prepared.clock.completed_updates
         seed = prepared.clock.seed
         metric_prefix = prepared.starting_metrics if resume is not None else None
+        descriptions = method.metric_descriptions(spec.trial_documents.objective, trial_binding.settings)
+        dimensioned.update(description.path for description in descriptions if description.dims)
         inherited_metrics = read_metric_prefix(
             store, metric_prefix, completed=completed, origin=prepared.clock.segment_start,
         )
@@ -609,20 +678,14 @@ def _run(
             pass
         replay_checkpoint = None
         if producer is not None:
-            if resume is not None:
+            if resume is not None and prepared.clock.completed_updates > prepared.clock.segment_start:
                 if prepared.starting_validity is None:
                     raise ValueError("Resume checkpoint does not retain its executed prefix evidence.")
                 set_execution_prefix(checkpoint_evidence(store, prepared.starting_validity))
-            source_request = None
-            if source_launch is not None:
-                source_request = RequestObject(
-                    id=source_launch.request_id, object=source_launch.canonical_request.request,
-                    documents=source_launch.canonical_request.documents,
-                )
             replay_checkpoint = CheckpointStart(
                 kind="resume" if resume is not None else "predecessor",
                 pointer=producer.pointer,
-                content=(collected.recovery.content if collected is not None else
+                content=(collected.recovery.content if collected is not None else start.content if start is not None and resume is None else
                          bind_method_checkpoint_content(producer.checkpoint_root, producer.pointer, store, model_store=store)),
                 source_request=source_request,
             )
@@ -643,7 +706,7 @@ def _run(
         events.phase("running")
         events.append("progress", {
             "completed_updates": completed, "total_updates": target, "elapsed_seconds": events.elapsed(),
-            "metrics": summary_metrics(latest_metric_arrays),
+            "metrics": shown_summary(latest_metric_arrays),
         })
         evaluate_checkpoint = None
         if current_delivery().live_evaluate is not None:
@@ -661,6 +724,7 @@ def _run(
         last_progress = float("-inf")
         last_frame = -1
         labels = method.metric_labels(spec.trial_documents.objective)
+        shown = {path for path, _ in labels}
         metric_problem: str | None = None
 
         def publish_progress() -> None:
@@ -670,18 +734,22 @@ def _run(
                 reductions = {}
                 for arrays in pending:
                     for path, array in arrays.items():
+                        if path not in shown:
+                            continue
                         reduction = reductions.get(path)
                         for value in array.tolist():
                             reduction = _accumulate_metric(reduction, value)
                         reductions[path] = reduction
-                if reduction_start == start_boundary and (undeclared := undeclared_metrics(labels, reductions)):
+                if reduction_start == start_boundary and (
+                    undeclared := undeclared_metrics(delta.descriptions, pending[0])
+                ):
                     metric_problem = (
                         f"{method.label or method.key} reports {', '.join('.'.join(path) for path in undeclared)}, "
                         "which it does not declare."
                     )
                 events.append("progress", {
                     "completed_updates": completed, "total_updates": target,
-                    "elapsed_seconds": last_progress, "metrics": summary_metrics(latest_metric_arrays),
+                    "elapsed_seconds": last_progress, "metrics": shown_summary(latest_metric_arrays),
                     "metric_interval": {
                         "start_exclusive": reduction_start, "end_inclusive": completed,
                         "series": [
@@ -739,7 +807,10 @@ def _run(
             }})
             last_frame = completed
 
-        delta = MetricDelta(start=completed, previous=metric_prefix, inherited=latest_metric_arrays)
+        delta = MetricDelta(
+            start=completed, previous=metric_prefix, inherited=latest_metric_arrays,
+            descriptions=descriptions,
+        )
 
         def record_block(block, batch) -> None:
             nonlocal state, completed, latest_metric_arrays
@@ -760,6 +831,8 @@ def _run(
             with numerical_work():
                 return loop.run_block(current, completed=block.completed, count=block.count)
 
+        if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
+            commit_checkpoint(False)
         progress = drive_train(
             prepared.schedule, state,
             step=run_numerical_block,

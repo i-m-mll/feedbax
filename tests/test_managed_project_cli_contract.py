@@ -412,8 +412,14 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     assert checked.verified_objects == 1 and problems == []
     project_errors = {}
     for name in cases.keys() - {"describe", "check"}:
-        model = cases[name][0] if name != "run" else None
-        result, problems = call([name, str(walkthrough), "--json"], 2, model)
+        if name == "run":
+            submission, problems = call([name, str(walkthrough), "--json"], 1, StudioJobSubmission)
+            refused = {item.run_key for item in submission.items if item.disposition == "rejected"}
+            assert refused == {'["default","analyze","default"]'}, submission.items
+            problems = [problem for problem in problems if problem.code != "admission_rejected"]
+            result = None
+        else:
+            result, problems = call([name, str(walkthrough), "--json"], 2, cases[name][0])
         project_errors[name] = problems
         assert any(
             problem.address == "steps/analyze.json"

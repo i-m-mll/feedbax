@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from string import Formatter
 from typing import Annotated, Generic, Literal, TypeVar, get_args
 
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
@@ -267,6 +268,28 @@ def dash_encoding(layer: FigureLayer) -> Encoding | None:
 def dash_coordinate(layer: FigureLayer) -> Name | None:
     encoding = dash_encoding(layer)
     return encoding.variable if isinstance(encoding, VariableBinding) else encoding
+
+
+def label_fields(layer: FigureLayer) -> dict[str, bool]:
+    """The fields the layer's label prints, each with whether it prints one plainly (with no format or conversion)."""
+    if layer.style.label is None:
+        return {}
+    fields: dict[str, bool] = {}
+    for _, field, specification, conversion in Formatter().parse(layer.style.label):
+        if field is not None:
+            name = field.partition(".")[0].partition("[")[0]
+            fields[name] = fields.get(name, False) or not (specification or conversion)
+    return fields
+
+
+def _label_error(layer: FigureLayer) -> FigureBindingError | None:
+    printed = set(layer.group) | {dash_coordinate(layer)}
+    if unknown := [name for name in label_fields(layer) if name not in printed]:
+        return FigureBindingError(
+            f"layers.{layer.name}.style.label",
+            f"The label names {', '.join(map(repr, unknown))}, which the layer does not group by.",
+        )
+    return None
 
 
 class StoredFigurePanel(StrictModel):
@@ -590,6 +613,9 @@ def figure_binding_errors(
         return (FigureBindingError("data", f"Missing figure data roles: {sorted(missing)}"),)
     errors = []
     for layer in figure.layers:
+        if (error := _label_error(layer)) is not None:
+            errors.append(error)
+            continue
         schema = schemas[layer.role]
         if isinstance(schema, DatasetPort):
             refused = [

@@ -37,6 +37,9 @@ POLL_SECONDS = 0.20
 TERM_GRACE = 2
 SHUTDOWN_MODES = ("defer", "checkpoint", "force", "interrupt")
 RESERVE_BYTES = 2 * 1024 * 1024
+# Long enough to keep warm workers for a run started minutes after the last, short enough that an unused Host's
+# workers do not hold memory for hours.
+IDLE_EXIT_SECONDS = 600.0
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
     "record_get", "record_get_many", "checkpoint_for_export",
@@ -74,14 +77,25 @@ def _runtime_inventory() -> HostRuntime:
 
 
 class Host:
-    def __init__(self, root: Path, *, required_expiry_ms: int | None = None, executor: Executor | None = None):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        required_expiry_ms: int | None = None,
+        idle_exit_seconds: float = IDLE_EXIT_SECONDS,
+        executor: Executor | None = None,
+    ):
         self.root = private_directory(root)
         identity = os.stat(root)
         self.root_identity = (identity.st_dev, identity.st_ino)
         if not local_filesystem(root):
             raise OSError(f"Host state root must be on a local filesystem: {root}")
         self.lock = (root / "host.lock").open("a")
-        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.lock.close()
+            raise HostError("root_held", f"Another Host holds {root}.") from None
         self.source = host_source()
         self.session = SessionFence.load(root)
         if required_expiry_ms is not None:
@@ -136,6 +150,8 @@ class Host:
         self.identity_errors: set[str] = set()
         self.publication_errors: dict[str, str] = {}
         self.last_clock_delta = time.time() - time.monotonic()
+        self.idle_exit_seconds = idle_exit_seconds
+        self.last_used = time.monotonic()
 
     def _session_stream_id(self, session_id: str) -> str:
         """Bind cursor identity to the database that stores the event stream."""
@@ -353,6 +369,27 @@ class Host:
             return f"Host owner {self.owner} exited"
         return None
 
+    def _idle(self) -> bool:
+        """Whether this Host has outlived its use: it has had no work and no client for the idle grace period.
+
+        Only an ownerless Host outside a venue ends this way. An owned Host ends with its owner, and a venue's
+        watchdog keeps its Host until the venue's cutoff.
+        """
+        if self.owner is not None or self.session is not None:
+            return False
+        now = time.monotonic()
+        busy = (
+            self.connections or self.retiring_groups
+            or any(worker.job_id is not None for worker in self.workers.values())
+            or self.store.db.execute(
+                "SELECT 1 FROM jobs WHERE state IN (?, ?, ?, ?) LIMIT 1", LIVE_STATES,
+            ).fetchone() is not None
+        )
+        if busy:
+            self.last_used = now
+            return False
+        return now - self.last_used >= self.idle_exit_seconds
+
     def _watch_owner(self) -> None:
         if self.owner is None:
             return
@@ -414,6 +451,8 @@ class Host:
                     return
             elif row["request"].startswith("evaluate:") and (launch["payload"].get("canonical_request") or {}).get("model") is not None:
                 model_subject = self.store.synthesized_subject(row, launch["payload"])
+            elif row["request"].startswith("train:"):
+                origins = self.store.train_dataset_origins(row, launch["payload"])
             self.store.verify_completion_bindings(row, launch, bindings)
         except CompletionFileError as error:
             with self.store.db:
@@ -815,6 +854,11 @@ class Host:
                 continue
             recovering = False
             await self._announce()
+            if self._idle():
+                print(
+                    f"No job or client for {self.idle_exit_seconds:g} s; exiting.", file=sys.stderr, flush=True,
+                )
+                return
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=POLL_SECONDS)
             except TimeoutError:
@@ -991,6 +1035,7 @@ class Host:
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         # Registered at the accept itself: a shutdown that begins before the handler first runs still finds it.
         self.connections.add(writer)
+        self.last_used = time.monotonic()
         return self.serve(reader, writer)
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1036,6 +1081,7 @@ class Host:
             finally:
                 self.requests.discard(request)
                 self.connections.discard(writer)
+                self.last_used = time.monotonic()
             if exiting:
                 self.shutdown_acknowledged = True
                 self.wake.set()

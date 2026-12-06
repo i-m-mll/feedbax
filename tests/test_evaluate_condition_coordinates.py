@@ -515,3 +515,31 @@ def test_figure_splits_stacked_trial_coordinates_only_where_they_vary():
     assert error.value.path == "layers.samples.group"
     with pytest.raises(ValueError, match="Member labels collide.*condition"):
         stack([-2, 2], outer="condition")
+
+
+@pytest.mark.parametrize("held", [
+    {"short": {"value": 5, "label": "Short"}, "medium": {"value": 10, "label": "Medium"}, "long": 15},
+    "linspace(5, 15, 3)",
+], ids=["named", "sequence"])
+def test_a_family_index_reaches_operations_as_its_values_and_figures_as_its_labels(held):
+    """An index written with scalar values is grouped by those values, and its names are only labels."""
+    raw = _project()
+    raw["documents"]["loads"]["payload"]["entries"] = {"pulse": {"label": "Pulse", "over": {"held": held}}}
+    coordinate = listed_set_family_key("load", "held")
+    analysis = raw["documents"]["speed-analysis"]["payload"]
+    analysis["operations"]["by-held"] = {
+        "label": "Speed by hold", "operation": "feedbax.summarize",
+        "inputs": {"dataset": {"element": "speed", "product": "speed"}},
+        "params": {"variable": "speed", "over": ["trial"], "by": [coordinate], "ddof": 0},
+    }
+    analysis["views"] = {}
+    plan = compile_project(Project.model_validate(raw), operations=_operations())
+    assert not plan.diagnostics, plan.diagnostics
+    row = plan.row(RunKey("default", "analyze", "default"))
+    speed = row.dataset_outputs["speed"]["speed"]
+    summary = row.dataset_outputs["by-held"]["summary"]
+    assert speed.coordinates[coordinate].dtype == summary.coordinates[coordinate].dtype == "int"
+    assert summary.coordinates[coordinate].inline_values == (5, 10, 15)
+    assert set(speed.coordinates[coordinate].inline_values) == {5, 10, 15}
+    labels = {"5": "Short", "10": "Medium", "15": "long"} if isinstance(held, dict) else None
+    assert speed.value_labels.get(coordinate) == summary.value_labels.get(coordinate) == labels

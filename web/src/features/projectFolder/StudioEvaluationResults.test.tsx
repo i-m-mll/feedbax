@@ -10,7 +10,7 @@ it('reports the pending Train update and shows overhead only for a measured over
   const key = { variant: 'default', step: 'validation', row: 'default' };
   const evaluation: StudioSavedEvaluationRow = {
     key, request_id: 'evaluate:validation', status: 'queued', reason: null, can_run: true, trials: 0, result: null,
-    checkpoint_rule: { every: 7 },
+    checkpoint_rule: [{ every: 7 }],
     checkpoint_series: { subject: { ...key, step: 'train-main' }, requested: [7, 14] },
     checkpoint_attempt: {
       job_id: 'evaluation',

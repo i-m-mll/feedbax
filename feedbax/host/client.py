@@ -19,6 +19,7 @@ from feedbax.host.io import encode, private_directory, receive, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
     MAX_RPC_BYTES,
+    ROOT_HELD_EXIT,
     VERSION,
     Edge,
     EventPage,
@@ -126,7 +127,8 @@ def owned_host(root: Path, interpreter: Path, *, mode: ShutdownMode = "interrupt
     """Start the Host at the private `root` under `interpreter` and end it, with its jobs and workers, when the
     block exits.
 
-    The creator of a private root owns its Host. The default root's Host belongs to no client and outlives them.
+    The creator of a private root owns its Host. The default root's Host belongs to no client: it outlives them while it
+    has jobs, and exits once it has had neither jobs nor clients for a while.
     """
     client = HostClient(root, interpreter=interpreter)
     client.ping()
@@ -198,7 +200,12 @@ class HostClient:
                     return self._connect(timeout)
                 except (FileNotFoundError, ConnectionRefusedError) as error:
                     # The started process may lose the lock to another Host, which is then the one to wait for.
-                    starting = process.returncode is None or self._host_lock_held()
+                    # That Host may be exiting, idle, and release the root unanswered; then start another.
+                    held = self._host_lock_held()
+                    if process.returncode == ROOT_HELD_EXIT and not held and time.monotonic() < deadline:
+                        process = launch_host(self.root, self.interpreter)
+                        continue
+                    starting = process.returncode is None or held
                     if not starting or time.monotonic() >= deadline:
                         raise HostError(
                             "unavailable", f"Host did not start. See {self.root / 'host.log'}."

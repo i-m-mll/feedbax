@@ -34,13 +34,13 @@ from feedbax.validity.recording import (
 
 if TYPE_CHECKING:
     from feedbax.runtime.graph import Graph
-    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.application.bundle import ApplicationRegistryBundle
 
 
 def live_evaluation_callback(
     launch: BoundStudioTrainingJobInput, events: _Events, *, registry: ApplicationRegistryBundle,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> Callable[[PublishedTrainingCheckpoint, tuple[Graph, ...]], None] | None:
     delivery = current_delivery()
     if delivery.live_evaluate is None:

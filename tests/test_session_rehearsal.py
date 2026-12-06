@@ -25,7 +25,7 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration, project_declaration_name
 from feedbax.planner.project_plan import RunKey
 from feedbax.host import HostError
-from feedbax.jobs import JobService
+from feedbax.jobs import JobService, take_custody
 from feedbax.orchestration.session import (
     KeepOpen, ProviderResource, SessionAuthorization, SessionDriver, SessionError, SessionRequest,
 )
@@ -37,7 +37,7 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
 from tests.test_canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.host import HELD_UNTIL_STOPPED, admit, run_job, until_exists, wait_until
@@ -169,7 +169,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(host, tmp_path, monkeyp
         # Advance the same observer the app runs in the background, at deterministic boundaries.
         with TestClient(create_app(projects_dir=tmp_path / "projects")) as client:
             app = client.app
-            app.state.remote_runs = remote
+            app.state.remote_runs = ProjectRemoteRuns(remote)
             remote.observe(app.state.project_folders, app.state.job_service)
             rows = {row["job_id"]: row for row in client.get("/api/jobs").json()["jobs"] if row["job_id"] in ids}
             assert rows.keys() == set(ids)
@@ -350,8 +350,9 @@ TrainingLoop.run_block = execute
         local_jobs = _jobs(host)
 
         def collect(attempt):
-            result = local_jobs.collect_session_attempt(
-                source, attempt, project=project_id, store=destination_store, project_root=local_plan.project_root,
+            take_custody(source, attempt, project=project_id, store=destination_store)
+            result = local_jobs.mirror_session_attempt(
+                attempt, project=project_id, store=destination_store, project_root=local_plan.project_root,
             )
             assert result.activity.target == state.placement
             assert result.activity.submitted_at_ms == attempt["submitted_at_ms"]

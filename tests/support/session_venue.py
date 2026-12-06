@@ -45,10 +45,12 @@ class LocalVenueProvider:
     enforces_cutoff = True
     supports_idle_close = False
 
-    def __init__(self, root: Path, *, rate: int = 3_600_000):
+    def __init__(self, root: Path, *, rate: int = 3_600_000, host_environment: dict[str, str] | None = None):
+        """``host_environment`` adds to the venue Host's environment, as a venue's provisioning would."""
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self.rate = rate
+        self.host_environment = host_environment or {}
 
     def hourly_microusd(self, request: SessionRequest) -> int:
         return self.rate
@@ -114,7 +116,7 @@ class LocalVenueProvider:
             process = subprocess.Popen(
                 [sys.executable, "-m", "feedbax.host", "--root", str(directory / "host")],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                env=environment | {TOKEN_ENV: host_token},
+                env=environment | self.host_environment | {TOKEN_ENV: host_token},
             )
         threading.Thread(target=process.wait, daemon=True).start()
         write_json(directory / "host-process.json", {"pid": process.pid, "token": host_token})

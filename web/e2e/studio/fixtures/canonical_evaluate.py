@@ -56,7 +56,7 @@ def _evaluation_step(label: str):
 
 def _evaluation_project():
     raw = document_project(authored_documents())
-    raw["steps"]["train"]["base"]["inline"]["training_config"]["snapshot_interval"] = 1
+    raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"] = [{"every": 1}]
     baseline = _evaluation_step("Baseline")
     raw["steps"].update({
         "baseline": baseline,
@@ -305,7 +305,7 @@ def walkthrough_files(batches: str | None = None):
 
 def series_files():
     files = walkthrough_files("4")
-    files[-1]["step"]["base"]["inline"]["training_config"]["snapshot_interval"] = 2
+    files[-1]["step"]["base"]["inline"]["training_config"]["checkpoints"] = [{"every": 2}]
     return files
 
 
@@ -385,7 +385,7 @@ def task_pivot_files():
 
 def scoped_series_files():
     evaluation = _evaluation_step("Evaluate")
-    evaluation["inputs"]["subject"]["checkpoint"] = {"every": 2}
+    evaluation["inputs"]["subject"]["checkpoint"] = [{"every": 2}]
     evaluation["sweep"] = {"axes": {
         "subject": {"input": "subject"},
         "replicate": {"values": {

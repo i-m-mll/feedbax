@@ -75,6 +75,8 @@ def trial_dataset_fields(
     coords = trial_variable_coordinates(task.interface, trial.variables, dimension="trial", leading=leading, task=document)
 
     def put(path, value):
+        if not declaration.kept(path):
+            return
         variable = declaration.variable(path, value, leading)
         fields[path] = variable
         if "xy" in variable.dims and "xy" not in coords:

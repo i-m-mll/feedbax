@@ -107,7 +107,7 @@ def test_window_map_names_axes_with_problems_before_they_have_values(host, tmp_p
         ("custom", {"set": "empty", "label": "Disturbance bank"}),
         ("shared", {"set": "empty"}),
         ("generated", {
-            "path": "training_config.snapshot_interval", "range": {"start": 2, "stop": 4, "count": 2},
+            "path": "training_config.batch_size", "range": {"start": 2, "stop": 4, "count": 2},
             "where": {"rule": "missing=1"},
         }),
     ):
@@ -132,7 +132,7 @@ def test_window_map_names_axes_with_problems_before_they_have_values(host, tmp_p
     } == {
         "custom": [("opaque-axis", "Disturbance bank", [])],
         "shared": [("opaque-axis", "Noise conditions", [])],
-        "generated": [("opaque-axis", "Checkpoint Interval", [])],
+        "generated": [("opaque-axis", "Batch Size", [])],
     }
 
 

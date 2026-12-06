@@ -35,7 +35,8 @@ from feedbax.contracts.rollout import (
     ResolvedInitialRollout, ResolvedRolloutBinding, ResolvedRolloutMember, ResolvedSynthesizedRollout,
     resolve_trial_ids, rollout_objective_sha256, rollout_semantics,
 )
-from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_leading, rollout_update_axis
+from feedbax.contracts.rollout_dataset import RolloutModelOutput, UpdateAxis, rollout_leading, rollout_update_axis
+from feedbax.contracts.semantic_values import model_state_key_parts, semantic_key
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.persistence.completion import CompletionFileError, read_completion_bindings
@@ -78,7 +79,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.receipt_validity import ValidityCheckDelivery, ValidityCheckEvidence
     from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
-    from feedbax.contracts.trial_bindings import TrainingInputDriver
+    from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.dataset import Dataset
     from feedbax.runtime.graph import Graph
     from feedbax.runtime.raw_state import RawStateLayout
@@ -160,7 +161,7 @@ def resolve_rollout(
     *, registry: ApplicationRegistryBundle, model_assets: ImmutableArtifactBlobProvider,
     input_bindings: dict[str, str | None],
     objective_override: ObjectiveDocument | None = None,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> ResolvedRollout:
     import jax
 
@@ -215,8 +216,11 @@ def resolve_rollout(
         trials = resolve_trial_ids(params.trial_set, cohort, python_conditions=task.condition_ids)
         assert isinstance(trials, tuple)
         execution = paired.execution
-        if params.retention == "observations":
-            execution = replace(execution, model_outputs=paired.rollout_outputs)
+        if params.retention != "raw_states":
+            kept = params.kept_fields
+            execution = replace(execution, model_outputs=tuple(
+                output for output in paired.rollout_outputs if kept is None or output.key in kept
+            ))
         scorer = RolloutScorer(execution, paired.objective, params.seed, trials, places=places)
     except ValueError as error:
         raise CannotRun("/params/trial_set", str(error)) from error
@@ -254,7 +258,7 @@ def prepare_rollout(
 def _prepare_model_rollout(
     documents: TrialDocuments, params: RolloutParameters, slot: SemanticModelSlot, coordinate: int,
     *, seed: int, registry: ApplicationRegistryBundle, objective_override: ObjectiveDocument | None = None,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> PreparedRollout:
     documents = documents.product_documents()
     initial = InitialModelSource(document=documents.model, seed=seed)
@@ -272,7 +276,7 @@ def _prepare_weighted_rollout(
     coordinate: int | None = None, imported_subject_sha256: str | None = None,
     synthesized_source: SynthesizedModelSource | None = None,
     objective_override: ObjectiveDocument | None = None,
-    source_driver: TrainingInputDriver | None = None,
+    source_driver: InputDriver | None = None,
 ) -> PreparedRollout:
     imported = imported_subject_sha256 is not None
     resolved = resolve_rollout(
@@ -370,7 +374,9 @@ def _prepared_rollout(
     try:
         layout = bind_raw_state(
             graph, paired.executable.resolved.graph,
-            selected=frozenset() if params.retention == "observations" else None,
+            selected=None if params.retention == "raw_states" else frozenset(
+                key for key in params.kept_fields or () if model_state_key_parts(key)
+            ),
         )
     except StateLayoutError as error:
         raise CannotRun(error.path, str(error)) from error
@@ -438,6 +444,7 @@ def rollout_dataset(
         documented_task=document, trials=prepared.member.trials, objective=paired.objective,
         places=prepared.scorer.places, scope=paired.signal_scope, raw_states=params.retention == "raw_states",
         model_states=tuple(value.field for value in layout.values), model_outputs=paired.rollout_outputs,
+        kept=None if isinstance(params.retention, str) else params.retention,
     )
 
     variables, state_coordinates = {}, {}
@@ -455,10 +462,11 @@ def rollout_dataset(
             variables[coverage] = declaration.variable(coverage, term.covered, leading)
         variables["objective/total"] = declaration.variable("objective/total", evaluated.objective.loss, leading)
         variables["objective/trial_loss"] = declaration.variable("objective/trial_loss", evaluated.objective.trial_losses, leading)
+    recorded_outputs = prepared.scorer.execution.model_outputs
     trial_fields, trial_coordinates, record_layout = trial_dataset_fields(
         paired.execution.task, evaluated, layout, declaration=declaration, leading=leading, document=document,
-        observation_origins=paired.execution.observation_origins if params.retention == "raw_states" else (),
-        model_outputs=prepared.scorer.execution.model_outputs,
+        observation_origins=_kept_observations(params, paired.execution.observation_origins, recorded_outputs),
+        model_outputs=recorded_outputs,
         places=prepared.scorer.places,
     )
     variables.update(trial_fields)
@@ -510,6 +518,19 @@ def rollout_dataset(
     )
     declaration.verify(dataset)
     return dataset
+
+
+def _kept_observations(
+    params: RolloutParameters, origins: tuple[tuple[str, str], ...], outputs: tuple[RolloutModelOutput, ...],
+) -> tuple[tuple[str, str], ...]:
+    """The Objective's observations an Evaluate keeps: all with raw states, the listed ones not recorded as outputs."""
+    if params.retention == "raw_states":
+        return origins
+    kept, recorded = params.kept_fields or frozenset(), {output.key for output in outputs}
+    return tuple(
+        (operand, origin) for operand, origin in origins
+        if (key := semantic_key("model", "output", (), origin)) in kept and key not in recorded
+    )
 
 
 def _lower_rollouts[T](
