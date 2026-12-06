@@ -33,6 +33,8 @@ VALIDITY_CHECK_ENTRYPOINT = "feedbax.host.check_worker:main"
 MANAGED_ENTRYPOINTS = frozenset({LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, EVALUATE_ENTRYPOINT})
 
 VERSION = 1
+# The exit status of a Host process that found another Host holding its root.
+ROOT_HELD_EXIT = 75
 MAX_RPC_BYTES = 32 * 1024 * 1024
 LIVE_STATES = ("queued", "assigned", "running", "stopping")
 TERMINAL_STATES = ("succeeded", "reused", "stopped", "failed", "interrupted", "blocked", "not_chosen")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from feedbax.host.client import HostClient
 from feedbax.host.io import encode
-from feedbax.host.protocol import MAX_RPC_BYTES, HostError, JsonObject
+from feedbax.host.protocol import MAX_RPC_BYTES, ROOT_HELD_EXIT, HostError, JsonObject
 from feedbax.host.session import SessionFence, initialize_session
 
 
@@ -64,7 +64,7 @@ def main() -> None:
             try:
                 asyncio.run(run(root, required_expiry_ms=options.require_session_until_ms))
             except HostError as error:
-                parser.exit(1, f"{error.code}: {error}\n")
+                parser.exit(ROOT_HELD_EXIT if error.code == "root_held" else 1, f"{error.code}: {error}\n")
         case "attach":
             attach(root, start_host=not options.no_start)
         case "init-session":
