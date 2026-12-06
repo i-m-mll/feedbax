@@ -1649,7 +1649,11 @@
   "feedbax.contracts.request_specs.DocumentTrainingConfig": {
     "n_batches": 2000,
     "batch_size": 128,
-    "snapshot_interval": 100,
+    "checkpoints": [
+      {
+        "every": 100
+      }
+    ],
     "replicates": 1
   },
   "feedbax.contracts.request_specs.NumericalSettings": {

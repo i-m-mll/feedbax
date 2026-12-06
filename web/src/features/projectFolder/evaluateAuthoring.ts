@@ -17,6 +17,20 @@ import { subjectAxisEdits } from './selectionEdits';
 const rollout = 'feedbax.rollout';
 export const checkpointLabel = (update: number) => studioFormat('checkpointAtUpdate', { update });
 
+/** A rule's clauses as shown: its single updates together, then each cadence. */
+export function checkpointRuleText(rule: UpdateRule): string {
+  const updates = rule.flatMap((clause) => 'at' in clause ? [clause.at] : []);
+  const cadences = rule.flatMap((clause) => 'every' in clause ? [clause] : []);
+  return [
+    ...updates.length ? [studioFormat('checkpointUpdates', { updates: updates.join(', ') })] : [],
+    ...cadences.map(({ every: count, from, through }) =>
+      from != null && through != null ? studioFormat('checkpointCadenceSpan', { count, from, through })
+        : from != null ? studioFormat('checkpointCadenceFrom', { count, from })
+          : through != null ? studioFormat('checkpointCadenceThrough', { count, through })
+            : studioFormat('checkpointCadence', { count })),
+  ].join(' · ');
+}
+
 /** A checkpoint rule the Evaluate inspector edits, or the text of one written that does not say a rule. */
 export type EditableCheckpointRule = 'last' | BatchCheckpoint | UpdateRule | UnresolvedValue;
 
@@ -26,7 +40,7 @@ export function editableCheckpointRule(rule: StoredCheckpointRule | CheckpointRu
   const point = BatchCheckpointSchema.safeParse(rule);
   if (point.success) return point.data;
   const series = UpdateRuleSchema.safeParse(rule);
-  if (series.success) return series.data;
+  if (series.success && (series.data.every((clause) => 'at' in clause) || series.data.length === 1)) return series.data;
   const held = UnresolvedValueSchema.safeParse(rule);
   return held.success ? held.data : undefined;
 }
@@ -72,7 +86,7 @@ export interface CheckpointRange {
   readonly through: CheckpointBound;
 }
 
-/** The kinds of checkpoint rule the Evaluate inspector edits: the last update, one update, a list, or a series. */
+/** The kinds of checkpoint rule the Evaluate inspector edits: the last update, one update, a list, or one cadence. */
 export type CheckpointKind = 'last' | 'at' | 'list' | 'every';
 
 /** A checkpoint rule as its editor holds it: the kind chosen and the numbers typed for it, valid or not. */
@@ -87,10 +101,13 @@ export type CheckpointDraftField = 'at' | 'updates' | 'every' | 'from' | 'throug
 
 export function checkpointDraft(rule: EditableCheckpointRule): CheckpointDraft {
   if (rule === 'last') return { kind: 'last' };
-  if (Array.isArray(rule)) return { kind: 'list', updates: rule.map(({ at }) => at).join(', ') };
   if ('text' in rule) return { kind: 'list', updates: rule.text };
-  if ('at' in rule) return { kind: 'at', at: rule.at };
-  return { kind: 'every', every: rule.every, from: rule.from ?? null, through: rule.through ?? null };
+  if (!Array.isArray(rule)) return { kind: 'at', at: rule.at };
+  const [first] = rule;
+  if (rule.length === 1 && 'every' in first) {
+    return { kind: 'every', every: first.every, from: first.from ?? null, through: first.through ?? null };
+  }
+  return { kind: 'list', updates: rule.flatMap((clause) => 'at' in clause ? [clause.at] : []).join(', ') };
 }
 
 /** An empty draft of `kind`, holding nothing until its fields are filled. */
@@ -160,7 +177,7 @@ export function checkpointDraftRule(draft: CheckpointDraft, range?: CheckpointRa
       if (rule.from !== undefined && rule.through !== undefined && rule.from > rule.through) {
         return { problem: { field: 'through', reason: studioReason('reversedUpdates', `${rule.from}–${rule.through}`) } };
       }
-      return { rule: UpdateRuleSchema.parse(rule) };
+      return { rule: UpdateRuleSchema.parse([rule]) };
     }
   }
 }

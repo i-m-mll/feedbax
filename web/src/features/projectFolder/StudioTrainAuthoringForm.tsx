@@ -25,6 +25,7 @@ import type {
   AuthoredFileAddress, FieldResetEdit, JsonValue, StudioAuthoringField, StudioClassField, StudioSavedTrainKey, StudioTrainAuthoringRequest,
   TrainFieldRequest, TrainFieldView,
 } from '@/generated/studioContracts';
+import { UpdateRuleSchema } from '@/generated/studioContracts';
 import type { ChangeMark, FieldCommit, FieldKindOffer, FieldModel } from '@/components/values/fieldModel';
 import { reasonOf } from '@/components/values/fieldModel';
 import { baseOf } from './documentPayload';
@@ -32,6 +33,7 @@ import type { ClassProjection } from '@/components/values/adapters/jsonSchema';
 import { sameAuthoredFile, type AuthoredProject } from './authoredEdits';
 import { ProjectEditConflictError, type ProjectEditController, type ProjectEditValidation } from './projectEditController';
 import { stepRead } from './stepReads';
+import { checkpointRuleText } from './evaluateAuthoring';
 import { filesRemoval, sweepValueRuns, useRunRemoval } from './runRemoval';
 import { sendWithStore, useAskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
@@ -80,7 +82,7 @@ const fieldHelp: Readonly<Record<string, HelpId>> = {
   '/params/retention': declarationHelpId('feedbax.rollout', { section: 'params', name: 'retention' }),
   '/training_config/n_batches': 'batches',
   '/training_config/batch_size': 'batchSize',
-  '/training_config/snapshot_interval': 'checkpointInterval',
+  '/training_config/checkpoints': 'checkpoints',
   '/training_config/replicates': 'trainReplicates',
 };
 
@@ -275,7 +277,8 @@ function authoringField(field: StudioAuthoringField, commit?: (value: JsonValue)
       : control?.kind === 'sequence' ? { kind: 'string' } : { kind: 'readOnly' },
     change: control?.kind === 'sequence' && change ? (text) => change(sequenceValue(String(text))) : change,
   });
-  return { ...model, text: sequenceText(field.value), anchor: field.id };
+  const rule = control ? undefined : UpdateRuleSchema.safeParse(field.value);
+  return { ...model, text: rule?.success ? checkpointRuleText(rule.data) : sequenceText(field.value), anchor: field.id };
 }
 
 /**

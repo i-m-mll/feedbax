@@ -395,7 +395,7 @@ def _prepare_train(
     phase("compiling")
     schedule = TrainSchedule(
         start=clock.completed_updates, target=spec.target_total, segment_start=clock.segment_start,
-        checkpoint_interval=config.snapshot_interval, checkpoints=launch.checkpoint_catalog,
+        checkpoints=spec.saved_updates(launch.checkpoint_catalog),
     )
     with numerical_work():
         loop = TrainingLoop(

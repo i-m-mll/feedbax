@@ -71,7 +71,7 @@ def _write_project(folders, project, store, *, evaluate_request=None):
         settings={"learning_rate": 0.03, "limit": 0.25},
         seed=19,
     )
-    authored["training_config"].update(n_batches=_TOTAL, batch_size=2, snapshot_interval=2, replicates=_REPLICATES)
+    authored["training_config"].update(n_batches=_TOTAL, batch_size=2, checkpoints=[{"every": 2}], replicates=_REPLICATES)
     task = raw["documents"][authored["trial_documents"]["task"]["document"]]["payload"]
     task["epochs"]["move"]["end"]["length"] = "6 st"
     receiver = deepcopy(authored)

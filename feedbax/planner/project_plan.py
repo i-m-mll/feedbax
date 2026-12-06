@@ -163,10 +163,11 @@ from feedbax.contracts.request_refs import (
     ReferenceValue,
     RequestId,
     RequestKind,
-    UpdateCadence,
+    UpdateCheckpoint,
     UpdateSeriesMember,
     best_rank_key,
     is_synthesized_model_product,
+    series_updates,
 )
 from feedbax.contracts.request_specs import (
     DocumentTrainingConfig,
@@ -178,6 +179,7 @@ from feedbax.contracts.request_specs import (
     ReportPrintedNames,
     ReportRequestSpec,
     TrialDocuments,
+    saved_updates,
 )
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import (
@@ -417,6 +419,9 @@ class TrainFacts:
     """The completed-update count the run starts from: 0 when fresh; None when the run controls do not resolve."""
     target_total: int | None
     """The completed-update count at the run's end; None when the run controls do not resolve."""
+    saved_updates: tuple[int, ...] | None = None
+    """The updates the run's checkpoint rule states and its last, in order; a reader's single-update demand adds
+    its update. None when the run controls do not resolve."""
     input_bindings: dict[str, str | None] = field(default_factory=dict)
     """Authored choices before implicit matches are bound in the Train request."""
     trial_names: TrialNameParts | None = None
@@ -456,12 +461,14 @@ def _train_facts(payload: Payload, python_tasks: PythonTaskRegistry) -> TrainFac
         except (ValidationError, StoredTaskDraftError):
             task = None
     try:
-        batches = DocumentTrainingConfig.model_validate(payload.get("training_config")).n_batches
+        config = DocumentTrainingConfig.model_validate(payload.get("training_config"))
         start = _CHECKPOINT_INITIALIZATION.validate_python(payload.get("checkpoint_initialization"))
     except ValidationError:
-        return TrainFacts(task, None, None, bindings, names)
+        return TrainFacts(task, None, None, None, bindings, names)
     origin = start.source_completed_updates if isinstance(start, TrainContinuation) else 0
-    return TrainFacts(task, origin, origin + batches, bindings, names)
+    total = origin + config.n_batches
+    saved = saved_updates(config.checkpoints, origin=origin, target=total)
+    return TrainFacts(task, origin, total, saved, bindings, names)
 
 
 @dataclass(frozen=True)
@@ -1100,7 +1107,9 @@ def _labelled(role: _Role, members: _Members) -> bool:
     return len({(binding.producer, binding.producer_element) for binding, _ in members}) > 1
 
 
-def _checkpoint(rule: CheckpointRule | None, *, horizon: int | None = None) -> ProductSelector | None:
+def _checkpoint(
+    rule: CheckpointRule | None, *, origin: int = 0, horizon: int | None = None,
+) -> ProductSelector | None:
     match rule:
         case None:
             return None
@@ -1115,11 +1124,7 @@ def _checkpoint(rule: CheckpointRule | None, *, horizon: int | None = None) -> P
         case CheckpointCadence():
             return BatchSetMember(batches=rule.coordinates(), cadence=rule)
         case tuple():
-            return UpdateSeriesMember(rule=rule, updates=tuple(point.at for point in rule))
-        case UpdateCadence():
-            if horizon is None:
-                raise ValueError("an update cadence requires a planned Train definition")
-            return UpdateSeriesMember(rule=rule, updates=rule.coordinates(horizon))
+            return UpdateSeriesMember(rule=rule, updates=series_updates(rule, origin=origin, horizon=horizon))
         case BarrierCheckpoint(barrier=name):
             return BarrierMember(name=name)
         case UnresolvedValue():
@@ -1133,6 +1138,8 @@ def _update_outside_run(rule: CheckpointRule | None, origin: int, total: int) ->
             updates: tuple[int, ...] = (batch,)
         case CheckpointBatches(batches=listed):
             updates = tuple(listed)
+        case tuple():
+            updates = tuple(clause.at for clause in rule if isinstance(clause, UpdateCheckpoint))
         case _:
             return None
     return next((update for update in updates if not origin < update <= total), None)
@@ -4859,11 +4866,6 @@ class _Compiler:
                 raise ValueError("The selected row has no checkpoint rule")
             if isinstance(rule, UnresolvedValue):
                 return problem("Expected a checkpoint rule.", TextSpan(start=0, end=len(rule.text)))
-            horizon = None
-            if isinstance(rule, UpdateCadence) and chosen.producer is not None:
-                facts = self.rows[chosen.producer].train
-                horizon = facts.target_total if facts is not None else None
-            selector = _checkpoint(rule, horizon=horizon)
         except (OSError, ValueError) as error:
             return problem(diagnostic_detail(error))
         facts = self.rows[chosen.producer].train if chosen.producer is not None else None
@@ -4875,6 +4877,13 @@ class _Compiler:
                 f"Update {outside} is outside {chosen.producer.step!r}, "
                 f"which runs updates {facts.origin + 1} to {facts.target_total}.",
             )
+        try:
+            if facts is not None and facts.origin is not None:
+                selector = _checkpoint(rule, origin=facts.origin, horizon=facts.target_total)
+            else:
+                selector = _checkpoint(rule)
+        except ValueError as error:
+            return problem(diagnostic_detail(error))
         return selector
 
     def block_row(
@@ -5987,7 +5996,7 @@ class _Compiler:
                 name,
             )
         rule = None if role.name == "subject" else reference.checkpoint
-        if isinstance(rule, (CheckpointBatches, CheckpointCadence, UpdateCadence, tuple)) and not role.checkpoint_sets:
+        if isinstance(rule, (CheckpointBatches, CheckpointCadence, tuple)) and not role.checkpoint_sets:
             return ProjectDiagnostic(
                 ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint",
                 "finite checkpoint sets require an Evaluate subject", name,

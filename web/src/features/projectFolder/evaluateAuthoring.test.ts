@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import type { Step } from '@/generated/studioContracts';
 import { applyAuthoredEdits, type ProjectEditContent } from './authoredEdits';
 import {
-  checkpointDraft, checkpointDraftRule, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits,
+  checkpointDraft, checkpointDraftRule, checkpointRuleText, editableCheckpointRule, storedCheckpointRule, evaluateSubject, evaluateSubjectEdits,
   selectionCheckpoints,
   type EvaluateSubject,
 } from './evaluateAuthoring';
@@ -16,9 +16,10 @@ it('keeps explicit update order and distinguishes a series from one checkpoint',
 });
 
 it('keeps open and bounded cadences as authored rules', () => {
-  expect(checkpointDraftRule({ kind: 'every', every: 7, from: null, through: null })).toEqual({ rule: { every: 7 } });
-  const bounded = { every: 7, from: 8, through: 21 };
+  expect(checkpointDraftRule({ kind: 'every', every: 7, from: null, through: null })).toEqual({ rule: [{ every: 7 }] });
+  const bounded = [{ every: 7, from: 8, through: 21 }];
   expect(checkpointDraftRule(checkpointDraft(bounded))).toEqual({ rule: bounded });
+  expect(editableCheckpointRule([{ at: 10 }, { every: 100 }])).toBeUndefined();
   expect(editableCheckpointRule({ every_k: 7, through: 21 })).toBeUndefined();
   expect(editableCheckpointRule({ batches: [14, 7] })).toBeUndefined();
 });
@@ -108,4 +109,11 @@ it('refuses an update outside the range every run read has, on its field, naming
   const early = checkpointDraftRule({ kind: 'list', updates: '100, 200' }, range);
   expect(early).toMatchObject({ rule: [{ at: 100 }, { at: 200 }], problem: { field: 'updates', reason: expect.stringMatching(/^train · .*101\b.*8000/) } });
   expect(checkpointDraftRule({ kind: 'last' }, range)).toEqual({ rule: 'last' });
+});
+
+// Catches a Train's checkpoint rule shown as its stored keys rather than as text, or a clause left out.
+it('shows every clause of a checkpoint rule without its stored keys', () => {
+  const text = checkpointRuleText([{ at: 10 }, { at: 50 }, { every: 100 }, { every: 7, from: 3, through: 40 }]);
+  for (const value of ['10', '50', '100', '7', '3', '40']) expect(text).toMatch(new RegExp(`\\b${value}\\b`));
+  expect(text).not.toMatch(/[{}:"]/);
 });

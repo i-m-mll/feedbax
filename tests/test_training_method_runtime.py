@@ -122,7 +122,8 @@ def _train_driver_revision():
     replicas = ("0",)
 
     def run(clock, target, checkpoints, initial, *, stop_at=None, interval=7):
-        schedule = TrainSchedule(clock.completed_updates, target, clock.segment_start, interval, checkpoints)
+        saved = tuple(sorted({*range(interval, target, interval), *checkpoints, target}))
+        schedule = TrainSchedule(clock.completed_updates, target, clock.segment_start, saved)
         loop = TrainingLoop(
             method, settings, execution=None, objective=None, batch_size=1, seed=clock.seed,
             replica_ids=replicas, start_step=clock.schedule_origin,

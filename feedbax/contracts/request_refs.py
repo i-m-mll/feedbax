@@ -15,6 +15,7 @@ from feedbax.checkpoint_coordinates import (
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_values import Expression
+from feedbax.contracts.request_identity_guard import IdentityUntaggedFamily
 
 RequestKind = Literal["train", "synthesize", "evaluate", "analyze", "render", "report"]
 RequestId = Annotated[
@@ -88,42 +89,59 @@ class BatchSetMember(CheckpointBatches):
 class UpdateCheckpoint(ReferenceValue):
     at: BatchCoordinate
 
+    def coordinates(self, origin: int, horizon: int) -> range:
+        return range(self.at, self.at + 1) if origin < self.at <= horizon else range(0)
+
 
 class UpdateCadence(ReferenceValue):
+    """Every ``every``-th update on the run's absolute update clock, optionally bounded."""
+
     every: BatchCoordinate
-    from_: BatchCoordinate | None = Field(default=None, alias="from")
-    through: BatchCoordinate | None = None
+    from_: BatchCoordinate | None = Field(default=None, alias="from", exclude_if=lambda value: value is None)
+    through: BatchCoordinate | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    def coordinates(self, horizon: int) -> tuple[int, ...]:
-        start = self.from_ or 1
+    def coordinates(self, origin: int, horizon: int) -> range:
+        start = max(origin + 1, self.from_ or 1)
         end = min(self.through or horizon, horizon)
-        first = ((start + self.every - 1) // self.every) * self.every
-        count = (end - first) // self.every + 1
-        if not 1 <= count <= MAX_CHECKPOINT_MEMBERS:
-            raise ValueError("update cadence must select one to 64 completed updates")
-        return tuple(range(first, end + 1, self.every))
+        return range(-(-start // self.every) * self.every, end + 1, self.every)
 
 
-type UpdateRule = (
-    UpdateCadence | Annotated[tuple[UpdateCheckpoint, ...], Field(min_length=1, max_length=MAX_CHECKPOINT_MEMBERS)]
-)
+type UpdateRule = Annotated[tuple[UpdateCheckpoint | UpdateCadence, ...], Field(min_length=1)]
+"""Updates stated as a union of single updates and cadences, as a Train saves them or a reader requests them."""
+
+
+def update_coordinates(rule: UpdateRule, *, origin: int, horizon: int) -> tuple[int, ...]:
+    """The updates ``rule`` states after ``origin`` and through ``horizon``, in order."""
+    return tuple(sorted({update for clause in rule for update in clause.coordinates(origin, horizon)}))
+
+
+def series_updates(rule: UpdateRule, *, origin: int = 0, horizon: int | None) -> tuple[int, ...]:
+    """The updates a reader of ``rule`` requests from a run of the updates after ``origin`` through ``horizon``: one
+    to 64.
+
+    A rule of single updates alone needs no horizon.
+    """
+    if horizon is None:
+        if any(isinstance(clause, UpdateCadence) and clause.through is None for clause in rule):
+            raise ValueError("an update cadence requires a planned Train definition")
+        horizon = MAX_CHECKPOINT_COORDINATE
+    updates = update_coordinates(rule, origin=origin, horizon=horizon)
+    if not 1 <= len(updates) <= MAX_CHECKPOINT_MEMBERS:
+        raise ValueError("an update series must select one to 64 completed updates")
+    return updates
 
 
 class UpdateSeriesMember(ReferenceValue):
     """Requested updates of one Train row, with explicit gaps at execution."""
 
     kind: Literal["update_series"] = "update_series"
-    rule: UpdateRule
+    rule: Annotated[UpdateRule, IdentityUntaggedFamily(UpdateCheckpoint)]
     updates: tuple[BatchCoordinate, ...] = Field(min_length=1, max_length=MAX_CHECKPOINT_MEMBERS)
 
     @model_validator(mode="after")
     def _compiled_coordinates(self):
         updates = finite_coordinates(self.updates)
-        if isinstance(self.rule, UpdateCadence):
-            expected = self.rule.coordinates(updates[-1])
-        else:
-            expected = tuple(point.at for point in self.rule)
-        if updates != expected:
+        if updates != update_coordinates(self.rule, origin=updates[0] - 1, horizon=updates[-1]):
             raise ValueError("requested updates differ from the update-series rule")
         return self
 

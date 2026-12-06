@@ -34,7 +34,7 @@ from tests.support.finite_train import damaged_checkpoint_model, install_finite_
 def _train(step, batches):
     step = deepcopy(step)
     payload = step["base"]["inline"]
-    payload["training_config"].update(n_batches=batches, snapshot_interval=2)
+    payload["training_config"].update(n_batches=batches, checkpoints=[{"every": 2}])
     return step
 
 

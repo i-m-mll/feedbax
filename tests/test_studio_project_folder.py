@@ -323,10 +323,10 @@ def test_initial_training_settings_retain_the_authored_method_rate_and_batch_cou
     project = managed_train_project(batches=25)
     _, _, patches, _ = _train_fields(
         project, registry,
-        StudioAuthoringChange(field="/training_config/snapshot_interval", value=12),
+        StudioAuthoringChange(field="/training_config/batch_size", value=12),
     )
     patch, = patches
-    assert patch.path == "training_config.snapshot_interval"
+    assert patch.path == "training_config.batch_size"
     assert patch.value == 12
 
     fields, _, patches, _ = _train_fields(project, registry)

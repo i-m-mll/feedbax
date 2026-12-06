@@ -1461,7 +1461,13 @@
           "update_series"
         ]
       },
-      "rule": {},
+      "rule": {
+        "families": [
+          "feedbax.contracts.request_refs.UpdateCadence",
+          "feedbax.contracts.request_refs.UpdateCheckpoint"
+        ],
+        "untagged_family": "feedbax.contracts.request_refs.UpdateCheckpoint"
+      },
       "updates": {}
     },
     "feedbax.contracts.request_specs.AnalysisRequestSpec": {
@@ -1477,14 +1483,24 @@
       "batch_size": {
         "absent": 128
       },
+      "checkpoints": {
+        "absent": [
+          {
+            "$family": "feedbax.contracts.request_refs.UpdateCadence",
+            "every": 100
+          }
+        ],
+        "families": [
+          "feedbax.contracts.request_refs.UpdateCadence",
+          "feedbax.contracts.request_refs.UpdateCheckpoint"
+        ],
+        "untagged_family": "feedbax.contracts.request_refs.UpdateCheckpoint"
+      },
       "n_batches": {
         "absent": 2000
       },
       "replicates": {
         "absent": 1
-      },
-      "snapshot_interval": {
-        "absent": 100
       }
     },
     "feedbax.contracts.request_specs.DocumentTrainingRequestSpec": {
@@ -4495,6 +4511,11 @@
         "field": "figure_names",
         "migration": "report-printed-names",
         "model": "feedbax.contracts.request_specs.ReportRequestSpec"
+      },
+      {
+        "field": "snapshot_interval",
+        "migration": "train-checkpoint-rule",
+        "model": "feedbax.contracts.request_specs.DocumentTrainingConfig"
       }
     ],
     "values": [

@@ -159,7 +159,7 @@ class StudioAuthoringSource(StrictModel):
 class StudioAuthoringField(StrictModel):
     id: str
     label: str
-    value: str | int | float | list[int | float] | None
+    value: JsonValue
     source: StudioAuthoringSource | None
     control: (
         Annotated[
