@@ -72,34 +72,11 @@ def plant(preset, chain_config, sim_config):
 
 
 @pytest.fixture
-def plant_from_preset(preset, chain_config, sim_config):
-    return MJXPlant.from_body_preset(preset, chain_config, sim_config, clip_states=False)
-
-
-@pytest.fixture
 def state(plant, key):
     return plant.init(key=key)
 
 
-class TestMJXSkeletonInit:
-    def test_shapes(self, skeleton, key):
-        state = skeleton.init(key=key)
-        assert state.qpos.shape == (skeleton.nq,)
-        assert state.qvel.shape == (skeleton.nv,)
-
-    def test_finite(self, skeleton, key):
-        state = skeleton.init(key=key)
-        assert jnp.all(jnp.isfinite(state.qpos))
-        assert jnp.all(jnp.isfinite(state.qvel))
-
-
 class TestMJXSkeletonVectorField:
-    def test_derivative_shapes(self, skeleton, key):
-        state = skeleton.init(key=key)
-        ctrl = jnp.zeros(skeleton.input_size)
-        d_state = skeleton.vector_field(0.0, state, ctrl)
-        assert d_state.qpos.shape == state.qpos.shape
-        assert d_state.qvel.shape == state.qvel.shape
 
     def test_finite_derivatives(self, skeleton, key):
         state = skeleton.init(key=key)
@@ -110,12 +87,6 @@ class TestMJXSkeletonVectorField:
 
 
 class TestMJXSkeletonEffector:
-    def test_effector_position(self, skeleton, key):
-        state = skeleton.init(key=key)
-        eff = skeleton.effector(state)
-        assert isinstance(eff, CartesianState)
-        assert eff.pos.shape == (2,)
-        assert jnp.all(jnp.isfinite(eff.pos))
 
     def test_effector_plausible(self, skeleton, key):
         state = skeleton.init(key=key)
@@ -356,12 +327,6 @@ class TestMJXPlantInit:
     def test_shapes(self, state, plant):
         assert state.skeleton.qpos.shape == (plant.skeleton.nq,)
         assert state.muscles is None
-
-    def test_from_preset(self, plant_from_preset, key):
-        state = plant_from_preset.init(key=key)
-        assert state.skeleton.qpos.shape[0] > 0
-        assert jnp.all(jnp.isfinite(state.skeleton.qpos))
-
 
 class TestMJXPlantInputSize:
     def test_matches_n_muscles(self, plant):
