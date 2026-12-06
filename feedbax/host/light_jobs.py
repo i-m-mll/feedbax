@@ -34,15 +34,12 @@ from feedbax.contracts.effective_success import (
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigureProduct
 from feedbax.contracts.model_input import (
-    INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput,
+    OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE, DocumentInput, model_port_reference,
 )
-from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE, SemanticModelEncoding
 from feedbax.contracts.operation import DatasetPort, ModelPort, OperationDefinition, TaskPort
 from feedbax.contracts.request_identity import DecodedRequest
-from feedbax.contracts.request_refs import (
-    BatchMember, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember, is_synthesized_model_product,
-)
+from feedbax.contracts.request_refs import ContentRef, ProductRef, RequestId
 from feedbax.contracts.request_specs import (
     AnalysisRequestSpec,
     NumericalSettings,
@@ -138,16 +135,7 @@ def resolve_analysis_operation(
 
 def _typed_operation_input(port, members) -> bool:
     if isinstance(port, ModelPort):
-        if len(members) != 1:
-            return False
-        reference = members[0].reference
-        return (
-            isinstance(reference, ProductRef) and reference.request_id.startswith("train:")
-            and reference.role == "checkpoint"
-            and isinstance(reference.select, (LastMember, BatchMember, UpdateSeriesMember))
-        ) or is_synthesized_model_product(reference) or (isinstance(reference, ContentRef) and not reference.tree and reference.media_type in {
-            INITIAL_MODEL_MEDIA_TYPE, IMPORTED_MODEL_MEDIA_TYPE,
-        })
+        return len(members) == 1 and model_port_reference(members[0].reference)
     if isinstance(port, TaskPort):
         if len(members) != 1:
             return False
