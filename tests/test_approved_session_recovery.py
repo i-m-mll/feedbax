@@ -37,7 +37,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.runpod_session import FakeRunPod, runpod_resources
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
@@ -364,7 +364,7 @@ def test_installed_runpod_composes_the_real_read_only_quote(installed_runpod):
     credentials.unlink()
     unavailable = installed_remote.load_remote_runs(paths, release)
     assert unavailable is not None
-    configured = next(choice for choice in unavailable.catalog(("train",)).targets if choice.profile.id == PROFILE)
+    configured = next(choice for choice in ProjectRemoteRuns(unavailable).catalog(("train",)).targets if choice.profile.id == PROFILE)
     assert configured.availability.state != "ready"
     assert len(fake.requests) == 2
 

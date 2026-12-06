@@ -11,7 +11,9 @@ from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, m
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.code_validity import AttemptProvenance
-from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET, LOCAL_TARGET_ID, OpeningObservation, OpeningStep, TargetId
+from feedbax.contracts.execution_target import (
+    AttemptTarget, ExecutionTargets, LOCAL_TARGET, LOCAL_TARGET_ID, OpeningObservation, OpeningStep, TargetId,
+)
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity
@@ -802,6 +804,73 @@ class StudioVenueStream(StrictModel):
 
 class StudioVenueCursor(StudioVenueStream):
     cursor: int = Field(ge=0)
+
+
+class RemoteMachine(StrictModel):
+    """One machine as its owner last observed it; the estimated cost is taken at read time from the billing bounds."""
+
+    session: StudioRemoteSession
+    phase: Literal["opening", "open", "closing", "closed"]
+    reachable: bool
+    listed: bool
+    billing_start_ms: int = Field(ge=0)
+    billing_end_ms: int | None = Field(ge=0)
+    """When billing stopped, or None while the machine is billing."""
+    cutoff_ms: int = Field(gt=0)
+    jobs: list[StudioActivityJob]
+    stores: dict[str, str]
+    """Each project's destination Store on this Mac."""
+
+
+class RemoteOpeningRow(StrictModel):
+    key: StudioSavedTrainKey
+    request_id: str
+    status: JobStatus
+    reason: str | None
+    opening_step: OpeningStep | None
+    job_id: str | None
+
+
+class RemoteOpening(StrictModel):
+    """An approved selection before its runs are visible on the machine."""
+
+    session_id: UUID
+    profile: str
+    project: str
+    store: str
+    rows: list[RemoteOpeningRow]
+
+
+class RemoteHeldAttempt(StrictModel):
+    """A terminal attempt whose content a Store on this Mac holds; it becomes a local job in its environment."""
+
+    session_id: UUID
+    store: str
+    environment: str | None
+    """The project's uv environment, or None for Studio's own runtime."""
+    attempt: dict[str, JsonValue]
+
+
+class RemoteRunsState(StrictModel):
+    """Everything the owner of remote runs knows; every read of remote runs is a function of this document."""
+
+    version: int = Field(ge=0)
+    catalog_version: int = Field(ge=0)
+    catalog: ExecutionTargets
+    machines: list[RemoteMachine]
+    queued: list[StudioRemoteSession]
+    openings: list[RemoteOpening]
+    cursors: list[StudioVenueCursor]
+    held: list[RemoteHeldAttempt]
+
+
+class RemoteQuoteRequest(StrictModel):
+    """The plan-dependent part of a quote, sent by the backend that reads the project."""
+
+    project: str
+    target: TargetId
+    rows: list[StudioMachineQuoteRow] = Field(min_length=1)
+    environment: str | None
 
 
 class StudioUnreadableJob(StrictModel):

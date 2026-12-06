@@ -19,6 +19,8 @@ class HeldAttempt:
     session: UUID
     store: Path
     attempt: JsonObject
+    environment: str | None
+    """The project's uv environment, or None for Studio's own runtime."""
 
     @property
     def project(self) -> str:
@@ -69,8 +71,17 @@ class VenueHistory:
     def held(self) -> tuple[HeldAttempt, ...]:
         """Every attempt whose content a destination Store holds, in the order custody was taken."""
         with self.driver.connection() as db:
-            rows = db.execute("SELECT session, store, observed FROM session_custody ORDER BY rowid").fetchall()
-        return tuple(HeldAttempt(UUID(session), Path(store), strict_json_loads(observed)) for session, store, observed in rows)
+            rows = db.execute(
+                """SELECT c.session, c.store, c.observed, (
+                       SELECT json_extract(d.request, '$.environment') FROM session_delegations d
+                       WHERE d.session=c.session AND json_extract(d.request, '$.project')=json_extract(c.observed, '$.project')
+                       LIMIT 1)
+                   FROM session_custody c ORDER BY c.rowid""",
+            ).fetchall()
+        return tuple(
+            HeldAttempt(UUID(session), Path(store), strict_json_loads(observed), environment)
+            for session, store, observed, environment in rows
+        )
 
     def cursors(self) -> dict[UUID, tuple[str, int]]:
         with self.driver.connection() as db:

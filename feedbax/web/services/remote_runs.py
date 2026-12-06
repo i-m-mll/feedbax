@@ -1,4 +1,10 @@
-"""Review a saved Run against the same session request Jobs will open."""
+"""Remote runs: one owner of machines and custody per app, and the reads and commands every backend shares.
+
+The owner (``StudioRemoteRuns``) lives in the app's own backend and reads no project. It publishes one
+versioned ``RemoteRunsState``; every read below is a pure function of that document. ``ProjectRemoteRuns``
+is the part that reads projects, and runs in whichever backend serves the project: in process beside the owner,
+or in an environment backend through the owner's control socket.
+"""
 
 from __future__ import annotations
 
@@ -9,19 +15,20 @@ import logging
 from pathlib import Path
 from threading import Lock
 from time import monotonic, time_ns
+from typing import Protocol
 from uuid import UUID, uuid4
 
 
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.execution_target import (
-    LOCAL_TARGET_ID, CloseWhenIdle, ExecutionTargets, SessionTargetProfile,
-    TargetRunKind,
+    LOCAL_PROFILE, LOCAL_RUN_KINDS, LOCAL_TARGET_ID, SESSION_RUN_KINDS, CloseWhenIdle, ExecutionTargets, ReadyTarget,
+    SessionTargetProfile, TargetOption, TargetRunKind,
 )
 from feedbax.contracts.jobs import (
-    JobStatus, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
+    JobStatus, RemoteHeldAttempt, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
+    StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
-    StudioSavedTrainKey,
-    StudioVenueStream,
+    StudioSavedTrainKey, StudioVenueStream,
 )
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
@@ -33,7 +40,7 @@ from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, SessionJobs,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, SessionJobs,
     freeze_saved_delegation, queue_session_stops,
 )
 from feedbax.orchestration.targets import TargetRegistry
@@ -62,9 +69,8 @@ class StudioVenue:
     seal_project: Callable[[Path], ProjectLock] | None = None
 
 
-def _project_lock(venue: StudioVenue) -> ProjectLock | None:
-    """The uv project this Studio plans in, sealed for the venue; None in Studio's own runtime."""
-    root = running_environment()
+def _project_lock(venue: StudioVenue, root: Path | None) -> ProjectLock | None:
+    """The uv project at ``root`` sealed for the venue; None for Studio's own runtime."""
     if root is None:
         return None
     if venue.seal_project is None:
@@ -75,13 +81,124 @@ def _project_lock(venue: StudioVenue) -> ProjectLock | None:
         raise JobConflict(str(error)) from error
 
 
-@dataclass(frozen=True)
+class RemoteRunsOwner(Protocol):
+    """The commands of the one owner of remote runs; none of them reads a project."""
+
+    refresh_seconds: float
+
+    def state(self, after: int | None = None) -> RemoteRunsState | None:
+        """The current document, or None when its version is still ``after``."""
+
+    def quote_machine(self, body: RemoteQuoteRequest) -> StudioMachineQuote: ...
+
+    def staged(self, quote_id: UUID, project: str) -> bool: ...
+
+    def attest(self, quote_id: UUID, project: str) -> bool:
+        """Ask for approval; False when this quote is already staged."""
+
+    def stage(self, quote_id: UUID, delegation: Delegation) -> None: ...
+
+    def acknowledge_opening(self, quote_id: UUID) -> None: ...
+
+    def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
+        """Stop the jobs it owns on open machines; the others are not in the reply."""
+
+    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob | None:
+        """Resume on the machine, or None when the job is not on a reachable machine."""
+
+    def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
+        """Mark an observed job seen, or None when no machine holds it."""
+
+    def close(self, session_id: UUID) -> None: ...
+
+    def venue_history(
+        self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
+    ) -> StudioJobEventHistory: ...
+
+    def advance_openings(self, folders: ProjectFolder) -> None: ...
+
+    def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None: ...
+
+    def stop_collection(self) -> None: ...
+
+
+def remote_catalog(state: RemoteRunsState, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
+    if set(kinds) - SESSION_RUN_KINDS:
+        return ExecutionTargets(default=LOCAL_TARGET_ID, targets=(TargetOption(
+            profile=LOCAL_PROFILE, run_kinds=LOCAL_RUN_KINDS, availability=ReadyTarget(state="ready"),
+        ),))
+    return state.catalog
+
+
+def remote_snapshot(
+    state: RemoteRunsState, local: StudioJobSnapshot, *, project: str | None, now_ms: int,
+) -> StudioJobSnapshot:
+    jobs = {job.job_id: job for job in local.jobs}
+    machines: list = list(local.sessions)
+    machines.extend(state.queued)
+    for machine in state.machines:
+        for job in machine.jobs:
+            if project is not None and job.project_id != project:
+                continue
+            current = jobs.get(job.job_id)
+            if current is None or job.status == JobStatus.STOPPED and machine.reachable:
+                jobs[job.job_id] = job
+        if not machine.listed:
+            continue
+        end = machine.billing_end_ms if machine.billing_end_ms is not None else now_ms
+        elapsed_ms = max(0, min(end, machine.cutoff_ms) - machine.billing_start_ms)
+        machines.append(machine.session.model_copy(update={
+            "estimated_cost_microusd": elapsed_ms * machine.session.hourly_microusd // 3_600_000,
+        }))
+    return local.model_copy(update={
+        "jobs": list(jobs.values()), "sessions": machines, "remote_version": state.version,
+        "machine_catalog_version": state.catalog_version, "venue_cursors": list(state.cursors),
+    })
+
+
+def remote_project_attempts(state: RemoteRunsState, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
+    store = str(reviewed.store_path)
+    return tuple(
+        job for machine in state.machines if machine.stores.get(reviewed.project_id) == store
+        for job in machine.jobs if job.project_id == reviewed.project_id
+    )
+
+
+def remote_opening_rows(state: RemoteRunsState, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
+    current = {run.key: run.request_id for run in reviewed.plan.runs}
+    observed_ids = {job.job_id for machine in state.machines for job in machine.jobs}
+    rows: dict[RunKey, ApprovedRowStatus] = {}
+    for entry in state.openings:
+        if (entry.project, entry.store) != (reviewed.project_id, str(reviewed.store_path)):
+            continue
+        for row in entry.rows:
+            key = RunKey(row.key.variant, row.key.step, row.key.row)
+            if current.get(key) != row.request_id:
+                continue
+            if row.job_id in observed_ids:
+                rows.pop(key, None)
+            else:
+                rows[key] = ApprovedRowStatus(
+                    key, row.request_id, row.status, row.reason, row.opening_step, row.job_id, entry.profile,
+                )
+    return rows
+
+
+def remote_job(state: RemoteRunsState, job_id: str) -> tuple[RemoteMachine, StudioActivityJob] | None:
+    for machine in state.machines:
+        for job in machine.jobs:
+            if job.job_id == job_id:
+                return machine, job
+    return None
+
+
+@dataclass
 class _PendingRun:
     quote: StudioMachineQuote
     project: str
-    reviewed: SettledProjectPlan
     keys: tuple[RunKey, ...]
     request: SessionRequest
+    authorization: SessionAuthorization | None = None
     lock: Lock = field(default_factory=Lock)
 
 
@@ -105,6 +222,8 @@ class _ProviderOutage:
 
 
 class StudioRemoteRuns:
+    """The one owner of remote runs in an app: machines, money, custody and the state document."""
+
     def __init__(
         self, profiles: Iterable[SessionTargetProfile], venues: Iterable[StudioVenue],
         *, attest: Callable[[StudioMachineQuote, SessionRequest], SessionAuthorization],
@@ -135,15 +254,10 @@ class StudioRemoteRuns:
         self._version = 0
         self._transfer_progress: dict[tuple[UUID, str], StoreTransferProgress] = {}
         self._collecting: set[tuple[UUID, str]] = set()
-        self._mirror_lock = Lock()
-        self._mirrored: set[tuple[UUID, str]] = set()
-        self._mirrored_at_start = False
+        self._document: RemoteRunsState | None = None
+        self._local_host = None
+        self._known_mirrors: set[str] = set()
         self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=2, thread_name_prefix="venue-collection")
-
-    def catalog(self, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
-        with self._lock:
-            refused = {target: outage.reason for target, outage in self._unreachable.items()}
-        return self.registry.catalog(kinds=kinds, session_submission=True, unreachable=refused)
 
     def _provider_response(self, request: SessionRequest, error: ProviderUnreachable | None = None) -> None:
         with self._lock:
@@ -172,28 +286,14 @@ class StudioRemoteRuns:
         else:
             self._provider_response(outage.request)
 
-    def quote(
-        self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest,
-    ) -> StudioMachineQuote:
+    def quote_machine(self, body: RemoteQuoteRequest) -> StudioMachineQuote:
         if body.target == LOCAL_TARGET_ID:
             raise JobConflict("This Mac does not need approval.")
-        reviewed = view.settled
-        targets = tuple(RunKey(key.variant, key.step, key.row) for key in body.run_keys)
-        expansion = run_selection(view, targets)
-        refused = run_refusals(expansion, body.target, self._labels)
-        keys = tuple(row.key for row in expansion if row.action == "submit" and row.key not in refused)
-        if not keys:
-            raise JobConflict(next(iter(refused.values()), "There are no saved rows to start."))
-        selected = [reviewed.plan.row(key) for key in keys]
-        if not all(isinstance(run, PlannedRun) for run in selected):
-            raise JobConflict("This machine cannot run the selection.")
-        kinds = tuple(run.kind for run in selected)
-        if any(kind not in {"train", "evaluate"} for kind in kinds):
-            raise JobConflict("This machine cannot run the selection.")
         profile = self.registry.require_session(body.target)
         venue = self._venues[profile.driver]
         request = self.registry.session_request(
-            profile.id, session_id=uuid4(), environment=venue.environment, project=_project_lock(venue),
+            profile.id, session_id=uuid4(), environment=venue.environment,
+            project=_project_lock(venue, Path(body.environment) if body.environment is not None else None),
         )
         try:
             offer = venue.review_quote(request)
@@ -204,72 +304,80 @@ class StudioRemoteRuns:
         if offer.hourly_microusd > 0 and request.maximum_microusd == 0:
             raise JobConflict("This machine has no budget.")
         now = time_ns() // 1_000_000
-        values = [{axis: item.value for axis, item in run.coordinates.items()} for run in selected]
-        varied = {
-            axis for data in values for axis in data
-            if any(axis not in other or data[axis] != other[axis] for other in values)
-        }
         quote = StudioMachineQuote(
             id=request.id, machine=profile.label, resources=request.resources | offer.display_resources,
             hourly_microusd=offer.hourly_microusd, ceiling_microusd=request.maximum_microusd,
             expires_at_ms=now + venue.authorization_seconds * 1_000,
             idle_timeout_seconds=request.lifecycle.seconds if isinstance(request.lifecycle, CloseWhenIdle) else None,
-            idle_with_results="on", status="awaiting_authorization",
-            rows=[
-                StudioMachineQuoteRow(key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True), label=run.label or run.key.step,
-                                      axes={axis: value for axis, value in data.items() if axis in varied})
-                for run, data in zip(selected, values, strict=True)
-            ],
+            idle_with_results="on", status="awaiting_authorization", rows=body.rows,
         )
-        pending = _PendingRun(quote, reviewed.project_id, reviewed, keys, request)
+        keys = tuple(RunKey(row.key.variant, row.key.step, row.key.row) for row in body.rows)
+        pending = _PendingRun(quote, body.project, keys, request)
         with self._lock:
             self._quotes = {key: item for key, item in self._quotes.items() if item.quote.expires_at_ms > now}
             self._quotes[quote.id] = pending
         return quote
 
-    def approve(self, folders: ProjectFolder, project: str, quote_id: UUID) -> bool:
-        """Stage once and hold fresh decisions until their response is sent."""
-        project = folders.project_id(project)
+    def staged(self, quote_id: UUID, project: str) -> bool:
+        return any(journal.staged(quote_id, project=project) for journal in self._openings.values())
+
+    def attest(self, quote_id: UUID, project: str) -> bool:
+        """Ask for approval once, and hold fresh decisions until their response is sent."""
         with self._lock:
             pending = self._quotes.get(quote_id)
         if pending is None:
-            if any(journal.staged(quote_id, project=project) for journal in self._openings.values()):
+            if self.staged(quote_id, project):
                 return False
             raise JobConflict("Review the machine quote again.")
         if pending.project != project:
             raise JobConflict("Review the machine quote again.")
         with pending.lock:
-            openings = self._openings[pending.request.target]
-            if openings.staged(quote_id, project=project):
+            if self._openings[pending.request.target].staged(quote_id, project=project):
                 return False
+            if pending.authorization is not None:
+                raise JobConflict("This machine is already being approved.")
             quote = pending.quote
             if quote.expires_at_ms <= time_ns() // 1_000_000:
                 raise JobConflict("The machine quote has expired.")
-            folders.read_authored_snapshot(project, revision=pending.reviewed.revision)
             request = pending.request
             authorization = self._attest(quote.model_copy(deep=True), request.model_copy(deep=True))
             if (authorization.request_digest, authorization.expires_at_ms, authorization.ceiling_microusd) != (
                 request.digest, quote.expires_at_ms, quote.ceiling_microusd,
             ):
                 raise SessionError("Approval differs from the reviewed machine quote.")
+            pending.authorization = authorization
             with self._lock:
                 self._awaiting_ack.add(quote_id)
+        return True
+
+    def stage(self, quote_id: UUID, delegation: Delegation) -> None:
+        """Record the approved selection, frozen by the backend that reads its project."""
+        with self._lock:
+            pending = self._quotes.get(quote_id)
+        if pending is None or pending.authorization is None:
+            raise JobConflict("Review the machine quote again.")
+        with pending.lock:
             try:
-                delegated = freeze_saved_delegation(folders, pending.reviewed, pending.keys)
-                openings.stage(
-                    delegated, request=request, authorization=authorization, hourly_microusd=quote.hourly_microusd,
+                if (delegation.project, delegation.run_keys) != (pending.project, pending.keys):
+                    raise JobConflict("The approved selection differs from the reviewed machine quote.")
+                self._openings[pending.request.target].stage(
+                    delegation, request=pending.request, authorization=pending.authorization,
+                    hourly_microusd=pending.quote.hourly_microusd,
                 )
             except BaseException:
+                pending.authorization = None
                 self.acknowledge_opening(quote_id)
                 raise
             with self._lock:
                 self._quotes.pop(quote_id, None)
-            return True
 
     def acknowledge_opening(self, quote_id: UUID) -> None:
         with self._lock:
+            pending = self._quotes.get(quote_id)
             self._awaiting_ack.discard(quote_id)
             self._version += 1
+        if pending is not None and pending.authorization is not None and not self.staged(quote_id, pending.project):
+            pending.authorization = None
 
     @property
     def version(self) -> int:
@@ -314,8 +422,7 @@ class StudioRemoteRuns:
             collector.shutdown(cancel_futures=True)
 
     def _queue_collection(
-        self, session: SessionJobs, local: JobService, folders: ProjectFolder, project: str, store: Path,
-        pending: dict[str, str], session_id: UUID,
+        self, session: SessionJobs, project: str, store: Path, pending: dict[str, str], session_id: UUID,
     ) -> None:
         key = (session_id, project)
 
@@ -334,30 +441,12 @@ class StudioRemoteRuns:
             finally:
                 with self._lock:
                     self._collecting.remove(key)
-            self.mirror_held(local, folders)
+                    self._version += 1
 
         with self._lock:
             if self._collector is not None and key not in self._collecting:
                 self._collecting.add(key)
                 self._collector.submit(collect)
-
-    def mirror_held(self, local: JobService, folders: ProjectFolder) -> None:
-        """Make each attempt whose content this Mac holds a local job of its project; a repeat transfers nothing."""
-        with self._mirror_lock:
-            for history in self._history.values():
-                for held in history.held():
-                    key = (held.session, str(held.attempt["id"]))
-                    if key in self._mirrored:
-                        continue
-                    try:
-                        root = folders.read_authored_snapshot(held.project, revision=None).root
-                        local.mirror_session_attempt(held.attempt, project=held.project, store=held.store, project_root=root)
-                    except (HostError, OSError, JobConflict, ProjectFolderInvalid, ValueError):
-                        log.exception("Held result %s is not yet a run of %s", key[1], held.project)
-                        continue
-                    self._mirrored.add(key)
-                    with self._lock:
-                        self._version += 1
 
     def _provider_state(
         self, driver: SessionDriver, record: SessionRecord, previous: _VenueObservation | None,
@@ -410,9 +499,7 @@ class StudioRemoteRuns:
 
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
         """Advance the durable Jobs observations even with no Studio window open."""
-        if not self._mirrored_at_start:
-            self._mirrored_at_start = True
-            self.mirror_held(local_jobs, folders)
+        self._local_host = local_jobs.host
         visible_openings = []
         for target, venue in self._venues.items():
             if target not in self._reconciled_openings:
@@ -480,7 +567,7 @@ class StudioRemoteRuns:
                     collect = {job.job_id: state["pending"][job.job_id] for job in activity
                                if job.project_id == project and job.job_id in state["pending"]}
                     if collect:
-                        self._queue_collection(session, local_jobs, folders, project, store, collect, session_id)
+                        self._queue_collection(session, project, store, collect, session_id)
             self._retry_provider(target, venue)
         with self._lock:
             staged = tuple(visible_openings)
@@ -488,25 +575,105 @@ class StudioRemoteRuns:
                 self._visible_openings = staged
                 self._version += 1
 
-    def opening_rows(self, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
-        current = {run.key: run.request_id for run in reviewed.plan.runs}
-        rows = {}
+    def state(self, after: int | None = None) -> RemoteRunsState | None:
         with self._lock:
-            observed_ids = {job.job_id for machine in self._observations.values() for job in machine.jobs}
+            version = self._version
+            if after == version:
+                return None
+            if self._document is not None and self._document.version == version:
+                return self._document
+            observations = tuple(replace(value, jobs=self._project_jobs(value)) for value in self._observations.values())
             openings = self._visible_openings
-        for entry in openings:
-            if (entry.project, entry.store) != (reviewed.project_id, reviewed.store_path):
+            refused = {target: outage.reason for target, outage in self._unreachable.items()}
+            catalog_version = self._catalog_version
+        document = RemoteRunsState(
+            version=version, catalog_version=catalog_version,
+            catalog=self.registry.catalog(session_submission=True, unreachable=refused),
+            machines=[], queued=[], openings=[], cursors=list(self._venue_cursors()), held=self._mirror_pending(),
+        )
+        observed_ids = {entry.record.launch.request.id for entry in observations}
+        opening_failures = {
+            entry.request.id: next((row.reason for row in entry.rows if row.reason is not None), None)
+            for entry in openings if entry.rows and all(row.status == JobStatus.FAILED for row in entry.rows)
+        }
+        for opening in openings:
+            request = opening.request
+            document.openings.append(RemoteOpening(
+                session_id=request.id, profile=request.placement.profile, project=opening.project,
+                store=str(opening.store), rows=[
+                    RemoteOpeningRow(
+                        key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True),
+                        request_id=row.request_id, status=row.status, reason=row.reason,
+                        opening_step=row.opening_step, job_id=row.job_id,
+                    )
+                    for row in opening.rows
+                ],
+            ))
+            if request.id in observed_ids or request.profile not in self._labels:
                 continue
-            for row in entry.rows:
-                if current.get(row.key) != row.request_id:
-                    continue
-                if row.job_id in observed_ids:
-                    rows.pop(row.key, None)
-                else:
-                    rows[row.key] = replace(row, target=entry.request.placement.profile)
-        return rows
+            failure = opening_failures.get(request.id)
+            document.queued.append(StudioRemoteSession(
+                id=request.id, name=self._labels[request.profile], profile=request.profile,
+                state="off" if failure else "queued",
+                hourly_microusd=opening.hourly_microusd, estimated_cost_microusd=0,
+                closes_at_ms=opening.expires_at_ms, ceiling_microusd=request.maximum_microusd,
+                idle_since_ms=None, job_ids=[], can_close=False, opening_failure=failure,
+            ))
+        for observation in observations:
+            record = observation.record
+            launch = record.launch
+            opening_failure = record.opening_failure or opening_failures.get(launch.request.id)
+            provider = observation.provider
+            if record.phase == "closed" or provider is not None and provider.state == "off":
+                active = "off"
+            else:
+                active = record.phase if observation.reachable or record.phase != "open" else "unreachable"
+            placement = record.realization.probe.get("placement") if record.realization else None
+            region = placement.get("region") if isinstance(placement, dict) else None
+            document.machines.append(RemoteMachine(
+                session=StudioRemoteSession(
+                    id=launch.request.id, name=self._labels[launch.request.placement.profile],
+                    profile=launch.request.placement.profile,
+                    state=active, hourly_microusd=launch.hourly_microusd, estimated_cost_microusd=0,
+                    closes_at_ms=observation.verified_cutoff_ms or launch.ends_at_ms,
+                    ceiling_microusd=launch.request.maximum_microusd,
+                    idle_since_ms=observation.idle_since_ms, job_ids=[job.job_id for job in observation.jobs],
+                    can_close=observation.can_close,
+                    region=region if isinstance(region, str) else None,
+                    opening_observations=record.opening_observations, opening_failure=opening_failure,
+                    billed_cost_microusd=provider.billed_microusd if provider is not None else None,
+                    provider_observed_at_ms=provider.observed_at_ms if provider is not None else None,
+                    power_state=provider.state if provider is not None else None,
+                ),
+                phase=record.phase, reachable=observation.reachable,
+                listed=not (record.phase == "closed" and opening_failure is None),
+                billing_start_ms=(provider.billing_started_at_ms if provider is not None else None) or launch.acquired_at_ms,
+                billing_end_ms=provider.observed_at_ms if provider is not None and provider.state == "off" else None,
+                cutoff_ms=launch.ends_at_ms, jobs=list(observation.jobs),
+                stores={project: str(store) for project, store in observation.stores.items()},
+            ))
+        with self._lock:
+            if self._version == version:
+                self._document = document
+        return document
 
-    def venue_cursors(self) -> tuple[StudioVenueCursor, ...]:
+    def _mirror_pending(self) -> list[RemoteHeldAttempt]:
+        """Held attempts that are not yet a job on this Mac's Host."""
+        pending = []
+        for history in self._history.values():
+            for held in history.held():
+                attempt_id = str(held.attempt["id"])
+                if attempt_id in self._known_mirrors:
+                    continue
+                if self._local_host is not None and self._local_host.jobs(job_id=attempt_id):
+                    self._known_mirrors.add(attempt_id)
+                    continue
+                pending.append(RemoteHeldAttempt(
+                    session_id=held.session, store=str(held.store), environment=held.environment, attempt=held.attempt,
+                ))
+        return pending
+
+    def _venue_cursors(self) -> tuple[StudioVenueCursor, ...]:
         result = []
         for target, venue in self._venues.items():
             cursors = self._history[target].cursors()
@@ -548,82 +715,6 @@ class StudioRemoteRuns:
             for job in observation.jobs
         )
 
-    def snapshot(self, local: StudioJobSnapshot, *, project: str | None = None) -> StudioJobSnapshot:
-        with self._lock:
-            observations = tuple(replace(value, jobs=self._project_jobs(value)) for value in self._observations.values())
-            version = self._version
-            catalog_version = self._catalog_version
-            openings = self._visible_openings
-        now = time_ns() // 1_000_000
-        jobs = {job.job_id: job for job in local.jobs}
-        machines = list(local.sessions)
-        observed_ids = {entry.record.launch.request.id for entry in observations}
-        opening_failures = {
-            entry.request.id: next((row.reason for row in entry.rows if row.reason is not None), None)
-            for entry in openings if entry.rows and all(row.status == JobStatus.FAILED for row in entry.rows)
-        }
-        for opening in openings:
-            request = opening.request
-            if request.id in observed_ids or request.profile not in self._labels:
-                continue
-            failure = opening_failures.get(request.id)
-            machines.append(StudioRemoteSession(
-                id=request.id, name=self._labels[request.profile], profile=request.profile,
-                state="off" if failure else "queued",
-                hourly_microusd=opening.hourly_microusd, estimated_cost_microusd=0,
-                closes_at_ms=opening.expires_at_ms, ceiling_microusd=request.maximum_microusd,
-                idle_since_ms=None, job_ids=[], can_close=False, opening_failure=failure,
-            ))
-        for observation in observations:
-            record = observation.record
-            launch = record.launch
-            opening_failure = record.opening_failure or opening_failures.get(launch.request.id)
-            for job in observation.jobs:
-                if project is not None and job.project_id != project:
-                    continue
-                current = jobs.get(job.job_id)
-                if current is None or job.status == JobStatus.STOPPED and observation.reachable:
-                    jobs[job.job_id] = job
-            if record.phase == "closed" and opening_failure is None:
-                continue
-            provider = observation.provider
-            if record.phase == "closed" or provider is not None and provider.state == "off":
-                active = "off"
-            else:
-                active = record.phase if observation.reachable or record.phase != "open" else "unreachable"
-            end = provider.observed_at_ms if provider is not None and provider.state == "off" else now
-            start = provider.billing_started_at_ms if provider is not None else None
-            elapsed_ms = max(0, min(end, launch.ends_at_ms) - (start or launch.acquired_at_ms))
-            placement = record.realization.probe.get("placement") if record.realization else None
-            region = placement.get("region") if isinstance(placement, dict) else None
-            machines.append(StudioRemoteSession(
-                id=launch.request.id, name=self._labels[launch.request.placement.profile],
-                profile=launch.request.placement.profile,
-                state=active, hourly_microusd=launch.hourly_microusd,
-                estimated_cost_microusd=elapsed_ms * launch.hourly_microusd // 3_600_000,
-                closes_at_ms=observation.verified_cutoff_ms or launch.ends_at_ms, ceiling_microusd=launch.request.maximum_microusd,
-                idle_since_ms=observation.idle_since_ms, job_ids=[job.job_id for job in observation.jobs],
-                can_close=observation.can_close,
-                region=region if isinstance(region, str) else None,
-                opening_observations=record.opening_observations, opening_failure=opening_failure,
-                billed_cost_microusd=provider.billed_microusd if provider is not None else None,
-                provider_observed_at_ms=provider.observed_at_ms if provider is not None else None,
-                power_state=provider.state if provider is not None else None,
-            ))
-        return local.model_copy(update={
-            "jobs": list(jobs.values()), "sessions": machines, "remote_version": version,
-            "machine_catalog_version": catalog_version,
-            "venue_cursors": list(self.venue_cursors()),
-        })
-
-    def project_attempts(self, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
-        with self._lock:
-            return tuple(
-                job for observation in self._observations.values()
-                if observation.stores.get(reviewed.project_id) == reviewed.store_path
-                for job in self._project_jobs(observation) if job.project_id == reviewed.project_id
-            )
-
     def _find_job(self, job_id: str) -> tuple[_VenueObservation, StudioActivityJob] | None:
         with self._lock:
             for observation in self._observations.values():
@@ -637,39 +728,31 @@ class StudioRemoteRuns:
         venue = self._venues[request.target]
         return venue.jobs(venue.driver, request.id)
 
-    def stop(
-        self, local: JobService, job_ids: Sequence[str], mode: StopMode,
-    ) -> list[StudioJobStopItem]:
-        ids = tuple(dict.fromkeys(job_ids))
-        results: dict[str, StudioJobStopItem] = {}
-        local_ids = []
+    def stop(self, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
+        results = []
         pending: dict[tuple[str, UUID], list[str]] = {}
-        for job_id in ids:
+        for job_id in dict.fromkeys(job_ids):
             found = self._find_job(job_id)
             if found is None or found[0].record.phase != "open":
-                local_ids.append(job_id)
                 continue
             observation, job = found
             request = observation.record.launch.request
             if "force" in job.allowed_actions:
                 pending.setdefault((request.target, request.id), []).append(job_id)
-            results[job_id] = StudioJobStopItem(job_id=job_id, job=job)
+            results.append(StudioJobStopItem(job_id=job_id, job=job))
         for (target, session_id), jobs in pending.items():
             queue_session_stops(self._venues[target].driver, session_id, jobs, mode)
-        if local_ids:
-            results.update((item.job_id, item) for item in local.stop(local_ids, mode))
-        return [results[job] for job in ids]
+        return results
 
-    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob:
+    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob | None:
         found = self._find_job(job_id)
         if found is None or not found[0].reachable:
-            return local.resume(job_id, token)
-        session = self._session(found[0])
-        return JobService(session.host, local.registries).resume(job_id, token)
+            return None
+        return JobService(self._session(found[0]).host, local.registries).resume(job_id, token)
 
-    def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
+    def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         if (found := self._find_job(job_id)) is None:
-            return local.acknowledge(job_id)
+            return None
         seen = local.mark_observed_job_seen(found[1])
         session_id = found[0].record.launch.request.id
         with self._lock:
@@ -685,3 +768,181 @@ class StudioRemoteRuns:
         if observation is None:
             raise JobNotFound(str(session_id))
         self._venues[observation.record.launch.request.target].driver.close(session_id)
+
+
+@dataclass(frozen=True)
+class _QuotedRun:
+    reviewed: SettledProjectPlan
+    keys: tuple[RunKey, ...]
+    expires_at_ms: int
+    lock: Lock = field(default_factory=Lock)
+
+
+class ProjectRemoteRuns:
+    """Remote runs as the backend serving a project sees them: plan-dependent work here, the rest by the owner."""
+
+    def __init__(self, owner: RemoteRunsOwner) -> None:
+        self.owner = owner
+        self.refresh_seconds = owner.refresh_seconds
+        environment = running_environment()
+        self._environment = str(environment) if environment is not None else None
+        self._lock = Lock()
+        self._state: RemoteRunsState | None = None
+        self._quotes: dict[UUID, _QuotedRun] = {}
+        self._mirror_lock = Lock()
+        self._mirrored: set[tuple[UUID, str]] = set()
+        self._unmirrored: dict[tuple[UUID, str], str] = {}
+
+    def _read(self) -> RemoteRunsState:
+        with self._lock:
+            current = self._state
+        latest = self.owner.state(after=current.version if current is not None else None)
+        if latest is None:
+            assert current is not None
+            return current
+        with self._lock:
+            self._state = latest
+        return latest
+
+    @property
+    def version(self) -> int:
+        return self._read().version
+
+    def catalog(self, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
+        return remote_catalog(self._read(), kinds)
+
+    def snapshot(self, local: StudioJobSnapshot, *, project: str | None = None) -> StudioJobSnapshot:
+        return remote_snapshot(self._read(), local, project=project, now_ms=time_ns() // 1_000_000)
+
+    def project_attempts(self, reviewed: SettledProjectPlan) -> tuple[StudioActivityJob, ...]:
+        return remote_project_attempts(self._read(), reviewed)
+
+    def opening_rows(self, reviewed: SettledProjectPlan) -> dict[RunKey, ApprovedRowStatus]:
+        return remote_opening_rows(self._read(), reviewed)
+
+    def venue_cursors(self) -> tuple[StudioVenueCursor, ...]:
+        return tuple(self._read().cursors)
+
+    def venue_history(
+        self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
+    ) -> StudioJobEventHistory:
+        return self.owner.venue_history(stream, after=after, through=through, projects=projects)
+
+    def quote(self, view: ProjectPlanRead, body: StudioSavedMachineQuoteRequest) -> StudioMachineQuote:
+        if body.target == LOCAL_TARGET_ID:
+            raise JobConflict("This Mac does not need approval.")
+        reviewed = view.settled
+        targets = tuple(RunKey(key.variant, key.step, key.row) for key in body.run_keys)
+        expansion = run_selection(view, targets)
+        refused = run_refusals(expansion, body.target, {
+            option.profile.id: option.profile.label for option in self._read().catalog.targets
+        })
+        keys = tuple(row.key for row in expansion if row.action == "submit" and row.key not in refused)
+        if not keys:
+            raise JobConflict(next(iter(refused.values()), "There are no saved rows to start."))
+        selected = [reviewed.plan.row(key) for key in keys]
+        if not all(isinstance(run, PlannedRun) for run in selected):
+            raise JobConflict("This machine cannot run the selection.")
+        if any(run.kind not in {"train", "evaluate"} for run in selected):
+            raise JobConflict("This machine cannot run the selection.")
+        values = [{axis: item.value for axis, item in run.coordinates.items()} for run in selected]
+        varied = {
+            axis for data in values for axis in data
+            if any(axis not in other or data[axis] != other[axis] for other in values)
+        }
+        quote = self.owner.quote_machine(RemoteQuoteRequest(
+            project=reviewed.project_id, target=body.target, environment=self._environment,
+            rows=[
+                StudioMachineQuoteRow(
+                    key=StudioSavedTrainKey.model_validate(run.key, from_attributes=True), label=run.label or run.key.step,
+                    axes={axis: value for axis, value in data.items() if axis in varied},
+                )
+                for run, data in zip(selected, values, strict=True)
+            ],
+        ))
+        now = time_ns() // 1_000_000
+        with self._lock:
+            self._quotes = {key: item for key, item in self._quotes.items() if item.expires_at_ms > now}
+            self._quotes[quote.id] = _QuotedRun(reviewed, keys, quote.expires_at_ms)
+        return quote
+
+    def approve(self, folders: ProjectFolder, project: str, quote_id: UUID) -> bool:
+        """Check the revision, ask the owner for approval, then freeze the files the approval covers."""
+        project = folders.project_id(project)
+        with self._lock:
+            quoted = self._quotes.get(quote_id)
+        if quoted is None:
+            if self.owner.staged(quote_id, project):
+                return False
+            raise JobConflict("Review the machine quote again.")
+        if quoted.reviewed.project_id != project:
+            raise JobConflict("Review the machine quote again.")
+        with quoted.lock:
+            folders.read_authored_snapshot(project, revision=quoted.reviewed.revision)
+            if not self.owner.attest(quote_id, project):
+                return False
+            try:
+                delegated = freeze_saved_delegation(
+                    folders, quoted.reviewed, quoted.keys,
+                    environment=Path(self._environment) if self._environment is not None else None,
+                )
+                self.owner.stage(quote_id, delegated)
+            except BaseException:
+                self.owner.acknowledge_opening(quote_id)
+                raise
+            with self._lock:
+                self._quotes.pop(quote_id, None)
+            return True
+
+    def acknowledge_opening(self, quote_id: UUID) -> None:
+        self.owner.acknowledge_opening(quote_id)
+
+    def advance_openings(self, folders: ProjectFolder) -> None:
+        self.owner.advance_openings(folders)
+
+    def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
+        """Advance the owner's observations, then make held results of this environment's projects local jobs."""
+        self.owner.observe(folders, local_jobs)
+        self.mirror_held(local_jobs, folders)
+
+    def stop_collection(self) -> None:
+        self.owner.stop_collection()
+
+    def mirror_held(self, local: JobService, folders: ProjectFolder) -> None:
+        """Mirror each held attempt of a project this backend runs; a failure is retried when the document changes."""
+        state = self._read()
+        with self._mirror_lock:
+            for held in state.held:
+                key = (held.session_id, str(held.attempt["id"]))
+                if held.environment != self._environment or key in self._mirrored:
+                    continue
+                project = str(held.attempt["project"])
+                try:
+                    root = folders.read_authored_snapshot(project, revision=None).root
+                    local.mirror_session_attempt(held.attempt, project=project, store=Path(held.store), project_root=root)
+                except (HostError, OSError, JobConflict, ProjectFolderInvalid, ValueError) as error:
+                    if self._unmirrored.get(key) != str(error):
+                        self._unmirrored[key] = str(error)
+                        log.warning("Held result %s is not yet a run of %s: %s", key[1], project, error)
+                    continue
+                self._unmirrored.pop(key, None)
+                self._mirrored.add(key)
+
+    def stop(self, local: JobService, job_ids: Sequence[str], mode: StopMode) -> list[StudioJobStopItem]:
+        ids = tuple(dict.fromkeys(job_ids))
+        results = {item.job_id: item for item in self.owner.stop(ids, mode)}
+        local_ids = [job_id for job_id in ids if job_id not in results]
+        if local_ids:
+            results.update((item.job_id, item) for item in local.stop(local_ids, mode))
+        return [results[job] for job in ids]
+
+    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob:
+        resumed = self.owner.resume(local, job_id, token)
+        return resumed if resumed is not None else local.resume(job_id, token)
+
+    def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
+        seen = self.owner.acknowledge(local, job_id)
+        return seen if seen is not None else local.acknowledge(job_id)
+
+    def close(self, session_id: UUID) -> None:
+        self.owner.close(session_id)

@@ -43,6 +43,7 @@ class Delegation(SessionModel):
     files: dict[str, str] | None = None
     local_store: str | None = None
     project_root: str | None = None
+    environment: str | None = None
 
 
 def _saved_delegation(
@@ -69,16 +70,22 @@ def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegatio
 
 
 def freeze_saved_delegation(
-    folders: ProjectFolder, reviewed: SettledProjectPlan, run_keys: Sequence[RunKey],
+    folders: ProjectFolder, reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, environment: Path | None,
 ) -> Delegation:
-    """The approved runs of a reviewed Plan with the authored files they were reviewed at."""
+    """The approved runs of a reviewed Plan with the authored files they were reviewed at.
+
+    ``environment`` is the uv environment the project runs in, or None for Studio's own runtime.
+    """
     runnable = {
         run.key for run in reviewed.plan.runs
         if run.kind in SESSION_RUN_KINDS and run.admission_problem is None
     }
     if len(set(run_keys)) != len(run_keys) or any(key not in runnable for key in run_keys):
         raise SessionError("Machine approval requires distinct runnable saved Train and Evaluate rows.")
-    return _freeze_delegation(folders, _saved_delegation(reviewed, run_keys, destination=True))
+    delegated = _saved_delegation(reviewed, run_keys, destination=True)
+    return _freeze_delegation(folders, delegated.model_copy(update={
+        "environment": str(environment) if environment is not None else None,
+    }))
 
 
 def _create_journal(driver: SessionDriver) -> None:
@@ -433,7 +440,7 @@ class SessionJobs:
         if self._venue_jobs is not None:
             assert self._access is not None
             submission = self._venue_jobs.admit(
-                request.model_copy(update={"local_store": None, "project_root": None}), token=token, access=self._access,
+                request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token, access=self._access,
                 placement=self.placement,
             )
         else:
