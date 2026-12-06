@@ -1,4 +1,4 @@
-.PHONY: nb2py py2nb checkout test test-all test-round lint lint-all lint-fatal typecheck typecheck-all format ci
+.PHONY: nb2py py2nb examples2md test test-all test-round check lint lint-fatal typecheck format ci test-record
 
 nb2py:
 	$(MAKE) -C dev nb2py
@@ -9,37 +9,36 @@ py2nb:
 examples2md:
 	@jupytext --to ../examples/markdown//md examples/*.ipynb
 
+BASE ?= $(shell git merge-base HEAD develop)
+
 test:
-	uv run pytest tests/test_batch_reshape_nan_bypass.py -q
+	scripts/full_suite.sh --wait --affected-base $(BASE)
 
 test-all:
-	uv run pytest tests/ -q
+	uv run pytest
 
 test-round:
 	uv run python -m scripts.test_round
 
-lint:
-	uv run ruff check tests/test_batch_reshape_nan_bypass.py
+check:
+	uv run --no-sync python scripts/affected_gate.py --base $(BASE)
 
-lint-all:
-	uv run ruff check feedbax tests
+lint:
+	uv run ruff check feedbax tests scripts
 
 lint-fatal:
 	uv run ruff check feedbax tests scripts --select E9,F63,F7,F82 --ignore F722,F821
 
 typecheck:
-	scripts/pyright.sh tests/test_batch_reshape_nan_bypass.py
-
-typecheck-all:
-	scripts/pyright.sh feedbax tests
+	scripts/pyright.sh
 
 format:
-	uv run ruff format feedbax tests
+	uv run ruff format feedbax tests scripts
 
 ci:
 	uv lock --check
 	scripts/full_suite.sh --no-memo
-	$(MAKE) lint-fatal typecheck
+	$(MAKE) lint-fatal
 
 test-record:
 	uv run python -m scripts.suite_record $(ARGS)

@@ -184,7 +184,7 @@ packages = ["feedbax"]
 path = "hatch_build.py"
 
 [tool.pyright]
-include = ["feedbax", "tests"]
+include = ["feedbax", "tests", "scripts"]
 exclude = ["**/__pycache__", ".venv", ".claude"]
 typeCheckingMode = "standard"
 verboseOutput = true

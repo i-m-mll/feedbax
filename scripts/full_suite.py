@@ -166,8 +166,10 @@ class FullSuiteLock(AbstractContextManager["FullSuiteLock"]):
         repo_root: Path,
         repository: str = LOCK_REPOSITORY,
         command: Sequence[str] | None = None,
+        wait: bool = False,
     ) -> None:
         self.path = path
+        self.wait = wait
         self.repo_root = repo_root
         self.repository = repository
         self.command = list(sys.argv if command is None else command)
@@ -215,9 +217,11 @@ class FullSuiteLock(AbstractContextManager["FullSuiteLock"]):
             try:
                 fcntl.flock(self._handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise FullSuiteLockBusy(
-                    f"Full suite already running; active holder: {self._read_holder()}"
-                ) from exc
+                busy = f"Full suite already running; active holder: {self._read_holder()}"
+                if not self.wait:
+                    raise FullSuiteLockBusy(busy) from exc
+                print(f"{busy}. Waiting for it to finish.", file=sys.stderr, flush=True)
+                fcntl.flock(self._handle, fcntl.LOCK_EX)
             self._write_holder()
             print(f"Acquired full-suite lock: {self.path}", file=sys.stderr, flush=True)
             return self
@@ -697,6 +701,11 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
         help="Run these already selected Python test files without selecting again.",
     )
     parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="Wait for another run's lock instead of exiting 75.",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="Print the computed command and memo state."
     )
     parser.add_argument(
@@ -822,7 +831,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     lock_path = full_suite_lock_path()
     try:
-        with FullSuiteLock(lock_path, repo_root=repo_root):
+        with FullSuiteLock(lock_path, repo_root=repo_root, wait=args.wait):
             fingerprint = build_fingerprint(
                 repo_root,
                 suite_profile=args.suite_profile,
