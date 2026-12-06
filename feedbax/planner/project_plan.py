@@ -5196,6 +5196,12 @@ class _Compiler:
                 ResolutionCode.BAD_REFERENCE, path, detail, name, variant=variant, row=row,
             ))
 
+        if fields := self.variants[variant].steps[name].set_fields:
+            self.diagnostics.extend(ProjectDiagnostic(
+                ResolutionCode.UNSUPPORTED_PLAN, pointer(("set_fields", axis)),
+                "An Analyze step cannot use a Set in trials.", name, variant=variant,
+            ) for axis in sorted(fields))
+            return ()
         try:
             authored = template.bind(self.variants[variant]).authored_payload()
             declarations = _ANALYZE_INPUTS.validate_python(authored.get("inputs", {}))
