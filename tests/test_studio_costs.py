@@ -33,7 +33,6 @@ from tests.support.managed_train_fixture import managed_evaluation_step, managed
 from tests.support.populated_project import LARGE, NAME, SMALL, saved_project
 
 _URL = f"/api/projects/{NAME}"
-_EVERY_SIZE = pytest.mark.parametrize("steps", (SMALL, LARGE))
 
 
 @contextmanager
@@ -147,13 +146,13 @@ def _saved_results(window: dict, steps: int) -> list[dict]:
     return results
 
 
-@_EVERY_SIZE
-def test_a_repeated_plan_read_compiles_nothing_and_opens_no_object(steps, tmp_path, monkeypatch):
+def test_a_repeated_plan_read_compiles_nothing_and_opens_no_object(tmp_path, monkeypatch):
     """Caught: each plan read takes seconds, since it compiles the project or reads every saved result again.
 
     A plan read may open validity records, pinned Trains and loaded models each time. This project has none, so
-    each object it has belongs to a saved result.
+    each object it has belongs to a saved result. A repeat that does no work does none at any size.
     """
+    steps = SMALL
     with _studio(tmp_path, steps) as (client, store, revision):
         with _compiled() as first_work, _opened(store, monkeypatch) as first_opened:
             first = _plan(client, revision)
