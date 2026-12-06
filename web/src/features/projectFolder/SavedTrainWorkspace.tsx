@@ -2088,10 +2088,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), { enabled: eligible.length > 0 }));
   }
   if (step?.kind === 'train') {
-    if (resumable && jobAllowsCommand(resumable, 'resume')) {
+    if (resumable && exactRow && jobAllowsCommand(resumable, 'resume')) {
+      const key = exactRow.key;
       runCommands.push(bindStudioCommand('resume', () => {
-        void perform(async () => { await actions.resume(resumable.job_id); }, refuseRuns([resumable.run_key]));
-      }));
+        void perform(async () => {
+          if (!remoteMachine) {
+            await actions.resume(resumable.job_id);
+            return;
+          }
+          if (!shown || await editor.flush() !== shown.revision) throw new Error('The project changed before the run was submitted.');
+          setMachineQuote(await quoteSavedRun(editor.getSnapshot().saved.project_id, {
+            revision: shown.revision, run_keys: [key], target: remoteMachine, continues: resumable.job_id,
+          }));
+        }, refuseRuns([resumable.run_key]));
+      }, { enabled: !machineQuote && (!remoteMachine || machineReady) }));
     }
     runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactJob }));
   }

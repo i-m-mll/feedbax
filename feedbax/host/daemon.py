@@ -799,6 +799,7 @@ class Host:
         if active and (self.power is None or self.power.poll() is not None):
             self.power = subprocess.Popen(
                 ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
+                start_new_session=True,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

@@ -19,7 +19,7 @@ from pathlib import Path
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.host.client import HostClient, StdioAttachment
 from feedbax.host.io import TOKEN_ENV, socket_path, write_json
-from feedbax.host.process import process_has_launch_token, verify
+from feedbax.host.process import verify
 from feedbax.host.protocol import SessionAccess
 from feedbax.host.session import initialize_session
 from feedbax.orchestration.session import (
@@ -170,9 +170,6 @@ def remove_directory(directory: Path) -> None:
         process = json.loads(identity.read_bytes())
         pid, token = process["pid"], process["token"]
         state, error = verify(pid, token)
-        if state == "unverifiable" and process_has_launch_token(pid, token):
-            # The Host leads its group, so the group is the venue's, though not every child carries its token.
-            state = "verified"
         if state == "unverifiable":
             raise SessionError(f"Local venue process identity could not be verified: {error}")
         if state == "verified":
