@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fixture import installed as installed_fixtures
-from install import _discard_stage, gui_processes
+from install import COMMAND_GUARD, INSTALL_LIMIT, UNPACK_GUARD, _discard_stage, gui_processes
 from seal import APP_NAME, LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, installation_path, sha256
 
 BRANCH = "refs/heads/develop"
@@ -208,12 +208,12 @@ class Effects:
             _discard_stage(unpack)
         unpack.mkdir(parents=True)
         try:
-            subprocess.run(["/usr/bin/ditto", "-x", "-k", release.archive, unpack], check=True, timeout=120)
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", release.archive, unpack], check=True, timeout=UNPACK_GUARD)
             # Executing a program inside a folder named *.app registers that folder with Launch Services.
             launcher = (unpack / APP_NAME).rename(unpack / UNPACKED) / "Contents" / LAUNCHER
             output = subprocess.run(
                 [launcher, "install", "--archive", release.archive, "--receipt", release.receipt, "--jobs", "defer"],
-                check=True, capture_output=True, text=True, timeout=300,
+                check=True, capture_output=True, text=True, timeout=INSTALL_LIMIT + COMMAND_GUARD,
             )
         finally:
             _discard_stage(unpack)

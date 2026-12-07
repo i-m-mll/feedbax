@@ -6,13 +6,12 @@ import http.client
 import json
 import secrets
 import socket
-import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
 from feedbax._private_json import read_private_json, write_private_json
-from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release
+from feedbax.desktop.release import AppPaths
 
 CONTROL_ROUTE = "/_desktop"
 _PORT = "port.json"
@@ -134,25 +133,3 @@ def bind_studio(paths: AppPaths, *, environment: Path | None = None) -> socket.s
         raise
     return server_socket
 
-
-def connect(
-    release: Release, paths: AppPaths, *, seconds: float, action: str, disposition: str,
-) -> dict:
-    deadline = time.monotonic() + seconds
-    while True:
-        try:
-            health = call(paths, "health", timeout=1)
-        except (FileNotFoundError, ConnectionError, TimeoutError):
-            if time.monotonic() >= deadline:
-                return {"status": "unavailable"}
-            time.sleep(0.15)
-            continue
-        if (
-            health["release"] != release.digest
-            or health["protocol"] != SERVICE_PROTOCOL
-            or health["installed_path"] != str(release.contents)
-        ):
-            return {"status": "release_mismatch", "service": health}
-        if action == "stop":
-            return call(paths, "stop", body={"disposition": disposition}, timeout=50)
-        return health

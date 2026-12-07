@@ -3,11 +3,91 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
+from tests.support.hang import HANG_SECONDS
 
 
 PRODUCTION = "org.feedbax.studio"
+
+
+class Service:
+    """A fake launchd service of the installed release, judged as the launcher judges it.
+
+    A release starts after `start_seconds[commit]` (0 by default), or never if it is in `crashing`, in
+    which case each start writes to the service's stderr log and launchd relaunches it. A release's
+    launcher is the current one, whose `stop` requires a `--wait` deadline, unless its commit is in
+    `old_launchers`: the launcher of a release made before service states, whose `health` cannot tell
+    starting from absent and whose `stop` refuses `--wait` and fails on a service that is still starting,
+    with the texts it wrote at aab74387.
+    """
+
+    def __init__(self, installer, destination, control, logs):
+        self.installer, self.destination, self.control, self.logs = installer, destination, control, logs
+        self.state, self.registered = "unavailable", False
+        self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
+        self.starts = []
+
+    def __call__(self, app, action, *args, lock=None, limit=None):
+        if action == "paths":
+            return {"control": str(self.control), "logs": str(self.logs)}
+        assert app == self.destination
+        commit = self.installer.json.loads((app / "verify.json").read_bytes())["source_commit"]
+        old = commit in self.old_launchers
+        if action == "register":
+            assert lock is not None
+            self.registered, self.state = True, "starting"
+            self.starts.append(commit)
+            return {"status": "enabled"}
+        if action == "health":
+            if self.state == "starting" and args[:1] == ("--wait",):
+                assert limit > float(args[1])
+                if commit in self.crashing:
+                    with (self.logs / "studio.stderr.log").open("a") as log:
+                        log.write(f"ImportError: {commit} cannot start\n")
+                    return {"status": "unavailable"}
+                if self.start_seconds.get(commit, 0) <= float(args[1]):
+                    self.state = "ready"
+            if self.state == "ready":
+                current = self.installer.json.loads((app / "verify.json").read_bytes())
+                return {
+                    "status": "ready", "release": current["manifest_sha256"],
+                    "installed_path": str(self.destination / "Contents"),
+                    "runtime": {"source_commit": current["source_commit"]},
+                }
+            return {"status": "unavailable" if old else self.state}
+        if action == "stop":
+            assert lock is not None and limit is not None
+            waits = args[1:] != ()
+            if old and waits:
+                raise self.installer.ServiceFailed(
+                    f"`service stop {' '.join(args)}` exited with 1: Unknown Studio service operation",
+                )
+            if not old and not waits:
+                raise self.installer.ServiceFailed(f"`service stop {args[0]}` exited with 1: stop requires --wait")
+            if waits:
+                assert args[1] == "--wait" and limit > float(args[2])
+            if old and self.state == "starting":
+                raise self.installer.ServiceFailed(
+                    f"`service stop {args[0]}` exited with 1: Studio retire-host failed: Traceback (most recent call "
+                    "last):\nRuntimeError: another Studio service owns this instance",
+                )
+            self.state = "unavailable"
+            return {"status": "ready_to_stop"}
+        if action == "unregister":
+            assert lock is not None and self.state != "ready"
+            self.registered, self.state = False, "unavailable"
+            return {"status": "not_registered"}
+        pytest.fail(f"unexpected service action {action}")
+
+    @property
+    def summary(self):
+        return {"state": self.state, "registered": self.registered}
+
+
+READY = {"state": "ready", "registered": True}
+ABSENT = {"state": "unavailable", "registered": False}
 
 
 @pytest.fixture
@@ -21,10 +101,11 @@ def installation(tmp_path, monkeypatch, request):
     destination = installer.installation_path(getattr(request, "param", PRODUCTION))
     control = destination.parent / "state" if destination.parent.name != "Applications" else tmp_path / "control"
     control.mkdir(parents=True)
+    logs = control.parent / "logs"
+    logs.mkdir()
     unrelated = tmp_path / "Other.app"
     registrations = {unrelated}
-    service = {"running": False, "registered": False}
-    crashing = set()
+    service = Service(installer, destination, control, logs)
 
     def launch_services(app, *, register):
         assert app.is_dir()
@@ -33,31 +114,6 @@ def installation(tmp_path, monkeypatch, request):
             registrations.add(app)
         else:
             registrations.discard(app)
-
-    def command(app, action, *_args, lock=None):
-        if action == "paths":
-            return {"control": str(control)}
-        assert app == destination
-        if action == "register":
-            service.update(running=verify(app)["source_commit"] not in crashing, registered=True)
-            return {"status": "enabled"}
-        if action == "stop":
-            assert lock is not None
-            service["running"] = False
-            return {"status": "ready_to_stop"}
-        if action == "unregister":
-            assert not service["running"]
-            service["registered"] = False
-            return {"status": "not_registered"}
-        if action == "health":
-            current = verify(app)
-            return {
-                "status": "ready" if service["running"] else "unavailable",
-                "release": current["manifest_sha256"],
-                "installed_path": str(destination / "Contents"),
-                "runtime": {"source_commit": current["source_commit"]},
-            }
-        pytest.fail(f"unexpected service action {action}")
 
     def stage(_archive, expected, directory):
         app = directory / installer.APP_NAME
@@ -77,17 +133,16 @@ def installation(tmp_path, monkeypatch, request):
     def verify(app):
         return installer.json.loads((app / "verify.json").read_bytes())
 
-    process_guard = installer._require_no_bundle_host
+    bundle_hosts = installer._bundle_hosts
     monkeypatch.setattr(installer, "_launch_services", launch_services)
-    monkeypatch.setattr(installer, "_service", command)
+    monkeypatch.setattr(installer, "_service", service)
     monkeypatch.setattr(installer, "_stage_archive", stage)
     monkeypatch.setattr(installer, "_require_closed_gui", lambda app: None)
-    monkeypatch.setattr(installer, "_require_no_bundle_host", lambda app: None)
+    monkeypatch.setattr(installer, "_bundle_hosts", lambda app: {})
     monkeypatch.setattr(installer, "verify", verify)
     monkeypatch.setattr(installer, "_installed_release", verify)
     monkeypatch.setattr(installer, "_forget_preferences", lambda identifier: None)
-    installer.crashing = crashing
-    return installer, destination, control, unrelated, registrations, service, process_guard
+    return installer, destination, control, unrelated, registrations, service, bundle_hosts
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -122,26 +177,33 @@ def test_cleanup_accepts_only_an_absent_exact_registration(tmp_path, monkeypatch
     assert calls == expected
 
 
+def _release(installer, receipt, revision, bundle=PRODUCTION):
+    receipt.write_bytes(installer.json_bytes({
+        "bundle_id": bundle, "signing": {"team": "same"}, "archive": {},
+        "manifest_sha256": revision, "source_commit": revision,
+    }))
+    return receipt
+
+
+def _settled(installer, app, control):
+    return not (control / "installation.json").exists() and not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+
+
 def test_install_replacement_and_uninstall_only_touch_owned_registrations(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
     receipt = tmp_path / "receipt.json"
     for revision in ("first", "second"):
-        receipt.write_bytes(installer.json_bytes({
-            "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
-            "manifest_sha256": revision, "source_commit": revision,
-        }))
-        assert installer.install(receipt, receipt, "checkpoint")["status"] == "installed"
+        assert installer.install(_release(installer, receipt, revision), receipt, "checkpoint")["status"] == "installed"
         assert registrations == {app, unrelated}
-        assert service == {"running": True, "registered": True}
+        assert service.summary == READY
         assert not (control / "installation.json").exists()
-    service["running"] = False
 
     def broken_seal(_app):
         raise ValueError("sealed payload does not match the release inventory")
 
     monkeypatch.setattr(installer, "verify", broken_seal)
     assert installer.uninstall(app, "checkpoint") == {"status": "uninstalled", "data": "preserved"}
-    assert service == {"running": False, "registered": False}
+    assert service.summary == ABSENT
     assert registrations == {unrelated}
     assert not app.exists() and control.is_dir()
 
@@ -149,16 +211,8 @@ def test_install_replacement_and_uninstall_only_touch_owned_registrations(instal
 def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
     receipt = tmp_path / "receipt.json"
-
-    def release(revision):
-        receipt.write_bytes(installer.json_bytes({
-            "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
-            "manifest_sha256": revision, "source_commit": revision,
-        }))
-
-    release("first")
-    installer.install(receipt, receipt, "defer")
-    release("second")
+    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    _release(installer, receipt, "second")
 
     def open_studio(_app):
         raise RuntimeError("Quit the installed Studio GUI before replacing or removing it")
@@ -171,35 +225,49 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
     assert installer.install(receipt, receipt, "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "second"
     assert registrations == {app, unrelated}
-    assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+    assert _settled(installer, app, control)
 
 
-def _release(installer, receipt, revision):
-    receipt.write_bytes(installer.json_bytes({
-        "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
-        "manifest_sha256": revision, "source_commit": revision,
-    }))
-    return receipt
+@pytest.mark.parametrize("retiring", ["ready", "starting"])
+@pytest.mark.parametrize("launcher", ["current", "old"])
+def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, launcher, retiring):
+    """The new release starts after 41 s, as a freshly unpacked one did; the retiring one may itself be starting."""
+    installer, app, control, unrelated, registrations, service, _ = installation
+    receipt = tmp_path / "receipt.json"
+    if launcher == "old":
+        service.old_launchers.add("first")
+    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    service.state = retiring
+    service.start_seconds["second"] = 41
+    assert installer.install(_release(installer, receipt, "second"), receipt, "defer")["status"] == "installed"
+    assert installer.verify(app)["source_commit"] == "second"
+    assert service.summary == READY
+    assert registrations == {app, unrelated}
+    assert _settled(installer, app, control)
 
 
+@pytest.mark.parametrize("launcher", ["current", "old"])
 @pytest.mark.parametrize("previous", [True, False])
-def test_a_release_that_does_not_start_leaves_the_previous_installation(installation, tmp_path, previous):
+def test_a_release_that_fails_to_start_leaves_the_previous_installation(installation, tmp_path, previous, launcher):
+    """The failed release is still being relaunched when it is rolled back."""
     installer, app, control, unrelated, registrations, service, _ = installation
     receipt = tmp_path / "receipt.json"
     if previous:
+        if launcher == "old":
+            service.old_launchers.add("first")
+        service.start_seconds["first"] = 41
         installer.install(_release(installer, receipt, "first"), receipt, "defer")
-    installer.crashing.add("broken")
-    with pytest.raises(installer.InstallationFailed, match="broken"):
+    service.crashing.add("broken")
+    with pytest.raises(installer.InstallationFailed, match="ImportError: broken cannot start"):
         installer.install(_release(installer, receipt, "broken"), receipt, "defer")
     if previous:
         assert installer.verify(app)["source_commit"] == "first"
-        assert service == {"running": True, "registered": True}
+        assert service.summary == READY
         assert registrations == {app, unrelated}
     else:
-        assert not app.exists() and service == {"running": False, "registered": False}
+        assert not app.exists() and service.summary == ABSENT
         assert registrations == {unrelated}
-    assert not (control / "installation.json").exists()
-    assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+    assert _settled(installer, app, control)
     assert installer.install(_release(installer, receipt, "fixed"), receipt, "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "fixed"
 
@@ -219,20 +287,35 @@ def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, 
     assert (control / "installation.json").exists()
     assert installer.install(_release(installer, receipt, "third"), receipt, "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "third"
-    assert service == {"running": True, "registered": True}
+    assert service.summary == READY
     assert registrations == {app, unrelated}
-    assert not (control / "installation.json").exists()
-    assert not list(app.parent.glob(installer.STAGE_PREFIX + "*"))
+    assert _settled(installer, app, control)
+
+
+def test_an_interrupted_install_of_the_same_release_is_completed(installation, tmp_path, monkeypatch):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    receipt = tmp_path / "receipt.json"
+    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+
+    def interrupted(*_args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as injected:
+        injected.setattr(installer, "_activate", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            installer.install(_release(installer, receipt, "second"), receipt, "defer")
+    assert installer.install(receipt, receipt, "defer")["status"] == "installed"
+    assert service.starts == ["first", "second"]
+    assert installer.verify(app)["source_commit"] == "second"
+    assert service.summary == READY
+    assert registrations == {app, unrelated}
+    assert _settled(installer, app, control)
 
 
 def test_failed_uninstall_registration_is_recoverable(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
     receipt = tmp_path / "receipt.json"
-    receipt.write_bytes(installer.json_bytes({
-        "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
-        "manifest_sha256": "first", "source_commit": "first",
-    }))
-    installer.install(receipt, receipt, "defer")
+    installer.install(_release(installer, receipt, "first"), receipt, "defer")
     update = installer._launch_services
 
     def fail_after_move(path, *, register):
@@ -249,21 +332,19 @@ def test_failed_uninstall_registration_is_recoverable(installation, tmp_path, mo
     assert not app.exists() and (control / "installation.json").exists()
     assert installer.recover(control, app, rollback=False)["status"] == "uninstalled"
     assert registrations == {unrelated}
-    assert service == {"running": False, "registered": False}
+    assert service.summary == ABSENT
     assert not (control / "installation.json").exists()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process events")
+@pytest.mark.parametrize("exits", [True, False])
 @pytest.mark.parametrize("python_flags", ["", " -B", " -B -I"])
-def test_old_launcher_acknowledgement_cannot_hide_a_live_bundle_host(
-    installation, tmp_path, monkeypatch, python_flags,
+def test_a_retiring_host_must_exit_after_its_release_acknowledges_the_stop(
+    installation, tmp_path, monkeypatch, python_flags, exits,
 ):
-    installer, app, control, unrelated, registrations, _, process_guard = installation
+    installer, app, control, unrelated, registrations, service, bundle_hosts = installation
     receipt = tmp_path / "receipt.json"
-    receipt.write_bytes(installer.json_bytes({
-        "bundle_id": PRODUCTION, "signing": {"team": "same"}, "archive": {},
-        "manifest_sha256": "first", "source_commit": "first",
-    }))
-    installer.install(receipt, receipt, "defer")
+    installer.install(_release(installer, receipt, "first"), receipt, "defer")
 
     python = app / "Contents" / "Resources" / "Python Runtime" / "bin" / "python"
     python.parent.mkdir(parents=True)
@@ -271,15 +352,49 @@ def test_old_launcher_acknowledgement_cannot_hide_a_live_bundle_host(
     (app / "Contents" / "Resources" / "release.json").write_bytes(installer.json_bytes({
         "resources": {"python": "Resources/Python Runtime/bin/python"},
     }))
-    monkeypatch.setattr(installer, "_require_no_bundle_host", process_guard)
-    monkeypatch.setattr(installer.subprocess, "check_output", lambda *_args, **_kwargs: (
-        f"/other/python -m feedbax.host --root /other/host\n"
-        f"{python}{python_flags} -m feedbax.host --root /old/host\n"
-    ))
-    with pytest.raises(RuntimeError, match="still owns a Host"):
-        installer.uninstall(app, "force")
-    assert app.exists() and registrations == {app, unrelated}
-    assert not (control / "installation.json").exists()
+    host = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+
+    def listing(*_args, **_kwargs):
+        if exits:
+            host.stdin.close()
+        return (
+            f"{other.pid} /other/python -m feedbax.host --root /other/host\n"
+            f"{host.pid} {python}{python_flags} -m feedbax.host --root /old/host root\n"
+        )
+
+    monkeypatch.setattr(installer, "_bundle_hosts", bundle_hosts)
+    monkeypatch.setattr(installer.subprocess, "check_output", listing)
+    if not exits:
+        monkeypatch.setattr(installer, "HOST_EXIT_GUARD", 0.05)
+    try:
+        if exits:
+            assert installer.uninstall(app, "force")["status"] == "uninstalled"
+            assert registrations == {unrelated}
+        else:
+            with pytest.raises(RuntimeError, match=f"pid {host.pid} at /old/host root"):
+                installer.uninstall(app, "force")
+            assert app.exists() and registrations == {app, unrelated}
+        assert not (control / "installation.json").exists()
+    finally:
+        for process in (host, other):
+            process.kill()
+            process.wait(HANG_SECONDS)
+
+
+def test_a_failing_service_command_reports_its_stderr(tmp_path, monkeypatch):
+    desktop = Path(__file__).resolve().parents[1] / "desktop"
+    monkeypatch.syspath_prepend(str(desktop))
+    spec = importlib.util.spec_from_file_location("studio_service_failure", desktop / "install.py")
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    app = tmp_path / installer.APP_NAME
+    launcher = app / "Contents" / installer.LAUNCHER
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("#!/bin/sh\necho 'Studio retire-host failed: the Host refused' >&2\nexit 1\n")
+    launcher.chmod(0o755)
+    with pytest.raises(installer.ServiceFailed, match="the Host refused"):
+        installer._service(app, "stop", "defer")
 
 
 @pytest.mark.parametrize("installation", [PRODUCTION + ".fixture.qa-one"], indirect=True)
@@ -287,11 +402,7 @@ def test_fixture_lives_and_ends_in_its_own_folder(installation, tmp_path):
     installer, app, control, unrelated, registrations, service, _ = installation
     bundle = PRODUCTION + ".fixture.qa-one"
     assert app == tmp_path / ".feedbax-fixtures" / "qa-one" / installer.APP_NAME
-    receipt = tmp_path / "receipt.json"
-    receipt.write_bytes(installer.json_bytes({
-        "bundle_id": bundle, "signing": {"team": "same"}, "archive": {},
-        "manifest_sha256": "first", "source_commit": "first",
-    }))
+    receipt = _release(installer, tmp_path / "receipt.json", "first", bundle)
     assert installer.install(receipt, receipt, "defer")["status"] == "installed"
     assert registrations == {app, unrelated} and not (tmp_path / "Applications").exists()
     library = tmp_path / "Library"
@@ -303,7 +414,6 @@ def test_fixture_lives_and_ends_in_its_own_folder(installation, tmp_path):
         path.mkdir(parents=True)
     other = library / "WebKit" / PRODUCTION
     other.mkdir()
-    service["running"] = False
     assert installer.uninstall(app, "force") == {"status": "uninstalled", "data": "removed"}
     assert registrations == {unrelated}
     assert not app.parent.exists() and not any(path.exists() for path in owned) and other.is_dir()

@@ -11,23 +11,39 @@ import os
 import platform
 import signal
 import socket
+import stat
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio, connect
+from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release
 from feedbax.host import HostClient, HostError
 
 
+class _OwnerHeld(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("another Studio service owns this instance")
+
+
 @contextmanager
-def _service_lock(directory: Path):
-    fd = os.open(directory / "owner.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+def _service_lock(directory: Path, descriptor: int | None):
+    """Hold `owner.lock`: the launchd job's descriptor when it passes one, otherwise a lock of our own."""
+    path = directory / "owner.lock"
+    if descriptor is None:
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    else:
+        fd = descriptor
+        os.set_inheritable(fd, False)
+        current, inherited = os.lstat(path), os.fstat(fd)
+        if not stat.S_ISREG(current.st_mode) or (current.st_dev, current.st_ino) != (inherited.st_dev, inherited.st_ino):
+            os.close(fd)
+            raise RuntimeError("owner lock descriptor does not identify this Studio instance")
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("another Studio service owns this instance") from exc
+            raise _OwnerHeld() from exc
         yield
     finally:
         os.close(fd)
@@ -218,10 +234,10 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
                 loop.remove_signal_handler(signum)
 
 
-def _retire_host(release: Release, paths: AppPaths, disposition: str) -> dict:
+def _retire_host(release: Release, paths: AppPaths, disposition: str, seconds: float) -> dict:
     import time
     host = HostClient(paths.host, interpreter=None)
-    deadline = time.monotonic() + (7 if disposition == "interrupt" else 30)
+    deadline = time.monotonic() + seconds
     while True:
         try:
             result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
@@ -244,12 +260,15 @@ def _retire_host(release: Release, paths: AppPaths, disposition: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--contents", type=Path, required=True)
-    parser.add_argument("action", choices=("serve", "paths", "health", "stop", "retire-host"))
-    parser.add_argument("--wait", type=float, default=0)
+    parser.add_argument("action", choices=("serve", "paths", "retire-host"))
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
+    parser.add_argument("--owner-fd", type=int)
+    parser.add_argument("--wait", type=float)
     args = parser.parse_args()
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
+    if (args.wait is None) == (args.action == "retire-host"):
+        parser.error("--wait is required for retire-host and accepted by nothing else")
     os.umask(0o077)
     release = Release.load(args.contents)
     if Path(sys.executable).resolve(strict=True) != release.resource("python"):
@@ -268,19 +287,17 @@ def main() -> None:
         }))
         return
     if args.action == "retire-host":
-        with _service_lock(paths.control):
-            print(json.dumps(_retire_host(release, paths, args.disposition)))
-        return
-    if args.action != "serve":
-        print(json.dumps(connect(
-            release, paths, seconds=args.wait, action=args.action, disposition=args.disposition,
-        )))
+        try:
+            with _service_lock(paths.control, args.owner_fd):
+                print(json.dumps(_retire_host(release, paths, args.disposition, args.wait)))
+        except _OwnerHeld:
+            print(json.dumps({"status": "owner_held"}))
         return
     os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(release.contents)
     os.chdir(paths.workspace)
     from feedbax.backends import rules_process
 
-    with _service_lock(paths.control), bind_studio(paths) as studio_socket, rules_process(
+    with _service_lock(paths.control, args.owner_fd), bind_studio(paths) as studio_socket, rules_process(
         {Endpoint.create(studio_socket.getsockname()[1]).origin},
     ) as rules:
         asyncio.run(_serve(release, paths, studio_socket, rules))

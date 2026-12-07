@@ -441,3 +441,53 @@ asyncio.run(run())
         finally:
             if process.poll() is None:
                 process.kill()
+
+
+def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_its_root(tmp_path, monkeypatch):
+    """`retire-host defer` ends an idle Host that owns the release's runtime. The Host releases `host.lock` after it
+    has closed its address; the release is held open here until the retiring client has asked in that interval."""
+    import fcntl
+    import threading
+    from feedbax.desktop.__main__ import _retire_host
+    from feedbax.host import daemon
+    from tests.support.inline_host import inline_host_at
+
+    runtime = Path(os.path.realpath(sys.executable))
+    release = runtime.parent.parent
+    monkeypatch.setenv("FEEDBAX_DESKTOP_RELEASE_ROOT", str(release))
+    asked_while_held = threading.Event()
+    retire, init = HostClient.retire_runtime, daemon.Host.__init__
+
+    def observed_retire(self, *args):
+        result = retire(self, *args)
+        if result["status"] == "unanswered":
+            asked_while_held.set()
+        return result
+
+    def held_release(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        release_root = self.lock.close
+
+        def close():
+            asked_while_held.wait(HANG_SECONDS)
+            release_root()
+
+        self.lock.close = close
+
+    monkeypatch.setattr(HostClient, "retire_runtime", observed_retire)
+    monkeypatch.setattr(daemon.Host, "__init__", held_release)
+
+    def held(lock: Path) -> bool:
+        with lock.open("a") as probe:
+            try:
+                fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+        return False
+
+    with inline_host_at(tmp_path / "host") as client:
+        result = _retire_host(
+            SimpleNamespace(resource=lambda name: runtime, contents=release), SimpleNamespace(host=client.root), "defer", 30,
+        )
+        assert result == {"status": "ready_to_stop", "disposition": "defer"}
+        assert not held(client.root / "host.lock")
