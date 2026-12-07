@@ -657,8 +657,9 @@ class _Completion:
         )
 
 
-RESOLUTIONS: Recent[tuple, GraphParameterResolution] = Recent(256)
-"""Parameter resolutions of graphs, by `resolve_graph_parameters`'s inputs."""
+RESOLUTIONS: Recent[tuple, tuple[Any, GraphParameterResolution]] = Recent(256)
+"""Parameter resolutions of graphs, by `resolve_graph_parameters`'s inputs, the registry by identity. Each is kept with
+its registry, so that the registry's identity is not reused while the entry is kept."""
 
 
 def _token(value: str) -> str:
@@ -680,16 +681,17 @@ def resolve_graph_parameters(
     """
     registry = component_registry or ComponentRegistry()
     key = (
-        registry, content_key(graph), _prototype_key(input_prototypes), identities_resolved,
+        id(registry), content_key(graph), _prototype_key(input_prototypes), identities_resolved,
         jax.config.jax_enable_x64,
     )
-    if (result := RESOLUTIONS.get(key)) is None:
+    if (kept := RESOLUTIONS.get(key)) is None:
         resolved = graph if identities_resolved else materialize_additive_channel_adapters(graph)
         state = _Completion(resolved, registry, "/graph", identities_resolved)
         while state.advance(input_prototypes):
             pass
-        result = state.finish()
-        RESOLUTIONS.put(key, result)
+        kept = registry, state.finish()
+        RESOLUTIONS.put(key, kept)
+    result = kept[1]
     if result.errors and not allow_incomplete:
         raise ParameterResolutionErrors(result.errors) from result.errors[0].cause
     return result
