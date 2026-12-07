@@ -7,10 +7,12 @@ import fcntl
 import hashlib
 import json
 import os
+import select
 import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
@@ -27,17 +29,47 @@ LSREGISTER = (
     "LaunchServices.framework/Support/lsregister"
 )
 
+# Guards against a hang, each well beyond the worst time observed; none is an estimate.
+UNPACK_GUARD = 900.0
+"""Unpacking a release archive; measured 42–45 s, and over 120 s under load."""
+START_GUARD = 300.0
+"""A registered service becoming ready; a freshly unpacked release's first start measured 41 s."""
+STOP_GUARD = 300.0
+"""A service settling its jobs and exiting once it has been asked to stop."""
+HOST_EXIT_GUARD = 120.0
+"""A retiring release's Host process exiting after its service reported ready_to_stop."""
+COMMAND_GUARD = 60.0
+"""A command that waits on nothing of ours: a launcher query, registration, lsregister, ps."""
+
+# Outer limits, derived so that none can expire before a guard inside it.
+HEALTH_LIMIT = START_GUARD + COMMAND_GUARD
+"""`service health --wait START_GUARD`."""
+STOP_LIMIT = START_GUARD + STOP_GUARD + COMMAND_GUARD
+"""`service stop`, which waits for a starting service before stopping it."""
+RETIRE_LIMIT = 2 * STOP_LIMIT + HEALTH_LIMIT + HOST_EXIT_GUARD + 3 * COMMAND_GUARD
+"""Stopping, awaiting the Hosts of, and unregistering a release (`_stop`)."""
+ACTIVATE_LIMIT = 3 * COMMAND_GUARD + HEALTH_LIMIT
+"""Registering a release and awaiting its start (`_activate`)."""
+SWAP_LIMIT = RETIRE_LIMIT + ACTIVATE_LIMIT + 4 * COMMAND_GUARD
+"""Replacing one installed release with another, including Launch Services updates."""
+INSTALL_LIMIT = UNPACK_GUARD + 2 * COMMAND_GUARD + 3 * SWAP_LIMIT
+"""`install`: unpack, resolve an interrupted installation, replace, and roll back a failed start."""
+UNINSTALL_LIMIT = COMMAND_GUARD + SWAP_LIMIT
+"""`uninstall`."""
+
+OWNER_LOCK_HELD = "another Studio service owns this instance"
+
 
 def _launch_services(app: Path, *, register: bool) -> None:
     if register:
-        subprocess.run([LSREGISTER, "-f", str(app)], check=True, timeout=10)
+        subprocess.run([LSREGISTER, "-f", str(app)], check=True, timeout=COMMAND_GUARD)
         return
 
     helper = app / "Contents" / BACKGROUND_APP
     for path in ((helper, app) if helper.is_dir() else (app,)):
         result = subprocess.run(
             [LSREGISTER, "-u", str(path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, timeout=10,
+            text=True, timeout=COMMAND_GUARD,
         )
         # A staged or moved bundle may have no entry for this exact path.
         absent = f"failed to scan {path}: -10814" in result.stdout.splitlines()
@@ -45,15 +77,26 @@ def _launch_services(app: Path, *, register: bool) -> None:
             result.check_returncode()
 
 
-def _service(app: Path, *args: str, lock: int | None = None) -> dict:
+class ServiceFailed(RuntimeError):
+    """A launcher service command failed; the message carries what it wrote to stderr."""
+
+
+def _service(app: Path, *args: str, lock: int | None = None, limit: float = COMMAND_GUARD) -> dict:
     arguments = [str(app / "Contents" / LAUNCHER), "service", *args]
     if lock is not None:
         arguments.extend(("--installation-fd", str(lock)))
-    output = subprocess.run(
-        arguments, check=True, capture_output=True, text=True, timeout=55,
-        pass_fds=(lock,) if lock is not None else (),
-    )
-    return json.loads(output.stdout)
+    command = " ".join(("service", *args))
+    try:
+        result = subprocess.run(
+            arguments, capture_output=True, text=True, timeout=limit,
+            pass_fds=(lock,) if lock is not None else (),
+        )
+    except subprocess.TimeoutExpired as expired:
+        stderr = expired.stderr.decode(errors="replace") if isinstance(expired.stderr, bytes) else expired.stderr
+        raise ServiceFailed(f"`{command}` did not finish within {limit:g} s: {(stderr or '').strip()}") from None
+    if result.returncode != 0:
+        raise ServiceFailed(f"`{command}` exited with {result.returncode}: {result.stderr.strip()}")
+    return json.loads(result.stdout)
 
 
 def _sync(directory: Path) -> None:
@@ -105,7 +148,7 @@ def _stage_archive(archive: Path, expected: dict, directory: Path) -> Path:
                     depth += -1 if part == ".." else 1
                     if depth < 1:
                         raise ValueError(f"escaping link in distribution archive: {item.filename}")
-    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, directory], check=True, timeout=120)
+    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, directory], check=True, timeout=UNPACK_GUARD)
     app = directory / APP_NAME
     if verify(app) != {name: value for name, value in expected.items() if name != "archive"}:
         raise ValueError("unpacked app does not match its sealed receipt")
@@ -113,43 +156,113 @@ def _stage_archive(archive: Path, expected: dict, directory: Path) -> Path:
 
 
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
-    status = _service(app, "health")["status"]
-    if status not in ("ready", "unavailable"):
-        raise RuntimeError(f"cannot establish safe Studio stop: {status}")
-    outcome = _service(app, "stop", disposition, lock=lock)
-    if outcome["status"] == "ready_to_stop":
-        _require_no_bundle_host(app)
-        _service(app, "unregister", lock=lock)
-        return None
-    return outcome
+    """Stop and unregister a release's service; the outcome if its jobs defer the stop."""
+    try:
+        outcome = _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+    except ServiceFailed as error:
+        # A launcher released before service states fails to stop a service that is still starting.
+        if OWNER_LOCK_HELD not in str(error):
+            raise
+        if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
+            raise
+        outcome = _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+    if outcome["status"] == "deferred":
+        return outcome
+    if outcome["status"] != "ready_to_stop":
+        raise RuntimeError(f"the Studio service did not stop: {outcome}")
+    _await_bundle_hosts(app)
+    _service(app, "unregister", lock=lock)
+    return None
 
 
-def _require_no_bundle_host(app: Path) -> None:
+def _bundle_hosts(app: Path) -> dict[int, str]:
+    """Return the root of each Host process running on this release's interpreter, by pid."""
     manifest = json.loads((app / "Contents" / "Resources" / "release.json").read_bytes())
     python = (app / "Contents" / manifest["resources"]["python"]).resolve(strict=True)
     rows = subprocess.check_output(
-        ["/bin/ps", "-axww", "-o", "command="], text=True, timeout=5,
+        ["/bin/ps", "-axww", "-o", "pid=,command="], text=True, timeout=COMMAND_GUARD,
     )
-    for command in rows.splitlines():
-        interpreter, separator, _ = command.partition(" -m feedbax.host --root ")
+    hosts = {}
+    for row in rows.splitlines():
+        pid, _, command = row.strip().partition(" ")
+        interpreter, separator, root = command.strip().partition(" -m feedbax.host --root ")
         interpreter = interpreter.removesuffix(" -I").removesuffix(" -B")
         if separator and Path(interpreter).resolve() == python:
-            raise RuntimeError("The retiring Studio release still owns a Host. Stop that Host before continuing.")
+            hosts[int(pid)] = root
+    return hosts
+
+
+def _await_exit(pids: set[int], seconds: float) -> set[int]:
+    """Return the processes among `pids` that are still running after `seconds`."""
+    queue = select.kqueue()
+    try:
+        running = set()
+        for pid in pids:
+            try:
+                queue.control([select.kevent(
+                    pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT,
+                )], 0, 0)
+            except ProcessLookupError:
+                continue
+            running.add(pid)
+        deadline = time.monotonic() + seconds
+        while running and (remaining := deadline - time.monotonic()) > 0:
+            for event in queue.control(None, len(running), remaining):
+                running.discard(event.ident)
+        return running
+    finally:
+        queue.close()
+
+
+def _await_bundle_hosts(app: Path) -> None:
+    """Wait for the retiring release's Hosts to exit; its own acknowledgement may precede their exit."""
+    hosts = _bundle_hosts(app)
+    if not hosts or not _await_exit(set(hosts), HOST_EXIT_GUARD):
+        return
+    remaining = _bundle_hosts(app)
+    if remaining:
+        listed = ", ".join(f"pid {pid} at {root}" for pid, root in sorted(remaining.items()))
+        raise RuntimeError(
+            f"The retiring Studio release still owns a Host ({listed}). Stop that Host before continuing.",
+        )
+
+
+def _stderr_since(log: Path, mark: int) -> str:
+    """Return what the service wrote to `log` after it was `mark` bytes long."""
+    size = log.stat().st_size if log.exists() else 0
+    chunks = []
+    rotated = log.with_name(log.name + ".1")
+    if size < mark and rotated.exists():
+        with rotated.open("rb") as previous:
+            previous.seek(mark)
+            chunks.append(previous.read())
+    if log.exists():
+        with log.open("rb") as current:
+            current.seek(mark if size >= mark else 0)
+            chunks.append(current.read())
+    return b"".join(chunks).decode(errors="replace").strip()[-8000:]
 
 
 def _activate(app: Path, receipt: dict, lock: int) -> dict:
     _launch_services(app, register=True)
+    log = Path(_service(app, "paths")["logs"]) / "studio.stderr.log"
+    mark = log.stat().st_size if log.exists() else 0
     registration = _service(app, "register", lock=lock)["status"]
     if registration != "enabled":
         raise RuntimeError(f"Studio background service activation returned {registration}")
-    health = _service(app, "health", "--wait", "20")
+    health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
+    if health["status"] != "ready":
+        stderr = _stderr_since(log, mark)
+        raise RuntimeError(
+            f"the selected Studio release did not start ({health['status']})"
+            + (f"; its service wrote:\n{stderr}" if stderr else "; its service wrote nothing to stderr"),
+        )
     if (
-        health["status"] != "ready"
-        or health["release"] != receipt["manifest_sha256"]
+        health["release"] != receipt["manifest_sha256"]
         or health["installed_path"] != str(app / "Contents")
         or health["runtime"]["source_commit"] != receipt["source_commit"]
     ):
-        raise RuntimeError(f"the selected Studio release is not ready: {health}")
+        raise RuntimeError(f"the selected Studio release is not the one installed: {health}")
     return health
 
 
@@ -157,7 +270,7 @@ def gui_processes(app: Path) -> list[int]:
     """Return the process IDs of the Studio windows running from this app."""
     executable = str(app / "Contents" / LAUNCHER)
     rows = subprocess.check_output(
-        ["/bin/ps", "-axww", "-o", "pid=,command="], text=True, timeout=5,
+        ["/bin/ps", "-axww", "-o", "pid=,command="], text=True, timeout=COMMAND_GUARD,
     )
     gui_commands = {executable, f"{executable} --activity"}
     return [
@@ -243,7 +356,8 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
     """Install a release, or leave the installation as it was and raise.
 
     A release that does not become ready is rolled back, restoring the previous one. A journal
-    left by an interrupted run is resolved first: an install is rolled back, an uninstall completed.
+    left by an interrupted run is resolved first: an install of this release that already put it
+    in place is completed, any other install rolled back, an uninstall completed.
     """
     expected = json.loads(receipt_path.read_bytes())
     destination = installation_path(expected["bundle_id"])
@@ -257,6 +371,13 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
         journal = control / "installation.json"
         with _installation(control) as lock:
             if journal.exists():
+                interrupted = json.loads(journal.read_bytes())
+                _transaction_paths(interrupted, destination)
+                if (
+                    interrupted["phase"] == "prepared" and interrupted["new"] == new
+                    and destination.exists() and verify(destination) == new
+                ):
+                    return _advance(journal, interrupted, destination, lock, prepared=False)
                 blocked = _resolve_interrupted(journal, destination, lock)
                 if blocked is not None:
                     return blocked
@@ -271,23 +392,29 @@ def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
             }
             _record(journal, document)
             recorded = True
-            try:
-                outcome = _replace(journal, document, destination, lock, prepared=True)
-            except BaseException as failure:
-                if candidate.exists() and not (stage / "previous.app").exists():
-                    _finish(journal, document, destination)
-                    raise
-                if not isinstance(failure, Exception):
-                    raise
-                raise _roll_back_failed_install(journal, document, destination, lock, failure) from failure
-            if outcome["status"] == "deferred":
-                _finish(journal, document, destination)
-            return outcome
+            return _advance(journal, document, destination, lock, prepared=True)
     finally:
         if not recorded and stage.exists():
             if (candidate := stage / APP_NAME).exists():
                 _launch_services(candidate, register=False)
             _discard_stage(stage)
+
+
+def _advance(journal: Path, document: dict, destination: Path, lock: int, *, prepared: bool) -> dict:
+    """Carry a recorded install forward; roll it back if the new release does not start."""
+    _, candidate, previous = _transaction_paths(document, destination)
+    try:
+        outcome = _replace(journal, document, destination, lock, prepared=prepared)
+    except BaseException as failure:
+        if candidate.exists() and not previous.exists():
+            _finish(journal, document, destination)
+            raise
+        if not isinstance(failure, Exception):
+            raise
+        raise _roll_back_failed_install(journal, document, destination, lock, failure) from failure
+    if outcome["status"] == "deferred":
+        _finish(journal, document, destination)
+    return outcome
 
 
 class InstallationFailed(RuntimeError):
@@ -417,7 +544,7 @@ def _forget_preferences(identifier: str) -> None:
     # cfprefsd caches a domain and would rewrite a plist deleted behind its back.
     subprocess.run(
         ["/usr/bin/defaults", "delete", identifier], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=10,
+        timeout=COMMAND_GUARD,
     )
 
 
