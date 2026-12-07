@@ -29,8 +29,9 @@ from feedbax.contracts.jobs import (
     StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
-    RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod,
-    RunPodMachine, RunPodMachineAdded, RunPodMachineOffer, RunPodMachineOffers,
+    RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
+    RunPodEmailCodeSent, RunPodMachine, RunPodMachineAdded, RunPodMachineOffer, RunPodMachineOffers,
+    RunPodNoAccount,
 )
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
@@ -162,6 +163,10 @@ class RemoteRunsOwner(Protocol):
         """Change how machine spending is approved, with the owner's Touch ID."""
         ...
 
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        """Ask RunPod to email a sign-in code."""
+        ...
+
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
         """Read the RunPod account a connect method reaches, and hold its key unkept as a candidate."""
         ...
@@ -174,7 +179,7 @@ class RemoteRunsOwner(Protocol):
         """Forget the RunPod key and drop its venue."""
         ...
 
-    def runpod_machine_offers(self) -> RunPodMachineOffers:
+    def runpod_machine_offers(self) -> RunPodMachineOffers | RunPodNoAccount:
         """The GPU types a person may add as RunPod machines, read from RunPod now."""
         ...
 
@@ -435,11 +440,13 @@ class StudioRemoteRuns:
                 self._catalog_version += 1
                 self._version += 1
 
-    def runpod_machine_offers(self) -> RunPodMachineOffers:
+    def runpod_machine_offers(self) -> RunPodMachineOffers | RunPodNoAccount:
         """The GPU types a person may add as RunPod machines, read from RunPod now."""
-        venue = self._venues.get(self._runpod.target) if self._runpod is not None else None
-        if venue is None or venue.offers is None or self._machines is None:
-            raise JobConflict("Connect a RunPod account to add machines.")
+        if self._runpod is None or self._machines is None:
+            raise JobConflict("Studio cannot add machines here.")
+        venue = self._venues.get(self._runpod.target)
+        if venue is None or venue.offers is None:
+            return RunPodNoAccount(state="no_account")
         return RunPodMachineOffers(offers=list(venue.offers()))
 
     def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded:
@@ -480,6 +487,11 @@ class StudioRemoteRuns:
             and not (observation.provider is not None and observation.provider.state == "off")
             for observation in observations
         )
+
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        if self._runpod is None:
+            raise JobConflict("Studio cannot connect a RunPod account here.")
+        return self._runpod.send_email_code(body.email)
 
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
         if self._runpod is None:
@@ -1301,6 +1313,9 @@ class ProjectRemoteRuns:
     def change_spending(self, change: StudioSpendingChange) -> None:
         self.owner.change_spending(change)
 
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        return self.owner.send_runpod_email_code(body)
+
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
         return self.owner.check_runpod_account(method)
 
@@ -1310,7 +1325,7 @@ class ProjectRemoteRuns:
     def disconnect_runpod_account(self) -> RunPodAccountOutcome:
         return self.owner.disconnect_runpod_account()
 
-    def runpod_machine_offers(self) -> RunPodMachineOffers:
+    def runpod_machine_offers(self) -> RunPodMachineOffers | RunPodNoAccount:
         return self.owner.runpod_machine_offers()
 
     def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded:

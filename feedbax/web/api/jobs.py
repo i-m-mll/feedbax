@@ -46,9 +46,12 @@ from feedbax.contracts.jobs import (
     RunPodAccountOutcome,
     RunPodAccountProblem,
     RunPodConnectMethod,
+    RunPodEmailCode,
+    RunPodEmailCodeSent,
     RunPodMachine,
     RunPodMachineAdded,
     RunPodMachineOffers,
+    RunPodNoAccount,
     StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
@@ -487,6 +490,15 @@ def change_machine_spending(body: StudioSpendingChange, request: Request) -> Non
         raise HTTPException(409, detail=str(exc)) from exc
 
 
+@router.post("/runpod-account/email-code")
+def send_runpod_email_code(body: RunPodEmailCode, request: Request) -> RunPodEmailCodeSent | RunPodAccountProblem:
+    """Ask RunPod to email a sign-in code; the code is then checked as the ``email_code`` method."""
+    try:
+        return _remote_runs(request).send_runpod_email_code(body)
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
 @router.post("/runpod-account/check")
 def check_runpod_account(
     body: RunPodConnectMethod, request: Request,
@@ -515,7 +527,7 @@ def disconnect_runpod_account(request: Request) -> RunPodAccountOutcome:
 
 
 @router.get("/runpod-machines/offers")
-def runpod_machine_offers(request: Request) -> RunPodMachineOffers:
+def runpod_machine_offers(request: Request) -> RunPodMachineOffers | RunPodNoAccount:
     """The GPU types RunPod offers for a machine on the release's CUDA version, read from RunPod now."""
     try:
         return _remote_runs(request).runpod_machine_offers()

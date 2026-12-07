@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
@@ -340,7 +340,10 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     fake = FakeRunPod(resources)
 
     def provider_response(request):
-        if request.url.host == "api.runpod.io" and request.headers["Authorization"] != "Bearer fixture-key":
+        accepted = {f"Bearer {key}" for key in ("fixture-key", *fake.signup.issued)}
+        if request.url.host == "api.runpod.io" and not request.url.path.startswith("/v2/signup/") and (
+            request.headers["Authorization"] not in accepted
+        ):
             return httpx.Response(401, json={"title": "Unauthorized", "status": 401, "detail": "invalid key"})
         return fake.handle(request)
 
@@ -348,6 +351,7 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
         installed_remote, "SubprocessRunPodTransport",
         lambda: SubprocessRunPodTransport(http_transport=httpx.MockTransport(provider_response)),
     )
+    monkeypatch.setattr(installed_remote, "computer_name", lambda: "Fixture Mac")
     monkeypatch.setenv("RUNPOD_API_KEY", "unselected-fixture-key")
     paths = AppPaths.resolve(instance_root=tmp_path / "installed")
     paths.control.mkdir(mode=0o700, parents=True)
@@ -406,16 +410,16 @@ def test_installed_runpod_composes_the_real_read_only_quote(installed_runpod):
     assert len(fake.requests) == requests
 
 
-def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_restart(
-    installed_runpod, monkeypatch,
-):
+@contextmanager
+def runpod_surfaces(installed_runpod, monkeypatch):
+    """Studio's page and ``feedbax runpod``, each a client of one service whose Keychain is in memory."""
     from fastapi import FastAPI
 
     from feedbax.__main__ import main as feedbax_main
     from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
     from tests.support.desktop_service import desktop_service
 
-    folders, fixture_paths, release, fake, _ = installed_runpod
+    folders, _, release, _, _ = installed_runpod
     keychain = MemoryCredentials()
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
         paths = AppPaths.resolve(instance_root=Path(short))
@@ -441,64 +445,126 @@ def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_res
                 machine = next(target for target in targets if target["profile"]["id"] == RUNPOD_MACHINE)
                 return snapshot["runpod"] if snapshot["runpod"]["state"] == state else None, machine["availability"]
 
-            assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
-            assert shown("none")[1] == {"state": "no_account", "driver": "runpod"}
+            yield page, cli, shown, keychain, paths
 
-            assert cli("connect", "--yes", key="fixture-key\n") == (
-                0, "Account  owner@example.com\nBalance  US$42.18\nConnected\n",
-            )
-            assert keychain.secret == "fixture-key"
-            assert wait_until(lambda: shown("connected")[0])["account"] == {
-                "email": "owner@example.com", "balance_microusd": 42_180_000,
-            }
-            assert shown("connected")[1] == {"state": "ready"}
 
-            assert page.post("/api/runpod-account/disconnect").json() == {}
-            assert keychain.secret is None
-            assert cli("status") == (0, "Not connected\n")
-            assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
+def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_restart(
+    installed_runpod, monkeypatch,
+):
+    fake = installed_runpod[3]
+    with runpod_surfaces(installed_runpod, monkeypatch) as (page, cli, shown, keychain, paths):
+        assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
+        assert shown("none")[1] == {"state": "no_account", "driver": "runpod"}
 
-            checked = page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json()
-            assert checked["account"]["email"] == "owner@example.com"
-            assert keychain.secret is None
-            assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {}
-            assert keychain.secret == "fixture-key"
-            assert cli("status") == (0, "Connected\nAccount  owner@example.com\nBalance  US$42.18\n")
+        assert cli("connect", "--yes", key="fixture-key\n") == (
+            0, "Account  owner@example.com\nBalance  US$42.18\nConnected\n",
+        )
+        assert keychain.secret == "fixture-key"
+        assert wait_until(lambda: shown("connected")[0])["account"] == {
+            "email": "owner@example.com", "balance_microusd": 42_180_000,
+        }
+        assert shown("connected")[1] == {"state": "ready"}
 
-            code, listed = cli("machines")
-            assert code == 0 and [line.split()[:2] for line in listed.splitlines()] == [["A40", "48"], ["RTX", "4090"]]
-            assert cli("machines", "--add", "A40", "--hourly", "0.3") == (1, "")
-            assert cli("machines", "--add", "A40", "--maximum", "0.333333") == (0, "Added runpod-a40\n")
-            offers = page.get("/api/runpod-machines/offers").json()["offers"]
-            rtx = next(offer for offer in offers if offer["name"] == "RTX 4090")
-            added = page.post("/api/runpod-machines", json={
-                "label": "RTX 4090", "gpu": rtx["gpu"], "hourly_microusd": rtx["hourly_microusd"],
+        assert page.post("/api/runpod-account/disconnect").json() == {}
+        assert keychain.secret is None
+        assert cli("status") == (0, "Not connected\n")
+        assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
+        assert page.get("/api/runpod-machines/offers").json() == {"state": "no_account"}
+        assert cli("machines") == (1, "")
+
+        checked = page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json()
+        assert checked["account"]["email"] == "owner@example.com"
+        assert keychain.secret is None
+        assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {}
+        assert keychain.secret == "fixture-key"
+        assert cli("status") == (0, "Connected\nAccount  owner@example.com\nBalance  US$42.18\n")
+
+        code, listed = cli("machines")
+        assert code == 0 and [line.split()[:2] for line in listed.splitlines()] == [["A40", "48"], ["RTX", "4090"]]
+        assert cli("machines", "--add", "A40", "--hourly", "0.3") == (1, "")
+        assert cli("machines", "--add", "A40", "--maximum", "0.333333") == (0, "Added runpod-a40\n")
+        offers = page.get("/api/runpod-machines/offers").json()["offers"]
+        rtx = next(offer for offer in offers if offer["name"] == "RTX 4090")
+        added = page.post("/api/runpod-machines", json={
+            "label": "RTX 4090", "gpu": rtx["gpu"], "hourly_microusd": rtx["hourly_microusd"],
+        }).json()
+        assert added == {"machine": "runpod-rtx-4090-2"}
+        def machines_shown():
+            targets = page.get("/api/orchestration/targets", params={"kind": "train"}).json()["targets"]
+            shown = {target["profile"]["id"]: target for target in targets}
+            return shown if "runpod-rtx-4090-2" in shown else None
+
+        shown_machines = wait_until(machines_shown)
+        assert shown_machines["runpod-a40"]["availability"] == {"state": "ready"}
+        assert shown_machines["runpod-a40"]["profile"]["maximum_microusd"] == 333_333
+        assert shown_machines["runpod-rtx-4090-2"]["profile"]["maximum_microusd"] == rtx["hourly_microusd"]
+        assert read_machines(paths.settings).stored()["machines"]["runpod-a40"] == {
+            "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 400_000, "maximum_microusd": 333_333,
+        }
+
+        fake.refused.add("/v2/billing/balance")
+        assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json() == {
+            "problem": "refused", "route": "balance",
+        }
+        assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "other-key"}).json() == {
+            "problem": "rejected",
+        }
+        assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {
+            "problem": {"problem": "expired"},
+        }
+        assert keychain.secret == "fixture-key"
+
+
+def test_runpod_connects_by_email_code_and_each_refusal_is_a_problem(installed_runpod, monkeypatch):
+    signup = installed_runpod[3].signup
+    code = signup.code
+    wrong = "000000"
+    with runpod_surfaces(installed_runpod, monkeypatch) as (page, cli, shown, keychain, _):
+
+        def send(email: str) -> str:
+            sent = page.post("/api/runpod-account/email-code", json={"email": email}).json()
+            return sent["attempt"]
+
+        def check(attempt: str, typed: str) -> dict:
+            return page.post("/api/runpod-account/check", json={
+                "method": "email_code", "attempt": attempt, "code": typed,
             }).json()
-            assert added == {"machine": "runpod-rtx-4090-2"}
-            def machines_shown():
-                targets = page.get("/api/orchestration/targets", params={"kind": "train"}).json()["targets"]
-                shown = {target["profile"]["id"]: target for target in targets}
-                return shown if "runpod-rtx-4090-2" in shown else None
 
-            shown_machines = wait_until(machines_shown)
-            assert shown_machines["runpod-a40"]["availability"] == {"state": "ready"}
-            assert shown_machines["runpod-a40"]["profile"]["maximum_microusd"] == 333_333
-            assert shown_machines["runpod-rtx-4090-2"]["profile"]["maximum_microusd"] == rtx["hourly_microusd"]
-            assert read_machines(paths.settings).stored()["machines"]["runpod-a40"] == {
-                "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 400_000, "maximum_microusd": 333_333,
-            }
+        assert cli("connect", "--email", "owner@example.com", "--yes", key=f"{wrong}\n{code}\n") == (
+            0, "Account  owner@example.com\nBalance  US$42.18\nConnected\n",
+        )
+        assert keychain.secret == signup.issued[-1]
+        assert {attempt.key_name for attempt in signup.attempts.values()} == {"Feedbax Studio (Fixture Mac)"}
+        assert wait_until(lambda: shown("connected")[0])["account"]["email"] == "owner@example.com"
+        assert page.post("/api/runpod-account/disconnect").json() == {}
 
-            fake.refused.add("/v2/billing/balance")
-            assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json() == {
-                "problem": "refused", "route": "balance",
-            }
-            assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "other-key"}).json() == {
-                "problem": "rejected",
-            }
-            assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {
-                "problem": {"problem": "expired"},
-            }
-            assert keychain.secret == "fixture-key"
+        assert page.post("/api/runpod-account/email-code", json={"email": "owner@example"}).json() == {
+            "problem": "email_rejected",
+        }
+
+        attempt = send("owner@example.com")
+        assert [check(attempt, wrong) for _ in range(5)] == [{"problem": "wrong_code"}] * 4 + [{"problem": "code_locked"}]
+        assert check(attempt, code) == {"problem": "code_locked"}
+
+        attempt = send("owner@example.com")
+        signup.expire()
+        assert check(attempt, code) == {"problem": "code_expired"}
+
+        signup.sign_in_refused.add("sso@example.com")
+        assert check(send("sso@example.com"), code) == {"problem": "sign_in_refused"}
+        assert keychain.secret is None
+        assert cli("connect", "--email", "sso@example.com", "--yes", key=f"{code}\nfixture-key\n") == (
+            0, "Account  owner@example.com\nBalance  US$42.18\nConnected\n",
+        )
+        assert keychain.secret == "fixture-key"
+        assert page.post("/api/runpod-account/disconnect").json() == {}
+
+        checked = check(send("owner@example.com"), code)
+        assert checked["account"] == {"email": "owner@example.com", "balance_microusd": 42_180_000}
+        assert keychain.secret is None
+        assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {}
+        assert keychain.secret == signup.issued[-1]
+        assert cli("status") == (0, "Connected\nAccount  owner@example.com\nBalance  US$42.18\n")
 
 
 def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod, monkeypatch):

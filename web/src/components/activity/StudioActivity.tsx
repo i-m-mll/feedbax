@@ -1,16 +1,17 @@
 import clsx from 'clsx';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand } from '@/features/projectWindow/studioCommands';
 import { holdWhile } from '@/features/projectWindow/heldGestures';
-import { useId, useState, type PropsWithChildren } from 'react';
+import { useEffect, useId, useState, type PropsWithChildren } from 'react';
 import {
   addRunPodMachine, changeStudioMachineSpending, checkRunPodAccount, closeStudioMachine, connectRunPodAccount,
-  disconnectRunPodAccount, fetchRunPodMachineOffers,
+  disconnectRunPodAccount, fetchRunPodMachineOffers, sendRunPodEmailCode,
 } from '@/api/jobs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Table, TableCell, TableHeaderCell, TableRow } from '@/components/ui/Table';
 import { statusCounted, uncountedRun } from '@/components/ui/StatusMark';
 import type {
-  RunPodAccountCandidate, RunPodAccountConnected, RunPodAccountNone, RunPodAccountProblem, RunPodMachineOffer, StudioActivityJob,
+  RunPodAccountCandidate, RunPodAccountConnected, RunPodAccountNone, RunPodAccountProblem, RunPodEmailCodeMethod,
+  RunPodKeyMethod, RunPodMachineOffer, StudioActivityJob,
   StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
 } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
@@ -343,11 +344,19 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
       setBusy(false);
     }
   }
+  const noAccount = offers.data !== undefined && 'state' in offers.data;
+  useEffect(() => {
+    // The RunPod account item states that no account is connected; refreshing it shows that in place of this panel.
+    if (!noAccount) return;
+    actions.refresh();
+    onDone();
+  }, [noAccount, actions, onDone]);
   if (offers.isPending) return <RegionSkeleton />;
   if (offers.isError) return <div className="space-y-2">
     <p role="alert">{studioRegionIssue('addMachine', offers.error).reason}</p>
     <Button onClick={onDone}><StudioName id="cancel" /></Button>
   </div>;
+  if ('state' in offers.data) return <RegionSkeleton />;
   return <form className="space-y-2" noValidate onSubmit={(event) => { event.preventDefault(); void add(); }}>
     <Table columns={[{ least: '8rem' }, { least: '4rem' }, { least: '5rem' }, { least: '4rem' }]} aria-label={studioName('addMachine')}>
       <thead><tr>
@@ -385,11 +394,21 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
 /** RunPod's console page where a person creates API keys; the desktop app opens it in the default browser. */
 const runpodKeysPage = 'https://console.runpod.io/user/settings';
 
+/** A code-reached Problem that ends the attempt, so the next try starts by sending a new code. */
+const attemptEnded = new Set<RunPodAccountProblem['problem']>(['code_locked', 'code_expired', 'sign_in_refused']);
+
 function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPodAccountConnected }) {
   const heading = useId();
   const keyId = useId();
+  const emailId = useId();
+  const codeId = useId();
   const actions = useStudioJobActions();
+  const [method, setMethod] = useState<'email_code' | 'api_key'>('email_code');
   const [key, setKey] = useState('');
+  const [email, setEmail] = useState('');
+  const [attempt, setAttempt] = useState<string>();
+  const [code, setCode] = useState('');
+  const [refusedEmail, setRefusedEmail] = useState<string>();
   const [candidate, setCandidate] = useState<RunPodAccountCandidate>();
   const [adding, setAdding] = useState(false);
   const [refusal, setRefusal] = useState<string>();
@@ -399,18 +418,33 @@ function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPo
     setBusy(true);
     try {
       const problem = await step();
-      if (problem) setRefusal(studioRunPodProblem(problem));
+      if (problem && problem.problem !== 'sign_in_refused') setRefusal(studioRunPodProblem(problem));
     } catch (cause) {
       setRefusal(studioRegionIssue('runpodAccount', cause).reason);
     } finally {
       setBusy(false);
     }
   }
-  const check = () => act(async () => {
-    const checked = await checkRunPodAccount(key.trim());
-    if ('problem' in checked) return checked;
+  const check = (reach: RunPodKeyMethod | RunPodEmailCodeMethod) => act(async () => {
+    const checked = await checkRunPodAccount(reach);
+    if ('problem' in checked) {
+      if (reach.method === 'email_code') {
+        setCode('');
+        if (attemptEnded.has(checked.problem)) setAttempt(undefined);
+        if (checked.problem === 'sign_in_refused') setRefusedEmail(email);
+      }
+      return checked;
+    }
     setKey('');
+    setCode('');
+    setAttempt(undefined);
     setCandidate(checked);
+    return undefined;
+  });
+  const sendCode = () => act(async () => {
+    const sent = await sendRunPodEmailCode(email.trim());
+    if ('problem' in sent) return sent;
+    setAttempt(sent.attempt);
     return undefined;
   });
   const connect = (id: string) => act(async () => {
@@ -426,6 +460,55 @@ function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPo
   });
   const facts = candidate?.account ?? (account.state === 'connected' ? account.account : undefined);
   const problem = account.problem ?? (account.state === 'none' ? 'none' : undefined);
+  const signInRefused = refusedEmail !== undefined && refusedEmail === email;
+  const methodForm = method === 'api_key'
+    ? <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void check({ method: 'api_key', key: key.trim() }); }}>
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3">
+        <label htmlFor={keyId}><StudioName id="apiKey" /></label>
+        <TextField id={keyId} type="password" autoComplete="off" spellCheck={false} value={key} disabled={busy}
+          onValueChange={setKey} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={busy || !key.trim()}><StudioName id="checkAccount" /></Button>
+        <a href={runpodKeysPage} target="_blank" rel="noreferrer" className="underline">
+          <StudioName id="openRunPodKeys" />
+        </a>
+      </div>
+    </form>
+    : attempt
+      ? <form className="space-y-2" onSubmit={(event) => {
+        event.preventDefault();
+        void check({ method: 'email_code', attempt, code: code.trim() });
+      }}>
+        <div className="grid grid-cols-[auto_1fr] items-center gap-x-3">
+          <label htmlFor={codeId}><StudioName id="emailedCode" /></label>
+          <TextField id={codeId} inputMode="numeric" autoComplete="one-time-code" maxLength={6} spellCheck={false}
+            value={code} disabled={busy} onValueChange={(value) => setCode(value.replace(/\D/g, ''))} />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={busy || code.length !== 6}><StudioName id="checkAccount" /></Button>
+          <Button disabled={busy} onClick={() => { setAttempt(undefined); setCode(''); setRefusal(undefined); }}>
+            <StudioName id="cancel" />
+          </Button>
+        </div>
+      </form>
+      : <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void sendCode(); }}>
+        <div className="grid grid-cols-[auto_1fr] items-center gap-x-3">
+          <label htmlFor={emailId}><StudioName id="signInEmail" /></label>
+          <TextField id={emailId} type="email" autoComplete="email" spellCheck={false} maxLength={254} value={email}
+            disabled={busy} onValueChange={setEmail} />
+        </div>
+        {signInRefused && <p data-problem="" className="text-shell-status-failure">
+          {studioRunPodProblem({ problem: 'sign_in_refused' })}
+        </p>}
+        <div className="flex flex-wrap gap-2">
+          {signInRefused
+            ? <Button variant="primary" disabled={busy} onClick={() => { setMethod('api_key'); setRefusal(undefined); }}>
+              <StudioName id="useApiKey" />
+            </Button>
+            : <Button type="submit" disabled={busy || !email.trim()}><StudioName id="sendCode" /></Button>}
+        </div>
+      </form>;
   return <section aria-labelledby={heading} className="space-y-2 rounded-md border border-shell-divider px-3 py-2 text-sm">
     <header className="flex items-baseline justify-between gap-2">
       <h3 id={heading} className="font-medium"><StudioName id="runpodAccount" /></h3>
@@ -443,19 +526,19 @@ function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPo
     </div> : account.state === 'connected' ? adding ? <ActivityAddMachine onDone={() => setAdding(false)} /> : <div className="flex flex-wrap gap-2">
       <Button onClick={() => setAdding(true)}><StudioName id="addMachine" /></Button>
       <Button disabled={busy} onClick={() => void disconnect()}><StudioName id="disconnectAccount" /></Button>
-    </div> : <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void check(); }}>
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3">
-        <label htmlFor={keyId}><StudioName id="apiKey" /></label>
-        <TextField id={keyId} type="password" autoComplete="off" spellCheck={false} value={key} disabled={busy}
-          onValueChange={setKey} />
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" disabled={busy || !key.trim()}><StudioName id="checkAccount" /></Button>
-        <a href={runpodKeysPage} target="_blank" rel="noreferrer" className="underline">
-          <StudioName id="openRunPodKeys" />
-        </a>
-      </div>
-    </form>}
+    </div> : <>
+      <SegmentedControl
+        aria-label={studioName('runpodAccount')}
+        value={method}
+        onValueChange={(next) => { setMethod(next); setRefusal(undefined); }}
+        disabled={busy}
+        items={[
+          { value: 'email_code', label: studioName('emailCode'), help: 'emailCode' },
+          { value: 'api_key', label: studioName('apiKey'), help: 'apiKey' },
+        ]}
+      />
+      {methodForm}
+    </>}
     {refusal && <p role="alert">{refusal}</p>}
   </section>;
 }

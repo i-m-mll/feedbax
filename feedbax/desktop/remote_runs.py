@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import partial
 import hashlib
 from pathlib import Path
+import subprocess
 
 from feedbax._distribution_provenance import load_and_verify_provenance
 from feedbax.desktop.attestation import DesktopApproval
@@ -14,7 +15,7 @@ from feedbax.desktop.release import AppPaths, Release
 from feedbax.host.io import private_directory
 from feedbax.orchestration.repo_snapshot import SealedRepoSnapshot, verify_repo_snapshot
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
-from feedbax.orchestration.runpod_account import check_runpod_account
+from feedbax.orchestration.runpod_account import RunPodEmailCodes, check_runpod_account
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, SshIdentity
@@ -35,6 +36,18 @@ def studio_ssh_identity(paths: AppPaths) -> SshIdentity:
     return SshIdentity.ensure(paths.control / "ssh")
 
 
+def computer_name() -> str:
+    """This Mac's name as Sharing settings show it."""
+    return subprocess.run(
+        ("/usr/sbin/scutil", "--get", "ComputerName"), check=True, capture_output=True, text=True, timeout=5,
+    ).stdout.strip()
+
+
+def runpod_key_name(computer: str) -> str:
+    """The name of a key RunPod issues to Studio by email code; RunPod allows 64 characters."""
+    return f"Feedbax Studio ({computer[:47]})"
+
+
 def runpod_credentials(release: Release) -> LauncherCredentials:
     """The launcher's Keychain item for the RunPod account's key."""
     return LauncherCredentials(release.resource("launcher"), "runpod")
@@ -53,6 +66,7 @@ def load_remote_runs(
         credentials if credentials is not None else runpod_credentials(release),
         partial(check_runpod_account, transport),
         partial(_runpod_venue, paths, environment, release, root, transport, approval),
+        RunPodEmailCodes(transport, runpod_key_name(computer_name())),
     )
     remote = StudioRemoteRuns(
         (), (), attest=approval, spending=approval, runpod=runpod,
