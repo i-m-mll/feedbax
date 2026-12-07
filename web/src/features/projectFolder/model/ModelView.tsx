@@ -199,6 +199,11 @@ function inGraph(address: ModelAddress, graph: ModelAddress) {
 }
 
 type PendingReview = { source: Port; reviewed: Promise<ModelConnectionReview>; request: AbortController };
+/**
+ * A connection being drawn from `source`: dragged by the pointer, picked by the keyboard, or dropped on empty canvas to
+ * search the components that fit it.
+ */
+type Drawing = { source: Port; by: 'pointer' | 'keyboard' | 'search' };
 
 /** The verdict on connecting to `target`, an input; a target the review does not name is not offered. */
 function verdictOn(verdicts: ReadonlyMap<string, ModelConnectionVerdict> | undefined, target: Port) {
@@ -308,9 +313,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const viewport = useRef<CanvasViewport>(null);
   const cursor = useRef<ModelPosition>(undefined);
   const dragSource = useRef<Port>(undefined);
-  /** The review of the connection being drawn from `source`, by keyboard or pointer, until its gesture ends. */
+  const [drawing, setDrawing] = useState<Drawing>();
+  /** The review request for the drawn connection's current subject, until a connect takes it or its subject changes. */
   const pendingReview = useRef<PendingReview>(undefined);
-  const libraryReview = useRef<Promise<ModelConnectionReview>>(undefined);
   const [run] = useState(commandQueue);
   const canvasArea = useRef<HTMLDivElement>(null);
   /** Where a command made from `from` asks where it is written: its field or canvas element, else the selected one. */
@@ -330,8 +335,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const issue = modelIssue?.document === model?.id ? modelIssue : undefined;
   const [libraryItem, setLibraryItem] = useState<LibraryEntry>();
   const [search, setSearch] = useState<ModelPosition>();
-  const [searchSource, setSearchSource] = useState<Port>();
-  const [searchLibrary, setSearchLibrary] = useState<ModelConnectionReview['library']>();
   const [searchText, setSearchText] = useState('');
   const [locked, setLocked] = useState(false);
   const [typesShown, setTypesShown] = useState(false);
@@ -351,8 +354,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     });
   }
   const [menu, setMenu] = useState<{ address: ModelAddress; x: number; y: number; point: ModelPosition }>();
-  /** What each target of the connection being drawn would do, by target end. */
-  const [review, setReview] = useState<{ source: Port; verdicts: ReadonlyMap<string, ModelConnectionVerdict> }>();
+  /** The answer to the drawn connection's review: what each target would do, by target end, and the components that fit. */
+  const [reviewed, setReviewed] = useState<{ source: Port; verdicts: ReadonlyMap<string, ModelConnectionVerdict>; library: ModelConnectionReview['library'] }>();
+  const review = drawing?.by === 'search' ? undefined : reviewed;
+  const searchSource = drawing?.by === 'search' ? drawing.source : undefined;
+  const searchLibrary = searchSource && reviewed?.library;
   /** The target end the connection being drawn is over, whose replacement is previewed. */
   const [previewTarget, setPreviewTarget] = useState<string>();
   const [held, setHeld] = useState<ReadonlyMap<string, ModelPosition>>();
@@ -373,7 +379,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ...(evaluate ? { run: evaluate.run, evaluate_scope: evaluate.scope } : projectionRun ? { run: projectionRun } : {}),
     document: model.id, revision: saved.revision, ...valueRuns,
   };
-  const projectionRunId = projectionRun && JSON.stringify(projectionRun);
   /** The runs whose Model the view shows: a review of a connection reviews that Model. */
   const shownSelection = evaluate ? { run: evaluate.run, evaluate_scope: evaluate.scope }
     : { ...(projectionRun ? { run: projectionRun } : {}), ...valueRuns };
@@ -775,11 +780,52 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }, [model?.id, active, problemAddress, state]);
   useEffect(() => {
     if (!active) return;
+    return () => { setDrawing(undefined); };
+  }, [active, mountKey]);
+  useEffect(() => {
+    if (!active) return;
+    return () => { state.setState({ pick: null }); };
+  }, [active, mountKey, saved.revision, state]);
+  const drawnSource = drawing && model && !locked && editTopology ? reviewedSource(drawing.source) : undefined;
+  const reviewBody = drawnSource && model && {
+    revision: saved.revision, document: model.id, graph, source: drawnSource, ...shownSelection,
+    ...drawing!.source.growing ? { grow_source: true } : {},
+  };
+  const reviewSubject = reviewBody && JSON.stringify(reviewBody);
+  useEffect(() => {
+    if (!reviewBody || !model) return;
+    const source = drawing!.source;
+    const request = new AbortController();
+    const answer = reviewModelConnections(saved.project_id, reviewBody, request.signal);
+    pendingReview.current = { source, reviewed: answer, request };
+    void answer.then(({ targets, library }) => {
+      if (!request.signal.aborted) setReviewed({ source, verdicts: new Map(targets.map((item) => [endKey(item.target), item])), library });
+    }).catch((error) => { if (!request.signal.aborted) setIssue({ document: model.id, reason: shownError(error) }); });
     return () => {
-      endReview();
-      state.setState({ pick: null });
+      if (pendingReview.current?.request === request) {
+        request.abort();
+        pendingReview.current = undefined;
+      }
+      setReviewed(undefined);
     };
-  }, [active, mountKey, projectionRunId, saved.revision, state]);
+  }, [reviewSubject]);
+  const keyboardDrawn = drawing?.by === 'keyboard' && reviewed;
+  useEffect(() => {
+    const pending = pendingReview.current;
+    if (!keyboardDrawn || !model || !pending) return;
+    state.setState({ pick: {
+      accepts: (target) => target.kind === 'port' && target.document === model.id && inGraph(target.address, graph) &&
+        verdictOn(keyboardDrawn.verdicts, target.port)?.reason === null,
+      choose: (picked) => {
+        if (picked.kind !== 'port' || picked.address.element.kind !== 'port') return;
+        const { end } = picked.address.element;
+        const target = portMap.get(idFor(end))?.find((item) => item.direction === 'input' && item.end.port === end.port);
+        pendingReview.current = undefined;
+        endDrawing();
+        if (target) void connectTo(pending, target);
+      },
+    } });
+  }, [keyboardDrawn]);
 
   /**
    * Applies a Model edit after the view's earlier commands; a refusal is answered with its reason and the element it
@@ -890,43 +936,40 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     setPath(currentPath, next);
     return next;
   }
+  /** A connection being drawn by a gesture still in progress; a search for one is ended by closing it. */
+  const drawingGesture = drawing && drawing.by !== 'search';
   function clear() {
-    if (pick || pendingReview.current) {
-      endReview();
+    if (pick || drawingGesture) {
+      endDrawing();
       state.setState({ pick: null });
     } else clearSelection(state);
     setLibraryItem(undefined);
   }
   function go(path: string[]) {
-    setSearch(undefined);
+    closeSearch();
     setMenu(undefined);
     setPath(path);
   }
   function enterComposite(id: string, subject?: string) {
     return bindStudioCommand('enter', () => go([...currentPath, id]), { subject, instance: id });
   }
-  /** Reviews the connections from `port`, an output, for the gesture now drawing one; a new review ends the last. */
-  function reviewFrom(port: Port): PendingReview | undefined {
-    if (!model || locked || !editTopology || port.direction !== 'output') return undefined;
+  /** The source end a connection drawn from `port`, an output, is reviewed from, if one can be drawn from it. */
+  function reviewedSource(port: Port) {
+    if (port.direction !== 'output') return undefined;
     const source = port.taskSignal ? projectionRun && { owner: 'task' as const, run: projectionRun, signal: port.taskSignal } : wireEnd(port);
-    if (!source || (source.owner !== 'inputs' && source.owner !== 'component' && source.owner !== 'task')) return undefined;
-    pendingReview.current?.request.abort();
-    const request = new AbortController();
-    const reviewed = reviewModelConnections(saved.project_id, {
-      revision: saved.revision, document: model.id, graph, source, ...shownSelection, ...port.growing ? { grow_source: true } : {},
-    }, request.signal);
-    const pending = { source: port, reviewed, request };
-    pendingReview.current = pending;
-    void reviewed.then(({ targets }) => {
-      if (!request.signal.aborted) setReview({ source: port, verdicts: new Map(targets.map((item) => [endKey(item.target), item])) });
-    }).catch((error) => { if (!request.signal.aborted) setIssue({ document: model.id, reason: shownError(error) }); });
-    return pending;
+    return source && (source.owner === 'inputs' || source.owner === 'component' || source.owner === 'task') ? source : undefined;
   }
-  function endReview() {
-    pendingReview.current?.request.abort();
-    pendingReview.current = undefined;
-    setReview(undefined);
+  function draw(source: Port, by: Drawing['by']) {
+    if (!model || locked || !editTopology || source.direction !== 'output') return;
+    setDrawing({ source, by });
+  }
+  function endDrawing() {
+    setDrawing(undefined);
     setPreviewTarget(undefined);
+  }
+  function closeSearch() {
+    setSearch(undefined);
+    setDrawing((current) => current?.by === 'search' ? undefined : current);
   }
   /** Connects the reviewed source to `target` when its review offers it: a mismatch is stored and marked, an occupied input's wire is replaced. */
   async function connectTo(pending: PendingReview, target: Port) {
@@ -952,35 +995,14 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     }
   }
   function keyboardConnect(port: Port) {
-    const pending = reviewFrom(port);
-    if (!pending || !model) return;
-    void pending.reviewed.then(({ targets }) => {
-      if (pending.request.signal.aborted) return;
-      const verdicts = new Map(targets.map((item) => [endKey(item.target), item]));
-      state.setState({ pick: {
-        accepts: (target) => target.kind === 'port' && target.document === model.id && inGraph(target.address, graph) &&
-          verdictOn(verdicts, target.port)?.reason === null,
-        choose: (picked) => {
-          if (picked.kind !== 'port' || picked.address.element.kind !== 'port') return;
-          const { end } = picked.address.element;
-          const target = portMap.get(idFor(end))?.find((item) => item.direction === 'input' && item.end.port === end.port);
-          pendingReview.current = undefined;
-          setReview(undefined);
-          setPreviewTarget(undefined);
-          if (target) void connectTo(pending, target);
-        },
-      } });
-    }, () => undefined);
+    draw(port, 'keyboard');
   }
   function openSearch(point = cursor.current ?? positionAt(objects.length), source?: Port) {
     if (!model || !editTopology) return;
     setSearchText('');
     setSearch(point);
-    setSearchSource(source);
-    setSearchLibrary(undefined);
-    if (source) void libraryReview.current?.then((result) => setSearchLibrary(result.library)).catch((error) => {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) setIssue({ document: model.id, reason: shownError(error) });
-    });
+    if (source) draw(source, 'search');
+    else setDrawing(undefined);
   }
   function add(entry: LibraryEntry, point?: ModelPosition, from?: Port, to?: string) {
     const occupied = nodes.map((node) => node.position);
@@ -997,7 +1019,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       ...(source && to && (source.owner === 'inputs' || source.owner === 'component')
         ? { connect_from: source, connect_to_port: to } : {}),
       component,
-    })).then((ok) => { if (ok) setSearch(undefined); });
+    })).then((ok) => { if (ok) closeSearch(); });
   }
   /** Draws `component` at `position` from now until `adding` it under the id it is given has been answered. */
   async function place(component: Component, position: ModelPosition, flipped: boolean, adding: (id: string) => Promise<boolean>) {
@@ -1110,8 +1132,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!model || !editTopology || locked || !nodeId) return;
     const port = portAt(nodeId, handleId);
     dragSource.current = port;
-    const pending = port && reviewFrom(port);
-    if (pending && !port.taskSignal) libraryReview.current = pending.reviewed;
+    if (port) draw(port, 'pointer');
   };
   function connect(sourceNode: string, sourceHandle: string | null, targetNode: string, targetHandle: string | null) {
     const a = portAt(sourceNode, sourceHandle), b = portAt(targetNode, targetHandle);
@@ -1925,7 +1946,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       </span>}
     </>,
     body: model ? <div className="flex h-full min-h-0 flex-col" onKeyDown={(event) => {
-      if (event.key === 'Escape' && (pick || pendingReview.current)) {
+      if (event.key === 'Escape' && (pick || drawingGesture)) {
         event.stopPropagation();
         clear();
       }
@@ -1956,11 +1977,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           }}
           onConnectEnd={(point, valid, empty) => {
             const searching = !valid && empty && dragSource.current?.direction === 'output' && !dragSource.current.taskSignal;
-            if (!searching) pendingReview.current?.request.abort();
-            pendingReview.current = undefined;
-            setReview(undefined);
             setPreviewTarget(undefined);
             if (searching) openSearch(point, dragSource.current);
+            else endDrawing();
             dragSource.current = undefined;
           }} libraryCarry={editTopology && !locked ? componentCarry : undefined}
           previewLibrary={(type, point, edge, reversed) => {
@@ -2049,7 +2068,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     </Drawer>,
     inspector,
     commands,
-    overlay: search ? <Dialog ariaLabel={studioName('addComponent')} onClose={() => setSearch(undefined)} manageFocus
+    overlay: search ? <Dialog ariaLabel={studioName('addComponent')} onClose={closeSearch} manageFocus
       panelClassName="grid max-h-[70vh] w-[min(28rem,90vw)] gap-2 overflow-auto">
       <TextField data-dialog-autofocus aria-label={studioName('components')} leading={<Search />}
         value={searchText} onValueChange={setSearchText} />
