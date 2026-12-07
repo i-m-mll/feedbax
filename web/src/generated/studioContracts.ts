@@ -571,6 +571,10 @@ export interface RunPodMachineOffers {
   offers: RunPodMachineOffer[];
 }
 
+export interface RunPodNoAccount {
+  state: "no_account";
+}
+
 export interface RunPodKeyMethod {
   method: "api_key";
   key: unknown;
@@ -8709,6 +8713,14 @@ export const RunPodMachineOffersSchema: z.ZodType<RunPodMachineOffers> = z.lazy(
     })
     .strict()
 ) as unknown as z.ZodType<RunPodMachineOffers>;
+
+export const RunPodNoAccountSchema: z.ZodType<RunPodNoAccount> = z.lazy(() =>
+  z
+    .object({
+      "state": z.literal("no_account"),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodNoAccount>;
 
 export const RunPodKeyMethodSchema: z.ZodType<RunPodKeyMethod> = z.lazy(() =>
   z
@@ -18893,6 +18905,7 @@ export const contractSchemas = {
   RunPodMachineAdded: RunPodMachineAddedSchema,
   RunPodMachineOffer: RunPodMachineOfferSchema,
   RunPodMachineOffers: RunPodMachineOffersSchema,
+  RunPodNoAccount: RunPodNoAccountSchema,
   RunPodKeyMethod: RunPodKeyMethodSchema,
   RunPodEmailCodeMethod: RunPodEmailCodeMethodSchema,
   RunPodEmailCode: RunPodEmailCodeSchema,
@@ -19149,6 +19162,7 @@ export interface ContractTypeMap {
   RunPodMachineAdded: RunPodMachineAdded;
   RunPodMachineOffer: RunPodMachineOffer;
   RunPodMachineOffers: RunPodMachineOffers;
+  RunPodNoAccount: RunPodNoAccount;
   RunPodKeyMethod: RunPodKeyMethod;
   RunPodEmailCodeMethod: RunPodEmailCodeMethod;
   RunPodEmailCode: RunPodEmailCode;

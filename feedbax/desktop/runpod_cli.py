@@ -15,6 +15,7 @@ from pydantic import SecretStr
 from feedbax.contracts.jobs import (
     RunPodAccount, RunPodAccountCandidate, RunPodAccountFacts, RunPodAccountProblem, RunPodEmailCode,
     RunPodEmailCodeMethod, RunPodKeyMethod, RunPodMachine, RunPodMachineOffer,
+    RunPodNoAccount,
 )
 
 if TYPE_CHECKING:
@@ -138,13 +139,17 @@ def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
     from feedbax.orchestration.session import ProviderUnreachable
 
     try:
-        offers = client.runpod_machine_offers().offers
+        read = client.runpod_machine_offers()
     except JobConflict as error:
         print(error, file=sys.stderr)
         return 1
     except ProviderUnreachable:
         print("RunPod did not answer. Try again.", file=sys.stderr)
         return 1
+    if isinstance(read, RunPodNoAccount):
+        print("Not connected. Connect a RunPod account first: feedbax runpod connect", file=sys.stderr)
+        return 1
+    offers = read.offers
     if args.add is None:
         if args.hourly is not None or args.maximum is not None or args.label is not None:
             print("--hourly, --maximum and --label describe a machine to --add.", file=sys.stderr)

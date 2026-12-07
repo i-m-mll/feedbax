@@ -51,6 +51,7 @@ from feedbax.contracts.jobs import (
     RunPodMachine,
     RunPodMachineAdded,
     RunPodMachineOffers,
+    RunPodNoAccount,
     StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
@@ -526,7 +527,7 @@ def disconnect_runpod_account(request: Request) -> RunPodAccountOutcome:
 
 
 @router.get("/runpod-machines/offers")
-def runpod_machine_offers(request: Request) -> RunPodMachineOffers:
+def runpod_machine_offers(request: Request) -> RunPodMachineOffers | RunPodNoAccount:
     """The GPU types RunPod offers for a machine on the release's CUDA version, read from RunPod now."""
     try:
         return _remote_runs(request).runpod_machine_offers()

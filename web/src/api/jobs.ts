@@ -215,8 +215,17 @@ export function disconnectRunPodAccount() {
 }
 
 /** The GPU types RunPod offers for a machine on the release's CUDA version, read from RunPod now. */
-export function fetchRunPodMachineOffers(signal?: AbortSignal) {
-  return readContract('/api/runpod-machines/offers', 'RunPodMachineOffers', { signal });
+/** The GPU types RunPod offers for a machine, or `no_account` when no account is connected to read them from. */
+export async function fetchRunPodMachineOffers(signal?: AbortSignal) {
+  const path = '/api/runpod-machines/offers';
+  try {
+    const reply = await requestJson(path, { cache: 'no-store', signal });
+    return typeof reply === 'object' && reply !== null && 'state' in reply
+      ? parseContract('RunPodNoAccount', reply)
+      : parseContract('RunPodMachineOffers', reply);
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
 }
 
 export function addRunPodMachine(machine: RunPodMachine) {

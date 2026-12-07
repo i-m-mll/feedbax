@@ -469,6 +469,8 @@ def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_res
         assert keychain.secret is None
         assert cli("status") == (0, "Not connected\n")
         assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
+        assert page.get("/api/runpod-machines/offers").json() == {"state": "no_account"}
+        assert cli("machines") == (1, "")
 
         checked = page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json()
         assert checked["account"]["email"] == "owner@example.com"

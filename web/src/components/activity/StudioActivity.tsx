@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand } from '@/features/projectWindow/studioCommands';
 import { holdWhile } from '@/features/projectWindow/heldGestures';
-import { useId, useState, type PropsWithChildren } from 'react';
+import { useEffect, useId, useState, type PropsWithChildren } from 'react';
 import {
   addRunPodMachine, changeStudioMachineSpending, checkRunPodAccount, closeStudioMachine, connectRunPodAccount,
   disconnectRunPodAccount, fetchRunPodMachineOffers, sendRunPodEmailCode,
@@ -344,11 +344,19 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
       setBusy(false);
     }
   }
+  const noAccount = offers.data !== undefined && 'state' in offers.data;
+  useEffect(() => {
+    // The RunPod account item states that no account is connected; refreshing it shows that in place of this panel.
+    if (!noAccount) return;
+    actions.refresh();
+    onDone();
+  }, [noAccount, actions, onDone]);
   if (offers.isPending) return <RegionSkeleton />;
   if (offers.isError) return <div className="space-y-2">
     <p role="alert">{studioRegionIssue('addMachine', offers.error).reason}</p>
     <Button onClick={onDone}><StudioName id="cancel" /></Button>
   </div>;
+  if ('state' in offers.data) return <RegionSkeleton />;
   return <form className="space-y-2" noValidate onSubmit={(event) => { event.preventDefault(); void add(); }}>
     <Table columns={[{ least: '8rem' }, { least: '4rem' }, { least: '5rem' }, { least: '4rem' }]} aria-label={studioName('addMachine')}>
       <thead><tr>

@@ -868,6 +868,12 @@ class RunPodMachineOffers(StrictModel):
     """Cheapest first."""
 
 
+class RunPodNoAccount(StrictModel):
+    """No RunPod account is connected to read offers from; the RunPod account item states it."""
+
+    state: Literal["no_account"]
+
+
 class RunPodMachine(StrictModel):
     """A RunPod machine: a GPU type, the most an hour of it may cost, and the most one approval may spend."""
 

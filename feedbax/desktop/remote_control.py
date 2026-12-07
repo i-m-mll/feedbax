@@ -21,7 +21,7 @@ from feedbax.contracts.jobs import (
     StudioMachineQuote, StudioSpendingChange, StudioVenueStream,
     RunPodAccount, RunPodAccountCandidate, RunPodAccountConnect, RunPodAccountOutcome, RunPodAccountProblem,
     RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent, RunPodKeyMethod, RunPodMachine, RunPodMachineAdded,
-    RunPodMachineOffers,
+    RunPodMachineOffers, RunPodNoAccount,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
@@ -197,6 +197,7 @@ _STOPPED = TypeAdapter(list[StudioJobStopItem])
 _ACCOUNT = TypeAdapter(RunPodAccount | None)
 _CHECKED = TypeAdapter(RunPodAccountCandidate | RunPodAccountProblem)
 _SENT = TypeAdapter(RunPodEmailCodeSent | RunPodAccountProblem)
+_OFFERS = TypeAdapter(RunPodMachineOffers | RunPodNoAccount)
 
 
 class RemoteRunsClient:
@@ -301,8 +302,8 @@ class RemoteRunsClient:
     def disconnect_runpod_account(self) -> RunPodAccountOutcome:
         return RunPodAccountOutcome.model_validate(self._call("runpod-account/disconnect", "{}", timeout=60))
 
-    def runpod_machine_offers(self) -> RunPodMachineOffers:
-        return RunPodMachineOffers.model_validate(self._call("runpod-machines/offers", timeout=60))
+    def runpod_machine_offers(self) -> RunPodMachineOffers | RunPodNoAccount:
+        return _OFFERS.validate_python(self._call("runpod-machines/offers", timeout=60))
 
     def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded:
         return RunPodMachineAdded.model_validate(self._call("runpod-machines", machine))
