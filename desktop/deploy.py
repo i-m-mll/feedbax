@@ -25,8 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fixture import installed as installed_fixtures
-from install import COMMAND_GUARD, INSTALL_LIMIT, UNPACK_GUARD, _discard_stage, gui_processes
-from seal import APP_NAME, LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, installation_path, sha256
+from install import COMMAND_GUARD, INSTALL_LIMIT, _discard_stage, gui_processes
+from seal import LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, STAGED_BUNDLE, installation_path, sha256
 
 BRANCH = "refs/heads/develop"
 APP_INPUTS = ("feedbax", "web", "desktop", "vendor/window-shell", "pyproject.toml", "uv.lock", ".python-version")
@@ -36,7 +36,6 @@ JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
 FAILURE_TITLE = "Studio deploy of develop failed"
 PACKAGER = ("uv", "run", "--no-project", "--with", "packaging==26.3", "python")
-UNPACKED = "Feedbax Studio"
 
 
 def state() -> Path:
@@ -61,8 +60,8 @@ class Release:
     directory: Path
 
     @property
-    def archive(self) -> Path:
-        return self.directory / "Feedbax-Studio-macos-arm64.zip"
+    def bundle(self) -> Path:
+        return self.directory / STAGED_BUNDLE
 
     @property
     def receipt(self) -> Path:
@@ -87,16 +86,17 @@ class Inputs:
         )
 
 
-def package(root: Path, output: Path, inputs: Inputs, build_number: str, fixture: str | None = None) -> None:
-    """Build the native resources and bundle the release of `root`'s checkout into `output`."""
-    packager = root / "desktop" / "package.py"
-    subprocess.run([*PACKAGER, packager, "native", "--timeout", "3600"], cwd=root, check=True, timeout=3700)
+def package(
+    root: Path, output: Path, inputs: Inputs, build_number: str, fixture: str | None = None, base: Path | None = None,
+) -> None:
+    """Build the staged release of `root`'s checkout into `output`, keeping the unchanged components of `base`."""
     subprocess.run(
-        [*PACKAGER, packager, "bundle", "--output", output, "--build-number", build_number,
-         *(("--fixture-name", fixture) if fixture else ()),
+        [*PACKAGER, root / "desktop" / "package.py", "build", "--output", output, "--build-number", build_number,
+         "--native-timeout", "3600", *(("--fixture-name", fixture) if fixture else ()),
+         *(("--base", base) if base else ()),
          "--numerical-manifest", inputs.numerical_manifest, "--runpod-uv", inputs.runpod_uv,
          "--studio-uv", inputs.studio_uv, "--signing-identity", inputs.signing_identity],
-        cwd=root, check=True, timeout=1800,
+        cwd=root, check=True, timeout=5400,
     )
 
 
@@ -208,21 +208,11 @@ class Effects:
         return gui_processes(self.app) if self.app.exists() else []
 
     def install(self, release: Release) -> dict:
-        """Run the release's own installer from an unpacked copy that Launch Services never sees."""
-        unpack = self.cache / "unpack"
-        if unpack.exists():
-            _discard_stage(unpack)
-        unpack.mkdir(parents=True)
-        try:
-            subprocess.run(["/usr/bin/ditto", "-x", "-k", release.archive, unpack], check=True, timeout=UNPACK_GUARD)
-            # Executing a program inside a folder named *.app registers that folder with Launch Services.
-            launcher = (unpack / APP_NAME).rename(unpack / UNPACKED) / "Contents" / LAUNCHER
-            output = subprocess.run(
-                [launcher, "install", "--archive", release.archive, "--receipt", release.receipt, "--jobs", "defer"],
-                check=True, capture_output=True, text=True, timeout=INSTALL_LIMIT + COMMAND_GUARD,
-            )
-        finally:
-            _discard_stage(unpack)
+        """Run the staged release's own installer, which never moves it."""
+        output = subprocess.run(
+            [release.bundle / "Contents" / LAUNCHER, "install", "--release", release.directory, "--jobs", "defer"],
+            check=True, capture_output=True, text=True, timeout=INSTALL_LIMIT + COMMAND_GUARD,
+        )
         outcome = json.loads(output.stdout.strip().splitlines()[-1])
         if outcome["status"] == "installed":
             for retired in (self.cache / "releases").iterdir():

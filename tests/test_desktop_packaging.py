@@ -31,9 +31,10 @@ def test_background_app_owns_no_documents_and_keeps_the_registered_agent(desktop
     icon = "icon.icns"
     (resources / icon).write_bytes(b"icon")
     (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIconFile": icon}))
-    binary = tmp_path / "built-helper"
-    binary.write_bytes(b"executable")
-    monkeypatch.setattr(desktop_package, "BACKGROUND_BINARY", binary)
+    program = contents / seal.BACKGROUND_PROGRAM
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"executable")
+    (contents / seal.BACKGROUND_APP / "Contents" / "Resources").mkdir()
     bundle = f"{seal.FIXTURE_PREFIX}example" if fixture else seal.PRODUCTION_BUNDLE_ID
 
     agent = desktop_package._write_background_activity(contents, bundle, "0.2.0", "4")
@@ -47,7 +48,7 @@ def test_background_app_owns_no_documents_and_keeps_the_registered_agent(desktop
     agent_plist = plistlib.loads((contents / agent).read_bytes())
     assert agent_plist["Label"] == f"{bundle}.background-activity"
     assert agent_plist["RunAtLoad"] and agent_plist["KeepAlive"] == {"SuccessfulExit": False}
-    assert (tmp_path / seal.APP_NAME / agent_plist["BundleProgram"]).read_bytes() == binary.read_bytes()
+    assert (tmp_path / seal.APP_NAME / agent_plist["BundleProgram"]) == program
 
     info_path = helper / "Contents" / "Info.plist"
     info = plistlib.loads(info_path.read_bytes())
@@ -125,7 +126,7 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
     payload.chmod(0o444)
     source.chmod(0o555)
     try:
-        seal.clear_bundle_attributes(app)
+        seal.clear_bundle_attributes([app])
         attributes = subprocess.check_output(["/usr/bin/xattr", payload], text=True, timeout=HANG_SECONDS)
         assert attribute not in attributes.splitlines()
         assert subprocess.check_output(
@@ -135,25 +136,6 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
         assert stat.S_IMODE(source.stat().st_mode) == 0o555
     finally:
         source.chmod(0o755)
-
-
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Studio archive")
-def test_unpacked_fixture_can_be_removed_with_rm(desktop_package, tmp_path, monkeypatch):
-    app = tmp_path / desktop_package.APP_NAME
-    snapshot = app / "Contents" / "Resources" / "runpod" / "source"
-    snapshot.mkdir(parents=True)
-    (snapshot / "pyproject.toml").touch()
-    snapshot.chmod(0o555)
-    monkeypatch.setattr(desktop_package, "seal", lambda *args: {})
-    archive = tmp_path / "fixture.zip"
-    manifest = {"bundle_id": f"{desktop_package.FIXTURE_PREFIX}example"}
-    desktop_package._write_release_archive(app, archive, manifest, "-")
-
-    unpack = tmp_path / "unpack"
-    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, unpack], check=True, timeout=HANG_SECONDS)
-    assert (unpack / snapshot.relative_to(tmp_path) / "pyproject.toml").is_file()
-    subprocess.run(["/bin/rm", "-rf", unpack], check=True, timeout=HANG_SECONDS)
-    assert not unpack.exists()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundled Python")
@@ -238,7 +220,7 @@ def test_app_icon_keeps_a_margin_around_its_tile_and_its_logo(desktop_package, t
     source.write_bytes(desktop_package.desktop_icon_source())
     subprocess.run(
         [*desktop_package.TAURI, "icon", str(source), "--output", str(tmp_path / "icons")],
-        cwd=desktop_package.DESKTOP, check=True, capture_output=True, timeout=HANG_SECONDS,
+        cwd=desktop_package.ROOT / "desktop", check=True, capture_output=True, timeout=HANG_SECONDS,
     )
     icon = Image.open(tmp_path / "icons" / "icon.png").convert("RGBA")
     size = icon.width
@@ -260,3 +242,266 @@ def test_app_icon_keeps_a_margin_around_its_tile_and_its_logo(desktop_package, t
     assert min(y for _, y in logo) - tile[0] >= margin
     assert tile[1] - max(x for x, _ in logo) >= margin
     assert tile[1] - max(y for _, y in logo) >= margin
+
+
+MACH_O = bytes.fromhex("cffaedfe")
+
+
+class FakeToolchain:
+    """The commands a staged-release build starts, answering from a checkout modelled as Git objects by path."""
+
+    def __init__(self, package, seal, root: Path, tmp: Path):
+        self.package, self.seal, self.root = package, seal, root
+        self.objects = {path: f"{path}@1" for path in (
+            *package.LOCKED_BUILD_INPUTS, *package.BUILD_CODE, *package.FEEDBAX_INPUTS, "web", "desktop/install.py",
+        )}
+        self.commit = "1" * 40
+        self.calls: list[tuple[str, ...]] = []
+        self.installed: list[set[str]] = []
+        self.signed: list[str] = []
+        self.on_vite = lambda: None
+        self.pylock = ""
+        self.sysroot = tmp / "sysroot"
+        notices = self.sysroot / "share" / "doc" / "rust"
+        (notices / "licenses").mkdir(parents=True)
+        (notices / "COPYRIGHT-library.html").write_text("notice")
+
+    def change(self, path: str) -> None:
+        self.objects[path] += "+"
+        self.commit = format(int(self.commit, 16) + 1, "040x")
+
+    def run(self, *arguments, cwd=None, env=None, capture=False, timeout=55) -> str:
+        argv = tuple(str(argument) for argument in arguments)
+        self.calls.append(argv)
+        package = self.package
+        match argv:
+            case ("git", "status", *_):
+                return ""
+            case ("git", "rev-parse", "HEAD^{commit}"):
+                return self.commit
+            case ("git", "rev-parse", "--show-toplevel"):
+                return str(cwd)
+            case ("git", "rev-parse", "HEAD"):
+                return "f" * 40
+            case ("git", "rev-parse", *specs):
+                return "\n".join(self.objects[spec.split(":", 1)[1]] for spec in specs)
+            case ("git", "ls-tree", _, "--", shell):
+                return f"160000 commit {'f' * 40}\t{shell}"
+            case ("git", "remote", "get-url", "origin"):
+                return "origin"
+            case ("rustc", "--print", "sysroot"):
+                return str(self.sysroot)
+            case ("rustc", "-vV") | ("xcrun", *_) | ("bun", "--version") | ("uv", "--version"):
+                return "1"
+            case ("bun", "run", "tauri", "--version"):
+                return "tauri-cli 2"
+            case ("bun", "run", "tauri", "icon", _, "--output", icons):
+                for name in ("icon.png", "icon.icns"):
+                    (Path(icons) / name).write_bytes(b"icon")
+            case ("bun", "run", "tauri", "build", *_):
+                package.native_binary().parent.mkdir(parents=True, exist_ok=True)
+                package.native_binary().write_bytes(MACH_O + self.objects["desktop/src-tauri"].encode())
+            case ("cargo", "build", *_):
+                package.background_binary().write_bytes(MACH_O + b"helper" + self.objects["desktop/shell"].encode())
+            case ("cargo", "metadata", *_):
+                return json.dumps({"packages": [], "resolve": {"root": "root", "nodes": [{"id": "root", "deps": []}]}})
+            case ("bun", "run", "tauri", "bundle", *options):
+                config = json.loads(options[options.index("--config") + 1])
+                contents = package.native_binary().parent / "bundle" / "macos" / package.APP_NAME / "Contents"
+                (contents / "MacOS").mkdir(parents=True)
+                (contents / "Resources").mkdir()
+                (contents / "Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleIdentifier": config["identifier"], "CFBundleExecutable": "feedbax-studio",
+                    "CFBundleShortVersionString": config["version"], "CFBundleIconFile": "icon.icns",
+                    "CFBundleVersion": config["bundle"]["macOS"]["bundleVersion"],
+                }))
+                (contents / "MacOS" / "feedbax-studio").write_bytes(package.native_binary().read_bytes())
+                (contents / "Resources" / "icon.icns").write_bytes(b"icon")
+            case ("uv", "export", *options):
+                Path(options[options.index("--output-file") + 1]).write_text(self.pylock)
+            case ("bun", "--bun", "vite", "build", "--outDir", output):
+                Path(output).mkdir(parents=True)
+                (Path(output) / "index.html").write_text(self.objects["web"])
+                self.on_vite()
+            case ("uv", "build", *options):
+                dist = Path(options[options.index("--out-dir") + 1])
+                dist.mkdir()
+                (dist / "feedbax-0.2.0-py3-none-any.whl").write_text(self.objects["feedbax"] + self.commit)
+            case ("uv", "pip", "install", *options):
+                self._install(options)
+            case ("uv", "pip", "check", *_):
+                pass
+            case (python, "-I", "-B", "-c", _) if python.endswith("python3.12"):
+                return str(Path(python).parents[1] / "lib" / "python3.12" / "site-packages")
+            case (python, "-I", "-B", "-m", "compileall", *_) if python.endswith("python3.12"):
+                pass
+            case (python, "-I", "-B", "-m", "feedbax.desktop.venue_release", _, runpod, revision):
+                (Path(runpod) / "source").mkdir()
+                (Path(runpod) / "source" / "commit").write_text(revision)
+                (Path(runpod) / "environment.json").write_text(revision)
+            case _:
+                raise AssertionError(f"unexpected command {argv}")
+        return ""
+
+    def _install(self, options) -> None:
+        site = Path(options[options.index("--target") + 1])
+        links = [Path(options[index + 1]) for index, option in enumerate(options) if option == "--find-links"]
+        names = {line.split()[0].split("==")[0] for line in Path(options[-1]).read_text().splitlines()}
+        self.installed.append(names)
+        for name in names:
+            package = site / name
+            package.mkdir(parents=True)
+            if name == "feedbax":
+                (wheel,) = (wheel for link in links for wheel in link.glob("feedbax-*.whl"))
+                (package / "__init__.py").write_text(wheel.read_text())
+                (site / "feedbax-0.2.0.dist-info").mkdir()
+                (site / "feedbax-0.2.0.dist-info" / "RECORD").write_text("feedbax")
+            else:
+                (package / "__init__.py").write_text(name)
+                (package / "_native.so").write_bytes(MACH_O + name.encode())
+
+    def command(self, *arguments, timeout=45) -> str:
+        argv = tuple(str(argument) for argument in arguments)
+        match argv:
+            case ("xattr", *_) | ("codesign", "--verify", *_):
+                return ""
+            case ("xcrun", "otool", "-arch", "arm64", "-l", *files):
+                return "".join(
+                    f"{file}:\nLoad command 0\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n    minos 14.0\n"
+                    for file in files
+                )
+            case ("codesign", "--force", "--sign", "-", "--timestamp=none", path):
+                self.signed.append(path.partition(self.seal.STAGED_BUNDLE)[2])
+                if (Path(path) / "Contents").is_dir():
+                    signature = Path(path) / "Contents" / "_CodeSignature"
+                    signature.mkdir(exist_ok=True)
+                    (signature / "CodeResources").write_bytes((Path(path) / "Contents" / "Info.plist").read_bytes())
+                return ""
+            case ("codesign", "--display", "--verbose=4", path):
+                identifier = plistlib.loads((Path(path) / "Contents" / "Info.plist").read_bytes())["CFBundleIdentifier"]
+                return f"Identifier={identifier}\nCDHash=ab\nSignature=adhoc\n"
+        raise AssertionError(f"unexpected signing command {argv}")
+
+
+@pytest.fixture
+def staged_build(desktop_package, tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+
+    seal = importlib.import_module("seal")
+    root = (tmp_path / "checkout").resolve()
+    for path, text in {
+        "web/public/icon.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>',
+        "pyproject.toml": '[project]\nversion = "0.2.0"\n', "uv.lock": "lock", "LICENSE": "license",
+        "desktop/install.py": "install", "desktop/seal.py": "seal", "desktop/build-requirements.txt": "",
+    }.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    (root / "vendor" / "window-shell").mkdir(parents=True)
+    (root / "desktop" / "src-tauri").mkdir()
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        for name, data in (("python/bin/python3.12", MACH_O + b"python"), ("python/lib/python3.12/os.py", b"os")):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            tar.addfile(info, io.BytesIO(data))
+    (root / ".desktop-build").mkdir()
+    (root / ".desktop-build" / desktop_package.PYTHON_ARCHIVE).write_bytes(archive.getvalue())
+    monkeypatch.setattr(desktop_package, "ROOT", root)
+    monkeypatch.setattr(desktop_package, "PYTHON_SHA256", hashlib.sha256(archive.getvalue()).hexdigest())
+
+    tools = FakeToolchain(desktop_package, seal, root, tmp_path)
+    monkeypatch.setattr(desktop_package, "run", tools.run)
+    monkeypatch.setattr(seal, "command", tools.command)
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    entries, packages = [], []
+    for name in (*sorted(desktop_package.MJX_WHEELS), "numpy"):
+        filename = f"{name.replace('-', '_')}-1.0-py3-none-any.whl"
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        url = f"https://wheels.invalid/{filename}"
+        packages.append(f'[[packages]]\nname = "{name}"\nversion = "1.0"\nwheels = [{{ url = "{url}", '
+                        f'hashes = {{ sha256 = "{digest}" }} }}]\n')
+        if name in desktop_package.MJX_WHEELS:
+            (wheels / filename).write_text(name)
+            entries.append({"filename": filename, "sha256": digest, "url": url, "version": "1.0"})
+    tools.pylock = "\n".join(packages)
+    (wheels / "manifest.json").write_bytes(seal.json_bytes({
+        "schema": desktop_package.WHEEL_SCHEMA, "target": desktop_package.TARGET, "runtime": "mjx-jax-cpu",
+        "wheels": entries,
+    }))
+    for name in ("runpod-uv", "studio-uv"):
+        (tmp_path / name).write_bytes(MACH_O + name.encode() if name == "studio-uv" else name.encode())
+    toolchain = desktop_package.Toolchain(wheels / "manifest.json", tmp_path / "runpod-uv", tmp_path / "studio-uv")
+
+    def build(name: str, base: str | None = None) -> dict:
+        tools.calls.clear()
+        tools.installed.clear()
+        tools.signed.clear()
+        identity = desktop_package.Identity(seal.PRODUCTION_BUNDLE_ID, "0.2.0", "7", None, "-")
+        output = tmp_path / "releases" / name
+        record = desktop_package.package(
+            output, base and tmp_path / "releases" / base, identity, toolchain, native_timeout=10,
+        )
+        manifest = json.loads((output / seal.STAGED_BUNDLE / "Contents" / seal.MANIFEST).read_bytes())
+        return record | {"manifest": manifest, "contents": output / seal.STAGED_BUNDLE / "Contents"}
+
+    return tools, build
+
+
+def _started(tools: FakeToolchain, *prefixes: tuple[str, ...]) -> list[tuple[str, ...]]:
+    return [call for call in tools.calls if any(call[:len(prefix)] == prefix for prefix in prefixes)]
+
+
+NATIVE_BUILDS = (("cargo", "build"), ("bun", "run", "tauri", "build"), ("bun", "run", "tauri", "bundle"))
+VITE = (("bun", "--bun", "vite"),)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
+def test_a_build_from_a_base_rebuilds_and_signs_only_what_changed(staged_build):
+    tools, build = staged_build
+    first = build("first")
+    assert first["kept"] == [] and _started(tools, *NATIVE_BUILDS, *VITE)
+
+    tools.change("feedbax")
+    python_only = build("python-only", base="first")
+    assert python_only["kept"] == ["launcher", "runtime", "studio", "uv", "installer"]
+    assert not _started(tools, *NATIVE_BUILDS, *VITE)
+    assert tools.installed == [{"feedbax"}]
+    assert tools.signed == [f"/Contents/{seal_module().BACKGROUND_APP}", ""]
+    assert (python_only["contents"] / "Resources/python/lib/python3.12/site-packages/feedbax/__init__.py").read_text().startswith(
+        tools.objects["feedbax"],
+    )
+
+    without_base = build("without-base")
+    assert {name: component["digest"] for name, component in without_base["manifest"]["components"].items()} == {
+        name: component["digest"] for name, component in python_only["manifest"]["components"].items()
+    }
+
+    tools.change("web")
+    web_only = build("web-only", base="python-only")
+    assert web_only["kept"] == ["launcher", "runtime", "uv", "installer"]
+    assert len(_started(tools, *VITE)) == 1 and not _started(tools, *NATIVE_BUILDS)
+    assert tools.installed == [{"feedbax"}]
+    assert (web_only["contents"] / "Resources/studio/index.html").read_text() == tools.objects["web"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
+def test_a_component_whose_inputs_move_during_the_build_is_built_again(staged_build):
+    tools, build = staged_build
+    build("first")
+    tools.change("feedbax")
+    moved = iter([lambda: tools.change("web")])
+    tools.on_vite = lambda: next(moved, lambda: None)()
+    tools.change("web")
+
+    record = build("moved", base="first")
+    assert record["passes"] == 2 and len(_started(tools, *VITE)) == 2
+    assert record["manifest"]["source_commit"] == tools.commit
+    assert (record["contents"] / "Resources/studio/index.html").read_text() == tools.objects["web"]
+    assert tools.installed == [{"feedbax"}, {"feedbax"}]
+
+
+def seal_module():
+    return importlib.import_module("seal")
