@@ -35,7 +35,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.contracts.time_units import length_steps, literal_time
 from feedbax.expression_builtins import CallContext
 from feedbax.contracts.expression_check import Checked, at_path, check
-from feedbax.contracts.content_key import content_key
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.expression_registry import Evaluation, FunctionRegistry, StateReset
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.timing import runtime_time_steps

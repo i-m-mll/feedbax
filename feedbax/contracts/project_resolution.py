@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
@@ -15,7 +15,7 @@ from pydantic_core import to_json, to_jsonable_python
 from feedbax._recent import Recent
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
-from feedbax.contracts.identity import content_digest, read_payload
+from feedbax.contracts.identity import content_key, read_payload
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -654,14 +654,14 @@ class _Documents:
         return payload
 
     def composition_key(self, name: str, document: BasedDocument) -> tuple:
-        """What a based document's composed payload is a function of: each document of its chain, by digest."""
-        chain: list[tuple[str, str]] = [(name, content_digest(document))]
+        """What a based document's composed payload is a function of: each document of its chain, by content."""
+        chain: list[tuple[str, Hashable]] = [(name, content_key(document))]
         current: Document | None = document
         while isinstance(current, BasedDocument) and not current.base.unresolved:
             base_name = current.base.document
             if any(base_name == seen for seen, _ in chain) or (current := self.read_document(base_name)) is None:
                 break
-            chain.append((base_name, content_digest(current)))
+            chain.append((base_name, content_key(current)))
         return self.regions, tuple(chain)
 
     def shape(self, name: str) -> Any:

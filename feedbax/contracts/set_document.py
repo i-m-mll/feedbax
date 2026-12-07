@@ -7,7 +7,8 @@ from collections.abc import Callable, Mapping
 
 from pydantic import Field, ValidationError, model_validator
 
-from feedbax._recent import Recent, content_key
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_family import FamilyProblem, StoredNamedFamilyMember, expand_members

@@ -21,7 +21,8 @@ from feedbax.component_registry.declarations import (
     MissingPrototypeInput,
     split_lowering_metadata,
 )
-from feedbax._recent import Recent, content_key
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import (
     SourcePayload,

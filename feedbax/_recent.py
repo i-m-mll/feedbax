@@ -1,26 +1,8 @@
 """The most recently used results of pure work, shared by every caller in the process."""
 
 from collections import OrderedDict
-from hashlib import blake2b
 from threading import Lock
 from weakref import WeakSet
-
-from pydantic import BaseModel
-import pydantic_core
-
-
-def content_key(*values: object) -> bytes:
-    """A digest of plain data and Pydantic documents by content, for keys of `Recent`.
-
-    Members keep their order and their types: `1`, `1.0` and `true` differ.
-    """
-    digest = blake2b(digest_size=16)
-    for value in values:
-        digest.update(
-            value.model_dump_json(round_trip=True).encode() if isinstance(value, BaseModel) else pydantic_core.to_json(value)
-        )
-        digest.update(b"\0")
-    return digest.digest()
 
 
 class Recent[K, V]:

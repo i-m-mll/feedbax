@@ -34,7 +34,7 @@ from feedbax.contracts.expression_values import (
     scope_problems,
 )
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.content_key import content_key
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.expression_registry import (
     Function,
     FunctionClass,
