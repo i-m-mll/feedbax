@@ -2,7 +2,8 @@
 
 A venue runs its own Host, so the gate reaches its workers through the Host's environment: a ``sitecustomize``
 on ``PYTHONPATH`` wraps the worker's event writer. After a publication of update ``k`` is written, a worker
-waits while ``hold-k`` exists in the gate directory, having touched ``at-k``; it raises if ``fail-k`` exists.
+waits while ``hold-k`` exists in the gate directory, having written its process id to ``at-k``; it raises if
+``fail-k`` exists.
 """
 
 from pathlib import Path
@@ -36,7 +37,8 @@ def published(self, kind, data, *, sync=False):
         raise RuntimeError(f"The gate failed the Train after update {update}.")
     hold = gate / f"hold-{update}"
     if hold.exists():
-        (gate / f"at-{update}").touch()
+        (gate / f".at-{update}").write_text(str(os.getpid()))
+        (gate / f".at-{update}").rename(gate / f"at-{update}")
         deadline = monotonic() + HANG_SECONDS
         while hold.exists():
             if monotonic() > deadline:

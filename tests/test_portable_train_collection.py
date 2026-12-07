@@ -53,7 +53,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     registries = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects")
-    reviewed, prefix, child = _saved_chain(folders)
+    reviewed, prefix, child = _saved_chain(folders, updates=64, every=16)
     project = reviewed.project_id
     destination = ImmutableArtifactBlobProvider(reviewed.store_path)
     local_jobs = JobService(host, registries)
