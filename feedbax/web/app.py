@@ -141,7 +141,7 @@ def create_app(
             remote.opening_rows if remote is not None else None,
         )
         if desktop_release is not None:
-            app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release)
+            app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
         maintenance = () if remote is None else (
             asyncio.create_task(_maintain_remote_runs(
                 partial(remote.advance_openings, app.state.project_folders), "Could not advance approved machines.",
