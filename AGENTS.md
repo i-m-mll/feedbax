@@ -38,7 +38,9 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 
 Tests are grouped by what they exercise. An in-process test has no mark. A test that starts a real Host, job worker, Studio server or other fresh process, or reads the real clock, has `real_process`, with one sentence saying what must really happen. A test of the built wheel or an installed dependency has `distribution`. The Studio browser tests are in `web/`.
 
-- `make test` runs the in-process and real-process tests Pants selects for your branch. Iterate with it, and run it once more before a merge request.
+- While editing, run the tests you are working against: `make test T=<files or tests>`.
+- `make test` runs the in-process tests and the real-process tests your branch changed. Run it once before a merge request.
+- After every merge, the develop run runs both groups whole on develop. When it fails it files an urgent issue naming the merge; that merge's session repairs or reverts it before other work.
 - `make test-release` runs everything, including the `distribution` tests and the Studio browser tests. Run it for a release.
 
 ## Studio interface
