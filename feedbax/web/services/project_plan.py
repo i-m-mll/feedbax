@@ -663,10 +663,10 @@ _RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
-    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt],
+    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt], started_check: int,
 ) -> StudioSavedTrainRuns:
     """The variants of ``header`` with each step's checked share added, ``failed`` the steps whose latest check
-    failed, and ``pending`` the steps that have neither."""
+    failed, ``pending`` the steps that have neither, and ``started_check`` the check the request started."""
     shares = tuple(shares)
     maps = [share.window_map for _, _, share in shares]
     assert all(map is not None for map in maps)
@@ -688,6 +688,7 @@ def joined_runs(
             StudioPlanStepFailure(variant=variant, step_id=step, check=check, code=code)
             for (variant, step), check, code in failed
         ],
+        started_check=started_check,
     )
 
 
@@ -1438,7 +1439,7 @@ class ProjectPlanService:
                     pending.append(at)
         if check.draining:
             self._start_drain(kept, check)
-        return joined_runs(progress.prepared.revision, header.window_map, shares, failed, pending)
+        return joined_runs(progress.prepared.revision, header.window_map, shares, failed, pending, check.number)
 
     def _header(self, kept: _SessionStructure, progress: PlanProgress) -> StudioPlanStructure:
         if kept.header is None:

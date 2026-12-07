@@ -2,10 +2,11 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
-import { hold, holdPlan } from './fixtures/heldRequest';
 import { palette } from './fixtures/studioKeyboard';
+import { holdSource } from './fixtures/stepConditions';
 
-test.use({ viewport: { width: 1440, height: 900 } });
+// Every Train fails at once on this backend, so a Run starts no training.
+test.use({ viewport: { width: 1440, height: 900 }, studioBackend: 'conditions' });
 
 const module = 'web.e2e.studio.fixtures.populated';
 const inspectorOf = (page: Page) => page.getByRole('complementary', { name: 'Inspector', exact: true });
@@ -18,15 +19,13 @@ async function populated(home: string, name: string) {
 
 // Catches: every status lost, or an edited step's old status shown as the new revision's, while its results are read;
 // and a Run that acts before they are.
-test('after an edit, unchanged runs keep their statuses, changed ones have none, and a Run waits', async ({ page, studio }) => {
+test('after an edit, unchanged runs keep their statuses, changed ones have none, and a Run waits', { tag: '@jobs' }, async ({ page, studio }) => {
   test.setTimeout(300_000);
   const { project, projectPath } = await populated(studio.home, 'plan-replies');
   await runProjectFixture(module, 'results', studio.home, 'plan-replies', '5');
   const runs: unknown[] = [];
-  await page.route((url) => url.pathname === `${projectPath}/train-runs`, (route) => {
-    if (route.request().method() !== 'POST') return route.fallback();
-    runs.push(route.request().postDataJSON());
-    return route.fulfill({ status: 202, json: { id: 'held', token: 'held', project_id: project, items: [] } });
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && new URL(sent.url()).pathname === `${projectPath}/train-runs`) runs.push(sent.postDataJSON());
   });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapStep(page, 'train-0').click();
@@ -37,10 +36,9 @@ test('after an edit, unchanged runs keep their statuses, changed ones have none,
   await expect(unread).toHaveCount(0);
   const marks = await done.count();
   const batches = inspectorOf(page).getByRole('textbox', { name: 'Batches', exact: true });
-  const results = await hold(page, `${projectPath}/train-runs`, (_, sent) => sent.method() === 'GET');
+  const checks = await holdSource(studio, 'check-gate');
   await batches.fill('5');
   await batches.press('Enter');
-  await results.sent;
   await expect(unread.first()).toBeVisible();
   await expect(mapCard(page, 'train-0').locator('[data-status-mark]')).toHaveCount(0);
   await expect(done).toHaveCount(marks);
@@ -48,10 +46,9 @@ test('after an edit, unchanged runs keep their statuses, changed ones have none,
   await page.keyboard.press('Meta+R');
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   expect(runs).toEqual([]);
-  results.release();
+  await checks();
   await expect.poll(() => runs.length).toBe(1);
   await expect(unread).toHaveCount(0);
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 // Catches: results that cannot be read taking the map away, stated in several places or nowhere, or leaving Run
@@ -85,10 +82,10 @@ test('a plan whose results fail to read keeps its map, and is one Problem of the
 
 // Catches: a clicked step whose Inspector waits for the plan to show what its author wrote.
 test('a clicked step shows its authored fields while the plan is read', async ({ page, studio }) => {
-  const { project, projectPath } = await populated(studio.home, 'plan-replies-held');
-  const plan = await holdPlan(page, projectPath);
+  const { project } = await populated(studio.home, 'plan-replies-held');
+  const compiles = await holdSource(studio, 'compile-gate');
   await page.goto(`/?project=${encodeURIComponent(project)}`);
-  await plan.sent;
+  await expect(mapCard(page, 'train-0')).toHaveAttribute('aria-busy', 'true');
   const inspector = inspectorOf(page);
   await mapStep(page, 'train-0').click();
   await reveal(page, 'Inspector');
@@ -98,7 +95,7 @@ test('a clicked step shows its authored fields while the plan is read', async ({
   await expect(inspector.locator('h3')).toHaveText('Evaluate 0');
   await expect(inspector.getByRole('combobox', { name: 'Subject', exact: true })).toBeVisible();
   await expect(inspector.getByRole('textbox', { name: 'Seed', exact: true })).toHaveValue('0');
-  plan.release();
+  await compiles();
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
   await expect(inspector.getByRole('textbox', { name: 'Seed', exact: true })).toHaveValue('0');
 });
@@ -124,9 +121,11 @@ test('a reopened project shows the runs it last had, and acts on none until they
       return [x, y, width, height].map(Math.round);
     }));
 
-  const plan = await holdPlan(page, projectPath);
+  // A new backend process compiles from nothing, and the gate holds every step.
+  const compiles = await holdSource(studio, 'compile-gate');
+  await studio.stopBackend();
+  await studio.startBackend();
   await page.reload();
-  await plan.sent;
   await expect(mapCard(page, 'evaluate-0').locator('[data-status-seen="succeeded"]')).toHaveCount(marks);
   await expect(page.locator('[data-map-card] [data-status-mark]')).toHaveCount(0);
   const run = page.getByRole('button', { name: 'Run', exact: true }).first();
@@ -134,7 +133,7 @@ test('a reopened project shows the runs it last had, and acts on none until they
   // The cards are drawn once the map is placed.
   await expect(mapCard(page, 'evaluate-0')).toBeVisible();
   const before = await boxes();
-  plan.release();
+  await compiles();
   await expect(checked).toHaveCount(marks);
   await expect(seen).toHaveCount(0);
   expect(await boxes()).toEqual(before);
@@ -142,14 +141,15 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await page.setViewportSize({ width: 900, height: 700 });
   const compact = page.locator('[data-map-density="compact"]');
   await expect(compact.first()).toBeVisible();
-  const opening = await holdPlan(page, projectPath);
+  const opening = await holdSource(studio, 'compile-gate');
+  await studio.stopBackend();
+  await studio.startBackend();
   await page.reload();
-  await opening.sent;
   await expect(compact.first()).toBeVisible();
   await expect(compact.locator('[data-status-seen]')).toHaveCount(await compact.count());
   await expect(steps.locator('[data-status-seen]')).toHaveCount(await steps.getByRole('treeitem').count());
   const compactBefore = await boxes();
-  opening.release();
+  await opening();
   await expect(compact.locator('[data-status-mark]').first()).toBeVisible();
   await expect(seen).toHaveCount(0);
   expect(await boxes()).toEqual(compactBefore);

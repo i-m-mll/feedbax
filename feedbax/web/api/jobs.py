@@ -13,8 +13,10 @@ import orjson
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from feedbax.contracts.base import sent_json
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, TargetRunKind
 from feedbax.contracts.jobs import (
@@ -103,14 +105,23 @@ def _host_error(exc: HostError) -> HTTPException:
     return HTTPException(status, detail={"code": exc.code, "message": str(exc)})
 
 
-@router.get("/projects/{project_id}/train-runs", response_model_exclude_unset=True)
-def saved_train_runs(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> StudioSavedTrainRuns:
+class _Sent(Response):
+    """A contract record serialized as its events are (`sent_json`), so a field is spelled one way in both."""
+
+    media_type = "application/json"
+
+    def render(self, content: BaseModel) -> bytes:
+        return sent_json(content).encode()
+
+
+@router.get("/projects/{project_id}/train-runs", response_model=StudioSavedTrainRuns)
+def saved_train_runs(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
     """At once, each step's latest checked statuses and the others pending; starts a check whose steps arrive as
     ``plan_step_checked`` events."""
     try:
-        return _project_response(
+        return _Sent(_project_response(
             response, lambda: request.app.state.project_plan.check(project_id, revision=revision),
-        )
+        ), headers=dict(response.headers))
     except HostError as exc:
         raise _host_error(exc) from exc
 
@@ -127,13 +138,11 @@ def stopped_checkpoint(
         raise _host_error(exc) from exc
 
 
-@router.get("/projects/{project_id}/plan-structure", response_model_exclude_unset=True)
-def plan_structure(
-    project_id: ProjectName, revision: Sha256, request: Request, response: Response,
-) -> StudioPlanStructure:
-    return _project_response(
+@router.get("/projects/{project_id}/plan-structure", response_model=StudioPlanStructure)
+def plan_structure(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
+    return _Sent(_project_response(
         response, lambda: request.app.state.project_plan.structure(project_id, revision=revision),
-    )
+    ), headers=dict(response.headers))
 
 
 @router.get("/projects/{project_id}/step-trials")
@@ -717,7 +726,7 @@ async def job_events(
 
             if replay_complete:
                 for compiled in compiled_steps():
-                    yield _plan_step_event(compiled)
+                    yield plan_step_event(compiled)
             for folder in sorted(changed_plans):
                 change = StudioProjectPlanChanged(project_id=folder)
                 yield f"event: project_plan_changed\ndata: {change.model_dump_json()}\n\n"
@@ -740,7 +749,7 @@ async def job_events(
                     stepped.clear()
                     step = asyncio.ensure_future(stepped.wait())
                     for compiled in compiled_steps():
-                        yield _plan_step_event(compiled)
+                        yield plan_step_event(compiled)
                 head, page = await poll
             except (HostError, FollowerStopped):
                 return
@@ -755,7 +764,7 @@ async def job_events(
     )
 
 
-def _plan_step_event(event: PlanStepEvent) -> str:
+def plan_step_event(event: PlanStepEvent) -> str:
     match event:
         case StudioPlanStepCompiled():
             kind = "plan_step"
@@ -763,7 +772,7 @@ def _plan_step_event(event: PlanStepEvent) -> str:
             kind = "plan_step_checked"
         case StudioPlanCheckFailed():
             kind = "plan_check_failed"
-    return f"event: {kind}\ndata: {event.model_dump_json(exclude_unset=True)}\n\n"
+    return f"event: {kind}\ndata: {sent_json(event)}\n\n"
 
 
 def _watermark_event(kind: str, cursor: int) -> str:

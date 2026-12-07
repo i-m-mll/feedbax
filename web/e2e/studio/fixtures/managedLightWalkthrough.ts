@@ -7,7 +7,7 @@ import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLa
 import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
-import { baseOf, differencesOf, documentKeys, storedStep, submittedFor, trainField } from './stored';
+import { baseOf, differencesOf, documentKeys, storedStep, submittedFor, trainField, trainPlan } from './stored';
 import { metricPlot } from './metricPlot';
 
 type Walkthrough = {
@@ -26,9 +26,7 @@ async function snapshot({ request, projectPath }: Walkthrough) {
 async function plan(context: Walkthrough) {
   const { request, projectPath } = context;
   const { revision } = await snapshot(context);
-  const response = await request.get(`${projectPath}/train-runs`, { params: { revision, window_map: 'true' } });
-  expect(response.ok(), await response.text()).toBe(true);
-  return await response.json() as StudioSavedTrainRuns;
+  return await trainPlan(request, projectPath, revision);
 }
 
 const pane = (page: Page) => page.getByRole('tabpanel', { name: 'Runs', exact: true });

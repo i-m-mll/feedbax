@@ -45,6 +45,7 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
+from tests.support.checked_runs import whole_train_runs
 from tests.support.native_model_archive import publish_model_archive
 
 
@@ -387,9 +388,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             ))
             assert terminal["state"] == "succeeded", terminal["outcome"]
 
-        window = expect(client.get(f"{path}/train-runs", params={
-            "revision": revision, "window_map": True,
-        }))["window_map"]
+        window = whole_train_runs(client, "replicated", revision)["window_map"]
         assert not window["problems"], window["problems"]
         (evaluation,) = window["evaluations"]
         result = evaluation["result"]
@@ -434,9 +433,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             }))["revision"]
 
         def plan_problems():
-            return expect(client.get(f"{path}/train-runs", params={
-                "revision": revision, "window_map": True,
-            }))["window_map"]["problems"]
+            return whole_train_runs(client, "replicated", revision)["window_map"]["problems"]
 
         def states_refusal(reply):
             (verdict,) = (item for item in reply["sources"]["wired"]["states"] if item["source"] == {"input": "states"})

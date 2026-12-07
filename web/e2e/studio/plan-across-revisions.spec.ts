@@ -1,12 +1,13 @@
 import { expect, test } from './fixtures/studio';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import type { Page } from '@playwright/test';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { reveal } from './fixtures/controls';
 import { hold, holdPlan } from './fixtures/heldRequest';
 import { selectModelComponent } from './fixtures/managedLightWalkthrough';
 import { activate, activateMenuItem, number, openView } from './fixtures/studioKeyboard';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -212,7 +213,8 @@ test('a run\'s reads wait for their revision\'s plan, and a sweep that replaces 
   const resumed = page.waitForResponse((reply) => new URL(reply.url()).pathname === projectPath + '/model/evaluate-model' &&
     (reply.request().postDataJSON() as { revision: string }).revision === next);
   heldPlan.release();
-  const rows = (await (await plan).json() as StudioSavedTrainRuns).window_map!.rows
+  await plan;
+  const rows = (await trainPlan(page.request, projectPath, next)).window_map!.rows
     .filter(({ key }) => key.step === 'baseline').map(({ key }) => JSON.stringify(key));
   expect((await resumed).ok()).toBe(true);
   await frames(page);

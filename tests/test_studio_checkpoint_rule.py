@@ -14,6 +14,7 @@ from feedbax.web.services.checkpoint_rule import prepare_checkpoint_rule_edit
 from feedbax.web.services.project_folder import (
     ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict, preview_authored_files,
 )
+from tests.support.checked_runs import whole_train_runs
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_update_series import definition
 
@@ -99,9 +100,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
         assert (problem.step, problem.variant, problem.path) == ("baseline", variant, expected_path)
         assert problem.span is not None
 
-        response = client.get(f"{route}/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        window = whole_train_runs(client, project, revision)["window_map"]
         [reopened_problem] = window["problems"]
         assert (reopened_problem["address"], reopened_problem["path"]) == ("steps/baseline.json", expected_path)
         assert reopened_problem["authored_path"].endswith("/where/rule" if site == "run" else "/value")

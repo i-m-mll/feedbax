@@ -27,7 +27,7 @@ from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.checked_runs import requested_train_runs, with_step_event
+from tests.support.checked_runs import requested_train_runs, sent_event, with_step_event
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
@@ -236,7 +236,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
                 arrived.clear()
                 for event in events():
                     if isinstance(event, StudioPlanStepChecked | StudioPlanCheckFailed):
-                        checked = with_step_event(checked, event.model_dump(mode="json", exclude_unset=True))
+                        checked = with_step_event(checked, sent_event(event))
     assert {(item["variant"], item["step_id"]): item["code"] for item in again["failed"]} == failed
     assert "pending" not in again and "step_checks" not in again
     assert "pending" not in checked

@@ -11,7 +11,7 @@ import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccesso
 import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
-import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField } from './fixtures/stored';
+import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -76,9 +76,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     return (await response.json() as StudioProjectDocument).snapshot;
   }
   async function plan(revision: string) {
-    const response = await request.get(runPath, { params: { revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, revision)).window_map!;
   }
   async function edit(action: () => Promise<unknown>) {
     const saving = mutation('PATCH', path);
@@ -168,9 +166,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const firstTrials = await stepTrials(request, path, initial.revision, firstCondition.key);
   expect(firstCondition.trials).toBeGreaterThan(0);
   expect(firstTrials.recorded).toHaveLength(1);
-  const producer = await request.get(runPath, { params: { revision: initial.revision } });
-  expect(producer.ok(), await producer.text()).toBe(true);
-  const training = (await producer.json() as StudioSavedTrainRuns).rows.find(({ key, result }) =>
+  const training = (await trainPlan(request, path, initial.revision)).rows.find(({ key, result }) =>
     key.variant === scope && key.step === 'train' && (first ? result?.job_id === first.trained.job_id : key.row === 'default'))!;
   for (const condition of settledEvaluate) {
     expect(condition.result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -519,9 +515,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   }
   async function plan() {
     const saved = await snapshot();
-    const response = await request.get(runPath, { params: { revision: saved.revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, path, saved.revision);
   }
   async function openRuns(step: string) {
     await mapStep(page, step).click();

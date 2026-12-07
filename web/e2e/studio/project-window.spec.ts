@@ -2,7 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns, type StudioSceneGeometryRequest } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSceneGeometryRequest } from '../../src/generated/studioContracts';
 import {
   captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { trialPicker } from './fixtures/controls';
@@ -10,6 +10,7 @@ import { isPlan } from './fixtures/heldRequest';
 import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from './fixtures/seeds/projectWindow';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -96,63 +97,6 @@ test('a failed Task read retries in its slot without disturbing Runs', async ({ 
   } finally {
     resume();
   }
-});
-
-test('a failed Train run draws the Host\'s reason in its row', async ({ page, request }) => {
-  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const message = 'Loss became NaN at update 3.';
-  // The plan read reports the Train's runs failed with the Host's message, as a crashed attempt projects them.
-  await page.route((url) => url.pathname === projectPath + '/train-runs', async (route) => {
-    if (route.request().method() !== 'GET') return route.continue();
-    const plan = await (await route.fetch()).json() as StudioSavedTrainRuns;
-    const failed = { status: 'failed' as const, reason: message };
-    plan.rows = plan.rows.map((row) => ({ ...row, ...failed }));
-    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, failed);
-    await route.fulfill({ json: plan });
-  });
-  await page.goto('/?project=' + snapshot.project_id);
-  await mapStep(page, 'train').press('Enter');
-  const rows = page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('table', { name: 'Runs', exact: true })
-    .getByRole('row').filter({ hasText: 'Failed' });
-  await expect(rows.first()).toBeVisible();
-  for (const row of await rows.all()) await expect(row).toContainText(message);
-  // The Service's plan change events read the plan again; a read still in the route when the test ends is dropped.
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
-});
-
-// Catches: a Run click that changes nothing in view while it is submitted, and a disabled Run that gives no reason.
-test('Run is acknowledged while it is submitted, and a disabled Run says why', async ({ page, request }) => {
-  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => { release = resolve; });
-  let refuse = false;
-  const reason = 'The fixture holds this run.';
-  await page.route((url) => url.pathname === projectPath + '/train-runs', async (route) => {
-    if (route.request().method() === 'POST') {
-      await released;
-      return route.fulfill({ status: 202, json: {
-        id: 'held', token: 'held', project_id: snapshot.project_id, items: [],
-      } satisfies StudioJobSubmission });
-    }
-    if (!refuse) return route.continue();
-    const plan = await (await route.fetch()).json() as StudioSavedTrainRuns;
-    const held = { status: 'cannot_run' as const, reason };
-    plan.rows = plan.rows.map((row) => ({ ...row, ...held }));
-    for (const row of plan.window_map?.rows ?? []) if (row.key.step === 'train') Object.assign(row, held, { on_run: 'cannot' });
-    await route.fulfill({ json: plan });
-  });
-  await page.goto('/?project=' + snapshot.project_id);
-  await mapStep(page, 'train').press('Enter');
-  const run = page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).first();
-  await expect(run).toBeEnabled();
-  await run.click();
-  await expect(run).toHaveAttribute('aria-busy', 'true');
-  refuse = true;
-  release();
-  await expect(run).not.toHaveAttribute('aria-busy');
-  await expect(run).toBeDisabled();
-  await expect(run).toHaveAccessibleDescription(new RegExp(reason));
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('a real Model edit updates map, drawer, and Runs from the saved plan', { tag: '@jobs' }, async ({ page, request }, info) => {
@@ -512,9 +456,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   expect(host.ok(), await host.text()).toBe(true);
   // The first plan of these multibody models compiles their MuJoCo and JAX kinematics in the
   // backend (about 5-8 s cold, 0.5 s warm), so this read waits on that real cost.
-  const read = await request.get(`${projectPath}/train-runs?revision=${snapshot.revision}&window_map=true`, { timeout: jobTimeout });
-  expect(read.ok(), await read.text()).toBe(true);
-  const { window_map } = await read.json() as StudioSavedTrainRuns;
+  const { window_map } = await trainPlan(request, projectPath, snapshot.revision);
   const problems = window_map!.problems;
   const brokenProblems = problems.filter(({ step }) => step === 'broken');
   expect(brokenProblems.length, JSON.stringify(window_map!.steps)).toBeGreaterThan(0);

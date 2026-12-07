@@ -43,6 +43,7 @@ from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
+from tests.support.checked_runs import requested_train_runs, whole_train_runs
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
@@ -79,9 +80,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
         revision = json_object(client.get(url))["revision"]
 
         def window():
-            result = json_object(client.get(f"{url}/train-runs", params={
-                "revision": revision, "window_map": True,
-            }))["window_map"]
+            result = whole_train_runs(client, project, revision)["window_map"]
             assert not result["problems"], result["problems"]
             return result
 
@@ -294,9 +293,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         def current():
             revision = client.get(path).json()["revision"]
-            response = client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True})
-            assert response.status_code == 200, response.text
-            window = response.json()["window_map"]
+            window = whole_train_runs(client, "stack", revision)["window_map"]
             assert not window["problems"], window["problems"]
             elements = {element["name"]: element["requests"][0] for element in window["analysis_elements"]}
             assert elements.keys() == {"selected", "summary", "target", "table"}
@@ -464,7 +461,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
         return {"variant": "default", "step": step, "row": "default"}
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
-        window = client.get(path, params={"revision": snapshot.revision, "window_map": True}).json()["window_map"]
+        window = whole_train_runs(client, "reaching", snapshot.revision)["window_map"]
         problems = {problem["step"]: problem["detail"] for problem in window["problems"]}
         assert "undefined_weight" in problems["broken-train"]
         assert {row["key"]["step"]: row["on_run"] for row in window["rows"] if row["key"]["step"].startswith("broken")} == {
@@ -577,9 +574,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         def plan():
-            response = client.get(path, params={"revision": revision, "window_map": True})
-            assert response.status_code == 200, response.text
-            return {row["key"]["step"]: row for row in response.json()["window_map"]["rows"]}
+            return {row["key"]["step"]: row for row in whole_train_runs(client, "reaching", revision)["window_map"]["rows"]}
 
         def run(name, step, *, start_trains=()):
             response = client.post(path, json={
@@ -778,13 +773,11 @@ def test_saved_run_can_be_admitted_while_a_receipt_check_is_live(host, tmp_path,
         admit(host, token("light-gate"), gate)
         try:
             wait_until(lambda: job_row(host, gate.id, "running"))
-            first = client.get(f"{url}/train-runs", params={"revision": revision})
-            assert first.status_code == 200, first.text
+            requested_train_runs(client, project_id, revision)
             check, = (job for job in host.jobs(project=project_id) if "validity_check" in job["data"])
             assert check["state"] == "queued"
 
-            refreshed = client.get(f"{url}/train-runs", params={"revision": revision})
-            assert refreshed.status_code == 200, refreshed.text
+            requested_train_runs(client, project_id, revision)
             assert job_row(host, check["id"], "queued") is not None
             assert job_row(host, run("next"), "queued") is not None
             assert [job["id"] for job in host.jobs(project=project_id) if "validity_check" in job["data"]] == [check["id"]]
@@ -838,9 +831,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         def projection():
             revision = expect(client.get(path))["revision"]
-            window = expect(client.get(f"{path}/train-runs", params={
-                "revision": revision, "window_map": True,
-            }))["window_map"]
+            window = whole_train_runs(client, "datasets", revision)["window_map"]
             assert not window["problems"], window["problems"]
             assert all(element["kind"] == "analyze" for element in window["analysis_elements"])
             return revision, {element["name"]: element["requests"][0] for element in window["analysis_elements"]}
@@ -948,7 +939,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             return expect(client.get(path)).json()["revision"]
 
         def window(rev):
-            return expect(client.get(runs, params={"revision": rev, "window_map": True})).json()["window_map"]
+            return whole_train_runs(client, project, rev)["window_map"]
 
         def projection(rev):
             current = window(rev)
@@ -1154,8 +1145,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
     with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client, ExitStack() as served:
         moved_revision = expect(client.get(path)).json()["revision"]
-        plan_response = expect(client.get(runs, params={"revision": moved_revision, "window_map": True}))
-        assert {row["key"]["step"]: row["status"] for row in plan_response.json()["window_map"]["rows"]} == {
+        moved_rows = whole_train_runs(client, project, moved_revision)["window_map"]["rows"]
+        assert {row["key"]["step"]: row["status"] for row in moved_rows} == {
             "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
         }
         assert not host_b.exists()
@@ -1227,7 +1218,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
 
     with TestClient(create_app(projects_dir=projects, quick_duration=timedelta(minutes=5))) as client:
         def plan(revision):
-            return expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))
+            return whole_train_runs(client, "reaching", revision)
 
         def step_trials(revision, step):
             return expect(client.get(f"{path}/step-trials", params={
@@ -1616,9 +1607,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
         return np.asarray(values)
 
     with TestClient(create_app(projects_dir=projects)) as reopened:
-        response = reopened.get(f"{path}/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        window = whole_train_runs(reopened, project, revision)["window_map"]
         assert [edge["from_key"] for edge in window["edges"] if edge["to_key"] == address("analyze")] == [
             address("conditions", rows[key]) for key in order
         ]

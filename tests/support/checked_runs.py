@@ -22,13 +22,24 @@ def whole_train_runs(client: Any, project: str, revision: str | None) -> dict:
     """The reply `train-runs` gives once every step is checked, read in the process of ``client``'s app: what Run
     and admission read. ``revision`` None reads the latest."""
     service = client.app.state.project_plan
+    from feedbax.contracts.base import sent_json
+
     view = service.read(project, revision=revision, maintain_validity=True)
-    return json.loads(service.response(view, include_window_map=True).model_dump_json(exclude_unset=True))
+    return json.loads(sent_json(service.response(view, include_window_map=True)))
+
+
+def sent_event(event: Any) -> dict:
+    """The data of ``event`` as the event connection sends it."""
+    from feedbax.web.api.jobs import plan_step_event
+
+    (data,) = (line for line in plan_step_event(event).splitlines() if line.startswith("data: "))
+    return json.loads(data.removeprefix("data: "))
 
 
 def requested_train_runs(client: Any, project: str, revision: str, timeout: float = 120) -> dict:
     """The reply of ``client``'s `train-runs` with each step's `plan_step_checked` or `plan_check_failed` event merged
-    in, once none is pending. ``project`` is the project's id, which its events name."""
+    in, once every step holds the outcome of the check the request started (`unchecked`). ``project`` is the
+    project's id, which its events name."""
     from threading import Event
 
     from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
@@ -38,13 +49,13 @@ def requested_train_runs(client: Any, project: str, revision: str, timeout: floa
         response = client.get(f"/api/projects/{quote(project)}/train-runs", params={"revision": revision})
         assert response.status_code == 200, response.text
         runs = response.json()
-        while runs.get("pending"):
+        while unchecked(runs):
             if not arrived.wait(timeout):
                 raise TimeoutError(f"No step of {project} was checked in {timeout} s.")
             arrived.clear()
             for event in events():
                 if isinstance(event, StudioPlanStepChecked | StudioPlanCheckFailed):
-                    runs = with_step_event(runs, event.model_dump(mode="json", exclude_unset=True))
+                    runs = with_step_event(runs, sent_event(event))
     return runs
 
 
@@ -65,6 +76,16 @@ def _address(item: dict) -> tuple[str, str]:
 def _held(runs: dict, step: tuple[str, str]) -> int:
     """The number of the latest check ``runs`` holds of ``step``, a share or a failure; 0 for none."""
     return max((item["check"] for item in (*runs.get("step_checks", []), *runs.get("failed", [])) if _address(item) == step), default=0)
+
+
+def _outcomes(runs: dict) -> tuple[dict, ...]:
+    return (*runs.get("step_checks", []), *runs.get("failed", []))
+
+
+def unchecked(runs: dict) -> bool:
+    """Whether a step of ``runs`` is pending or holds an outcome, a share or a failure, read before the request: of a
+    check numbered below the one the request started."""
+    return bool(runs.get("pending")) or any(item["check"] < runs["started_check"] for item in _outcomes(runs))
 
 
 def _settled(runs: dict) -> dict:
@@ -140,7 +161,7 @@ def checked_train_runs(
     open: Callable[[str], AbstractContextManager[IO[bytes]]], project: str, revision: str,
 ) -> dict:
     """The revision's `train-runs` reply with each step's `plan_step_checked` or `plan_check_failed` event merged in,
-    once none is pending.
+    once every step holds the outcome of the check the request started (`unchecked`).
 
     ``open`` opens a path under `/api` with a GET and its response. Listens on the event connection before asking,
     so that no step's event can be missed.
@@ -150,7 +171,7 @@ def checked_train_runs(
         _until(lines, lambda kind, _: kind == "replay_complete")
         with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
             runs = json.load(response)
-        while runs.get("pending"):
+        while unchecked(runs):
             _, event = _until(lines, lambda kind, data: kind in {"plan_step_checked", "plan_check_failed"} and (
                 data["project_id"] == project
             ))

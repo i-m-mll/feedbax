@@ -6,6 +6,7 @@ import pytest
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanRead
+from tests.support.checked_runs import whole_train_runs
 from tests.support.documents import editing
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_report_plan import _report_project
@@ -112,8 +113,7 @@ def test_split_and_merge_keep_a_broken_analyze_input_and_the_readable_operations
     assert response.status_code == 200, response.text
     assert response.json()["operations"]
     assert all(item["path"] != "inputs.missing_role" for item in response.json()["problems"])
-    plan = client.get(f"{URL}/train-runs", params={"revision": revision, "window_map": True})
-    assert plan.status_code == 200, plan.text
-    assert any(item["path"] == "inputs.missing_role" for item in plan.json()["window_map"]["problems"])
+    window = whole_train_runs(client, PROJECT, revision)["window_map"]
+    assert any(item["path"] == "inputs.missing_role" for item in window["problems"])
     plan = folders.read_plan(PROJECT, revision=None).plan
     assert {key.name for key in plan.elements} == {"align", "summarize"}

@@ -4,6 +4,7 @@ import type {
   StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
   StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
+import { checkedTrainRuns, TrainRunsRefused } from './checkedRuns';
 import {
   analysisDocumentSchemaId, figureDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, setDocumentSchemaId,
   taskDocumentSchemaId,
@@ -126,11 +127,25 @@ async function savedRevision(request: APIRequestContext, projectPath: string) {
   return (await saved.json() as StudioProjectSnapshot).revision;
 }
 
-/** The project's plan with its window map, at `revision` or, when none is given, at the revision it is saved at. */
+/**
+ * The project's plan with every step checked, at `revision` or, when none is given, at the revision it is saved at; a
+ * refusal that names a later revision is read again at that revision, as `atCurrentRevision` does.
+ */
 export async function trainPlan(request: APIRequestContext, projectPath: string, revision?: string): Promise<StudioSavedTrainRuns> {
-  const response = await atCurrentRevision(revision ?? await savedRevision(request, projectPath),
-    (at) => request.get(`${projectPath}/train-runs`, { params: { revision: at, window_map: 'true' } }));
-  return await response.json() as StudioSavedTrainRuns;
+  const saved = await request.get(projectPath);
+  expect(saved.ok(), await saved.text()).toBe(true);
+  const origin = new URL(saved.url()).origin;
+  let at = revision ?? (await saved.json() as StudioProjectSnapshot).revision;
+  for (;;) {
+    try {
+      return await checkedTrainRuns(origin, projectPath, at);
+    } catch (error) {
+      const current = error instanceof TrainRunsRefused && error.status === 409
+        ? (JSON.parse(error.body) as { detail: { current?: string } }).detail.current : undefined;
+      if (!current || current === at) throw error;
+      at = current;
+    }
+  }
 }
 
 /** The project's window map: what the Service makes of each step, as the map draws it. */

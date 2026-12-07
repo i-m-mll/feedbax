@@ -4,12 +4,12 @@ import { type Page } from '@playwright/test';
 import { readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { openProjectEditor } from '../../src/features/projectFolder/openProjectEditor';
-import type { JsonValue, NamedFileCreation, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { JsonValue, NamedFileCreation, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { fixture } from './fixtures/canonicalTrain';
 import { trainWithoutDocuments } from './fixtures/seeds/projectFolderController';
 import { stepOf, thaw } from './fixtures/seeds/registry';
 import { storedProject } from './fixtures/serviceViews';
-import { documentKeys, storedDocument, storedStep, storedValue } from './fixtures/stored';
+import { documentKeys, storedDocument, storedStep, storedValue, trainPlan } from './fixtures/stored';
 import { readSaved } from './fixtures/studioKeyboard';
 
 test.use({ studioFrontend: 'dev' });
@@ -385,9 +385,7 @@ test('M2 managed New authors a Train with named trial documents', { tag: '@slow'
   expect(requests).toBe(1);
   expect(saved).toMatchObject({ outside: null, pending: 0, undoName: 'New Objective' });
   expect(saved.saved.project).toEqual(stored.project);
-  const response = await request.get(`/api/projects/${id}/train-runs?revision=${saved.saved.revision}&window_map=true`);
-  expect(response.ok(), await response.text()).toBe(true);
-  const plan = await response.json() as StudioSavedTrainRuns;
+  const plan = await trainPlan(request, `/api/projects/${id}`, saved.saved.revision);
   expect(plan.window_map?.problems).toEqual([]);
   expect(plan.rows).toMatchObject([{ status: 'not_run', request_id: expect.any(String) }]);
   await page.reload();

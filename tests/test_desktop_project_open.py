@@ -27,6 +27,7 @@ from feedbax.desktop.control import Endpoint
 from feedbax.desktop.preferences import register_preferences
 from feedbax.jobs import PlanJobAttempts
 from feedbax.web.app import create_app
+from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.hang import HANG_SECONDS
 
@@ -190,10 +191,8 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         assert response.status_code == 204
         assert response.headers["x-feedbax-project"] == ticket["project"]["id"]
 
-    def studio_request_id(url, revision):
-        response = browser.get(f"{url}/train-runs", params={"revision": revision})
-        assert response.status_code == 200, response.text
-        row, = response.json()["rows"]
+    def studio_request_id(project_id, revision):
+        row, = whole_train_runs(SimpleNamespace(app=app), project_id, revision)["rows"]
         return row["request_id"]
 
     with browser:
@@ -220,7 +219,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         opened = browser.get(f"{url}/open")
         assert opened.status_code == 200, opened.text
         revision = opened.json()["snapshot"]["revision"]
-        original_request = studio_request_id(url, revision)
+        original_request = studio_request_id(project_id, revision)
         assert original_request == _cli_request_id(repo)
         settled = app.state.project_folders.read_plan(project_id, revision=revision)
         assert settled.store_path == repo.resolve() / "local-results"
@@ -241,7 +240,7 @@ def test_external_git_project_opens_saves_and_reopens_in_place(tmp_path, monkeyp
         )
         assert changed_files.stdout.splitlines() == ["steps/train.json"]
         assert read_text_project_snapshot(repo).revision == new_revision
-        new_request = studio_request_id(url, new_revision)
+        new_request = studio_request_id(project_id, new_revision)
         assert new_request != original_request
         assert new_request == _cli_request_id(repo)
 

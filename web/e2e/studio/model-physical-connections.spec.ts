@@ -1,9 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { modelDocumentSchemaId, type StoredPhysicalInterior, type ModelEditResponse, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { modelDocumentSchemaId, type StoredPhysicalInterior, type ModelEditResponse, type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { palette } from './fixtures/studioKeyboard';
-import { payloadOf } from './fixtures/stored';
+import { payloadOf, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -212,11 +212,9 @@ for (const { scope, element, composites, target } of [
     // The window's plan request names the revision it read; the test reads that plan itself,
     // since the browser may already have dropped the body when the page refetches.
     const planRead = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/train-runs` &&
-      new URL(response.url()).searchParams.get('window_map') === 'true');
+      response.request().method() === 'GET');
     await revealModel(page, `/?project=${encodeURIComponent(snapshot.project_id)}`);
-    const response = await request.get((await planRead).url());
-    expect(response.ok(), await response.text()).toBe(true);
-    const { window_map: map } = await response.json() as StudioSavedTrainRuns;
+    const { window_map: map } = await trainPlan(request, projectPath, new URL((await planRead).url()).searchParams.get('revision')!);
     expect(map?.rows.find((row) => row.key.step === 'train')?.status).toBe('cannot_run');
     const address = { composites, element };
     const problem = map?.problems.find((candidate) => candidate.step === 'train');

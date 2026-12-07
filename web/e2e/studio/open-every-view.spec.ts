@@ -1,10 +1,9 @@
 import { expect, test } from './fixtures/studio';
-import { payloadOf, stepKeys, storedDocument, storedStep } from './fixtures/stored';
+import { payloadOf, stepKeys, storedDocument, storedStep, trainPlan } from './fixtures/stored';
 import type { APIRequestContext, Page } from '@playwright/test';
 import {
   setDocumentSchemaId, type StudioLoadedModelImportResult, type StudioProjectDocument, type StudioProjectSnapshot,
-  type StudioProjectWindowMapProblem, type StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+  type StudioProjectWindowMapProblem, } from '../../src/generated/studioContracts';
 import { appendManagedFiles, fixture, mapStep, runProjectFixture, seedManagedProject, stepTrials } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 
@@ -67,9 +66,7 @@ async function holdCampaign(request: APIRequestContext) {
 // based Model or a Loaded Model, a Problems count that differs from the Service's, and a member key or generated id shown as a name.
 test('every view of every step of a hold-campaign project renders, with only Service names', { tag: '@jobs' }, async ({ page, request, memberLabels }) => {
   const { snapshot, projectPath } = await holdCampaign(request);
-  const plan = await request.get(`${projectPath}/train-runs`, { params: { revision: snapshot.revision, window_map: 'true' } });
-  expect(plan.ok(), await plan.text()).toBe(true);
-  const expected = serviceProblems((await plan.json() as StudioSavedTrainRuns).window_map!.problems);
+  const expected = serviceProblems((await trainPlan(request, projectPath, snapshot.revision)).window_map!.problems);
   const tabs = page.getByRole('navigation', { name: 'Details', exact: true }).locator('[role="tab"]:not([aria-disabled="true"])');
   const failures = page.getByRole('alert');
   const problems = page.getByRole('button', { name: /^Problems \d+$/ });

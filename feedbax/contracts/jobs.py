@@ -727,6 +727,9 @@ class StudioSavedTrainRuns(StrictModel):
     """For each checked step, the check its share came from. A share from a later check replaces it."""
     failed: list[StudioPlanStepFailure] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Steps whose latest check failed; a later check of the step replaces the failure."""
+    started_check: int | None = None
+    """The check the request started, which supersedes any check in progress. A step's outcome numbered at or above
+    it was read after the request arrived."""
 
 
 class StudioPlanStepChecked(StrictModel):

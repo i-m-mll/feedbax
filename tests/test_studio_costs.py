@@ -565,11 +565,12 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
     from threading import Event
 
     from feedbax.web.services.project_plan import ProjectPlanService
-    from tests.support.checked_runs import with_step_checked
+    from tests.support.checked_runs import sent_event, with_step_checked
 
     monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with _held_steps(monkeypatch) as release, _studio(tmp_path, SMALL) as (client, _, revision):
-        # An Evaluate whose subject is a Train reads the Train's metrics into its own share.
+        # An Evaluate whose subject is a Train reads the Train's metrics into its own share, and its checkpoint rule's
+        # `from` is a field stored under another name, which a reply and an event must spell alike.
         subject = {"step": "train-0", "checkpoint": [{"every": 1, "from": 1}]}
         edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": "evaluate-0"},
                                           "patches": [{"op": "replace", "path": "/inputs/subject", "value": subject}]})
@@ -590,9 +591,9 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
                 checked.clear()
                 for event in events():
                     if event.__class__.__name__ == "StudioPlanStepChecked":
-                        runs = with_step_checked(runs, event.model_dump(mode="json", exclude_unset=True))
+                        runs = with_step_checked(runs, sent_event(event))
         whole = whole_train_runs(client, project, revision)
-    del runs["step_checks"]
+    del runs["step_checks"], runs["started_check"]
     merged, expected = _unordered(runs), _unordered(whole)
     for name in expected["window_map"]:
         assert merged["window_map"][name] == expected["window_map"][name], name

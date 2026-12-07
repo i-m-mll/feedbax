@@ -11,6 +11,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_evaluate_documents import MASS, _based, _data, _model, _reads, _with_mass
@@ -67,8 +68,7 @@ class _Studio:
         return reopened
 
     def plan_problems(self, revision):
-        response = self.client.get(f"{_URL}/train-runs", params={"revision": revision, "window_map": True})
-        return _json(response)["window_map"]["problems"]
+        return whole_train_runs(self.client, _PROJECT, revision)["window_map"]["problems"]
 
     def run(self, step):
         plan = self.folders.read_plan(_PROJECT, revision=self.before["revision"]).plan

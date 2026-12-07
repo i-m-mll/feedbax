@@ -27,6 +27,7 @@ from feedbax.host import HostClient
 from feedbax.host.io import OWNER_ENV
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.web.app import create_app
+from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -45,10 +46,14 @@ def _best(read) -> float:
     times = []
     for _ in range(REPEATS):
         start = process_time()
-        response = read()
+        read()
         times.append(process_time() - start)
-        assert response.status_code == 200, response.text
     return min(times)
+
+
+def _served(response):
+    assert response.status_code == 200, response.text
+    return response
 
 
 @pytest.mark.real_process("A repeated plan read and a Report's files are read within real processor time.")
@@ -62,13 +67,13 @@ def test_a_repeated_plan_and_a_report_file_are_read_within_budget(tmp_path, monk
         revision = client.get(f"/api/projects/{NAME}").json()["revision"]
 
         def plan():
-            return client.get(f"/api/projects/{NAME}/train-runs", params={"revision": revision, "window_map": True})
+            return whole_train_runs(client, NAME, revision)
 
-        rows = plan().json()["window_map"]["rows"]
+        rows = plan()["window_map"]["rows"]
         report = next(row["light"]["result"]["products"]["report"] for row in rows if row["key"]["step"] == "report-0")
         times = {
             "plan": (_best(plan), REPEATED_PLAN_SECONDS),
-            **{file: (_best(lambda: client.get(report.replace("report.html", file))), REPORT_FILE_SECONDS)
+            **{file: (_best(lambda: _served(client.get(report.replace("report.html", file)))), REPORT_FILE_SECONDS)
                for file in ("report.html", "plotly.min.js")},
         }
     assert all(time <= budget for time, budget in times.values()), times

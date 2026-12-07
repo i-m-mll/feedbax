@@ -38,6 +38,7 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.runtime.graph import Graph
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import rollout_project
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
@@ -312,7 +313,7 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
         ]
 
         def window(revision):
-            return expect(client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+            return whole_train_runs(client, "trials", revision)["window_map"]
 
         def traces(revision):
             element, = [item for item in window(revision)["analysis_elements"] if item["name"] == "speeds"]

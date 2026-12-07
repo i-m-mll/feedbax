@@ -690,6 +690,7 @@ export interface StudioSavedTrainRuns {
   pending?: StudioPlanStepAddress[];
   step_checks?: StudioPlanStepCheck[];
   failed?: StudioPlanStepFailure[];
+  started_check?: number | null;
 }
 
 export interface StudioPlanRequestAddress {
@@ -8954,6 +8955,7 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
       "pending": z.array(StudioPlanStepAddressSchema).optional(),
       "step_checks": z.array(StudioPlanStepCheckSchema).optional(),
       "failed": z.array(StudioPlanStepFailureSchema).optional(),
+      "started_check": z.number().int().safe().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRuns>;

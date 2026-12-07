@@ -2,11 +2,11 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
-  StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioMachineApprovalReceipt, StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+  StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioMachineApprovalReceipt, } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { metricPlot } from './fixtures/metricPlot';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ studioBackend: 'remote' });
 // Every test here needs a Studio of its own kind, which is why each is tagged @jobs; they share one worker.
@@ -18,9 +18,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
   const path = `${projectPath}/train-runs`;
   const key = { variant: 'default', step: 'train', row: 'default' };
   const attempts = async () => {
-    const response = await request.get(`${path}?revision=${snapshot.revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const plan = await response.json() as StudioSavedTrainRuns;
+    const plan = await trainPlan(request, projectPath, snapshot.revision);
     return plan.rows.find(({ key: row }) => row.step === key.step)!.attempts;
   };
 
@@ -164,9 +162,7 @@ test('A set of six remote rows keeps its Jobs states and commands across reloads
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
   await expect(runs.getByText('Not run', { exact: true })).toHaveCount(6);
-  const initial = await request.get(`${path}?revision=${snapshot.revision}`);
-  expect(initial.ok(), await initial.text()).toBe(true);
-  const rows = (await initial.json() as StudioSavedTrainRuns).rows;
+  const rows = (await trainPlan(request, projectPath, snapshot.revision)).rows;
   expect(rows).toHaveLength(6);
   const jobs = async () => {
     const response = await request.get('/api/jobs', { params: { project: snapshot.project_id } });
@@ -282,8 +278,7 @@ test('Opening refusal survives reload on the exact approved row', { tag: '@slow'
     await expect(runs.getByText('Failed', { exact: true })).toBeVisible();
     await expect(runs.getByRole('cell', { name: /^Failed\b/ }))
       .toContainText('Starting the worker service · The worker service could not be started.');
-    const persisted = await request.get(`${path}?revision=${snapshot.revision}`);
-    const projected = await persisted.json() as StudioSavedTrainRuns;
+    const projected = await trainPlan(request, projectPath, snapshot.revision);
     expect(projected.rows).toEqual([expect.objectContaining({ status: 'failed', attempts: [] })]);
     const replay = await request.post(`${path}/approve`, { data: accepted.request().postDataJSON() });
     expect(replay.status(), await replay.text()).toBe(202);

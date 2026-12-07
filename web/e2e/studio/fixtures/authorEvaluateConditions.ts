@@ -1,10 +1,10 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test';
 import type {
-  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioSavedTrainRuns,
-} from '../../../src/generated/studioContracts';
+  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { applyTo } from './controls';
 import { activate, activateMenuItem, chooseStepKind, createdFiles, number, openView } from './studioKeyboard';
+import { trainPlan } from './stored';
 
 /** Create a shared Evaluate from the current Train selection and author its numeric condition axis. */
 export async function authorEvaluateConditions({
@@ -22,9 +22,7 @@ export async function authorEvaluateConditions({
   expect(initial.ok(), await initial.text()).toBe(true);
   const { revision } = await initial.json() as StudioProjectSnapshot;
   const plan = async (revision: string) => {
-    const response = await request.get(projectPath + '/train-runs', { params: { revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, revision);
   };
   const upstream = (await plan(revision)).rows.find(({ key }) =>
     key.variant === train.variant && key.step === train.step && key.row === train.row);

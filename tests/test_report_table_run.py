@@ -21,6 +21,7 @@ from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.test_builtin_operations import _PARAMETERS, _states
 from tests.test_canonical_evaluate_admission import _save_project
@@ -178,9 +179,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
             return items
 
         def views():
-            window = client.get(f"{url}/train-runs", params={
-                "revision": revision, "window_map": True,
-            }).raise_for_status().json()["window_map"]
+            window = whole_train_runs(client, project, revision)["window_map"]
             assert not window["problems"], window["problems"]
             (table,) = next(item["requests"] for item in window["analysis_elements"] if item["name"] == "values")
             report = next(row for row in window["rows"] if row["key"]["step"] == "report")
