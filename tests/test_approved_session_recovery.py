@@ -40,7 +40,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import _OPENING_STALLED as OPENING_STALLED
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.git_fixtures import run_fixture_git
-from tests.support.runpod_session import FakeRunPod, runpod_resources
+from tests.support.runpod_session import FakeRunPod, runpod_platform, runpod_resources
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
 from tests.test_canonical_evaluate_admission import _save_project
@@ -319,7 +319,7 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     snapshot = seal_repo_snapshot("feedbax", source, snapshot_parent=tmp_path / "snapshots")
     toolchain = b"isolated Linux uv fixture"
     environment = RunPodEnvironment(
-        workspace="/workspace", bootstrap_python="/usr/bin/python3", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
+        platform=runpod_platform(), workspace="/workspace", bootstrap_python="/usr/bin/python3", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
         uv_version="0.11.0", snapshot=snapshot.record, backend="gpu",
     )
     resources = runpod_resources()

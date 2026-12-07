@@ -18,11 +18,12 @@ from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessio
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
 from feedbax.orchestration.session import SessionError
 from tests.support.hang import HANG_SECONDS
+from tests.support.runpod_session import runpod_platform
 
 
 def _environment(root: Path, **uv_source) -> RunPodEnvironment:
     return RunPodEnvironment(
-        workspace=str(root), bootstrap_python=sys.executable, uv_version="0.13.8",
+        platform=runpod_platform(), workspace=str(root), bootstrap_python=sys.executable, uv_version="0.13.8",
         snapshot=RepoSnapshotRecord(
             commit="a" * 40, dirty=False, content_sha256="b" * 64,
             source_state_sha256="c" * 64, file_count=1,

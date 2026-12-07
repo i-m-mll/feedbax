@@ -47,6 +47,8 @@ from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.train_settings import normalize_train_method
+from feedbax.desktop.machines import MACHINES_SCHEMA, Machines
+from feedbax.desktop.venue_release import RUNPOD_PLATFORM
 from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import compile_project, project_variants
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
@@ -809,3 +811,29 @@ def test_a_based_type_switch_with_new_shape_replaces_the_typed_object():
     result = compose_document(documents.get, "replacement")
     assert isinstance(result, RootDocument), result
     assert result.payload["settings"]["optimizer"] == optimizer
+
+
+_SETTINGS_FIXTURES = {
+    MACHINES_SCHEMA: {"schema_id": MACHINES_SCHEMA, "machines": {
+        "runpod-rtx-4090": {"label": "RTX 4090", "gpu": "NVIDIA GeForce RTX 4090", "hourly_microusd": 700_000},
+        "runpod-a40": {"label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000},
+    }},
+}
+
+
+def test_the_machine_document_is_parsimonious():
+    def meaning(stored):
+        return Machines.model_validate(stored).profiles(RUNPOD_PLATFORM)
+
+    stored = _SETTINGS_FIXTURES[MACHINES_SCHEMA]
+    expected = meaning(stored)
+    assert Machines.model_validate(stored).stored() == stored
+    restated = deepcopy(stored)
+    restated["machines"]["runpod-rtx-4090"]["maximum_microusd"] = 700_000
+    assert Machines.model_validate(restated).stored() == stored
+    for path in authored_key_paths(stored):
+        try:
+            changed = meaning(without_authored_key(stored, path))
+        except ValueError:
+            continue
+        assert changed != expected, f"machines.json repeats a default at {path}"

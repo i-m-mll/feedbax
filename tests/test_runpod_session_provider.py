@@ -21,7 +21,7 @@ from feedbax.orchestration.session import (
     KeepOpen, ProviderResource, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
     SessionRequest,
 )
-from tests.support.runpod_session import FakeRunPod, FakeRunPodCutoff, runpod_resources
+from tests.support.runpod_session import FakeRunPod, FakeRunPodCutoff, runpod_platform, runpod_resources
 from tests.support.hang import HANG_SECONDS
 
 
@@ -217,7 +217,7 @@ def test_runpod_open_closes_only_definitive_uninitialized_openings(tmp_path, mon
     )
     snapshot = SealedRepoSnapshot("fixture", tmp_path, tmp_path, record)
     environment = RunPodEnvironment(
-        workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
+        platform=runpod_platform(), workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
         uv_version="1.2.3", snapshot=record, backend="gpu",
     )
     launch = _launch(resources, environment=environment.digest)
@@ -322,7 +322,7 @@ def test_unconfirmed_create_fails_at_startup_but_preserves_cleanup_until_end(tmp
         commit="a" * 40, dirty=False, content_sha256="b" * 64, source_state_sha256="c" * 64, file_count=0,
     )
     environment = RunPodEnvironment(
-        workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
+        platform=runpod_platform(), workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
         uv_version="1.2.3", snapshot=snapshot, backend="gpu",
     )
     launch = _launch(resources, environment=environment.digest)
@@ -495,3 +495,17 @@ def test_runpod_pins_endpoint_and_removes_only_the_exact_owned_resources(tmp_pat
     assert fake.requests.count(("DELETE", f"/v2/pods/{fake.pod_id}")) == 1
     with pytest.raises(SessionError, match="pod creation remains unresolved"):
         provider.acquire(launch)
+
+
+def test_the_catalog_lists_secure_single_gpu_offers_on_the_release_cuda_cheapest_first(tmp_path):
+    fake = FakeRunPod(runpod_resources())
+    provider = _provider(tmp_path, fake.handle, None)
+    offers = provider.catalog("12.8")
+    assert [(offer.name, offer.memory_gb, offer.hourly_microusd, offer.stock) for offer in offers] == [
+        ("A40", 48, 400_000, "HIGH"), ("RTX 4090", 24, 750_000, "LOW"),
+    ]
+    assert fake.catalog_queries == [{"include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "cudaVersions": "12.8"}]
+    assert not any(method != "GET" for method, _ in fake.requests)
+    fake.handle = lambda request: httpx.Response(403)
+    with pytest.raises(ProviderUnreachable):
+        _provider(tmp_path, fake.handle, None).catalog("12.8")

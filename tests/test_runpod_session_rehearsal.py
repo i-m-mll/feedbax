@@ -43,7 +43,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_opening_rows
 from tests.support.runpod_native import ACCOUNT_KEY, NativeLoopbackRunPod
-from tests.support.runpod_session import runpod_resources
+from tests.support.runpod_session import runpod_platform, runpod_resources
 from tests.support.session_venue import verify_authorization
 from tests.test_document_train_pair import authored_documents, document_project
 from tests.test_session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN, _authorization, _jobs, _terminal_without_rpc
@@ -74,7 +74,7 @@ forwarded = shlex.split(" ".join(arguments[position + 1:]))
 with open({str(trace)!r}, "a") as log:
     log.write(("rsync" if "--server" in forwarded else " ".join(forwarded[:3])) + "\\n")
 if forwarded[0] == "nvidia-smi":
-    print({f'{resources.gpu_id}, {resources.min_driver_major}.86.10, {resources.compute_capability}, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'!r})
+    print({f'{resources.gpu_id}, {resources.min_driver_major}.86.10, 8.9, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'!r})
     sys.exit(0)
 if "-m" in forwarded and "feedbax.host" in forwarded and "attach" in forwarded:
     assert "-n" not in options
@@ -134,7 +134,7 @@ def native_execution(tmp_path):
         "feedbax", src, snapshot_parent=tmp_path / "snapshots", exclude_gitlinks=("vendor/window-shell",),
     )
     environment = RunPodEnvironment(
-        workspace=str(workspace), bootstrap_python=sys._base_executable,
+        platform=runpod_platform(), workspace=str(workspace), bootstrap_python=sys._base_executable,
         uv_sha256=hashlib.sha256(Path(uv).read_bytes()).hexdigest(), uv_version=uv_version,
         snapshot=snapshot.record, backend="cpu", extras=("web",),
     )
