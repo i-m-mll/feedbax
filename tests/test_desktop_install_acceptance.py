@@ -2,8 +2,10 @@
 
 Both releases are fixture `accept`, built from HEAD with build numbers 1 and 2. `FEEDBAX_ACCEPTANCE_FIRST_RELEASE`
 names a release directory (archive and receipt) to install first instead, such as a build of the commit before a
-change to the installer, so that the round also retires a launcher from before the change. Builds are kept in
-`~/.cache/feedbax-acceptance` by commit and build number. Run with `-s` to see the measured times.
+change to the installer, so that the test also retires a launcher from before the change. Builds are kept in
+`~/.cache/feedbax-acceptance` by commit and build number. Releases are signed with deploy's identity: launchd
+refuses to start an ad-hoc signed background item registered again over an earlier one. Run with `-s` to see the
+measured times.
 """
 
 from __future__ import annotations
@@ -74,7 +76,8 @@ def _build(build_number: int) -> Release:
     subprocess.run(
         [*deploy.PACKAGER, package, "bundle", "--output", release.directory, "--build-number", str(build_number),
          "--fixture-name", FIXTURE, "--numerical-manifest", inputs.numerical_manifest,
-         "--runpod-uv", inputs.runpod_uv, "--studio-uv", inputs.studio_uv, "--signing-identity", "-"],
+         "--runpod-uv", inputs.runpod_uv, "--studio-uv", inputs.studio_uv,
+         "--signing-identity", inputs.signing_identity],
         cwd=ROOT, check=True, timeout=1800,
     )
     return release
