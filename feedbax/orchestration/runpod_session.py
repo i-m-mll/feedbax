@@ -361,7 +361,7 @@ class RunPodSessionProvider:
             "realization": realized.model_dump_json(),
         })
         host = self._client(connection, layout, capability)
-        ping_deadline = time.monotonic() + min(8, remaining())
+        ping_deadline = time.monotonic() + min(60, remaining())
         while True:
             try:
                 timeout = min(5, remaining(), ping_deadline - time.monotonic())

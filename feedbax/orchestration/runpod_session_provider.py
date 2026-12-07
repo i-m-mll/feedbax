@@ -28,6 +28,7 @@ from feedbax.contracts.strict_json import strict_validate_json
 from feedbax.host.io import private_directory, sync_directory, write_json
 from feedbax.host.protocol import JsonObject
 from feedbax.orchestration.runpod import (
+    RUNPOD_DEAD_STATUSES,
     RunPodApiReply,
     RunPodDriverError,
     RunPodTransport,
@@ -39,8 +40,8 @@ from feedbax.orchestration.runpod import (
     project_runpod_provision_facts,
 )
 from feedbax.orchestration.session import (
-    Nonempty, Positive, ProviderMachineObservation, ProviderResource, ProviderUnreachable, SessionError, SessionLaunch, SessionModel,
-    SessionOpeningFailed, SessionOpeningUnconfirmed, SessionRequest,
+    Nonempty, Positive, ProviderBill, ProviderMachineObservation, ProviderResource, ProviderUnreachable, SessionError,
+    SessionLaunch, SessionModel, SessionOpeningFailed, SessionOpeningUnconfirmed, SessionRequest, running_ms,
 )
 
 
@@ -86,6 +87,11 @@ printf '%s\n' 'RunPod pinned SSH host key installed.' >&2
 export PUBLIC_KEY="${PUBLIC_KEY:-$3}"
 exec "$5"
 """
+_SSH_NOT_READY = (
+    "connection refused", "connection timed out", "connection reset", "no route to host",
+    "operation timed out", "connection closed", "network is unreachable",
+)
+_SSH_POLL_SECONDS = 2
 _GPU_PROBE = "nvidia-smi --query-gpu=name,driver_version,compute_cap,uuid --format=csv,noheader"
 
 
@@ -125,8 +131,8 @@ class RunPodPlatform(SessionModel):
     min_compute_capability: MajorMinor
     min_driver_major: Positive
     ephemeral_disk_gb: Positive
-    startup_seconds: Annotated[int, Field(gt=0, le=300, strict=True)] = 60
-    """How long a new pod may take from creation to answering SSH."""
+    startup_seconds: Annotated[int, Field(gt=0, le=900, strict=True)] = 60
+    """How long a new pod may take from creation to answering SSH; no pod is created with less time left."""
 
 
 class RunPodResources(RunPodPlatform):
@@ -387,7 +393,14 @@ class RunPodAcquisition:
         """Fetch exact GPU compute pricing without creating provider resources."""
         if request.target != self.target:
             raise SessionError("RunPod quote requires a RunPod session request.")
-        return self._verify_quote(RunPodResources.model_validate(request.resources), timeout_seconds=8)
+        config = RunPodResources.model_validate(request.resources)
+        seconds = running_ms(request.maximum_microusd, config.hourly_microusd) // 1000
+        if seconds < config.startup_seconds:
+            raise SessionError(
+                f"This machine cannot be quoted: its maximum runs it for {seconds} s,"
+                f" less than the {config.startup_seconds} s it may take to open.",
+            )
+        return self._verify_quote(config, timeout_seconds=8)
 
     def _api(
         self, method: Literal["GET", "POST", "DELETE"], path: str, *,
@@ -463,10 +476,13 @@ class RunPodAcquisition:
                     time.sleep(min(0.05, self._remaining(deadline)))
             yield path
 
-    def _secret(self, intent: str, *, timeout_seconds: float = 8) -> ProviderResource:
+    def _secret(self, intent: str, *, timeout_seconds: float = 8) -> ProviderResource | None:
+        """The intent's boot secret, or None when RunPod lists none, so it was never created."""
         reply = self._api("GET", _SECRETS, params={"name": _secret_metadata(intent)["name"]},
                           timeout_seconds=timeout_seconds)
         rows = (reply.body or {}).get("secrets")
+        if reply.status == 200 and rows == []:
+            return None
         if reply.status != 200 or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
             raise SessionError("RunPod boot secret creation remains unresolved for this intent.")
         resource = _secret_resource(rows[0])
@@ -484,6 +500,14 @@ class RunPodAcquisition:
     @classmethod
     def _before_cutoff(cls, launch: SessionLaunch) -> float:
         return min(8, cls._cutoff_remaining(launch))
+
+    @staticmethod
+    def _check_startup_allowance(launch: SessionLaunch, config: RunPodResources) -> None:
+        if launch.ends_at_ms - _epoch_ms() < 1000 * config.startup_seconds:
+            raise SessionOpeningFailed(
+                f"RunPod did not submit pod creation: less than the {config.startup_seconds} s a pod may take"
+                " to open remains before the machine's end.",
+            )
 
     @staticmethod
     def _remaining(deadline: float) -> float:
@@ -577,7 +601,7 @@ class RunPodAcquisition:
         config = RunPodResources.model_validate(launch.request.resources)
         if launch.request.target != self.target or launch.hourly_microusd != config.hourly_microusd:
             raise SessionError("RunPod launch differs from the authorized target or hourly rate.")
-        self._before_cutoff(launch)
+        self._check_startup_allowance(launch, config)
         with self._exclusive(launch.intent) as path:
             try:
                 state = strict_validate_json(_Journal, path.read_bytes())
@@ -618,7 +642,10 @@ class RunPodAcquisition:
                     raise SessionOpeningFailed("RunPod opening was already closed.")
                 if isinstance(state, _PodRequested):
                     return self._reconcile_pod(state, path)
-                secret = self._secret(launch.intent, timeout_seconds=self._before_cutoff(launch))
+                found = self._secret(launch.intent, timeout_seconds=self._before_cutoff(launch))
+                if found is None:
+                    raise SessionOpeningFailed("RunPod did not create the boot secret.")
+                secret = found
 
             if state.secret_id is not None and secret.id != state.secret_id:
                 raise SessionError("RunPod boot secret differs from the recorded identity.")
@@ -630,12 +657,12 @@ class RunPodAcquisition:
             except SessionError as error:
                 raise SessionOpeningFailed(f"RunPod did not submit pod creation: {error}") from error
             pod_body = self._pod_body(state, config)
+            self._check_startup_allowance(launch, config)
             submitted = _PodRequested(
                 launch=state.launch, public_key=state.public_key, cutoff=state.cutoff, secret_id=secret.id,
-                startup_deadline_ms=min(launch.ends_at_ms, _epoch_ms() + 1000 * config.startup_seconds),
+                startup_deadline_ms=_epoch_ms() + 1000 * config.startup_seconds,
                 completion_requested=False, quote=observed_quote,
             )
-            self._before_cutoff(launch)
             write_json(path, submitted.model_dump(mode="json"))
             reply = self._api("POST", _PODS, body=pod_body, timeout_seconds=self._before_cutoff(launch))
             if rejection := _create_rejection(reply, "pod", self._api_key.get_secret_value()):
@@ -701,11 +728,9 @@ class RunPodAcquisition:
         pod = self._owned_detail(resource, f"{_PODS}/{_identity(resource.id)}")
         observed = _epoch_ms()
         if pod is None:
-            return ProviderMachineObservation(
-                state="off", observed_at_ms=observed, billed_microusd=self._billed_microusd(resource),
-            )
+            return ProviderMachineObservation(state="off", observed_at_ms=observed, bill=self._bill(resource))
         actual = pod.get("status")
-        if actual in ("EXITED", "TERMINATED", "FAILED"):
+        if actual in RUNPOD_DEAD_STATUSES:
             state = "off"
         elif actual == "RUNNING":
             state = "on"
@@ -716,19 +741,22 @@ class RunPodAcquisition:
         started = project_runpod_provision_facts(pod)["billing_started_at"]
         return ProviderMachineObservation(
             state=state, observed_at_ms=observed,
-            billed_microusd=self._billed_microusd(resource) if state == "off" else None,
+            bill=self._bill(resource) if state == "off" else None,
             billing_started_at_ms=round(datetime.fromisoformat(started).timestamp() * 1000)
             if isinstance(started, str) else None,
         )
 
-    def _billed_microusd(self, resource: ProviderResource) -> int | None:
-        """What RunPod's pod billing history says the pod cost, or None when it lists no billed time for it.
+    def _bill(self, resource: ProviderResource) -> ProviderBill | None:
+        """What RunPod's pod billing history says the pod cost, or None when it gives no readable bill for it.
 
-        Read only once the pod is off, so the total is final apart from RunPod's own reporting delay.
+        Read only once the pod is off. RunPod may not yet bill all of the pod's time; Studio judges whether it does.
         """
-        reply = self._api("GET", _POD_BILLING, params={
-            "podId": _identity(resource.id), "bucketSize": "day", "lastN": 31,
-        })
+        try:
+            reply = self._api("GET", _POD_BILLING, params={
+                "podId": _identity(resource.id), "bucketSize": "day", "lastN": 31,
+            })
+        except ProviderUnreachable:
+            return None
         records = (reply.body or {}).get("records")
         if reply.status != 200 or not isinstance(records, list):
             # A key without billing:read is refused here; Studio then estimates the cost from billed time.
@@ -737,10 +765,10 @@ class RunPodAcquisition:
             billed_ms = sum(int(record["timeBilledMs"]) for record in records)
             total = sum(Decimal(str(record["totalAmount"])) for record in records)
         except (KeyError, TypeError, ValueError, ArithmeticError):
-            raise SessionError("RunPod reported invalid pod billing.") from None
+            return None
         if billed_ms <= 0 or not total.is_finite() or total < 0:
             return None
-        return int((total * 1_000_000).to_integral_value())
+        return ProviderBill(microusd=int((total * 1_000_000).to_integral_value()), billed_ms=billed_ms)
 
     @staticmethod
     def _pod_state(resource: ProviderResource, path: Path) -> _PodRequested:
@@ -804,7 +832,8 @@ class RunPodAcquisition:
                     raise SessionError("RunPod observed a venue without a local pod submission.")
                 secret_id = state.secret_id
                 if secret_id is None and not state.opening_aborted and state.rejection is None:
-                    secret_id = self._secret(launch.intent).id
+                    found = self._secret(launch.intent)
+                    secret_id = found.id if found is not None else None
                     state = state.model_copy(update={"secret_id": secret_id})
                 resources = (
                     (ProviderResource(id=secret_id, intent=launch.intent, kind="secret"),)
@@ -831,84 +860,98 @@ class RunPodAcquisition:
         """Use a persisted readiness deadline for opening, or a fresh RPC budget for reconnection.
 
         ``observe`` receives what RunPod reports about the pod on each poll, and when its SSH first answers.
+        The journal is locked only to read and to record the verified boot, so the pod can be removed while it opens.
         """
         if resource.intent is None:
             raise SessionError("RunPod SSH requires an owned venue.")
         with self._exclusive(resource.intent) as path:
             state = self._pod_state(resource, path)
-            pod_id = resource.id
-            config = RunPodResources.model_validate(state.launch.request.resources)
-            if opening and state.opening_aborted:
-                raise SessionOpeningFailed("RunPod opening was already closed.")
-            startup_deadline = min(
-                state.launch.ends_at_ms,
-                state.startup_deadline_ms or state.launch.acquired_at_ms + config.startup_seconds * 1000,
-            )
-            ready_at = state.boot_verified_at_ms
+        pod_id = resource.id
+        config = RunPodResources.model_validate(state.launch.request.resources)
+        if opening and state.opening_aborted:
+            raise SessionOpeningFailed("RunPod opening was already closed.")
+        startup_deadline = min(
+            state.launch.ends_at_ms,
+            state.startup_deadline_ms or state.launch.acquired_at_ms + config.startup_seconds * 1000,
+        )
+        ready_at = state.boot_verified_at_ms
+        if opening and ready_at is None:
+            deadline = time.monotonic() + self._opening_remaining(startup_deadline, "SSH readiness")
+        else:
+            deadline = time.monotonic() + 8
+
+        def remaining() -> float:
+            seconds = deadline - time.monotonic()
             if opening and ready_at is None:
-                deadline = time.monotonic() + self._opening_remaining(startup_deadline, "SSH readiness")
-            else:
-                deadline = time.monotonic() + 8
-
-            def remaining() -> float:
-                seconds = deadline - time.monotonic()
-                if opening and ready_at is None:
-                    if seconds <= 0:
-                        raise SessionOpeningFailed("RunPod SSH readiness exceeded its opening deadline.")
-                    seconds = min(seconds, self._opening_remaining(startup_deadline, "SSH readiness"))
-                elif opening and ready_at is not None:
-                    realization_deadline = min(state.launch.ends_at_ms, ready_at + 1000 * realization_seconds)
-                    seconds = min(seconds, self._opening_remaining(realization_deadline, "realization"))
                 if seconds <= 0:
-                    raise SessionError("RunPod SSH reconnect exceeded its RPC deadline.")
-                return min(8, seconds)
+                    raise SessionOpeningFailed("RunPod SSH readiness exceeded its opening deadline.")
+                seconds = min(seconds, self._opening_remaining(startup_deadline, "SSH readiness"))
+            elif opening and ready_at is not None:
+                realization_deadline = min(state.launch.ends_at_ms, ready_at + 1000 * realization_seconds)
+                seconds = min(seconds, self._opening_remaining(realization_deadline, "realization"))
+            if seconds <= 0:
+                raise SessionError("RunPod SSH reconnect exceeded its RPC deadline.")
+            return min(8, seconds)
 
-            while True:
-                try:
-                    pod = self._owned_detail(resource, f"{_PODS}/{pod_id}", timeout_seconds=remaining())
-                except _ControlPlaneUnavailable:
-                    if not opening or ready_at is not None:
-                        raise
-                    time.sleep(min(0.25, remaining()))
-                    continue
-                if pod is None:
-                    raise SessionOpeningFailed("RunPod venue is absent.")
-                status = classify_pod_state(pod)
-                ssh = pod.get("ssh")
-                # RunPod can report RUNNING before it publishes the direct SSH mapping.
-                ip, port = status.ip, status.port
-                published = pod.get("status") == "RUNNING" and isinstance(ssh, Mapping) and "direct" in ssh
-                venue = _venue_observation(
-                    pod, "published" if published and ip is not None and port is not None else "unpublished",
+        while True:
+            try:
+                pod = self._owned_detail(resource, f"{_PODS}/{pod_id}", timeout_seconds=remaining())
+            except _ControlPlaneUnavailable:
+                if not opening or ready_at is not None:
+                    raise
+                time.sleep(min(_SSH_POLL_SECONDS, remaining()))
+                continue
+            if pod is None:
+                raise SessionOpeningFailed("RunPod venue is absent.")
+            status = classify_pod_state(pod)
+            ssh = pod.get("ssh")
+            # RunPod can report RUNNING before it publishes the direct SSH mapping.
+            ip, port = status.ip, status.port
+            published = pod.get("status") == "RUNNING" and isinstance(ssh, Mapping) and "direct" in ssh
+            venue = _venue_observation(
+                pod, "published" if published and ip is not None and port is not None else "unpublished",
+            )
+            observe(venue)
+            if status.status == "dead":
+                raise SessionOpeningFailed("RunPod venue exited during SSH readiness.")
+            if published and ip is not None and port is not None:
+                if ":" in ip:
+                    raise SessionOpeningFailed("RunPod did not expose an authenticated direct SSH endpoint.")
+                endpoint = self._probe_endpoint(
+                    state, config, resource, pod, ip, port, remaining(),
+                    answered=lambda: observe(venue.model_copy(update={"ssh": "answered"})),
                 )
-                observe(venue)
-                if status.status == "dead":
-                    raise SessionOpeningFailed("RunPod venue exited during SSH readiness.")
-                if published and ip is not None and port is not None:
-                    if ":" in ip:
-                        raise SessionOpeningFailed("RunPod did not expose an authenticated direct SSH endpoint.")
-                    endpoint = self._probe_endpoint(
-                        state, config, resource, pod, ip, port, remaining(),
-                        answered=lambda: observe(venue.model_copy(update={"ssh": "answered"})),
-                    )
-                    if endpoint is not None:
-                        remaining()
-                        if opening:
-                            verified_at = ready_at if ready_at is not None else _epoch_ms()
-                            realization_deadline = min(state.launch.ends_at_ms, verified_at + 1000 * realization_seconds)
-                            endpoint = RunPodEndpoint(
-                                endpoint.host, endpoint.ssh_argv, endpoint.placement,
-                                opening_deadline=time.monotonic() + self._opening_remaining(
-                                    realization_deadline, "realization",
-                                ),
-                            )
-                        else:
-                            verified_at = ready_at
-                        if state.pod_id is None or ready_at != verified_at:
-                            updated = state.model_copy(update={"pod_id": pod_id, "boot_verified_at_ms": verified_at})
-                            write_json(path, updated.model_dump(mode="json"))
-                        return endpoint
-                time.sleep(min(0.25, remaining()))
+                if endpoint is not None:
+                    remaining()
+                    if opening:
+                        verified_at = ready_at if ready_at is not None else _epoch_ms()
+                        realization_deadline = min(state.launch.ends_at_ms, verified_at + 1000 * realization_seconds)
+                        endpoint = RunPodEndpoint(
+                            endpoint.host, endpoint.ssh_argv, endpoint.placement,
+                            opening_deadline=time.monotonic() + self._opening_remaining(
+                                realization_deadline, "realization",
+                            ),
+                        )
+                    else:
+                        verified_at = ready_at
+                    if state.pod_id is None or ready_at != verified_at:
+                        self._record_boot(resource, state, verified_at, opening=opening)
+                    return endpoint
+            time.sleep(min(_SSH_POLL_SECONDS, remaining()))
+
+    def _record_boot(
+        self, resource: ProviderResource, read: _PodRequested, verified_at: int | None, *, opening: bool,
+    ) -> None:
+        assert resource.intent is not None
+        with self._exclusive(resource.intent) as path:
+            state = self._pod_state(resource, path)
+            if state.launch != read.launch:
+                raise SessionError("RunPod journal changed launch while its pod opened.")
+            if opening and state.opening_aborted:
+                raise SessionOpeningFailed("RunPod opening was closed while its pod opened.")
+            updated = state.model_copy(update={"pod_id": resource.id, "boot_verified_at_ms": verified_at})
+            if updated != state:
+                write_json(path, updated.model_dump(mode="json"))
 
     def _probe_endpoint(
         self, state: _PodRequested, config: RunPodResources, resource: ProviderResource,
@@ -934,11 +977,9 @@ class RunPodAcquisition:
         )
         host = f"root@{ip}"
         result = transport.ssh(_GPU_PROBE, timeout_seconds=seconds)
-        if result.returncode == 124 or (result.returncode == 255 and any(
-            message in result.stderr.lower() for message in (
-                "connection refused", "connection timed out", "connection reset", "no route to host",
-            )
-        )):
+        if result.returncode == 124 or (
+            result.returncode == 255 and any(message in result.stderr.lower() for message in _SSH_NOT_READY)
+        ):
             return None
         answered()
         lines = result.stdout.strip().splitlines()

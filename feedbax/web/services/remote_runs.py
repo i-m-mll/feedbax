@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import logging
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic, time_ns
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
@@ -115,6 +115,10 @@ class SpendingApproval(Protocol):
     def spending(self) -> StudioSpending: ...
 
     def change_spending(self, change: StudioSpendingChange) -> None: ...
+
+
+_BILL_TOLERANCE_MS = 60_000
+"""How much of a machine's run its bill may leave out and still be taken as the machine's cost."""
 
 
 def estimated_cost_microusd(start_ms: int, end_ms: int, cutoff_ms: int, hourly_microusd: int) -> int:
@@ -389,6 +393,7 @@ class StudioRemoteRuns:
         self._lock = Lock()
         self._observations: dict[UUID, _VenueObservation] = {}
         self._opening_errors: dict[UUID, str] = {}
+        self._advancing: set[UUID] = set()
         self._reconciled_openings: set[str] = set()
         self._awaiting_ack: set[UUID] = set()
         self._visible_openings: tuple[ApprovedRunVisibility, ...] = ()
@@ -675,23 +680,36 @@ class StudioRemoteRuns:
                 self._version += 1
 
     def advance_openings(self, folders: ProjectFolder) -> None:
+        """Start advancing each pending opening on a thread of its own, so one machine's opening waits on no other."""
         for openings in self._openings.values():
             for session_id in openings.pending():
                 with self._lock:
-                    if session_id in self._awaiting_ack:
+                    if session_id in self._awaiting_ack or session_id in self._advancing:
                         continue
-                try:
-                    openings.resume(folders, session_id)
-                except ApprovedRunClosed as error:
-                    self._opening_error(session_id, None)
-                    log.warning("Approved runs %s were not confirmed: %s", session_id, error)
-                    self.acknowledge_opening(session_id)
-                except (HostError, OSError, SessionError) as error:
-                    if self._opening_error(session_id, str(error)):
-                        log.warning("Approved runs %s await recovery: %s", session_id, error)
-                else:
-                    self._opening_error(session_id, None)
-                    self.acknowledge_opening(session_id)
+                    self._advancing.add(session_id)
+                Thread(
+                    target=self._advance_opening, args=(openings, folders, session_id),
+                    name=f"opening-{session_id}", daemon=True,
+                ).start()
+
+    def _advance_opening(self, openings: ApprovedSessionRuns, folders: ProjectFolder, session_id: UUID) -> None:
+        try:
+            openings.resume(folders, session_id)
+        except ApprovedRunClosed as error:
+            self._opening_error(session_id, None)
+            log.warning("Approved runs %s were not confirmed: %s", session_id, error)
+            self.acknowledge_opening(session_id)
+        except (HostError, OSError, SessionError) as error:
+            if self._opening_error(session_id, str(error)):
+                log.warning("Approved runs %s await recovery: %s", session_id, error)
+        except Exception:
+            log.exception("Could not advance approved runs %s.", session_id)
+        else:
+            self._opening_error(session_id, None)
+            self.acknowledge_opening(session_id)
+        finally:
+            with self._lock:
+                self._advancing.discard(session_id)
 
     def _opening_error(self, session_id: UUID, message: str | None) -> bool:
         """Record why an approved opening has not delivered its runs; returns whether the reason changed."""
@@ -946,7 +964,7 @@ class StudioRemoteRuns:
                     can_close=observation.can_close,
                     region=region if isinstance(region, str) else None,
                     opening_observations=record.opening_observations, opening_failure=opening_failure,
-                    billed_cost_microusd=provider.billed_microusd if provider is not None else None,
+                    billed_cost_microusd=provider.bill.microusd if provider is not None and provider.bill is not None else None,
                     provider_observed_at_ms=provider.observed_at_ms if provider is not None else None,
                     power_state=provider.state if provider is not None else None,
                 ),
@@ -1105,7 +1123,10 @@ class StudioRemoteRuns:
                         return "unused"
                 continue
             launch = record.launch
+            if record.phase == "closed" and record.venue is None and not record.unconfirmed_create:
+                return "unused"
             provider = observed.provider if observed is not None else None
+            started = provider.billing_started_at_ms if provider is not None else None
             if not (record.phase == "closed" or provider is not None and provider.state == "off"):
                 return "held"
             if (provider is None or provider.state != "off") and record.venue is not None:
@@ -1114,18 +1135,17 @@ class StudioRemoteRuns:
                 except (OSError, ProviderUnreachable, SessionError) as error:
                     log.info("The cost of machine %s is not yet known: %s", session_id, error)
                     return "held"
-            if provider is not None and provider.billed_microusd is not None:
-                return SpendSettled(provider.billed_microusd, "billed")
+            start = (provider.billing_started_at_ms if provider is not None else None) or started or launch.acquired_at_ms
+            ends = [launch.ends_at_ms]
             if provider is not None and provider.state == "off":
-                end = provider.observed_at_ms
-            elif record.close_evidence is not None:
-                end = record.close_evidence.checked_at_ms
-            else:
-                end = launch.ends_at_ms
-            start = (provider.billing_started_at_ms if provider is not None else None) or launch.acquired_at_ms
-            return SpendSettled(
-                estimated_cost_microusd(start, end, launch.ends_at_ms, launch.hourly_microusd), "estimated",
-            )
+                ends.append(provider.observed_at_ms)
+            if record.phase == "closed" and record.close_evidence is not None:
+                ends.append(record.close_evidence.checked_at_ms)
+            end = min(ends)
+            bill = provider.bill if provider is not None else None
+            if bill is not None and bill.billed_ms + _BILL_TOLERANCE_MS >= end - start:
+                return SpendSettled(bill.microusd, "billed")
+            return SpendSettled(estimated_cost_microusd(start, end, launch.ends_at_ms, launch.hourly_microusd), "estimated")
         if self._runpod is not None and self._runpod.target not in composed.venues:
             # The machine may be on the account's venue, which cannot be read until the account is connected.
             return "held"

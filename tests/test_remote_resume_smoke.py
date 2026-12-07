@@ -8,16 +8,24 @@ from copy import deepcopy
 from dataclasses import replace
 from functools import partial
 import json
+import os
 from pathlib import Path
+import signal
 from tempfile import TemporaryDirectory
+import threading
+import time
+from uuid import UUID, uuid4
 
+import numpy as np
 import pytest
 
 from feedbax.contracts.project import Project
 from feedbax.web.app import create_app
+from feedbax.orchestration.session import ProviderResource
 from scripts.remote_resume_smoke import (
-    DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Studio, open_window, parameter_difference, read_checkpoints,
-    resume_checks, subject_project, write_project,
+    DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Checkpoint, Holding, Installation, Machines, Smoke,
+    SmokeFailed, Studio, Timing, open_window, parameter_difference, preflight, read_checkpoints, resume_checks,
+    signals_tear_down, subject_project, write_project,
 )
 from tests.support.desktop_service import desktop_service
 
@@ -188,7 +196,7 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
     from feedbax.contracts.execution_target import KeepOpen
     from feedbax.contracts.jobs import StudioMachineQuote, StudioSpendingBudget
     from feedbax.orchestration.session import SessionRequest
-    from scripts.remote_resume_smoke import Machines, Smoke
+    from scripts.remote_resume_smoke import Machines, Smoke, driver_holdings, held_updates
     from tests.support.session_venue import ENVIRONMENT
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -206,15 +214,18 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
         try:
             smoke = Smoke(
                 studio,
-                Machines(tmp_path / "controller", provider.remove, provider.inventory),
-                projects, profile.id, subject, SUBJECT_STEP, INTERVAL, log=lines.append,
+                Machines(partial(driver_holdings, tmp_path / "controller"), provider.remove, provider.inventory),
+                projects, profile.id, subject, SUBJECT_STEP, INTERVAL, spend_limit_microusd=3 * CEILING_MICROUSD,
+                log=lines.append,
             )
             started = time.monotonic()
-            checks = smoke.run()
-            print(f"rehearsal {time.monotonic() - started:.0f} s", *lines, *(check.line() for check in checks), sep="\n")
+            report = smoke.run()
+            print(f"rehearsal {time.monotonic() - started:.0f} s", *lines, *report.lines(), sep="\n")
         finally:
             owner.stop_collection()
-    assert all(check.judged and check.passed for check in checks), [check.line() for check in checks]
+    assert report.code == 0 and not report.failures, report.lines()
+    assert all(check.verdict == "pass" for check in (report.baseline, *report.checks)), report.lines()
+    assert max(held_updates(projects / "control" / "results", smoke.control.attempt)) == REHEARSAL_UPDATES
     assert len(smoke.sessions) == 3 and not provider.inventory()
     assert len(prompts) == 1, prompts
     spending = owner.state().spending
@@ -245,42 +256,297 @@ def test_the_smoke_refuses_a_machine_that_could_spend_past_its_dollar_or_stop_to
         check_smoke_machine(affordable.model_copy(update={"hourly_microusd": 1_500_000}))
 
 
-def test_the_smoke_stops_with_a_machine_that_failed_to_open(tmp_path):
-    from uuid import uuid4
+# The procedure against a simulated Studio and provider
 
-    from scripts.remote_resume_smoke import Smoke, SmokeFailed
+TOTAL = 20 * INTERVAL
+CEILING = 300_000
+FAILED_OPENING = "RunPod SSH readiness exceeded its opening deadline."
+FAST = Timing(
+    machine_grace_seconds=0, this_mac_seconds=5, retry_seconds=0, settle_seconds=0.05, queue_seconds=0.05,
+    close_opening_seconds=1, close_seconds=2,
+)
 
-    failure = "RunPod SSH readiness exceeded its opening deadline."
-    opened: list = []
 
-    class FailedOpening(Studio):
-        def open(self, folder):
-            return folder.name
+def _intent(session: UUID) -> str:
+    return f"feedbax-session-{session.hex}{session.hex}"
 
-        def quote(self, project, step, target, *, continues=None):
-            return {"id": project, "machine": "A40", "hourly_microusd": 400_000, "ceiling_microusd": 333_333}
 
-        def approve(self, project, quote):
-            opened.append(uuid4())
-            return opened[-1]
+class Sim(Studio):
+    """Studio and RunPod as the smoke sees them. Each read of a project's jobs advances its running Trains one
+    interval, and each checkpoint a Train reaches is held on This Mac at once."""
 
-        def jobs(self, project):
-            return []
+    def __init__(
+        self, *, failures: dict[str, list[int]] | None = None, spent: int = 0, stalled=(), lagging=(), perturbed=(),
+        closes_at: dict[str, int] | None = None,
+    ):
+        super().__init__(open_window=None, poll_seconds=0.001, deadline_seconds=10)
+        self.failures = {project: list(charges) for project, charges in (failures or {}).items()}
+        """The charge of each failed opening, in order, by project."""
+        self.spent = spent
+        self.mode = "budget"
+        self.stalled, self.lagging, self.perturbed = set(stalled), set(lagging), set(perturbed)
+        self.closes_at = closes_at or {}
+        self.listed: dict[UUID, dict] = {}
+        self.trains: dict[str, dict] = {}
+        self.kept: dict[str, list[int]] = {}
+        self.venues: dict[UUID, ProviderResource] = {}
+        self.live: set[UUID] = set()
+        self.continues: dict[str, str | None] = {}
+        self.approvals: list[str] = []
+        self.closes: list[tuple[UUID, float]] = []
+        self.lock = threading.RLock()
 
-        def sessions(self, project):
-            return {opened[-1]: {"state": "off", "opening_failure": failure, "opening_observations": [
-                {"step": "acquiring", "observed_at_ms": 1_000},
-                {"step": "connecting", "observed_at_ms": 2_000, "venue": {"status": "PROVISIONING", "ssh": "unpublished"}},
-            ]}}
+    def open(self, folder):
+        return folder.name
 
-    class NoMachines:
-        def remaining(self, sessions):
-            return ()
+    def quote(self, project, step, target, *, continues=None):
+        quote = {"id": str(uuid4()), "machine": "A40", "hourly_microusd": 590_000, "ceiling_microusd": CEILING}
+        self.continues[quote["id"]] = continues
+        return quote
 
+    def approve(self, project, quote):
+        with self.lock:
+            session = UUID(quote["id"])
+            self.approvals.append(project)
+            machine = {"id": quote["id"], "state": "open", "closes_at_ms": self.closes_at.get(project, int(time.time() * 1000) + 3_600_000)}
+            if self.failures.get(project):
+                machine |= {"state": "off", "opening_failure": FAILED_OPENING}
+                self.spent += self.failures[project].pop(0)
+            else:
+                self.venues[session] = ProviderResource(id=f"pod-{len(self.venues)}", intent=_intent(session), kind="venue")
+                self.live.add(session)
+                continues = self.continues[quote["id"]]
+                origin = max(self.kept[continues]) if continues else 0
+                job = f"{project}-{sum(train['project_id'] == project for train in self.trains.values()) + 1}"
+                self.trains[job] = {
+                    "job_id": job, "project_id": project, "kind": "train", "continues": continues, "status": "running",
+                    "can_resume": False, "progress": {"completed_updates": origin, "total_updates": TOTAL}, "session": session,
+                }
+                self.kept[job] = []
+            self.listed[session] = machine
+            return session
+
+    def jobs(self, project):
+        with self.lock:
+            for job in self.trains.values():
+                if job["project_id"] != project or job["status"] != "running":
+                    continue
+                if job["session"] not in self.live:
+                    job |= {"status": "interrupted", "can_resume": True}
+                    continue
+                if project in self.stalled:
+                    continue
+                progress = job["progress"]["completed_updates"] + INTERVAL
+                job["progress"] = {"completed_updates": progress, "total_updates": TOTAL}
+                self.kept[job["job_id"]].append(progress - INTERVAL if job["job_id"] in self.lagging else progress)
+                if progress == TOTAL:
+                    job["status"] = "succeeded"
+            return [deepcopy(job) for job in self.trains.values() if job["project_id"] == project]
+
+    def resume_here(self, project, job_id, token):
+        with self.lock:
+            here = f"{project}-here"
+            self.trains[here] = {
+                "job_id": here, "project_id": project, "kind": "train", "continues": job_id, "status": "succeeded",
+                "progress": {"completed_updates": TOTAL, "total_updates": TOTAL}, "session": None,
+            }
+            self.kept[here] = list(range(max(self.kept[job_id]) + INTERVAL, TOTAL + 1, INTERVAL))
+            return here
+
+    def spending(self, project):
+        with self.lock:
+            if self.mode != "budget":
+                return {"mode": self.mode}
+            held = CEILING * sum(machine["state"] != "off" for machine in self.listed.values())
+            return {"mode": "budget", "budget_microusd": 5_000_000, "expires_at_ms": int(time.time() * 1000) + 86_400_000,
+                    "spent_microusd": self.spent, "held_microusd": held}
+
+    def sessions(self, project):
+        with self.lock:
+            return {session: dict(machine) for session, machine in self.listed.items()}
+
+    def close(self, project, session, *, timeout=60):
+        with self.lock:
+            self.closes.append((session, timeout))
+            machine = self.listed.get(session)
+            if machine is None or machine.get("refuses_close"):
+                raise SmokeFailed(f"POST /api/sessions/{session}/close: {machine and machine['refuses_close'] or 'HTTP 404 Unknown machine'}")
+            if machine["state"] != "off":
+                self.spent += 10_000
+                machine["state"] = "off"
+            self.live.discard(session)
+
+    def holdings(self):
+        with self.lock:
+            return {
+                session: Holding(_intent(session), venue, self.listed[session]["state"] == "off")
+                for session, venue in self.venues.items() if session in self.listed
+            }
+
+    def remove(self, resource):
+        with self.lock:
+            self.live -= {session for session, venue in self.venues.items() if venue == resource}
+
+    def inventory(self):
+        with self.lock:
+            return tuple(self.venues[session] for session in self.live)
+
+    def machines(self) -> Machines:
+        return Machines(self.holdings, self.remove, self.inventory, retry_seconds=0)
+
+    def held(self, store, attempt):
+        return tuple(self.kept.get(attempt, ()))
+
+    def checkpoints(self, store, attempt):
+        shift = 1.0 if attempt in self.perturbed else 0.0
+        return {
+            update: Checkpoint(update, {"w": np.array([update + 1.0 + shift])}, {i: 1.0 / i for i in range(1, update + 1)}, (update, 0, 1))
+            for update in self.kept[attempt]
+        }
+
+
+def _smoke(sim: Sim, tmp_path: Path, **options) -> Smoke:
     subject = tmp_path / "subject"
-    subject.mkdir()
-    studio = FailedOpening(lambda _folder: None, poll_seconds=0.01, deadline_seconds=30)
-    smoke = Smoke(studio, NoMachines(), tmp_path / "work", "runpod-a40", subject, SUBJECT_STEP, INTERVAL, log=lambda _: None)
-    with pytest.raises(SmokeFailed, match="SSH readiness exceeded") as raised:
-        smoke.run()
-    assert "PROVISIONING" in str(raised.value)
+    subject.mkdir(exist_ok=True)
+    return Smoke(
+        sim, sim.machines(), tmp_path / "work", "runpod-a40", subject, SUBJECT_STEP, INTERVAL, timing=FAST,
+        log=lambda _: None, held=sim.held, checkpoints=sim.checkpoints, **options,
+    )
+
+
+def test_the_smoke_passes_when_both_arms_agree_and_spending_reaches_its_limit_exactly(tmp_path):
+    sim = Sim(spent=1_000_000 - 3 * CEILING)
+    report = _smoke(sim, tmp_path).run()
+    assert report.code == 0 and not report.failures, report.lines()
+    assert all(check.verdict == "pass" for check in (report.baseline, *report.checks)), report.lines()
+    assert len(sim.approvals) == 3 and not sim.live
+
+
+def test_the_spend_check_refuses_a_cent_past_the_limit(tmp_path):
+    sim = Sim(spent=1_010_000 - 3 * CEILING)
+    smoke = _smoke(sim, tmp_path)
+    report = smoke.run()
+    assert set(smoke.failures) == {"control", "cut"}
+    assert report.code == 1 and not sim.approvals
+
+
+@pytest.mark.parametrize(("charge", "replaced"), [(0, True), (200_000, False)])
+def test_a_failed_opening_is_replaced_only_while_its_charge_leaves_room(tmp_path, charge, replaced):
+    sim = Sim(failures={"control": [charge], "cut": [0, 0, 0]})
+    smoke = _smoke(sim, tmp_path)
+    report = smoke.run()
+    assert sim.approvals.count("control") == (2 if replaced else 1)
+    assert (smoke.control is not None) == replaced
+    assert "cut" in smoke.failures and report.code == 1
+    assert not sim.live
+
+
+def test_a_control_arm_past_its_machine_end_leaves_the_cut_arm_judged(tmp_path):
+    sim = Sim(stalled={"control"}, closes_at={"control": int(time.time() * 1000) - 1})
+    smoke = _smoke(sim, tmp_path)
+    report = smoke.run()
+    assert set(smoke.failures) == {"control"} and report.code == 1
+    verdicts = [check.verdict for check in (report.baseline, *report.checks)]
+    assert verdicts.count("pass") == 4 and verdicts.count("unavailable") == 3, report.lines()
+    assert not sim.live
+
+
+def test_a_baseline_disagreement_runs_to_the_end_unjudged_and_exits_2(tmp_path):
+    sim = Sim(perturbed={"cut-1"})
+    smoke = _smoke(sim, tmp_path)
+    report = smoke.run()
+    assert report.code == 2 and not report.failures, report.lines()
+    assert report.baseline.verdict == "FAIL" and smoke.cut.here is not None
+    against_control = [check for check in report.checks if check.name.startswith(("new machine:", "This Mac:", "final"))]
+    assert against_control and all(check.verdict == "not judged" for check in against_control), report.lines()
+
+
+def test_a_sync_lag_failure_leaves_later_comparisons_judged(tmp_path):
+    sim = Sim(lagging={"cut-1"})
+    report = _smoke(sim, tmp_path, sync_bound_seconds=0).run()
+    verdicts = [check.verdict for check in report.checks]
+    assert report.checks[0].verdict == "FAIL" and report.code == 1, report.lines()
+    assert "not judged" not in verdicts and verdicts.count("FAIL") == 1, report.lines()
+
+
+def test_teardown_reaches_the_provider_past_failed_queued_and_opening_sessions(tmp_path):
+    sim = Sim()
+    failed, queued, opening = uuid4(), uuid4(), uuid4()
+    sim.listed = {
+        failed: {"id": str(failed), "state": "off", "closes_at_ms": 1, "opening_failure": FAILED_OPENING},
+        queued: {"id": str(queued), "state": "queued", "closes_at_ms": 1, "refuses_close": "HTTP 404 Unknown machine"},
+        opening: {"id": str(opening), "state": "opening", "closes_at_ms": 1, "refuses_close": "timed out"},
+    }
+    sim.venues[opening] = ProviderResource(id="pod-opening", intent=_intent(opening), kind="venue")
+    sim.live.add(opening)
+    smoke = _smoke(sim, tmp_path)
+    smoke.sessions = dict.fromkeys((failed, queued, opening), "control")
+    assert smoke.teardown() == []
+    assert not sim.live
+    assert dict(sim.closes)[opening] == FAST.close_opening_seconds and dict(sim.closes)[failed] == FAST.close_seconds
+
+
+def test_deletion_retries_until_the_inventory_confirms_it():
+    from feedbax.orchestration.session import SessionError
+
+    resource = ProviderResource(id="pod", intent=_intent(uuid4()), kind="venue")
+    present = [resource]
+    calls = []
+
+    def flaky(_resource):
+        calls.append(_resource)
+        if len(calls) < 3:
+            raise SessionError("RunPod resource deletion returned HTTP 500.")
+        present.clear()
+
+    Machines(dict, flaky, lambda: tuple(present), retry_seconds=0).delete(resource)
+    assert len(calls) == 3 and not present
+    present.append(resource)
+    with pytest.raises(SmokeFailed):
+        Machines(dict, lambda _resource: None, lambda: tuple(present), retry_seconds=0).delete(resource)
+
+
+def test_sigterm_stops_the_smoke_and_runs_teardown(tmp_path):
+    sim = Sim(stalled={"control", "cut"})
+    smoke = _smoke(sim, tmp_path)
+
+    def terminate():
+        while len(sim.approvals) < 2:
+            time.sleep(0.005)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=terminate, daemon=True).start()
+    with signals_tear_down(smoke):
+        report = smoke.run()
+    assert any("SIGTERM" in failure for failure in report.failures) and report.code == 1
+    assert len(sim.venues) == 2 and not sim.live
+
+
+@pytest.mark.parametrize("fault", [None, "installed", "running", "window", "every_run", "unclosed", "owned"])
+def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(tmp_path, fault):
+    sim = Sim()
+    earlier = uuid4()
+    sim.listed[earlier] = {"id": str(earlier), "state": "off", "closes_at_ms": 1}
+    sim.venues[earlier] = ProviderResource(id="pod-earlier", intent=_intent(earlier), kind="venue")
+    if fault == "every_run":
+        sim.mode = "every_run"
+    if fault == "unclosed":
+        opening = uuid4()
+        sim.listed[opening] = {"id": str(opening), "state": "opening", "closes_at_ms": 1}
+        sim.venues[opening] = ProviderResource(id="pod-opening", intent=_intent(opening), kind="venue")
+    if fault == "owned":
+        stray = uuid4()
+        sim.venues[stray] = ProviderResource(id="pod-stray", intent=_intent(stray), kind="venue")
+        sim.live.add(stray)
+    installation = Installation(
+        installed_commit=lambda: "0000000" if fault == "installed" else "abc1234def",
+        serving_commit=lambda: "0000000" if fault == "running" else "abc1234def",
+        window_open=lambda: fault != "window",
+    )
+    run = partial(preflight, sim, "control", sim.machines(), installation, commit="abc1234")
+    if fault is None:
+        run()
+        assert earlier in dict(sim.closes)
+    else:
+        with pytest.raises(SmokeFailed, match="Preflight"):
+            run()

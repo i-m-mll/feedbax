@@ -382,6 +382,10 @@ class SubprocessRunPodTransport:
                 temporary.unlink(missing_ok=True)
 
 
+RUNPOD_DEAD_STATUSES = frozenset({"EXITED", "TERMINATED", "FAILED", "ERROR"})
+"""Pod statuses after which the pod runs nothing again."""
+
+
 @dataclass(frozen=True)
 class PodStateClassification:
     """Pure classification for ``runpodctl pod get`` JSON."""
@@ -406,13 +410,13 @@ def classify_pod_state(pod: Mapping[str, Any] | None) -> PodStateClassification:
     """Classify a RunPod pod object as ready, not-ready, dead, or unknown."""
     if not isinstance(pod, Mapping):
         return PodStateClassification("unknown")
-    desired = str(pod.get("desiredStatus") or pod.get("status") or "").upper()
+    statuses = {str(pod.get(key) or "").upper() for key in ("desiredStatus", "status")}
     ssh = pod.get("ssh") if isinstance(pod.get("ssh"), Mapping) else {}
     ssh_status = str(ssh.get("status") or "").upper() if isinstance(ssh, Mapping) else ""
-    if desired in {"EXITED", "TERMINATED", "FAILED"}:
+    if statuses & RUNPOD_DEAD_STATUSES:
         reason = str(pod.get("lastStatusChange") or ssh.get("error") or "exited")
         return PodStateClassification("dead", reason=_safe_reason(reason))
-    if ssh_status in {"EXITED", "TERMINATED", "FAILED"}:
+    if ssh_status in RUNPOD_DEAD_STATUSES:
         return PodStateClassification("dead", reason=f"ssh_{ssh_status.lower()}")
     endpoint = endpoint_classification(pod)
     if endpoint.ip and endpoint.port:

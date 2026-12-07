@@ -7,12 +7,15 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from feedbax.contracts.execution_target import KeepOpen
+from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.jobs import StudioMachineQuote, StudioSpendingBudget, StudioSpendingEveryRun
 from feedbax.desktop.attestation import DesktopApproval
 from feedbax._private_json import read_private_json, write_private_json
-from feedbax.orchestration.session import SessionError, SessionRequest
-from feedbax.web.services.remote_runs import SessionSpend, SpendSettled
+from feedbax.orchestration.session import (
+    ProviderBill, ProviderResource, SessionDriver, SessionError, SessionOpeningFailed, SessionRequest,
+)
+from feedbax.web.services.remote_runs import SessionSpend, SpendSettled, StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 
 DOLLAR = 1_000_000
 HOUR_MS = 3_600_000
@@ -128,3 +131,105 @@ def test_only_touch_id_changes_the_budget(tmp_path):
     with pytest.raises(SessionError, match="cancelled"):
         owner.run(2 * DOLLAR)
     assert json.loads(ledger.read_text())["grant"]["budget_microusd"] == DOLLAR
+
+
+class _MeteredVenue(LocalVenueProvider):
+    """A machine that fails while opening after running ``run_ms``, and whose provider then bills ``billed_ms`` of it."""
+
+    def __init__(self, root, clock: list[int], *, run_ms: int, billed_ms: int | None, acquires: bool = True):
+        super().__init__(root, rate=DOLLAR)
+        self.clock, self.run_ms, self.billed_ms, self.acquires = clock, run_ms, billed_ms, acquires
+
+    def acquire(self, launch):
+        if not self.acquires:
+            raise SessionOpeningFailed("The provider had no machine.")
+        resource = ProviderResource(id=launch.request.id.hex, intent=launch.intent, kind="venue")
+        self._write_resource(resource)
+        return resource
+
+    def claim_opening_close(self, resource, launch):
+        return () if resource is None else super().claim_opening_close(resource, launch)
+
+    def realize(self, *_args, **_kwargs):
+        self.clock[0] += self.run_ms
+        raise SessionOpeningFailed("The machine stopped while opening.")
+
+    def machine_observation(self, resource):
+        observation = super().machine_observation(resource).model_copy(update={"observed_at_ms": self.clock[0]})
+        if observation.state == "off" and self.billed_ms is not None:
+            bill = ProviderBill(microusd=self.billed_ms * self.rate // HOUR_MS, billed_ms=self.billed_ms)
+            return observation.model_copy(update={"bill": bill})
+        return observation
+
+
+def _studio(tmp_path, venue: _MeteredVenue, clock: list[int]):
+    """Studio's owner of remote runs on ``venue``, approving within a budget of $5 for 24 h; and its prompts."""
+    prompts: list[str] = []
+
+    def touch_id(_launcher, challenge, reason):
+        prompts.append(reason)
+        return challenge
+
+    approval = DesktopApproval(
+        tmp_path / "studio-approval.json", tmp_path / "launcher", native_proof=touch_id, clock_ms=lambda: clock[0],
+    )
+    driver = SessionDriver(tmp_path / "controller", venue, verify_authorization=approval.verify, clock_ms=lambda: clock[0])
+    profile = SessionTargetProfile(
+        kind="session", id="gpu", label="GPU", driver=venue.target, resources={"compute": 1}, lifecycle=KeepOpen(),
+        maximum_microusd=3 * DOLLAR,
+    )
+    owner = StudioRemoteRuns(
+        (profile,), (StudioVenue(driver, ENVIRONMENT, lambda *_: None, 600, lambda _: StudioVenueQuote(venue.rate)),),
+        attest=approval, spending=approval,
+    )
+    approval.spend = owner.session_spend
+    approval.change_spending(StudioSpendingBudget(
+        mode="budget", budget_microusd=5 * DOLLAR, expires_at_ms=clock[0] + 24 * HOUR_MS,
+    ))
+
+    def open_machine() -> UUID:
+        session = uuid4()
+        request = SessionRequest(
+            id=session, target=venue.target, profile=profile.id, resources=profile.resources, environment=ENVIRONMENT,
+            lifecycle=KeepOpen(), maximum_microusd=profile.maximum_microusd,
+        )
+        authorization = approval(StudioMachineQuote(
+            id=session, machine=profile.label, resources={}, hourly_microusd=venue.rate,
+            ceiling_microusd=profile.maximum_microusd, expires_at_ms=clock[0] + 600_000, idle_timeout_seconds=None,
+            idle_with_results="on", status="awaiting_authorization",
+            rows=[{"key": {"variant": "v", "step": "train", "row": "r"}, "label": "Train", "axes": {}}],
+        ), request)
+        with pytest.raises(SessionOpeningFailed):
+            driver.open(request, authorization, adoption_token="x" * 32)
+        return session
+
+    return owner, approval, prompts, open_machine
+
+
+def test_a_machine_that_spent_part_of_its_ceiling_and_went_off_leaves_the_rest_of_the_budget_without_a_prompt(tmp_path):
+    clock = [NOW_MS]
+    venue = _MeteredVenue(tmp_path / "venues", clock, run_ms=HOUR_MS // 2, billed_ms=HOUR_MS // 2)
+    owner, approval, prompts, open_machine = _studio(tmp_path, venue, clock)
+    try:
+        first = open_machine()
+        assert owner.session_spend(first) == SpendSettled(DOLLAR // 2, "billed")
+        open_machine()
+        assert len(prompts) == 1, "$0.50 spent and $3 held of $5 leaves room for another $3 machine"
+        shown = approval.spending()
+        assert (shown.spent_microusd, shown.held_microusd) == (DOLLAR, 0)
+    finally:
+        owner.stop_collection()
+
+
+def test_a_bill_for_part_of_a_machines_run_is_not_its_cost_and_a_machine_never_acquired_costs_nothing(tmp_path):
+    clock = [NOW_MS]
+    venue = _MeteredVenue(tmp_path / "venues", clock, run_ms=HOUR_MS // 2, billed_ms=HOUR_MS // 10)
+    owner, approval, _, open_machine = _studio(tmp_path, venue, clock)
+    try:
+        assert owner.session_spend(open_machine()) == SpendSettled(DOLLAR // 2, "estimated")
+        venue.acquires = False
+        assert owner.session_spend(open_machine()) == "unused"
+        shown = approval.spending()
+        assert (shown.spent_microusd, shown.held_microusd) == (DOLLAR // 2, 0)
+    finally:
+        owner.stop_collection()
