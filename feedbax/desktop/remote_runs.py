@@ -19,7 +19,7 @@ from feedbax.orchestration.repo_snapshot import SealedRepoSnapshot, verify_repo_
 from feedbax.orchestration.runpod import SubprocessRunPodTransport, read_runpod_api_key
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodResources
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodResources, SshIdentity
 from feedbax.orchestration.session import Positive, SessionDriver, SessionError, SessionRequest
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 
@@ -29,14 +29,17 @@ class DesktopRunPod(StrictModel):
     profiles: Annotated[tuple[SessionTargetProfile, ...], Field(min_length=1)]
     authorization_seconds: Positive
     runpod_config: Path
-    ssh_identity: Path
 
-    @field_validator("runpod_config", "ssh_identity")
+    @field_validator("runpod_config")
     @classmethod
     def _absolute(cls, path: Path) -> Path:
         if not path.is_absolute() or ".." in path.parts:
             raise ValueError("Studio RunPod paths must be absolute.")
         return path
+
+
+def studio_ssh_identity(paths: AppPaths) -> SshIdentity:
+    return SshIdentity.ensure(paths.control / "ssh")
 
 
 def load_remote_runs(paths: AppPaths, release: Release) -> StudioRemoteRuns | None:
@@ -70,12 +73,12 @@ def load_remote_runs(paths: AppPaths, release: Release) -> StudioRemoteRuns | No
     root = private_directory(paths.state / "jobs" / "runpod")
     approval = DesktopApproval(root / "studio-approval.json", release.resource("launcher"))
     api_key = read_runpod_api_key(config.runpod_config)
-    if not api_key or not config.ssh_identity.is_file():
+    if not api_key:
         return StudioRemoteRuns(profiles, (), attest=approval, spending=approval)
     cutoff = NativeRunPodCutoff(environment.workspace, environment.bootstrap_python)
     acquisition = RunPodAcquisition(
         root / "provider", SubprocessRunPodTransport(), api_key=api_key,
-        ssh_key_path=config.ssh_identity, running_cutoff=cutoff,
+        identity=studio_ssh_identity(paths), running_cutoff=cutoff,
     )
     snapshot = SealedRepoSnapshot("feedbax", source, source, record)
     provider = RunPodSessionProvider(

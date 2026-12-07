@@ -66,6 +66,6 @@ Installed files live inside the app bundle. Durable application state lives unde
 
 Each release contains a sealed venue source tree from its own commit and the qualified Linux x86-64 `uv` binary. Supply the pinned Linux binary as `STUDIO_RUNPOD_UV` at bundle assembly.
 
-An installed service with an owner-only `config/desktop-service/runpod.json` loads RunPod profiles at startup. The file uses `schema_id: "feedbax.desktop.runpod.v1"` and contains `profiles` (session target profiles with RunPod resources) and `authorization_seconds`. Set `runpod_config` to the absolute path of the account's RunPod TOML configuration and `ssh_identity` to the absolute path of the client SSH identity.
+An installed service with an owner-only `config/desktop-service/runpod.json` loads RunPod profiles at startup. The file uses `schema_id: "feedbax.desktop.runpod.v1"` and contains `profiles` (session target profiles with RunPod resources) and `authorization_seconds`. Set `runpod_config` to the absolute path of the account's RunPod TOML configuration. Studio generates its own SSH identity in `config/desktop-service/ssh` and installs it in each pod from the boot command; nothing is registered on the RunPod account.
 
 Studio reads the machine quote before asking for Touch ID. Approve returns once Jobs records the approved saved selection. Jobs advances the recorded operation in the background and recovers it after restart. Keep the configured account and the approved release available while work is outstanding.

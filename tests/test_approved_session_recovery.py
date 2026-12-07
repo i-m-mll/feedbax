@@ -354,8 +354,6 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     assert installed_remote.load_remote_runs(paths, release) is None
     credentials = tmp_path / "account.toml"
     credentials.write_text('apikey = "fixture-key"\n')
-    identity = tmp_path / "ssh-identity"
-    identity.touch()
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="RunPod test", driver="runpod",
         resources=resources.model_dump(mode="json") | {"datacenter": "US-TEST-1"},
@@ -364,7 +362,6 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     write_private_json(paths.control / "runpod.json", {
         "schema_id": "feedbax.desktop.runpod.v1", "profiles": [profile.model_dump(mode="json")],
         "authorization_seconds": 120, "runpod_config": str(credentials),
-        "ssh_identity": str(identity),
     })
     return folders, paths, release, fake, credentials
 

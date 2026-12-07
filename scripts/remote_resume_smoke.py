@@ -551,7 +551,7 @@ def runpod_machines() -> Machines:
     """The RunPod account and session records of the installed Studio."""
     from feedbax._private_json import read_private_json
     from feedbax.desktop.release import AppPaths
-    from feedbax.desktop.remote_runs import DesktopRunPod
+    from feedbax.desktop.remote_runs import DesktopRunPod, studio_ssh_identity
     from feedbax.orchestration.runpod import SubprocessRunPodTransport, read_runpod_api_key
     from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
 
@@ -562,7 +562,7 @@ def runpod_machines() -> Machines:
         raise SmokeFailed("Studio has no RunPod API key.")
     root = paths.state / "jobs" / "runpod"
     acquisition = RunPodAcquisition(
-        root / "provider", SubprocessRunPodTransport(), api_key=api_key, ssh_key_path=config.ssh_identity,
+        root / "provider", SubprocessRunPodTransport(), api_key=api_key, identity=studio_ssh_identity(paths),
     )
     return Machines(root / "controller", acquisition.remove, acquisition.inventory)
 
