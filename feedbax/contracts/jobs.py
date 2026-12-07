@@ -776,9 +776,17 @@ class RunPodAccountProblem(StrictModel):
     ``unreachable``: RunPod did not answer. ``unexpected``: RunPod answered in a form Studio does not read.
     ``expired``: the checked key is no longer held; check it again. ``keychain``: the Keychain refused.
     ``machines_open``: a machine on the account is not yet off.
+
+    Of the email code: ``email_rejected``: RunPod does not send a code to this address. ``sign_in_refused``: the
+    account signs in with SSO or two-factor, or belongs to an organization, and takes an API key instead.
+    ``wrong_code``: not the code RunPod sent. ``code_locked``: five wrong codes ended the attempt.
+    ``code_expired``: the attempt ended; send a new code.
     """
 
-    problem: Literal["rejected", "refused", "unreachable", "unexpected", "expired", "keychain", "machines_open"]
+    problem: Literal[
+        "rejected", "refused", "unreachable", "unexpected", "expired", "keychain", "machines_open",
+        "email_rejected", "sign_in_refused", "wrong_code", "code_locked", "code_expired",
+    ]
     route: RunPodRoute | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -806,7 +814,27 @@ class RunPodKeyMethod(StrictModel):
     key: SecretStr = Field(min_length=1, max_length=1024)
 
 
-RunPodConnectMethod = RunPodKeyMethod
+class RunPodEmailCodeMethod(StrictModel):
+    """Connect with the code RunPod emailed for an attempt Studio started; RunPod issues a new key for it."""
+
+    method: Literal["email_code"]
+    attempt: UUID
+    code: SecretStr = Field(min_length=1, max_length=16)
+
+
+RunPodConnectMethod = Annotated[RunPodKeyMethod | RunPodEmailCodeMethod, Field(discriminator="method")]
+
+
+class RunPodEmailCode(StrictModel):
+    """Ask RunPod to email a sign-in code; an address with no account gets a new one."""
+
+    email: str = Field(min_length=1, max_length=254)
+
+
+class RunPodEmailCodeSent(StrictModel):
+    """An attempt whose code RunPod emailed; the service holds its verifier until it is used or ends."""
+
+    attempt: UUID
 
 
 class RunPodAccountCandidate(StrictModel):

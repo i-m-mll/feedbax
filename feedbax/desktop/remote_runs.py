@@ -6,6 +6,7 @@ from collections.abc import Callable
 from functools import partial
 import hashlib
 from pathlib import Path
+import subprocess
 from typing import Annotated, Literal
 
 from pydantic import Field
@@ -20,7 +21,7 @@ from feedbax.desktop.release import AppPaths, Release
 from feedbax.host.io import private_directory
 from feedbax.orchestration.repo_snapshot import SealedRepoSnapshot, verify_repo_snapshot
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
-from feedbax.orchestration.runpod_account import check_runpod_account
+from feedbax.orchestration.runpod_account import RunPodEmailCodes, check_runpod_account
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodResources, SshIdentity
@@ -37,6 +38,18 @@ class DesktopRunPod(StrictModel):
 
 def studio_ssh_identity(paths: AppPaths) -> SshIdentity:
     return SshIdentity.ensure(paths.control / "ssh")
+
+
+def computer_name() -> str:
+    """This Mac's name as Sharing settings show it."""
+    return subprocess.run(
+        ("/usr/sbin/scutil", "--get", "ComputerName"), check=True, capture_output=True, text=True, timeout=5,
+    ).stdout.strip()
+
+
+def runpod_key_name(computer: str) -> str:
+    """The name of a key RunPod issues to Studio by email code; RunPod allows 64 characters."""
+    return f"Feedbax Studio ({computer[:47]})"
 
 
 def _no_venue(_key: str) -> tuple[StudioVenue, ...]:
@@ -91,7 +104,7 @@ def load_remote_runs(
                           release, root, transport, approval)
     runpod = RunPodConnection(
         credentials if credentials is not None else LauncherCredentials(release.resource("launcher"), "runpod"),
-        partial(check_runpod_account, transport), compose,
+        partial(check_runpod_account, transport), compose, RunPodEmailCodes(transport, runpod_key_name(computer_name())),
     )
     remote = StudioRemoteRuns(profiles, (), attest=approval, spending=approval, runpod=runpod)
     approval.spend = remote.session_spend

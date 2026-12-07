@@ -7,12 +7,17 @@ from collections.abc import Sequence
 from getpass import getpass
 from pathlib import Path
 import sys
+from typing import TYPE_CHECKING
 
 from pydantic import SecretStr
 
 from feedbax.contracts.jobs import (
-    RunPodAccount, RunPodAccountFacts, RunPodAccountProblem, RunPodKeyMethod,
+    RunPodAccount, RunPodAccountCandidate, RunPodAccountFacts, RunPodAccountProblem, RunPodEmailCode,
+    RunPodEmailCodeMethod, RunPodKeyMethod,
 )
+
+if TYPE_CHECKING:
+    from feedbax.desktop.remote_control import RemoteRunsClient
 
 CONSOLE_KEYS = "https://console.runpod.io/user/settings"
 
@@ -35,6 +40,16 @@ def _problem(problem: RunPodAccountProblem) -> str:
             return "The Keychain refused Studio's RunPod key."
         case "machines_open":
             return "A machine on this account is not yet off. Close it first."
+        case "email_rejected":
+            return "RunPod does not send a code to this address."
+        case "sign_in_refused":
+            return "RunPod does not connect an account with SSO, two-factor sign-in or an organization by email code."
+        case "wrong_code":
+            return "That is not the code RunPod sent."
+        case "code_locked":
+            return "Five wrong codes ended this attempt. Connect again for a new code."
+        case "code_expired":
+            return "The code has expired. Connect again for a new code."
 
 
 def _usd(microusd: int) -> str:
@@ -63,6 +78,33 @@ def _read_key() -> str:
     return sys.stdin.read()
 
 
+def _read_code() -> str:
+    print("Code from RunPod's email: ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip()
+
+
+def _check_key(client: RemoteRunsClient) -> RunPodAccountCandidate | RunPodAccountProblem | None:
+    key = _read_key().strip()
+    if not key:
+        return None
+    return client.check_runpod_account(RunPodKeyMethod(method="api_key", key=SecretStr(key)))
+
+
+def _check_email_code(client: RemoteRunsClient, email: str) -> RunPodAccountCandidate | RunPodAccountProblem | None:
+    sent = client.send_runpod_email_code(RunPodEmailCode(email=email))
+    if isinstance(sent, RunPodAccountProblem):
+        return sent
+    print(f"RunPod emailed a code to {email}.", file=sys.stderr)
+    while code := _read_code():
+        checked = client.check_runpod_account(
+            RunPodEmailCodeMethod(method="email_code", attempt=sent.attempt, code=SecretStr(code)),
+        )
+        if not (isinstance(checked, RunPodAccountProblem) and checked.problem == "wrong_code"):
+            return checked
+        print(_problem(checked), file=sys.stderr)
+    return None
+
+
 def _confirm() -> bool:
     try:
         with open("/dev/tty") as terminal:
@@ -79,9 +121,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status", parents=[instance], help="Show the connected account.")
     connect = commands.add_parser(
-        "connect", parents=[instance], help="Check a pasted API key, show its account and keep it.",
-        description="Read an API key from a hidden prompt, or from stdin when it is not a terminal.",
+        "connect", parents=[instance], help="Check a pasted API key or an emailed code, show its account and keep it.",
+        description=(
+            "Read an API key from a hidden prompt, or from stdin when it is not a terminal. With --email, RunPod "
+            "emails a code to the address and RunPod issues a new key for it; the code is read from stdin."
+        ),
     )
+    connect.add_argument("--email", help="sign in by a code RunPod emails to this address")
     connect.add_argument("--yes", action="store_true", help="keep the checked key without asking")
     commands.add_parser("disconnect", parents=[instance], help="Forget the key and stop offering RunPod machines.")
     args = parser.parse_args(argv)
@@ -108,12 +154,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print("Not connected")
             return 0
-        key = _read_key().strip()
-        if not key:
-            print("No key was given.", file=sys.stderr)
-            return 1
-        checked = client.check_runpod_account(RunPodKeyMethod(method="api_key", key=SecretStr(key)))
-        del key
+        checked = None
+        if args.email:
+            checked = _check_email_code(client, args.email)
+            if checked is None:
+                print("No code was given.", file=sys.stderr)
+                return 1
+            if isinstance(checked, RunPodAccountProblem) and checked.problem == "sign_in_refused":
+                print(_problem(checked), file=sys.stderr)
+                checked = None
+        if checked is None:
+            checked = _check_key(client)
+            if checked is None:
+                print("No key was given.", file=sys.stderr)
+                return 1
         if isinstance(checked, RunPodAccountProblem):
             print(_problem(checked), file=sys.stderr)
             return 1

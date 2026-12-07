@@ -544,13 +544,27 @@ export interface RunPodAccountOutcome {
 }
 
 export interface RunPodAccountProblem {
-  problem: "rejected" | "refused" | "unreachable" | "unexpected" | "expired" | "keychain" | "machines_open";
+  problem: "rejected" | "refused" | "unreachable" | "unexpected" | "expired" | "keychain" | "machines_open" | "email_rejected" | "sign_in_refused" | "wrong_code" | "code_locked" | "code_expired";
   route?: "account" | "balance" | null;
 }
 
 export interface RunPodKeyMethod {
   method: "api_key";
   key: unknown;
+}
+
+export interface RunPodEmailCodeMethod {
+  method: "email_code";
+  attempt: string;
+  code: unknown;
+}
+
+export interface RunPodEmailCode {
+  email: string;
+}
+
+export interface RunPodEmailCodeSent {
+  attempt: string;
 }
 
 export interface StudioMachineQuote {
@@ -8628,7 +8642,7 @@ export const RunPodAccountOutcomeSchema: z.ZodType<RunPodAccountOutcome> = z.laz
 export const RunPodAccountProblemSchema: z.ZodType<RunPodAccountProblem> = z.lazy(() =>
   z
     .object({
-      "problem": z.union([z.literal("rejected"), z.literal("refused"), z.literal("unreachable"), z.literal("unexpected"), z.literal("expired"), z.literal("keychain"), z.literal("machines_open")]),
+      "problem": z.union([z.literal("rejected"), z.literal("refused"), z.literal("unreachable"), z.literal("unexpected"), z.literal("expired"), z.literal("keychain"), z.literal("machines_open"), z.literal("email_rejected"), z.literal("sign_in_refused"), z.literal("wrong_code"), z.literal("code_locked"), z.literal("code_expired")]),
       "route": z.union([z.literal("account"), z.literal("balance")]).nullable().optional(),
     })
     .strict()
@@ -8642,6 +8656,32 @@ export const RunPodKeyMethodSchema: z.ZodType<RunPodKeyMethod> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<RunPodKeyMethod>;
+
+export const RunPodEmailCodeMethodSchema: z.ZodType<RunPodEmailCodeMethod> = z.lazy(() =>
+  z
+    .object({
+      "method": z.literal("email_code"),
+      "attempt": z.string().uuid(),
+      "code": z.unknown(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodEmailCodeMethod>;
+
+export const RunPodEmailCodeSchema: z.ZodType<RunPodEmailCode> = z.lazy(() =>
+  z
+    .object({
+      "email": z.string().min(1).max(254),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodEmailCode>;
+
+export const RunPodEmailCodeSentSchema: z.ZodType<RunPodEmailCodeSent> = z.lazy(() =>
+  z
+    .object({
+      "attempt": z.string().uuid(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodEmailCodeSent>;
 
 export const StudioMachineQuoteSchema: z.ZodType<StudioMachineQuote> = z.lazy(() =>
   z
@@ -18788,6 +18828,9 @@ export const contractSchemas = {
   RunPodAccountOutcome: RunPodAccountOutcomeSchema,
   RunPodAccountProblem: RunPodAccountProblemSchema,
   RunPodKeyMethod: RunPodKeyMethodSchema,
+  RunPodEmailCodeMethod: RunPodEmailCodeMethodSchema,
+  RunPodEmailCode: RunPodEmailCodeSchema,
+  RunPodEmailCodeSent: RunPodEmailCodeSentSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
@@ -19037,6 +19080,9 @@ export interface ContractTypeMap {
   RunPodAccountOutcome: RunPodAccountOutcome;
   RunPodAccountProblem: RunPodAccountProblem;
   RunPodKeyMethod: RunPodKeyMethod;
+  RunPodEmailCodeMethod: RunPodEmailCodeMethod;
+  RunPodEmailCode: RunPodEmailCode;
+  RunPodEmailCodeSent: RunPodEmailCodeSent;
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
   StudioPlanStructure: StudioPlanStructure;

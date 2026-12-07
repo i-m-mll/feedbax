@@ -11,6 +11,8 @@ import {
   type StudioSavedMachineQuoteRequest,
   type StudioRunRefusal,
   type StudioSavedTrainRunRequest,
+  type RunPodEmailCodeMethod,
+  type RunPodKeyMethod,
   type StudioSpendingBudget,
   type StudioSpendingEveryRun,
   type StudioTrialReplayResponse,
@@ -174,12 +176,25 @@ export async function changeStudioMachineSpending(change: StudioSpendingEveryRun
   await requestResponse(path, { method: 'PUT', body });
 }
 
-/** Reads the RunPod account a pasted API key belongs to; the service holds the key unkept as a candidate. */
-export async function checkRunPodAccount(key: string) {
+/** Asks RunPod to email a sign-in code; the service holds the attempt until its code is checked. */
+export async function sendRunPodEmailCode(email: string) {
+  const path = '/api/runpod-account/email-code';
+  try {
+    const reply = await requestJson(path, { method: 'POST', body: sentBody('RunPodEmailCode', { email }, path) });
+    return typeof reply === 'object' && reply !== null && 'attempt' in reply
+      ? parseContract('RunPodEmailCodeSent', reply)
+      : parseContract('RunPodAccountProblem', reply);
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** Reads the RunPod account a method reaches; the service holds its key unkept as a candidate. */
+export async function checkRunPodAccount(method: RunPodKeyMethod | RunPodEmailCodeMethod) {
   const path = '/api/runpod-account/check';
   try {
-    // The key is not echoed into an error: the body is checked by the service, not by `sentBody`.
-    const reply = await requestJson(path, { method: 'POST', body: JSON.stringify({ method: 'api_key', key }) });
+    // The key or code is not echoed into an error: the body is checked by the service, not by `sentBody`.
+    const reply = await requestJson(path, { method: 'POST', body: JSON.stringify(method) });
     return typeof reply === 'object' && reply !== null && 'candidate' in reply
       ? parseContract('RunPodAccountCandidate', reply)
       : parseContract('RunPodAccountProblem', reply);

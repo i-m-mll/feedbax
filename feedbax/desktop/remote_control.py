@@ -20,7 +20,7 @@ from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobStopItem,
     StudioMachineQuote, StudioSpendingChange, StudioVenueStream,
     RunPodAccount, RunPodAccountCandidate, RunPodAccountConnect, RunPodAccountOutcome, RunPodAccountProblem,
-    RunPodConnectMethod,
+    RunPodConnectMethod, RunPodEmailCode, RunPodEmailCodeSent, RunPodKeyMethod,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
@@ -154,6 +154,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
         assert state is not None
         return state.runpod
 
+    @app.post(ROUTE + "/runpod-account/email-code", include_in_schema=False)
+    def send_runpod_email_code(body: RunPodEmailCode):
+        return answer(lambda: owner.send_runpod_email_code(body))
+
     @app.post(ROUTE + "/runpod-account/check", include_in_schema=False)
     def check_runpod_account(body: RunPodConnectMethod):
         return answer(lambda: owner.check_runpod_account(body))
@@ -183,6 +187,7 @@ _RAISE: dict[_Fault, Callable[[str], Exception]] = {
 _STOPPED = TypeAdapter(list[StudioJobStopItem])
 _ACCOUNT = TypeAdapter(RunPodAccount | None)
 _CHECKED = TypeAdapter(RunPodAccountCandidate | RunPodAccountProblem)
+_SENT = TypeAdapter(RunPodEmailCodeSent | RunPodAccountProblem)
 
 
 class RemoteRunsClient:
@@ -269,8 +274,14 @@ class RemoteRunsClient:
     def runpod_account(self) -> RunPodAccount | None:
         return _ACCOUNT.validate_python(self._call("runpod-account"))
 
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        return _SENT.validate_python(self._call("runpod-account/email-code", body, timeout=60))
+
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
-        body = json.dumps({"method": method.method, "key": method.key.get_secret_value()})
+        body = json.dumps(
+            {"method": method.method, "key": method.key.get_secret_value()} if isinstance(method, RunPodKeyMethod)
+            else {"method": method.method, "attempt": str(method.attempt), "code": method.code.get_secret_value()},
+        )
         return _CHECKED.validate_python(self._call("runpod-account/check", body, timeout=60))
 
     def connect_runpod_account(self, candidate: UUID) -> RunPodAccountOutcome:

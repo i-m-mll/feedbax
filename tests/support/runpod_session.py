@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from base64 import urlsafe_b64encode
+from dataclasses import dataclass
+from hashlib import sha256
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -36,6 +40,72 @@ class FakeRunPodCutoff:
         return self.command
 
 
+@dataclass
+class EmailAttempt:
+    email: str
+    key_name: str
+    challenge: str
+    wrong: int = 0
+    open: bool = True
+    """False once the attempt expired, issued its key, or locked."""
+
+
+class FakeSignup:
+    """RunPod's email-code routes, as the REST v2 OpenAPI document describes them: ``POST
+    /v2/signup/authentication-attempts`` and ``POST …/{id}/verify``, with no API key."""
+
+    code = "246810"
+    """The code every attempt emails."""
+
+    def __init__(self) -> None:
+        self.attempts: dict[str, EmailAttempt] = {}
+        self.sign_in_refused: set[str] = set()
+        """Addresses of accounts with SSO, two-factor sign-in or an organization."""
+        self.issued: list[str] = []
+
+    def expire(self) -> None:
+        for attempt in self.attempts.values():
+            attempt.open = False
+
+    @staticmethod
+    def _problem(status: int, detail: str) -> httpx.Response:
+        return httpx.Response(status, json={"title": "Error", "status": status, "detail": detail},
+                              headers={"Content-Type": "application/problem+json"})
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        assert "Authorization" not in request.headers
+        body = json.loads(request.content)
+        path = request.url.path
+        if path == "/v2/signup/authentication-attempts":
+            assert 1 <= len(request.headers["Idempotency-Key"]) <= 128
+            assert set(body) == {"email", "keyName", "codeChallenge"}
+            assert re.fullmatch(r"[A-Za-z0-9_-]{43}", body["codeChallenge"]) and 1 <= len(body["keyName"]) <= 64
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", body["email"]):
+                return self._problem(422, "Request validation failed.")
+            attempt = f"att_{len(self.attempts)}"
+            self.attempts[attempt] = EmailAttempt(body["email"], body["keyName"], body["codeChallenge"])
+            return httpx.Response(201, json={
+                "attemptId": attempt, "expiresAt": "2099-01-01T00:10:00Z", "resendAfter": "2099-01-01T00:00:30Z",
+            })
+        attempt_id = path.removeprefix("/v2/signup/authentication-attempts/").removesuffix("/verify")
+        assert set(body) == {"code", "codeVerifier"} and re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", body["codeVerifier"])
+        attempt = self.attempts.get(attempt_id)
+        challenge = urlsafe_b64encode(sha256(body["codeVerifier"].encode()).digest()).rstrip(b"=").decode()
+        if attempt is None or not attempt.open or attempt.challenge != challenge:
+            return self._problem(404, "authentication attempt not found")
+        if not re.fullmatch(r"[0-9]{6}", body["code"]) or body["code"] != self.code:
+            attempt.wrong += 1
+            attempt.open = attempt.wrong < 5
+            return self._problem(422, "invalid verification code")
+        if attempt.email in self.sign_in_refused:
+            return self._problem(403, "account requires SSO; sign in through the console")
+        attempt.open = False
+        self.issued.append(f"emailed-key-{len(self.issued)}")
+        return httpx.Response(200, json={
+            "userId": "user_fixture", "credential": {"id": f"key_{len(self.issued)}", "apiKey": self.issued[-1]},
+        }, headers={"Cache-Control": "no-store"})
+
+
 class FakeRunPod:
     pod_id = "pod-1"
     secret_id = "secret-1"
@@ -55,6 +125,7 @@ class FakeRunPod:
         self.balance = 42.18
         self.refused: set[str] = set()
         """Paths the key lacks the permission for."""
+        self.signup = FakeSignup()
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         method, path = request.method, request.url.path
@@ -65,6 +136,8 @@ class FakeRunPod:
         if request.url.host == "registry-1.docker.io" and method == "HEAD":
             return httpx.Response(200, headers={"Docker-Content-Digest": resources.image.split("@")[1]})
         assert request.url.host == "api.runpod.io", request.url
+        if path.startswith("/v2/signup/") and method == "POST":
+            return self.signup.handle(request)
         if path in self.refused:
             return httpx.Response(403, json={"title": "Forbidden", "status": 403, "detail": "access denied"})
         if (method, path) == ("GET", "/v2/account"):

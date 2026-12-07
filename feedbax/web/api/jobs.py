@@ -46,6 +46,8 @@ from feedbax.contracts.jobs import (
     RunPodAccountOutcome,
     RunPodAccountProblem,
     RunPodConnectMethod,
+    RunPodEmailCode,
+    RunPodEmailCodeSent,
     StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
@@ -480,6 +482,15 @@ def change_machine_spending(body: StudioSpendingChange, request: Request) -> Non
     """Change how machine spending is approved; the owner confirms with Touch ID."""
     try:
         _remote_runs(request).change_spending(body)
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/runpod-account/email-code")
+def send_runpod_email_code(body: RunPodEmailCode, request: Request) -> RunPodEmailCodeSent | RunPodAccountProblem:
+    """Ask RunPod to email a sign-in code; the code is then checked as the ``email_code`` method."""
+    try:
+        return _remote_runs(request).send_runpod_email_code(body)
     except (JobConflict, SessionError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 

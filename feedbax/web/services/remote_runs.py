@@ -29,7 +29,8 @@ from feedbax.contracts.jobs import (
     StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
-    RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod,
+    RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
+    RunPodEmailCodeSent,
 )
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
@@ -147,6 +148,10 @@ class RemoteRunsOwner(Protocol):
 
     def change_spending(self, change: StudioSpendingChange) -> None:
         """Change how machine spending is approved, with the owner's Touch ID."""
+        ...
+
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        """Ask RunPod to email a sign-in code."""
         ...
 
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
@@ -423,6 +428,11 @@ class StudioRemoteRuns:
             and not (observation.provider is not None and observation.provider.state == "off")
             for observation in observations
         )
+
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        if self._runpod is None:
+            raise JobConflict("Studio cannot connect a RunPod account here.")
+        return self._runpod.send_email_code(body.email)
 
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
         if self._runpod is None:
@@ -1243,6 +1253,9 @@ class ProjectRemoteRuns:
 
     def change_spending(self, change: StudioSpendingChange) -> None:
         self.owner.change_spending(change)
+
+    def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
+        return self.owner.send_runpod_email_code(body)
 
     def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
         return self.owner.check_runpod_account(method)

@@ -108,12 +108,13 @@ class RunPodTransport(Protocol):
         method: Literal["GET", "POST", "DELETE"],
         path: str,
         *,
-        api_key: str,
+        api_key: str | None,
         params: Mapping[str, str | int] | None = None,
         body: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
         timeout_seconds: float = 8,
     ) -> RunPodApiReply:
-        """Send one request to the RunPod v2 control plane."""
+        """Send one request to the RunPod v2 control plane; ``api_key`` is None only for its public routes."""
 
     def ssh(self, command: str, *, timeout_seconds: float | None = None) -> CommandResult:
         """Run one command over SSH on the pod."""
@@ -161,13 +162,17 @@ class SubprocessRunPodTransport:
         method: Literal["GET", "POST", "DELETE"],
         path: str,
         *,
-        api_key: str,
+        api_key: str | None,
         params: Mapping[str, str | int] | None = None,
         body: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
         timeout_seconds: float = 8,
     ) -> RunPodApiReply:
-        if not path.startswith("/v2/") or not api_key or not 0 < timeout_seconds <= 60:
+        if not path.startswith("/v2/") or api_key == "" or not 0 < timeout_seconds <= 60:
             raise RunPodDriverError("invalid RunPod API request configuration")
+        sent = {"Accept": "application/json", **(headers or {})}
+        if api_key is not None:
+            sent["Authorization"] = f"Bearer {api_key}"
         try:
             with httpx.Client(
                 base_url="https://api.runpod.io",
@@ -177,7 +182,7 @@ class SubprocessRunPodTransport:
             ) as client, client.stream(
                 method,
                 path,
-                headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+                headers=sent,
                 params=params,
                 json=body,
             ) as response:
