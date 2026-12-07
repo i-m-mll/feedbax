@@ -54,8 +54,8 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
     "tox.ini",
     "uv.lock",
 )
-# A whole profile runs every group: a command-line `-m` overrides the deselection in `addopts`.
-# An affected run never runs `distribution`. Every run except a profiled one runs its in-process and its
+# A command-line `-m` overrides the deselection in `addopts`, so each expression states whether `distribution` runs:
+# only a whole run of `make test-release` runs it. Every run except a profiled one runs its in-process and its
 # real-process tests as two invocations; tests/conftest.py caps and books the second.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
@@ -451,10 +451,10 @@ def booked_worker_memory(group: Group, repo_root: Path) -> int:
     return parse_size(tomllib.loads((repo_root / "admit.toml").read_text(encoding="utf-8"))["mem_per_worker"])
 
 
-def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
-    """The `-m` expression of a profile, or of one of its groups; an affected run leaves out `distribution`."""
+def marker_expression(suite_profile: str, group: Group | None, *, distribution: bool = False) -> str:
+    """The `-m` expression of a profile, or of one of its groups, with or without `distribution`."""
     terms = [SUITE_MARKER_EXPRESSIONS[suite_profile]]
-    if affected:
+    if not distribution:
         terms.append("not distribution")
     if group is not None:
         terms.append("real_process" if group == "real-process" else "not real_process")
@@ -468,7 +468,7 @@ def pytest_command(
     runner_args: Sequence[str] | None = None,
     collection_roots: Sequence[str] = ("tests",),
     group: Group | None = None,
-    affected: bool = False,
+    distribution: bool = False,
 ) -> list[str]:
     """The pytest command of a profile, or of one of its groups; see `marker_expression`."""
     resolved_runner_args = xdist_args() if runner_args is None else runner_args
@@ -479,7 +479,7 @@ def pytest_command(
         *collection_roots,
         *resolved_runner_args,
         "-m",
-        marker_expression(suite_profile, group, affected=affected),
+        marker_expression(suite_profile, group, distribution=distribution),
         *pytest_args,
     ]
 
@@ -635,7 +635,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             suite_profile=args.suite_profile,
             collection_roots=roots,
             group=group,
-            affected=selection is not None,
+            distribution=selection is None,
         )
         for group, roots in planned
     ]
