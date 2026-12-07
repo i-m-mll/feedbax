@@ -18,6 +18,7 @@ from feedbax._recent import Recent
 from feedbax.application.composition import application_python_tasks, load_application
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.checkpoint_coordinates import MAX_CHECKPOINT_COORDINATE
+from feedbax.planner.collection import collect_less_often
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
@@ -2833,7 +2834,7 @@ class _Compiler:
     def plan(self) -> ProjectPlan:
         from feedbax.compiler.model_document import share_model_lowering
 
-        with share_model_lowering():
+        with share_model_lowering(), collect_less_often():
             plan = self._plan()
             self.trial_preparations.clear()
             return plan if self.retain_definitions else plan.with_definitions(self.wanted_sources)
