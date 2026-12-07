@@ -348,12 +348,12 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
     <p role="alert">{studioRegionIssue('addMachine', offers.error).reason}</p>
     <Button onClick={onDone}><StudioName id="cancel" /></Button>
   </div>;
-  return <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void add(); }}>
+  return <form className="space-y-2" noValidate onSubmit={(event) => { event.preventDefault(); void add(); }}>
     <Table columns={[{ least: '8rem' }, { least: '4rem' }, { least: '5rem' }, { least: '4rem' }]} aria-label={studioName('addMachine')}>
       <thead><tr>
         <TableHeaderCell><StudioName id="gpuType" /></TableHeaderCell>
         <TableHeaderCell><StudioName id="gpuMemory" /></TableHeaderCell>
-        <TableHeaderCell><StudioName id="hourlyCeiling" /></TableHeaderCell>
+        <TableHeaderCell><StudioName id="hourlyRate" /></TableHeaderCell>
         <TableHeaderCell><StudioName id="stock" /></TableHeaderCell>
       </tr></thead>
       <tbody>{offers.data.offers.map((offer) => <TableRow key={offer.gpu} selected={offer.gpu === chosen?.gpu} tabIndex={0}
