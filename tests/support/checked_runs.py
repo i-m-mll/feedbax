@@ -28,7 +28,8 @@ def whole_train_runs(client: Any, project: str, revision: str | None) -> dict:
 
 def requested_train_runs(client: Any, project: str, revision: str, timeout: float = 120) -> dict:
     """The reply of ``client``'s `train-runs` with each step's `plan_step_checked` or `plan_check_failed` event merged
-    in, once none is pending. ``project`` is the project's id, which its events name."""
+    in, once every step holds the outcome of the check the request started (`unchecked`). ``project`` is the
+    project's id, which its events name."""
     from threading import Event
 
     from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked
@@ -38,7 +39,8 @@ def requested_train_runs(client: Any, project: str, revision: str, timeout: floa
         response = client.get(f"/api/projects/{quote(project)}/train-runs", params={"revision": revision})
         assert response.status_code == 200, response.text
         runs = response.json()
-        while runs.get("pending"):
+        since = _latest_check(runs)
+        while unchecked(runs, since):
             if not arrived.wait(timeout):
                 raise TimeoutError(f"No step of {project} was checked in {timeout} s.")
             arrived.clear()
@@ -65,6 +67,25 @@ def _address(item: dict) -> tuple[str, str]:
 def _held(runs: dict, step: tuple[str, str]) -> int:
     """The number of the latest check ``runs`` holds of ``step``, a share or a failure; 0 for none."""
     return max((item["check"] for item in (*runs.get("step_checks", []), *runs.get("failed", [])) if _address(item) == step), default=0)
+
+
+def _outcomes(runs: dict) -> tuple[dict, ...]:
+    return (*runs.get("step_checks", []), *runs.get("failed", []))
+
+
+def _latest_check(runs: dict) -> int:
+    return max((item["check"] for item in _outcomes(runs)), default=0)
+
+
+def unchecked(runs: dict, since: int) -> bool:
+    """Whether a step of ``runs`` is pending or holds an outcome, a share or a failure, of a check no later than
+    ``since``.
+
+    A reply holds each step's latest outcome, which can come from a check made before the request; the check the
+    request starts has a larger number than any of them, so an outcome numbered above the reply's latest is from it
+    or later.
+    """
+    return bool(runs.get("pending")) or any(item["check"] <= since for item in _outcomes(runs))
 
 
 def _settled(runs: dict) -> dict:
@@ -140,7 +161,7 @@ def checked_train_runs(
     open: Callable[[str], AbstractContextManager[IO[bytes]]], project: str, revision: str,
 ) -> dict:
     """The revision's `train-runs` reply with each step's `plan_step_checked` or `plan_check_failed` event merged in,
-    once none is pending.
+    once every step holds the outcome of the check the request started (`unchecked`).
 
     ``open`` opens a path under `/api` with a GET and its response. Listens on the event connection before asking,
     so that no step's event can be missed.
@@ -150,7 +171,8 @@ def checked_train_runs(
         _until(lines, lambda kind, _: kind == "replay_complete")
         with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
             runs = json.load(response)
-        while runs.get("pending"):
+        since = _latest_check(runs)
+        while unchecked(runs, since):
             _, event = _until(lines, lambda kind, data: kind in {"plan_step_checked", "plan_check_failed"} and (
                 data["project_id"] == project
             ))
