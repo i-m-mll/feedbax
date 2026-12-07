@@ -637,7 +637,15 @@
     "addAttachment": "Add Attachment",
     "help": "Help",
     "editHelp": "Edit Help",
-    "save": "Save"
+    "save": "Save",
+    "machineSpending": "Machine spending",
+    "approveEachRun": "Each run",
+    "approveUpToBudget": "Within budget",
+    "budget": "Budget",
+    "spent": "Spent",
+    "heldSpending": "Held",
+    "budgetEnds": "Ends",
+    "applySpending": "Approve"
   },
   "help": {
     "accept": "Keeps the selected results despite code changes since they were made, with a reason you give.",
@@ -1081,7 +1089,15 @@
     "check": "Reruns the selected results to see whether changed code still gives the same values.",
     "addAttachment": "Places a delay, hold, intervention or probe here.",
     "help": "Show a line of help in tooltips.",
-    "editHelp": "Edit the help shown in tooltips; click a labelled thing to change its text."
+    "editHelp": "Edit the help shown in tooltips; click a labelled thing to change its text.",
+    "machineSpending": "How runs on rented machines are approved.",
+    "approveEachRun": "Every machine quote needs Touch ID.",
+    "approveUpToBudget": "One Touch ID allows machines to start without asking until the budget is spent or ends.",
+    "budget": "The most that machines started without asking may spend.",
+    "spent": "What finished machines cost: the provider's billing where it reports it, else billed time at the hourly rate.",
+    "heldSpending": "The cost ceilings of machines still running under the budget.",
+    "budgetEnds": "After this time, each machine quote needs Touch ID again.",
+    "applySpending": "Asks for Touch ID, then changes how machine spending is approved."
   },
   "unit": {
     "second": "s",

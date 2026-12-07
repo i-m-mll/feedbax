@@ -71,7 +71,7 @@ def load_remote_runs(paths: AppPaths, release: Release) -> StudioRemoteRuns | No
     approval = DesktopApproval(root / "studio-approval.json", release.resource("launcher"))
     api_key = read_runpod_api_key(config.runpod_config)
     if not api_key or not config.ssh_identity.is_file():
-        return StudioRemoteRuns(profiles, (), attest=approval)
+        return StudioRemoteRuns(profiles, (), attest=approval, spending=approval)
     cutoff = NativeRunPodCutoff(environment.workspace, environment.bootstrap_python)
     acquisition = RunPodAcquisition(
         root / "provider", SubprocessRunPodTransport(), api_key=api_key,
@@ -97,4 +97,6 @@ def load_remote_runs(paths: AppPaths, release: Release) -> StudioRemoteRuns | No
         driver, environment.digest, provider.jobs, config.authorization_seconds,
         review_quote=review_quote, seal_project=provider.seal_project,
     )
-    return StudioRemoteRuns(profiles, (venue,), attest=approval)
+    remote = StudioRemoteRuns(profiles, (venue,), attest=approval, spending=approval)
+    approval.spend = remote.session_spend
+    return remote

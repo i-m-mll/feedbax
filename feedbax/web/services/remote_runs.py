@@ -15,7 +15,7 @@ import logging
 from pathlib import Path
 from threading import Lock
 from time import monotonic, time_ns
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID, uuid4
 
 
@@ -28,7 +28,7 @@ from feedbax.contracts.jobs import (
     JobStatus, RemoteHeldAttempt, RemoteMachine, RemoteOpening, RemoteOpeningRow, RemoteQuoteRequest, RemoteRunsState,
     StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
-    StudioSavedTrainKey, StudioVenueStream,
+    StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
 )
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
@@ -81,6 +81,30 @@ def _project_lock(venue: StudioVenue, root: Path | None) -> ProjectLock | None:
         raise JobConflict(str(error)) from error
 
 
+@dataclass(frozen=True)
+class SpendSettled:
+    """What a finished machine cost, from the provider's billing or from its billed time at the quoted rate."""
+
+    microusd: int
+    source: Literal["billed", "estimated"]
+
+
+SessionSpend = Literal["held", "unused"] | SpendSettled
+"""A machine's spending: its ceiling is still held, it never opened, or it finished."""
+
+
+class SpendingApproval(Protocol):
+    """How machine spending is approved, as the owner shows and changes it."""
+
+    def spending(self) -> StudioSpending: ...
+
+    def change_spending(self, change: StudioSpendingChange) -> None: ...
+
+
+def estimated_cost_microusd(start_ms: int, end_ms: int, cutoff_ms: int, hourly_microusd: int) -> int:
+    return max(0, min(end_ms, cutoff_ms) - start_ms) * hourly_microusd // 3_600_000
+
+
 class RemoteRunsOwner(Protocol):
     """The commands of the one owner of remote runs; none of them reads a project."""
 
@@ -118,6 +142,10 @@ class RemoteRunsOwner(Protocol):
         ...
 
     def close(self, session_id: UUID) -> None: ...
+
+    def change_spending(self, change: StudioSpendingChange) -> None:
+        """Change how machine spending is approved, with the owner's Touch ID."""
+        ...
 
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
@@ -159,13 +187,15 @@ def remote_snapshot(
         if not machine.listed:
             continue
         end = machine.billing_end_ms if machine.billing_end_ms is not None else now_ms
-        elapsed_ms = max(0, min(end, machine.cutoff_ms) - machine.billing_start_ms)
         machines.append(machine.session.model_copy(update={
-            "estimated_cost_microusd": elapsed_ms * machine.session.hourly_microusd // 3_600_000,
+            "estimated_cost_microusd": estimated_cost_microusd(
+                machine.billing_start_ms, end, machine.cutoff_ms, machine.session.hourly_microusd,
+            ),
         }))
     return local.model_copy(update={
         "jobs": list(jobs.values()), "sessions": machines, "remote_version": state.version,
         "machine_catalog_version": state.catalog_version, "venue_cursors": list(state.cursors),
+        "spending": state.spending,
     })
 
 
@@ -266,9 +296,13 @@ class StudioRemoteRuns:
     def __init__(
         self, profiles: Iterable[SessionTargetProfile], venues: Iterable[StudioVenue],
         *, attest: Callable[[StudioMachineQuote, SessionRequest], SessionAuthorization],
+        spending: SpendingApproval | None = None,
         refresh_seconds: float = 0.75, provider_retry_seconds: float = 5,
     ) -> None:
-        """``refresh_seconds`` paces opening and observation; ``provider_retry_seconds`` paces outage probes."""
+        """``spending`` shows and changes how ``attest`` approves spending; without it, the window cannot change it.
+
+        ``refresh_seconds`` paces opening and observation; ``provider_retry_seconds`` paces outage probes.
+        """
         venues = tuple(venues)
         if any(venue.authorization_seconds <= 0 for venue in venues):
             raise ValueError("Machine approval requires a positive lifetime.")
@@ -279,6 +313,7 @@ class StudioRemoteRuns:
         self._openings = {target: ApprovedSessionRuns(venue.driver, venue.jobs) for target, venue in self._venues.items()}
         self._history = {target: VenueHistory(venue.driver) for target, venue in self._venues.items()}
         self._attest = attest
+        self._spending = spending
         self.refresh_seconds = refresh_seconds
         self._provider_retry_seconds = provider_retry_seconds
         self._quotes: dict[UUID, _PendingRun] = {}
@@ -654,6 +689,7 @@ class StudioRemoteRuns:
             version=version, catalog_version=catalog_version,
             catalog=self.registry.catalog(session_submission=True, unreachable=refused),
             machines=[], queued=[], openings=[], cursors=list(self._venue_cursors()), held=self._mirror_pending(),
+            spending=self._spending.spending() if self._spending is not None else None,
         )
         observed_ids = {entry.record.launch.request.id for entry in observations}
         opening_failures = {
@@ -835,6 +871,55 @@ class StudioRemoteRuns:
         if observation is None:
             raise JobNotFound(str(session_id))
         self._venues[observation.record.launch.request.target].driver.close(session_id)
+
+    def change_spending(self, change: StudioSpendingChange) -> None:
+        if self._spending is None:
+            raise JobConflict("Studio cannot change how machine spending is approved here.")
+        self._spending.change_spending(change)
+        with self._lock:
+            self._version += 1
+
+    def session_spend(self, session_id: UUID) -> SessionSpend:
+        """What the machine of ``session_id`` spent once it is off; until then its ceiling is held."""
+        with self._lock:
+            pending = self._quotes.get(session_id)
+            observed = self._observations.get(session_id)
+        if pending is not None and (
+            pending.authorization is not None or pending.quote.expires_at_ms > time_ns() // 1_000_000
+        ):
+            return "held"
+        for target, venue in self._venues.items():
+            record = venue.driver.find_record(session_id)
+            if record is None:
+                match self._openings[target].opening(session_id):
+                    case "staged":
+                        return "held"
+                    case "failed":
+                        return "unused"
+                continue
+            launch = record.launch
+            provider = observed.provider if observed is not None else None
+            if not (record.phase == "closed" or provider is not None and provider.state == "off"):
+                return "held"
+            if (provider is None or provider.state != "off") and record.venue is not None:
+                try:
+                    provider = venue.driver.provider.machine_observation(record.venue)
+                except (OSError, ProviderUnreachable, SessionError) as error:
+                    log.info("The cost of machine %s is not yet known: %s", session_id, error)
+                    return "held"
+            if provider is not None and provider.billed_microusd is not None:
+                return SpendSettled(provider.billed_microusd, "billed")
+            if provider is not None and provider.state == "off":
+                end = provider.observed_at_ms
+            elif record.close_evidence is not None:
+                end = record.close_evidence.checked_at_ms
+            else:
+                end = launch.ends_at_ms
+            start = (provider.billing_started_at_ms if provider is not None else None) or launch.acquired_at_ms
+            return SpendSettled(
+                estimated_cost_microusd(start, end, launch.ends_at_ms, launch.hourly_microusd), "estimated",
+            )
+        return "unused"
 
 
 @dataclass(frozen=True)
@@ -1036,3 +1121,6 @@ class ProjectRemoteRuns:
 
     def close(self, session_id: UUID) -> None:
         self.owner.close(session_id)
+
+    def change_spending(self, change: StudioSpendingChange) -> None:
+        self.owner.change_spending(change)

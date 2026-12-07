@@ -92,34 +92,42 @@ def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tm
 
 
 REHEARSAL_UPDATES = 6000
-ISSUER_KEY = b"fixture issuing key for the remote resume smoke"
+CEILING_MICROUSD = 400_000
 
 
 @pytest.mark.round(
     "The smoke script runs its whole procedure through Studio's HTTP API against three loopback machines: one "
-    "deleted mid-Train, one that resumes and is deleted mid-Train, and This Mac finishing the Train."
+    "deleted mid-Train, one that resumes and is deleted mid-Train, and This Mac finishing the Train. One Touch ID "
+    "grants a budget that opens all three; a quote past what is left of it asks for Touch ID again."
 )
 def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
     import sys
     import time
-    from functools import partial
     from pathlib import Path
+    from uuid import uuid4
 
     from feedbax.contracts.execution_target import SessionTargetProfile
-    from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
+    from feedbax.contracts.jobs import StudioMachineQuote
+    from feedbax.desktop.attestation import DesktopApproval
+    from feedbax.orchestration.session import KeepOpen, SessionDriver, SessionRequest
     from feedbax.orchestration.session_jobs import SessionJobs
     from feedbax.orchestration.venue_jobs import VenueJobs
     from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
     from scripts.remote_resume_smoke import Machines, Smoke
-    from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
+    from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
     from tests.support.store_transport import loopback_store
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    prompts: list[str] = []
+
+    def touch_id(_launcher, challenge, reason):
+        prompts.append(reason)
+        return challenge
+
+    approval = DesktopApproval(tmp_path / "studio-approval.json", tmp_path / "launcher", native_proof=touch_id)
     provider = LocalVenueProvider(tmp_path / "provider")
-    driver = SessionDriver(
-        tmp_path / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
-    )
+    driver = SessionDriver(tmp_path / "controller", provider, verify_authorization=approval.verify)
     transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
 
     def venue_jobs(driver, session_id):
@@ -129,26 +137,23 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
 
-    def authorize(quote, request) -> SessionAuthorization:
-        fields = {
-            "operator": "local-operator", "method": "test-issuer", "request_digest": request.digest,
-            "expires_at_ms": quote.expires_at_ms, "ceiling_microusd": request.maximum_microusd,
-        }
-        return SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
-
     profile = SessionTargetProfile(
         kind="session", id="cpu-rehearsal", label="CPU rehearsal", driver=provider.target,
-        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=400_000,
+        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=CEILING_MICROUSD,
     )
     owner = StudioRemoteRuns(
         (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 600, lambda _: StudioVenueQuote(provider.rate)),),
-        attest=authorize,
+        attest=approval, spending=approval,
     )
+    approval.spend = owner.session_spend
     projects = tmp_path / "projects"
     subject = tmp_path / "subject"
     write_project(subject, subject_project(updates=REHEARSAL_UPDATES, interval=INTERVAL))
     lines: list[str] = []
     with TestClient(create_app(projects_dir=projects, remote_runs=owner)) as client:
+        budget = {"mode": "budget", "budget_microusd": 3 * CEILING_MICROUSD, "expires_at_ms": int(time.time() * 1000) + 3_600_000}
+        assert client.put("/api/machine-spending", json=budget).status_code == 204
+        assert len(prompts) == 1
         try:
             smoke = Smoke(
                 Studio(client, poll_seconds=0.2, deadline_seconds=240),
@@ -162,3 +167,18 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
             owner.stop_collection()
     assert all(check.judged and check.passed for check in checks), [check.line() for check in checks]
     assert len(smoke.sessions) == 3 and not provider.inventory()
+    assert len(prompts) == 1, prompts
+    spending = owner.state().spending
+    assert spending.mode == "budget" and spending.held_microusd == 0 and 0 < spending.spent_microusd < 3 * CEILING_MICROUSD
+    remaining = spending.budget_microusd - spending.spent_microusd
+    session = uuid4()
+    request = SessionRequest(
+        id=session, target=provider.target, profile=profile.id, resources=profile.resources, environment=ENVIRONMENT,
+        lifecycle=KeepOpen(), maximum_microusd=remaining + 1,
+    )
+    approval(StudioMachineQuote(
+        id=session, machine=profile.label, resources={}, hourly_microusd=provider.rate, ceiling_microusd=remaining + 1,
+        expires_at_ms=int(time.time() * 1000) + 600_000, idle_timeout_seconds=None, idle_with_results="on",
+        status="awaiting_authorization", rows=[{"key": {"variant": "v", "step": SUBJECT_STEP, "row": "r"}, "label": "Train", "axes": {}}],
+    ), request)
+    assert len(prompts) == 2, "a quote past what is left of the budget asks for Touch ID"

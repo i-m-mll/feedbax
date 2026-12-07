@@ -75,25 +75,37 @@ def test_runpod_gate_guards_all_mutations(tmp_path):
     assert cutoff.launches == []
 
 
-def test_machine_status_uses_owned_provider_state_without_treating_price_as_billed_cost(tmp_path):
+def test_machine_status_reports_runpods_pod_billing_once_off_and_never_treats_price_as_billed_cost(tmp_path):
     launch = _launch(runpod_resources())
     resource = ProviderResource(id="pod", intent=launch.intent, kind="venue")
     body = {
         "id": resource.id, "name": resource.intent, "status": "RUNNING", "desiredStatus": "EXITED",
         "costPerHr": 0.75, "createdAt": "2026-01-01T00:00:00Z",
     }
+    billing = httpx.Response(200, json={"records": [
+        {"podId": "pod", "totalAmount": 0.1234567, "timeBilledMs": 600_000},
+        {"podId": "pod", "totalAmount": 0.5, "timeBilledMs": 2_400_000},
+    ]})
+    billed_reads = []
 
     def read(request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET" and request.url.path == "/v2/pods/pod"
+        assert request.method == "GET"
+        if request.url.path == "/v2/billing/pods":
+            billed_reads.append(request.url.params["podId"])
+            return billing
+        assert request.url.path == "/v2/pods/pod"
         return httpx.Response(200, json=body)
 
     provider = _provider(tmp_path, read, None)
     running = provider.machine_observation(resource)
     assert running.state == "on"
     assert running.billing_started_at_ms == 1767225600000
-    assert running.billed_microusd is None
+    assert running.billed_microusd is None and billed_reads == []
     body["status"] = "EXITED"
-    assert provider.machine_observation(resource).state == "off"
+    off = provider.machine_observation(resource)
+    assert (off.state, off.billed_microusd, billed_reads) == ("off", 623_457, ["pod"])
+    billing = httpx.Response(403, json={"title": "Forbidden"})
+    assert provider.machine_observation(resource).billed_microusd is None
     body["name"] = "foreign"
     with pytest.raises(SessionError, match="intent changed"):
         provider.machine_observation(resource)
