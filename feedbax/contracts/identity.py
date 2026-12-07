@@ -15,9 +15,10 @@ from typing import Any, Concatenate, cast
 from weakref import finalize
 
 from pydantic import BaseModel, JsonValue
-from pydantic_core import to_json
+from pydantic_core import PydanticSerializationError, to_json
 
 from feedbax._recent import Recent
+from feedbax.contracts.canonical_json import refuse_lone_surrogates
 
 _DIGESTS: dict[int, str] = {}
 
@@ -30,7 +31,7 @@ def content_digest(value: Identified) -> str:
     """The SHA-256 of a value's full dump and of its dump without unset fields, computed once per object.
 
     Both parts enter: a collection that started as a default and is equal to it is not written, but the two values
-    differ when one of them was set. A tuple's digest is that of its members' digests in order, a mapping's that of its
+    differ when one of them was set. A string holding a lone surrogate is refused as canonical JSON refuses it. A tuple's digest is that of its members' digests in order, a mapping's that of its
     keys and its members' digests in key order; nothing is kept for the container itself.
     """
     if isinstance(value, tuple):
@@ -42,10 +43,13 @@ def content_digest(value: Identified) -> str:
     key = id(value)
     digest = _DIGESTS.get(key)
     if digest is None:
-        digest = sha256(to_json(
-            [value.model_dump(round_trip=True, exclude_unset=unset) for unset in (False, True)],
-            inf_nan_mode="constants",
-        )).hexdigest()
+        dumps = [value.model_dump(round_trip=True, exclude_unset=unset) for unset in (False, True)]
+        try:
+            encoded = to_json(dumps, inf_nan_mode="constants")
+        except PydanticSerializationError:
+            refuse_lone_surrogates(dumps[0])
+            raise
+        digest = sha256(encoded).hexdigest()
         _DIGESTS[key] = digest
         finalize(value, _DIGESTS.pop, key, None)
     return digest
@@ -60,7 +64,12 @@ _READS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(2048)
 
 def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> ModelT:
     """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read."""
-    key = model, sha256(to_json(payload, inf_nan_mode="constants")).digest()
+    try:
+        encoded = to_json(payload, inf_nan_mode="constants")
+    except PydanticSerializationError:
+        refuse_lone_surrogates(payload)
+        raise
+    key = model, sha256(encoded).digest()
     if (value := _READS.get(key)) is None:
         value = model.model_validate(payload)
         _READS.put(key, value)

@@ -233,6 +233,21 @@ def _validate_v2_string(value: str, *, path: str) -> None:
         )
 
 
+def refuse_lone_surrogates(value: object, *, path: str = "") -> None:
+    """Raise the canonical `LONE_SURROGATE` error at the first string or key of ``value`` that holds one."""
+    if isinstance(value, str):
+        _validate_v2_string(value, path=path)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            child = f"{path}/{_json_pointer_token(key)}" if isinstance(key, str) else path
+            if isinstance(key, str):
+                _validate_v2_string(key, path=child)
+            refuse_lone_surrogates(item, path=child)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            refuse_lone_surrogates(item, path=f"{path}/{index}")
+
+
 def _json_pointer_token(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
