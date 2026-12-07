@@ -459,6 +459,20 @@ it('keeps a step whose check failed drawn as last seen with a Problem, until a l
   expect([plans.current.complete, unchecked()]).toEqual([true, []]);
 });
 
+// Catches: a remembered status overwritten, or stamped as seen again, by a window whose check of its step failed.
+it('records nothing for a step whose check failed, so its earlier entry stays as it was', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+  const kept = JSON.stringify({ seen_at: seenAt, structure: bothSteps(hex(1)), runs: ['first', 'second']
+    .map((step) => ({ key: { variant: 'base', step, row: 'r' }, status: 'succeeded' })) } satisfies StudioLastSeen);
+  localStorage.setItem(recordKey, kept);
+  const { reply, fail, statuses } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [1, 'stale'] })));
+  fail('second', 1, 'unavailable');
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'stale' }, second: { seen: 'succeeded' } }));
+  await act(() => vi.advanceTimersByTimeAsync(recordAfterMs));
+  expect(localStorage.getItem(recordKey)).toBe(kept);
+});
+
 // Catches: a Host error stated on each step it reached rather than once, or still stated once the Host answers.
 it('states a check the Host failed as a failed read of the results, until a later check succeeds', async () => {
   const { plans, reply, check, fail, statuses, unchecked } = await openChecked();

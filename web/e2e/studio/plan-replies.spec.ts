@@ -100,7 +100,9 @@ test('a clicked step shows its authored fields while the plan is read', async ({
 
 // Catches: a reopened project with no runs until its plan is read, or whose map, step list or marks move as the plan
 // arrives, on full or compact cards; a command that acts on a status nobody checked; and a last-seen mark left once its run's status is read or cannot be.
-test('a reopened project shows the runs it last had, and acts on none until they are checked', async ({ page, studio }) => {
+test('a reopened project shows the runs it last had, and acts on none until they are checked', { tag: '@slow' }, async ({ page, studio }) => {
+  // Each of its three backend restarts takes about 10 s alone, and longer under load.
+  test.setTimeout(300_000);
   const { project } = await populated(studio.home, 'plan-replies-reopened');
   await runProjectFixture(module, 'results', studio.home, 'plan-replies-reopened', '5');
   await page.goto(`/?project=${encodeURIComponent(project)}`);
@@ -152,13 +154,26 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await expect(seen).toHaveCount(0);
   expect(await boxes()).toEqual(compactBefore);
 
-  // A new backend process has checked nothing, and every check it starts meets an unavailable Host.
-  await holdSource(studio, 'check-fault');
+  // A new backend process has checked nothing, and every check it starts meets an unavailable Host, which says nothing
+  // about any run: the remembered statuses stay, drawn as seen, and the failure is one Problem.
+  const fault = await holdSource(studio, 'check-fault');
   await studio.stopBackend();
   await studio.startBackend();
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Problems 1', exact: true })).toBeVisible();
-  await expect(mapCard(page, 'evaluate-0').locator('[data-status-unread]').first()).toBeVisible();
-  await expect(seen).toHaveCount(0);
+  const problems = page.getByRole('button', { name: 'Problems 1', exact: true });
+  await expect(problems).toBeVisible();
+  await expect(compact.first()).toBeVisible();
+  const cards = await compact.count();
+  const listed = await steps.getByRole('treeitem').count();
+  await expect(compact.locator('[data-status-seen]')).toHaveCount(cards);
+  await expect(steps.locator('[data-status-seen]')).toHaveCount(listed);
+  await expect(page.locator('[data-map-card] [data-status-mark], nav [data-status-mark]')).toHaveCount(0);
   await expect(run).toBeDisabled();
+  await fault();
+  await problems.click();
+  await page.getByRole('dialog', { name: 'Problems', exact: true }).getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(seen).toHaveCount(0);
+  await expect(compact.locator('[data-status-mark]')).toHaveCount(cards);
+  await expect(steps.locator('[data-status-mark]')).toHaveCount(listed);
+  await expect(page.getByRole('button', { name: 'Problems 0', exact: true })).toBeVisible();
 });
