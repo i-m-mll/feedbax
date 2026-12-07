@@ -37,12 +37,12 @@ from feedbax.host.protocol import (
 from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot
 from feedbax.host.source import host_source
+from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
 
 def default_root() -> Path:
-    return Path(
-        os.environ.get("FEEDBAX_HOST_ROOT") or (Path.home() / ".feedbax" / "host")
-    ).expanduser()
+    """The Host root of this process's Studio home."""
+    return home_directory(HOST_ROOT_VARIABLE)
 
 
 def launch_host(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:

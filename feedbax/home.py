@@ -1,0 +1,28 @@
+"""The directories of a Studio home, which the process names in its environment.
+
+`feedbax.desktop.release.AppPaths.configure_studio` binds them; only the installed service binds the owner's home.
+Nothing here falls back to a default home.
+"""
+
+import os
+from pathlib import Path
+
+
+WEB_DATA_VARIABLE = "FEEDBAX_WEB_DATA"
+TRAJECTORIES_VARIABLE = "FEEDBAX_TRAJECTORIES_DIR"
+HOST_ROOT_VARIABLE = "FEEDBAX_HOST_ROOT"
+
+
+def home_directory(variable: str) -> Path:
+    """The directory `variable` names, refusing a process that named no Studio home."""
+    value = os.environ.get(variable)
+    if not value:
+        raise RuntimeError(
+            f"{variable} is not set: this process has no Studio home. Bind one with "
+            "AppPaths.resolve(instance_root=...).configure_studio(), or set the variable."
+        )
+    return Path(value).expanduser()
+
+
+def studio_data_root() -> Path:
+    return home_directory(WEB_DATA_VARIABLE)

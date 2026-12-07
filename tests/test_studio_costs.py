@@ -24,7 +24,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import encode_request
-from feedbax.persistence import paths
+from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.project_folder import ProjectFolder
@@ -42,7 +42,7 @@ def _studio(root: Path, steps: int) -> Iterator[tuple[TestClient, Path, str]]:
     """A Studio with a new home, and a new copy of the project, with the copy's Store and revision."""
     saved_project(steps, root / NAME)
     with pytest.MonkeyPatch.context() as patch, TemporaryDirectory(dir=root.parent) as home:
-        patch.setattr(paths, "STUDIO_DATA_ROOT", Path(home))
+        patch.setenv(WEB_DATA_VARIABLE, str(Path(home)))
         with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
             opened = client.get(_URL)
             assert opened.status_code == 200, opened.text
@@ -182,7 +182,7 @@ def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkey
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    monkeypatch.setattr(paths, "STUDIO_DATA_ROOT", tmp_path / "home")
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
         revision = client.get(_URL).json()["revision"]
         first = _plan(client, revision)

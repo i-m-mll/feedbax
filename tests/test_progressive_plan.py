@@ -17,7 +17,7 @@ from feedbax.contracts.jobs import StudioPlanStructure
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.jobs import JobService
-from feedbax.persistence import paths
+from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
@@ -31,7 +31,7 @@ from tests.test_studio_costs import _absent_host, _opened  # noqa: F401  (the fi
 
 @pytest.fixture(autouse=True)
 def _home(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "STUDIO_DATA_ROOT", tmp_path / "home")
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
 
 

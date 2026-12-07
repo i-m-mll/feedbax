@@ -41,7 +41,7 @@ from feedbax.web.api import (
     statistics,
     trajectories,
 )
-from feedbax.web.config import BASE_DIR
+from feedbax.home import studio_data_root
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
@@ -99,7 +99,7 @@ def create_app(
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
     ``rules`` is the origin of the rules process the Interface asks for structure draws."""
-    project_root = projects_dir if projects_dir is not None else BASE_DIR / "projects"
+    project_root = projects_dir if projects_dir is not None else studio_data_root() / "projects"
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):

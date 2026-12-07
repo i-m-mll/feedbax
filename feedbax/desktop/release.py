@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from feedbax.home import HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE
+
 RELEASE_SCHEMA = "feedbax.desktop.release.v1"
 SERVICE_PROTOCOL = 1
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
@@ -112,11 +114,13 @@ class AppPaths:
     def configure_studio(self, *, desktop: bool = True) -> None:
         """Bind the existing Studio authorities before loading its Python modules."""
         os.environ.update(
-            FEEDBAX_WEB_DATA=str(self.web),
-            FEEDBAX_TRAJECTORIES_DIR=str(self.state / "trajectories"),
+            **{
+                WEB_DATA_VARIABLE: str(self.web),
+                TRAJECTORIES_VARIABLE: str(self.state / "trajectories"),
+                HOST_ROOT_VARIABLE: str(self.host),
+            },
             FEEDBAX_EXPERIMENTS_CONFIG_DIR=str(self.config),
             FEEDBAX_RUNS_DIR=str(self.workspace / "runs"),
-            FEEDBAX_HOST_ROOT=str(self.host),
             JAX_PLATFORMS="cpu",
             TMPDIR=str(self.cache / "tmp"),
             PYTHONDONTWRITEBYTECODE="1",

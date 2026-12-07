@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from fastapi import HTTPException
 
-from feedbax.web.config import TRAJECTORIES_DIR
+from feedbax.web.config import trajectories_dir as home_trajectories_dir
 from feedbax.web.models.trajectory import DatasetInfo, TrajectoryMetadata
 
 _VALID_DATASET_RE = re.compile(r'^[A-Za-z0-9_-]+$')
@@ -36,14 +36,18 @@ _ALL_RETURNABLE_FIELDS = _TRAJECTORY_FIELDS | _SCALAR_FIELDS
 class TrajectoryService:
     """Loads NPZ trajectory files, caches handles, and serves queries."""
 
-    def __init__(self, trajectories_dir: Path = TRAJECTORIES_DIR) -> None:
-        self._dir = trajectories_dir
+    def __init__(self, trajectories_dir: Path | None = None) -> None:
+        self._named_dir = trajectories_dir
         # (resolved_path, mtime) -> NpzFile handle
         self._cache: dict[tuple[str, float], np.lib.npyio.NpzFile] = {}
         # dataset name -> TrajectoryMetadata
         self._metadata_cache: dict[str, TrajectoryMetadata] = {}
         # dataset name -> {body_idx: ndarray, task_type: ndarray}
         self._filter_cache: dict[str, dict[str, np.ndarray]] = {}
+
+    @property
+    def _dir(self) -> Path:
+        return self._named_dir if self._named_dir is not None else home_trajectories_dir()
 
     # ------------------------------------------------------------------
     # Public API
