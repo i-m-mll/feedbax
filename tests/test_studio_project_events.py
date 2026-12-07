@@ -13,6 +13,7 @@ from feedbax.contracts.jobs import StudioJobEvent, StudioJobEventHistory
 from feedbax.contracts.studio_project import StudioProjectRevision
 from feedbax.host import HostError
 from feedbax.web.api import jobs
+from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.web.services.project_folder import ProjectFolderNotFound
 from tests.support.hang import HANG_SECONDS
 
@@ -56,6 +57,7 @@ class _FolderObservations:
     def __init__(self, folders: dict[str, StudioProjectRevision]) -> None:
         self.revisions = folders
         self.fingerprints = dict.fromkeys(folders, 0)
+        self.step_events = PlanStepEvents()
 
     def fingerprint(self, project_id):
         if project_id not in self.revisions:

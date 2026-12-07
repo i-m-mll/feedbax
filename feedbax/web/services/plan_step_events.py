@@ -16,16 +16,21 @@ class PlanStepEvents:
 
     def __init__(self) -> None:
         self._lock = Lock()
-        self._queues: dict[int, tuple[frozenset[str], deque[StudioPlanStepCompiled]]] = {}
+        self._queues: dict[int, tuple[frozenset[str], deque[StudioPlanStepCompiled], Callable[[], None]]] = {}
         self._numbers = count()
 
     @contextmanager
-    def subscribed(self, folders: Iterable[str]) -> Iterator[Callable[[], list[StudioPlanStepCompiled]]]:
-        """While entered, a function that takes the events queued since it was last called."""
+    def subscribed(
+        self, folders: Iterable[str], wake: Callable[[], None] = lambda: None,
+    ) -> Iterator[Callable[[], list[StudioPlanStepCompiled]]]:
+        """While entered, a function that takes the events queued since it was last called.
+
+        ``wake`` is called, on the publishing thread, after each event is queued.
+        """
         queue: deque[StudioPlanStepCompiled] = deque()
         with self._lock:
             number = next(self._numbers)
-            self._queues[number] = frozenset(folders), queue
+            self._queues[number] = frozenset(folders), queue, wake
 
         def drain() -> list[StudioPlanStepCompiled]:
             with self._lock:
@@ -40,7 +45,11 @@ class PlanStepEvents:
                 del self._queues[number]
 
     def publish(self, event: StudioPlanStepCompiled) -> None:
+        woken: list[Callable[[], None]] = []
         with self._lock:
-            for folders, queue in self._queues.values():
+            for folders, queue, wake in self._queues.values():
                 if event.project_id in folders:
                     queue.append(event)
+                    woken.append(wake)
+        for wake in woken:
+            wake()
