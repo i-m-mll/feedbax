@@ -70,7 +70,7 @@ COUNTED = (
     "feedbax.expression_compile:compile_expression",
     "feedbax.contracts.project:apply_differences",
     "feedbax.contracts.project:check_typed_payload",
-    "feedbax.execution.trial_resolution:_content",
+    "feedbax.contracts.identity:content_digest",
     "feedbax.contracts.request_identity:restore_encoded_spec",
     "feedbax.contracts.request_identity:encode_request",
     "feedbax.objectives.document:compile_objective",

@@ -667,8 +667,8 @@ def apply_override_patches(
     *,
     error_context: Literal["override", "delta"] = "override",
 ) -> dict[str, Any]:
-    """Apply ordered ``OverridePatch`` records to a deep copy of ``payload``."""
-    result = deepcopy(payload)
+    """Apply ordered ``OverridePatch`` records to a copy of ``payload`` that shares what they do not change."""
+    result = copy(payload)
     for raw_patch in patches:
         patch = (
             raw_patch
@@ -685,7 +685,7 @@ def apply_override_patch_in_place(
     *,
     error_context: Literal["override", "delta"] = "override",
 ) -> None:
-    """Apply one validated patch to an owned payload, copying any inserted value."""
+    """Apply one validated patch to an owned payload."""
     apply_value_patch_in_place(
         root, patch.path.split("."), patch.op, patch.value, path=patch.path, error_context=error_context, by_id=True,
     )
@@ -804,7 +804,7 @@ def _patch_copy(
     parts = patch.path.split(".")
     result = copy(root)
     parent = _resolve_patch_parent(
-        result, parts, path=patch.path, error_context="override", copy_path=True, by_id=by_id,
+        result, parts, path=patch.path, error_context="override", by_id=by_id,
     )
     _apply_patch_target(
         parent, parts[-1], patch.op, patch.value, patch.path, "override",
@@ -963,12 +963,12 @@ def _apply_patch_target(
     if op == "add" and isinstance(parent, list) and (
         leaf == "-" or (not by_id or member_ids(parent) is None) and leaf.isdigit() and int(leaf) == len(parent)
     ):
-        parent.append(deepcopy(value))
+        parent.append(value)
         return
     key = resolve_segment(parent, leaf, path=path, by_id=by_id)
     if op == "add":
         if isinstance(parent, list) and key is not None:
-            parent.insert(key, deepcopy(value))
+            parent.insert(key, value)
             return
         if key is not None:
             if error_context == "delta":
@@ -976,7 +976,7 @@ def _apply_patch_target(
             raise ValueError(f"override add patch path already exists: {path!r}")
         if not isinstance(parent, dict):
             raise ValueError(f"patch path cannot set segment {leaf!r}: {path!r}")
-        parent[leaf] = deepcopy(value)
+        parent[leaf] = value
         return
     if key is None:
         if allow_absent_remove and op == "remove" and isinstance(parent, dict):
@@ -987,7 +987,7 @@ def _apply_patch_target(
             raise ValueError(f"override replace patch targets a missing key/index: {path!r}")
         raise ValueError(f"override remove patch targets a missing key/index: {path!r}")
     if op == "replace":
-        parent[key] = deepcopy(value)
+        parent[key] = value
     else:
         del parent[key]
 
@@ -998,9 +998,12 @@ def _resolve_patch_parent(
     *,
     path: str,
     error_context: Literal["override", "delta"],
-    copy_path: bool = False,
     by_id: bool = False,
 ) -> Any:
+    """The parent of the path's leaf, with ``root``'s containers along the path replaced by copies of them.
+
+    A patch therefore changes ``root`` and the copies only, never a value that ``root`` shares with another tree.
+    """
     if not parts:
         raise ValueError(f"patch path must be non-empty: {path!r}")
     current = root
@@ -1010,7 +1013,7 @@ def _resolve_patch_parent(
             prefix = "delta path" if error_context == "delta" else "patch path"
             raise ValueError(f"{prefix} cannot traverse missing segment {part!r}: {path!r}")
         child = current[key]
-        if copy_path and isinstance(child, (dict, list)):
+        if isinstance(child, (dict, list)):
             child = copy(child)
             current[key] = child
         current = child

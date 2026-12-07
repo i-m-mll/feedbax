@@ -32,6 +32,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.graph import GraphSpec
+from feedbax.contracts.identity import content_digest, optional_digest
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
@@ -819,14 +820,15 @@ def resolve_authored_evaluation_task(
             elif relative and (isinstance(task, StoredTaskDocument) or relative.startswith("params.")):
                 content = stored_project_value(task, keep_explicit=True)
                 assert isinstance(content, dict)
+                edited = {"task": content}
                 apply_stored_patch_in_place(
-                    {"task": content}, edit,
+                    edited, edit,
                     expression_site=lambda path: stored_expression_site(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:])
                     if isinstance(task, StoredTaskDocument) else None,
                     keyed_collection=lambda path: isinstance(task, StoredTaskDocument)
                     and bool(path) and stored_keyed_collection(STORED_TASK_DOCUMENT_SCHEMA_ID, path[1:]),
                 )
-                task = type(task).model_validate(content)
+                task = type(task).model_validate(edited["task"])
             else:
                 raise ValueError("expected an addressed Task edit")
         except (ValueError, KeyError, OverflowError) as error:
@@ -1191,17 +1193,9 @@ type _DocumentStamp = tuple[str, str | None]
 class _AuthoredInputs:
     def __init__(self, project: Project):
         self.project = project
-        self._documents: dict[str, str | None] = {}
-        self._steps: dict[str, str] = {}
 
     def document_stamp(self, name: str) -> str | None:
-        if name not in self._documents:
-            document = self.project.documents.get(name)
-            self._documents[name] = (
-                sha256_bytes(document.model_dump_json(exclude_unset=True).encode())
-                if document is not None else None
-            )
-        return self._documents[name]
+        return optional_digest(self.project.documents.get(name))
 
     def step_chain(self, name: str) -> tuple[tuple[str, str | None], ...]:
         chain = {}
@@ -1210,11 +1204,7 @@ class _AuthoredInputs:
             if step is None:
                 chain[name] = None
                 break
-            if name not in self._steps:
-                self._steps[name] = sha256_bytes(
-                    step.model_dump_json(exclude_unset=True).encode()
-                )
-            chain[name] = self._steps[name]
+            chain[name] = content_digest(step)
             if not isinstance(step.base, StepBase):
                 break
             name = step.base.step
@@ -1353,7 +1343,7 @@ def _with_producer_model(
     document_pointers: Mapping[str, str], *, components: ComponentRegistry | None = None,
 ) -> Payload:
     data = StoredModelDocument.from_lowered(model.model, components).model_dump(mode="json", exclude_unset=True)
-    draft = deepcopy(payload)
+    draft = dict(payload)
     main = trial_model_path(payload)
     apply_value_patch_in_place(draft, main, "replace", data, path=pointer(main))
     for slot, name in document_ids.items():

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
+from copy import copy
 import re
 from typing import Any
 
@@ -56,7 +56,7 @@ def apply_composition_deltas(
     apply_patch: Callable[[dict[str, Any], OverridePatch], None] = apply_override_patch_in_place,
 ) -> tuple[dict[str, Any], dict[str, str], set[str]]:
     """Apply ordered layers and refuse unacknowledged ancestor overrides."""
-    result = deepcopy(payload)
+    result = copy(payload)
     written = set(ancestor_written_paths or ())
     attribution: dict[str, str] = {}
     current_schema = _payload_schema_identity(result)

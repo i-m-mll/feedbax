@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
-from copy import deepcopy
 from functools import cache, lru_cache, partial
 from types import MappingProxyType, UnionType
 from typing import Annotated, Any, TYPE_CHECKING, TypeAliasType, Union, get_args, get_origin
@@ -25,7 +24,7 @@ from feedbax.contracts.model_attachment import SetField
 from feedbax.contracts.objective_document import ObjectiveTerm, StoredObjectiveTerm
 from feedbax.contracts.project import (
     Differences, ExternalBase, InlineBase, OrderDocumentMembers, Payload, RootDocument, SetDocumentValue, Step,
-    apply_differences, json_pointer_parts,
+    SharedCopy, apply_differences, json_pointer_parts,
 )
 from feedbax.contracts.project_sweep import AxisValue, NamedAxis, SetValue, Sweep, SweepException, sweep_refines_parent
 from feedbax.contracts.rollout import ROLLOUT_TYPE
@@ -499,17 +498,16 @@ def declared_basis(
     if not isinstance(projected, dict):
         return base
 
-    result = deepcopy(base)
+    result = SharedCopy(base)
     for path in missing:
         candidate: JsonValue = projected
         for part in path:
             candidate = candidate.get(part) if isinstance(candidate, dict) else None
         if candidate is not None:
-            target = result
-            for part in path[:-1]:
-                target = target[part]
+            target = result.object_at(path[:-1])
+            assert target is not None
             target[path[-1]] = candidate
-    return result
+    return result.root
 
 
 def apply_document_differences(

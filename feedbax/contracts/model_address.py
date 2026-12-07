@@ -264,15 +264,12 @@ class ModelAddress(_AddressRecord):
         return self
 
     def to_text(self) -> str:
-        """Encode the relative address with the shared canonical JSON codec."""
-        return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
+        """Encode the relative address with the shared canonical JSON codec, once per distinct address."""
+        return _address_text(self)
 
     @classmethod
     def from_text(cls, text: str) -> ModelAddress:
-        address = strict_model_validate_json(cls, text)
-        if address.to_text() != text:
-            raise ValueError("Model address text must be canonical JSON")
-        return address
+        return _text_address(text) if cls is ModelAddress else _read_text(cls, text)
 
     def to_authored_text(self) -> str:
         """Encode the relative address for authored documents and expressions."""
@@ -346,6 +343,23 @@ class ModelAddress(_AddressRecord):
         if address.to_authored_text() != text:
             raise ValueError("Model address must use canonical authored text")
         return address
+
+
+@lru_cache(maxsize=8192)
+def _address_text(address: ModelAddress) -> str:
+    return canonical_json_v2_bytes(address.model_dump(mode="json")).decode("utf-8")
+
+
+def _read_text(cls: type[ModelAddress], text: str) -> ModelAddress:
+    address = strict_model_validate_json(cls, text)
+    if address.to_text() != text:
+        raise ValueError("Model address text must be canonical JSON")
+    return address
+
+
+@lru_cache(maxsize=8192)
+def _text_address(text: str) -> ModelAddress:
+    return _read_text(ModelAddress, text)
 
 
 def _authored_tokens(text: str) -> deque[str]:
