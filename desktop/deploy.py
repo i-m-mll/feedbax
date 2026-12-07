@@ -36,7 +36,7 @@ import post_merge  # noqa: E402
 from fixture import installed as installed_fixtures  # noqa: E402
 from install import COMMAND_GUARD, INSTALL_LIMIT, gui_processes  # noqa: E402
 from seal import (  # noqa: E402
-    FIXTURE_PREFIX, LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, RELEASE_SCHEMA, STAGED_BUNDLE, discard,
+    FIXTURE_PREFIX, MANIFEST, PRODUCTION_BUNDLE_ID, RELEASE_SCHEMA, RUNTIME_BUNDLE, STAGED_BUNDLE, discard,
     installation_path, sha256,
 )
 
@@ -52,6 +52,8 @@ BUILD_LIMIT = 5400
 ENVIRONMENT_LIMIT = 600
 """Installing a checkout's Bun environment, which may download packages."""
 PACKAGER = ("uv", "run", "--no-project", "--with", "packaging==26.3", "python")
+INSTALLER = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('install', run_name='__main__')"
+"""How the launcher's `install` runs a release's installer (`service.rs`)."""
 BUILDING = ".studio-package-"
 """The prefix of `package.py build`'s unfinished stage beside its output."""
 
@@ -311,10 +313,21 @@ class Effects:
         return gui_processes(self.app) if self.app.exists() else []
 
     def install(self, release: Release) -> dict:
-        """Run the staged release's own installer, which never moves it."""
+        """Run the staged release's own installer, which never moves it, as its launcher's `install` runs it.
+
+        The installer runs on the build's copy of the release's runtime instead of the staged bundle's: macOS scans
+        the runtime the first time its Python runs at a new path, and every staged release has a new path.
+        """
+        contents = release.bundle / "Contents"
+        manifest = json.loads((contents / MANIFEST).read_bytes())
+        python = self.runtime / manifest["components"]["runtime"]["key"] / Path(
+            manifest["resources"]["python"],
+        ).relative_to(RUNTIME_BUNDLE)
         output = subprocess.run(
-            [release.bundle / "Contents" / LAUNCHER, "install", "--release", release.directory, "--jobs", "defer"],
-            check=True, capture_output=True, text=True, timeout=INSTALL_LIMIT + COMMAND_GUARD,
+            [python, "-I", "-B", "-c", INSTALLER, contents / manifest["resources"]["installer"],
+             "install", "--release", release.directory, "--jobs", "defer"],
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, check=True, capture_output=True, text=True,
+            timeout=INSTALL_LIMIT + COMMAND_GUARD,
         )
         return json.loads(output.stdout.strip().splitlines()[-1])
 
