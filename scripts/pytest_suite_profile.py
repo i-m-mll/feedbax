@@ -90,6 +90,7 @@ class TaggedProcesses:
         self.cpu: dict[int, float] = {}
         self.roles: dict[int, str] = {}
         self.ended_cpu: Counter[str] = Counter()
+        self.ended: Counter[str] = Counter()
         self.seen = 0
         self.test: str | None = None
         self.servers: dict[str, list[str]] = defaultdict(list)
@@ -148,7 +149,9 @@ class TaggedProcesses:
                     memory += self.memory(pid)
                 except (psutil.Error, OSError):
                     if pid in self.cpu:
-                        self.ended_cpu[self.roles.pop(pid)] += self.cpu.pop(pid)
+                        role = self.roles.pop(pid)
+                        self.ended_cpu[role] += self.cpu.pop(pid)
+                        self.ended[role] += 1
                     del self.tracked[pid]
                     continue
                 if self.test is not None and role in SERVER_ROLES and self.roles.get(pid) != role:
@@ -157,12 +160,14 @@ class TaggedProcesses:
                 self.cpu[pid] = times.user + times.system
             self.peak_memory = max(self.peak_memory, memory)
 
-    def by_role(self) -> Counter[str]:
+    def by_role(self) -> tuple[Counter[str], Counter[str]]:
+        """CPU and count of every process seen so far, by its role."""
         with self.lock:
-            total = Counter(self.ended_cpu)
-            for pid, cpu in self.cpu.items():
-                total[self.roles[pid]] += cpu
-            return total
+            cpu, count = Counter(self.ended_cpu), Counter(self.ended)
+            for pid, seconds in self.cpu.items():
+                cpu[self.roles[pid]] += seconds
+                count[self.roles[pid]] += 1
+            return cpu, count
 
 
 class Meter:
@@ -171,21 +176,25 @@ class Meter:
     def __init__(self, tagged: TaggedProcesses):
         self.tagged = tagged
 
-    def read(self) -> tuple[float, Counter[str]]:
+    def read(self) -> tuple[float, tuple[Counter[str], Counter[str]]]:
         self.tagged.sample()
         return _rusage_seconds(resource.RUSAGE_SELF), self.tagged.by_role()
 
     @staticmethod
     def between(start, stop) -> dict:
         own = stop[0] - start[0]
-        roles = {role: cpu - start[1][role] for role, cpu in stop[1].items()}
-        roles = {role: cpu for role, cpu in sorted(roles.items(), key=lambda item: -item[1]) if cpu > 0}
-        spawned = sum(roles.values())
+        (cpu_before, count_before), (cpu, count) = start[1], stop[1]
+        roles = {
+            role: {"cpu_seconds": seconds - cpu_before[role], "processes": count[role] - count_before[role]}
+            for role, seconds in cpu.items()
+        }
+        roles = {role: row for role, row in roles.items() if row["cpu_seconds"] > 0 or row["processes"] > 0}
+        spawned = sum(row["cpu_seconds"] for row in roles.values())
         return {
             "cpu_seconds": own + spawned,
             "own_cpu_seconds": own,
             "spawned_cpu_seconds": spawned,
-            "spawned_cpu_seconds_by_role": roles,
+            "spawned_by_role": roles,
         }
 
 
@@ -321,7 +330,7 @@ class SuiteProfiler:
         """CPU since this process started, with that of its workers, Hosts and job workers."""
         self.tagged.stop()
         return {
-            **Meter.between((0.0, Counter()), self.meter.read()),
+            **Meter.between((0.0, (Counter(), Counter())), self.meter.read()),
             "collection_cpu_seconds": self.collection_cpu_seconds,
             "tagged_processes": self.tagged.seen,
         }

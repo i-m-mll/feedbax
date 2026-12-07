@@ -172,9 +172,10 @@ def test_idle():
     assert 0.9 < detached["spawned_cpu_seconds"] < 2.0
     assert 0.9 < untagged["spawned_cpu_seconds"] < 2.0
     for test in (detached, untagged):
-        roles = test["spawned_cpu_seconds_by_role"]
-        assert roles["python3 -c" if Path(sys.executable).name == "python3" else f"{Path(sys.executable).name} -c"] > 0.9
-        assert sum(roles.values()) == pytest.approx(test["spawned_cpu_seconds"])
+        roles = test["spawned_by_role"]
+        burner = roles[f"{Path(sys.executable).name} -c"]
+        assert burner["cpu_seconds"] > 0.9 and burner["processes"] >= 1
+        assert sum(row["cpu_seconds"] for row in roles.values()) == pytest.approx(test["spawned_cpu_seconds"])
     assert idle["cpu_seconds"] < 0.5
     assert data["cpu"]["cpu_seconds"] > detached["cpu_seconds"]
 
