@@ -28,7 +28,13 @@ const SERVICE_PROTOCOL: u32 = 1;
 const CONTROL: &str = "http://localhost/_desktop";
 /// Longer than the Service allows a project's packages to be prepared and its backend to answer.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(600);
-const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longer than the Service allows its jobs to settle before it answers a stop.
+const STOP_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
+/// A guard against a hang between registration and the helper taking `owner.lock`, which includes one Python start for the helper's paths.
+const REGISTRATION_GUARD: Duration = Duration::from_secs(60);
+/// A guard against a starting or stopping service that never changes state; not an estimate of a start.
+const STATE_GUARD: Duration = Duration::from_secs(600);
+const POLL: Duration = Duration::from_millis(100);
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -173,8 +179,13 @@ impl Release {
         command
     }
 
-    pub fn call(&self, action: &str, args: &[&str]) -> Result<Value> {
-        let output = self.command(action).args(args).output()?;
+    fn call(&self, action: &str, args: &[&str], owner: Option<&File>) -> Result<Value> {
+        let mut command = self.command(action);
+        command.args(args);
+        if let Some(owner) = owner {
+            pass_owner(&mut command, owner);
+        }
+        let output = command.output()?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!("Studio {action} failed: {}", stderr.trim()).into());
@@ -183,7 +194,7 @@ impl Release {
     }
 
     pub fn paths(&self) -> Result<Paths> {
-        Ok(serde_json::from_value(self.call("paths", &[])?)?)
+        Ok(serde_json::from_value(self.call("paths", &[], None)?)?)
     }
 
     fn registration(&self) -> objc2::rc::Retained<SMAppService> {
@@ -281,13 +292,15 @@ impl Release {
         format!("gui/{}/{}", unsafe { libc::getuid() }, self.agent)
     }
 
+    /// Registers the launchd job and returns once it holds `owner.lock` or its socket answers.
     fn activate(&self, paths: &Paths) -> Result<&'static str> {
+        let control = Control::new(self, paths)?;
         let registered = self.registration_status() == "enabled";
         let status = self.register()?;
-        if registered
-            && status == "enabled"
-            && Control::new(self, paths)?.health()? == Health::Unavailable
-        {
+        if status != "enabled" {
+            return Ok(status);
+        }
+        if registered && matches!(control.state()?, ServiceState::Unavailable) {
             let output = Command::new("/bin/launchctl")
                 .args(["kickstart", &self.agent_label()])
                 .output()?;
@@ -298,6 +311,16 @@ impl Release {
                 )
                 .into());
             }
+        }
+        let state = control.await_state(REGISTRATION_GUARD, |state| {
+            !matches!(state, ServiceState::Unavailable)
+        })?;
+        if matches!(state, ServiceState::Unavailable) {
+            return Err(format!(
+                "launchd did not start the Studio service within {} s of its registration",
+                REGISTRATION_GUARD.as_secs()
+            )
+            .into());
         }
         Ok(status)
     }
@@ -310,7 +333,7 @@ impl Release {
         if paths.control.join("installation.json").exists() {
             return Ok(json!({"status": "recovery_required"}));
         }
-        self.call("stop", &["--disposition", "checkpoint"])
+        Control::new(self, &paths)?.request_stop("checkpoint")
     }
 
     pub fn activity_activation(&self, paths: &Paths) -> Result<File> {
@@ -321,34 +344,16 @@ impl Release {
         Ok(guard)
     }
 
-    fn stop_locked(&self, disposition: &str) -> Result<Value> {
-        let result = if self.call("health", &[])?["status"] == "unavailable" {
-            self.call("retire-host", &["--disposition", disposition])?
-        } else {
-            self.call("stop", &["--disposition", disposition])?
-        };
-        if result["status"] == "ready_to_stop" {
-            let deadline = Instant::now() + Duration::from_secs(8);
-            loop {
-                if self.call("health", &[])?["status"] == "unavailable" {
-                    break;
-                }
-                if Instant::now() >= deadline {
-                    return Err(
-                        "Studio settled its jobs but did not exit before the deadline".into(),
-                    );
-                }
-                thread::sleep(Duration::from_millis(125));
-            }
-        }
-        Ok(result)
-    }
-
     fn serve(&self) -> Result<()> {
         install_stop_handlers()?;
-        let result = self.run_background();
+        let paths = self.paths()?;
+        let owner = match take_owner(&paths.control) {
+            Err(_) if background_stop_requested() => return Ok(()),
+            owner => owner?,
+        };
+        let result = self.run_background(&paths, &owner);
         if result.is_err() && background_stop_requested() {
-            match self.call("retire-host", &["--disposition", "interrupt"]) {
+            match self.call("retire-host", &["--disposition", "interrupt"], Some(&owner)) {
                 Ok(outcome) if outcome["status"] == "ready_to_stop" => {}
                 outcome => {
                     eprintln!("Could not release the Studio background runtime: {outcome:?}")
@@ -360,13 +365,13 @@ impl Release {
         result
     }
 
-    fn run_background(&self) -> Result<()> {
-        let paths = self.paths()?;
+    fn run_background(&self, paths: &Paths, owner: &File) -> Result<()> {
         let logs = &paths.logs;
-        fs::create_dir_all(&logs)?;
-        let activity = crate::background_activity::Menu::new(self, &paths)?;
-        let mut child = self
-            .command("serve")
+        fs::create_dir_all(logs)?;
+        let activity = crate::background_activity::Menu::new(self, paths)?;
+        let mut serve = self.command("serve");
+        pass_owner(&mut serve, owner);
+        let mut child = serve
             .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -405,19 +410,46 @@ struct HealthReply {
     installed_path: PathBuf,
 }
 
-#[derive(Debug, PartialEq)]
-enum Health {
-    Ready,
-    Stopping,
+/// The Service as judged from its control socket and `owner.lock`.
+#[derive(Debug)]
+enum ServiceState {
+    /// The socket answers for this release; the reply is passed through.
+    Ready(Value),
+    Stopping(Value),
+    /// The socket answers for another release.
+    Mismatch(Value),
+    /// The socket is silent and the launchd job holds `owner.lock`: before the socket opens or after it closes.
+    Starting,
+    /// The socket is silent and `owner.lock` is free.
     Unavailable,
-    Mismatch,
 }
 
-/// The shell's client of the Service's owner-only socket.
+impl ServiceState {
+    fn status(&self) -> &'static str {
+        match self {
+            Self::Ready(_) => "ready",
+            Self::Stopping(_) => "stopping",
+            Self::Mismatch(_) => "release_mismatch",
+            Self::Starting => "starting",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    fn report(&self) -> Value {
+        match self {
+            Self::Ready(reply) | Self::Stopping(reply) => reply.clone(),
+            Self::Mismatch(reply) => json!({"status": self.status(), "service": reply}),
+            Self::Starting | Self::Unavailable => json!({"status": self.status()}),
+        }
+    }
+}
+
+/// The shell's client of the Service's owner-only socket, and the one judge of its state.
 struct Control {
     client: Client,
     release: String,
     contents: PathBuf,
+    owner: PathBuf,
 }
 
 impl Control {
@@ -429,40 +461,114 @@ impl Control {
                 .build()?,
             release: paths.release.clone(),
             contents: release.contents.clone(),
+            owner: paths.control.join("owner.lock"),
         })
     }
 
-    fn health(&self) -> Result<Health> {
+    fn state(&self) -> Result<ServiceState> {
         let request = self
             .client
             .get(format!("{CONTROL}/health"))
             .timeout(Duration::from_secs(1));
         let Ok(response) = request.send() else {
-            return Ok(Health::Unavailable);
-        };
-        let reply: HealthReply = response.error_for_status()?.json()?;
-        Ok(
-            if reply.release != self.release
-                || reply.protocol != SERVICE_PROTOCOL
-                || reply.installed_path != self.contents
-            {
-                Health::Mismatch
-            } else if reply.status == "ready" {
-                Health::Ready
+            return Ok(if owner_held(&self.owner)? {
+                ServiceState::Starting
             } else {
-                Health::Stopping
+                ServiceState::Unavailable
+            });
+        };
+        let reply: Value = response.error_for_status()?.json()?;
+        let health = HealthReply::deserialize(&reply)?;
+        Ok(
+            if health.release != self.release
+                || health.protocol != SERVICE_PROTOCOL
+                || health.installed_path != self.contents
+            {
+                ServiceState::Mismatch(reply)
+            } else if health.status == "ready" {
+                ServiceState::Ready(reply)
+            } else {
+                ServiceState::Stopping(reply)
             },
         )
     }
 
-    fn await_start(&self) -> Result<Health> {
-        let deadline = Instant::now() + START_TIMEOUT;
+    /// Reads the state until `settled` accepts it or `guard` elapses, and returns the last reading.
+    fn await_state(
+        &self,
+        guard: Duration,
+        mut settled: impl FnMut(&ServiceState) -> bool,
+    ) -> Result<ServiceState> {
+        let deadline = Instant::now() + guard;
         loop {
-            let health = self.health()?;
-            if health != Health::Unavailable || Instant::now() >= deadline {
-                return Ok(health);
+            let state = self.state()?;
+            if settled(&state) || Instant::now() >= deadline {
+                return Ok(state);
             }
-            thread::sleep(Duration::from_millis(150));
+            thread::sleep(POLL);
+        }
+    }
+
+    /// The first of: ready, stopping, another release, a start that failed (`Unavailable` after `Starting`), or the last reading at `guard`.
+    fn await_started(&self, guard: Duration) -> Result<ServiceState> {
+        let mut started = false;
+        self.await_state(guard, |state| match state {
+            ServiceState::Starting => {
+                started = true;
+                false
+            }
+            ServiceState::Unavailable => started,
+            _ => true,
+        })
+    }
+
+    fn request_stop(&self, disposition: &str) -> Result<Value> {
+        Ok(self
+            .client
+            .post(format!("{CONTROL}/stop"))
+            .timeout(STOP_REQUEST_TIMEOUT)
+            .json(&json!({"disposition": disposition}))
+            .send()?
+            .error_for_status()?
+            .json()?)
+    }
+
+    /// Stops the Service from any state. `ready_to_stop` means the socket is silent, `owner.lock` is free and `retire` released the Host.
+    fn stop(&self, disposition: &str, mut retire: impl FnMut() -> Result<Value>) -> Result<Value> {
+        loop {
+            let state = self.state()?;
+            let waiting = match state {
+                ServiceState::Ready(_) => {
+                    let reply = self.request_stop(disposition)?;
+                    if reply["status"] != "ready_to_stop" {
+                        return Ok(reply);
+                    }
+                    "exit after settling its jobs"
+                }
+                ServiceState::Stopping(_) => "finish stopping",
+                ServiceState::Starting => "finish starting",
+                ServiceState::Mismatch(_) => return Ok(state.report()),
+                ServiceState::Unavailable => {
+                    let reply = retire()?;
+                    if reply["status"] != "owner_held" {
+                        return Ok(reply);
+                    }
+                    continue;
+                }
+            };
+            let exiting = !matches!(state, ServiceState::Starting);
+            let settled = |next: &ServiceState| match next {
+                ServiceState::Unavailable => true,
+                ServiceState::Starting => false,
+                _ => !exiting,
+            };
+            if !settled(&self.await_state(STATE_GUARD, settled)?) {
+                return Err(format!(
+                    "The Studio service did not {waiting} within {} s",
+                    STATE_GUARD.as_secs()
+                )
+                .into());
+            }
         }
     }
 }
@@ -548,35 +654,38 @@ impl Installed {
         if self.paths.control.join("installation.json").exists() {
             return Err(Unready::RecoveryRequired);
         }
-        let mut health = self.control.health()?;
-        if health == Health::Unavailable {
+        let mut state = self.control.state()?;
+        if matches!(state, ServiceState::Unavailable) {
             match self.release.activate(&self.paths)? {
-                "enabled" => health = self.control.await_start()?,
+                "enabled" => {}
                 "requires_approval" => return Err(Unready::RequiresApproval),
                 _ => return Err(Unready::Unavailable),
             }
         }
-        match health {
-            Health::Ready => Ok(Connected {
+        if matches!(state, ServiceState::Unavailable | ServiceState::Starting) {
+            state = self.control.await_started(STATE_GUARD)?;
+        }
+        match state {
+            ServiceState::Ready(_) => Ok(Connected {
                 control: &self.control,
                 _activation: activation,
             }),
-            Health::Stopping => Err(Unready::Stopping),
-            Health::Mismatch => Err(Unready::Mismatch),
-            Health::Unavailable => Err(Unready::Unavailable),
+            ServiceState::Stopping(_) => Err(Unready::Stopping),
+            ServiceState::Mismatch(_) => Err(Unready::Mismatch),
+            ServiceState::Starting | ServiceState::Unavailable => Err(Unready::Unavailable),
         }
     }
 
     /// An Activity ticket from the running Service, which is never started for one.
     pub fn activity_ticket(&self) -> Result<Ticket> {
         let activation = self.release.activity_activation(&self.paths)?;
-        match self.control.health()? {
-            Health::Ready => Connected {
+        match self.control.state()? {
+            ServiceState::Ready(_) => Connected {
                 control: &self.control,
                 _activation: activation,
             }
             .page_ticket(&json!({"activity": true})),
-            health => Err(format!("The Studio service is not ready: {health:?}").into()),
+            state => Err(format!("The Studio service is {}", state.status()).into()),
         }
     }
 }
@@ -670,6 +779,62 @@ fn activation_lock(paths: &Paths) -> Result<Option<File>> {
     }
 }
 
+/// Whether a process holds `owner.lock`, probed with a shared lock as `pidfile(3)` readers do.
+fn owner_held(path: &Path) -> Result<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        lock => lock?,
+    };
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return Ok(false);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(true)
+    } else {
+        Err(error.into())
+    }
+}
+
+/// Takes `owner.lock` for the life of the launchd job, waiting out a `retire-host` or a probe that holds it.
+fn take_owner(control: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(control.join("owner.lock"))?;
+    while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted || background_stop_requested() {
+            return Err(error.into());
+        }
+    }
+    Ok(lock)
+}
+
+/// Gives a Python child the job's `owner.lock` descriptor, as `--installation-fd` gives the installer's lock.
+fn pass_owner(command: &mut Command, owner: &File) {
+    let descriptor = owner.as_raw_fd();
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.arg("--owner-fd").arg(descriptor.to_string());
+}
+
 fn mutation_lock(paths: &Paths, descriptor: Option<RawFd>) -> Result<File> {
     let Some(descriptor) = descriptor else {
         return activation_lock(paths)?
@@ -753,17 +918,31 @@ pub fn cli(args: &[String]) -> Result<()> {
             json!({"status": release.activate(&paths)?})
         }
         ("unregister", []) => {
-            let _lock = mutation_lock(&release.paths()?, descriptor)?;
-            if release.call("health", &[])?["status"] != "unavailable" {
-                return Err("Stop the active Studio service before unregistering it".into());
+            let paths = release.paths()?;
+            let _lock = mutation_lock(&paths, descriptor)?;
+            if let state @ (ServiceState::Ready(_) | ServiceState::Stopping(_)) =
+                Control::new(&release, &paths)?.state()?
+            {
+                return Err(format!(
+                    "Stop the Studio service before unregistering it: it is {}",
+                    state.status()
+                )
+                .into());
             }
             json!({"status": release.unregister()?})
         }
         ("registration", []) => json!({"status": release.registration_status()}),
-        ("health", _) | ("paths", []) => release.call(action, &rest)?,
+        ("paths", []) => release.call("paths", &[], None)?,
+        ("health", []) => Control::new(&release, &release.paths()?)?.state()?.report(),
+        ("health", ["--wait", guard]) => Control::new(&release, &release.paths()?)?
+            .await_started(Duration::try_from_secs_f64(guard.parse()?)?)?
+            .report(),
         ("stop", [disposition @ ("defer" | "checkpoint" | "force")]) => {
-            let _lock = mutation_lock(&release.paths()?, descriptor)?;
-            let stopped = release.stop_locked(disposition)?;
+            let paths = release.paths()?;
+            let _lock = mutation_lock(&paths, descriptor)?;
+            let stopped = Control::new(&release, &paths)?.stop(disposition, || {
+                release.call("retire-host", &["--disposition", disposition], None)
+            })?;
             if stopped["status"] == "ready_to_stop" && descriptor.is_none() {
                 release.unregister()?;
             }
@@ -787,21 +966,42 @@ mod tests {
     use std::{
         io::{BufRead, BufReader},
         os::unix::net::{UnixListener, UnixStream},
-        sync::atomic::AtomicU64,
+        sync::{atomic::AtomicU64, Arc},
     };
 
     const OPENING: &str = r#"{"state":"opening","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","identity":[1,2]}}"#;
     const READY: &str = r#"{"state":"ready","origin":"http://127.0.0.1:41000","generation":"g","ticket":"token","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","identity":[1,2]},"declaration":"/projects/reach/Reach.feedbax"}"#;
+
+    /// What the fake Service's socket and `owner.lock` show, which the test changes.
+    #[derive(Default)]
+    struct Shown {
+        /// The status its health reply gives, or `None` for a socket that closes each connection unanswered.
+        answer: Option<&'static str>,
+        owner: Option<File>,
+        stopped: Option<String>,
+    }
 
     /// A Service that answers each connection once, sending each ticket state when the test releases it.
     struct Service {
         directory: PathBuf,
         installed: Installed,
         states: mpsc::Sender<&'static str>,
+        shown: Arc<Mutex<Shown>>,
+        /// One message for each connection the socket closed unanswered.
+        polls: Mutex<mpsc::Receiver<()>>,
     }
 
     impl Service {
         fn start() -> Self {
+            Self::showing(Some("ready"), false)
+        }
+
+        /// A launchd job that holds `owner.lock` and has not opened its socket.
+        fn starting() -> Self {
+            Self::showing(None, true)
+        }
+
+        fn showing(status: Option<&'static str>, owner: bool) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let directory = std::env::temp_dir().join(format!(
                 "studio-{}-{}",
@@ -811,10 +1011,18 @@ mod tests {
             fs::create_dir(&directory).unwrap();
             let listener = UnixListener::bind(directory.join("service.sock")).unwrap();
             let (states, released) = mpsc::channel::<&'static str>();
+            let (polled, polls) = mpsc::channel();
+            let shown = Arc::new(Mutex::new(Shown::default()));
             let contents = directory.clone();
+            let serving = shown.clone();
             thread::spawn(move || {
                 for stream in listener.incoming() {
-                    answer(stream.unwrap(), &contents, &released);
+                    let stream = stream.unwrap();
+                    if serving.lock().unwrap().answer.is_none() {
+                        let _ = polled.send(());
+                        continue;
+                    }
+                    answer(stream, &contents, &released, &serving);
                 }
             });
             // Starting any process from this release fails: its interpreter does not exist.
@@ -832,11 +1040,42 @@ mod tests {
                 storage_id: [0; 16],
                 release: "release".into(),
             };
-            Self {
+            let service = Self {
                 installed: Installed::new(release, paths).unwrap(),
                 directory,
                 states,
+                shown,
+                polls: Mutex::new(polls),
+            };
+            service.show(status, owner);
+            service
+        }
+
+        fn show(&self, answer: Option<&'static str>, owner: bool) {
+            let mut shown = self.shown.lock().unwrap();
+            shown.answer = answer;
+            if owner && shown.owner.is_none() {
+                let lock = File::create(self.directory.join("owner.lock")).unwrap();
+                assert_eq!(
+                    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                    0
+                );
+                shown.owner = Some(lock);
+            } else if !owner {
+                shown.owner = None;
             }
+        }
+
+        /// Returns once the socket has closed `count` more connections unanswered.
+        fn await_polls(&self, count: usize) {
+            let polls = self.polls.lock().unwrap();
+            for _ in 0..count {
+                polls.recv().unwrap();
+            }
+        }
+
+        fn control(&self) -> &Control {
+            &self.installed.control
         }
 
         fn open(&self, grace: Duration, mut step: impl FnMut(&Step)) -> Vec<Step> {
@@ -861,13 +1100,19 @@ mod tests {
         }
     }
 
-    fn answer(mut stream: UnixStream, contents: &Path, states: &mpsc::Receiver<&'static str>) {
+    fn answer(
+        mut stream: UnixStream,
+        contents: &Path,
+        states: &mpsc::Receiver<&'static str>,
+        shown: &Mutex<Shown>,
+    ) {
         let mut request = BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         request.read_line(&mut line).unwrap();
         let health = line.starts_with("GET /_desktop/health ");
+        let stop = line.starts_with("POST /_desktop/stop ");
         assert!(
-            health || line.starts_with("POST /_desktop/ticket "),
+            health || stop || line.starts_with("POST /_desktop/ticket "),
             "{line}"
         );
         let mut length = 0;
@@ -881,16 +1126,32 @@ mod tests {
                 length = value.trim().parse().unwrap();
             }
         }
-        request.read_exact(&mut vec![0; length]).unwrap();
+        let mut body = vec![0; length];
+        request.read_exact(&mut body).unwrap();
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
             .unwrap();
         if health {
             let reply = json!({
-                "status": "ready", "release": "release", "protocol": SERVICE_PROTOCOL,
-                "installed_path": contents,
+                "status": shown.lock().unwrap().answer, "release": "release",
+                "protocol": SERVICE_PROTOCOL, "installed_path": contents,
             });
             stream.write_all(reply.to_string().as_bytes()).unwrap();
+            return;
+        }
+        if stop {
+            let disposition = serde_json::from_slice::<Value>(&body).unwrap()["disposition"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            shown.lock().unwrap().answer = Some("stopping");
+            let reply = json!({"status": "ready_to_stop", "disposition": disposition});
+            stream.write_all(reply.to_string().as_bytes()).unwrap();
+            drop(stream);
+            let mut shown = shown.lock().unwrap();
+            shown.answer = None;
+            shown.owner = None;
+            shown.stopped = Some(disposition);
             return;
         }
         while let Ok(state) = states.recv() {
@@ -898,6 +1159,90 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn a_held_owner_lock_with_a_silent_socket_reads_starting() {
+        let service = Service::starting();
+        assert_eq!(service.control().state().unwrap().status(), "starting");
+        service.show(None, false);
+        assert_eq!(service.control().state().unwrap().status(), "unavailable");
+    }
+
+    #[test]
+    fn a_start_is_awaited_until_the_socket_opens() {
+        let service = Service::starting();
+        let state = thread::scope(|scope| {
+            let waiting = scope.spawn(|| service.control().await_started(STATE_GUARD));
+            service.await_polls(3);
+            service.show(Some("ready"), true);
+            waiting.join().unwrap().unwrap()
+        });
+        assert_eq!(state.status(), "ready");
+    }
+
+    #[test]
+    fn a_start_fails_as_soon_as_the_lock_is_released_without_a_socket() {
+        let service = Service::starting();
+        let guard = Duration::from_secs(60);
+        let begun = Instant::now();
+        let state = thread::scope(|scope| {
+            let waiting = scope.spawn(|| service.control().await_started(guard));
+            service.await_polls(2);
+            service.show(None, false);
+            waiting.join().unwrap().unwrap()
+        });
+        assert_eq!(state.status(), "unavailable");
+        assert!(begun.elapsed() < guard / 4);
+    }
+
+    #[test]
+    fn stop_waits_for_a_starting_service_and_then_stops_it() {
+        let service = Service::starting();
+        let mut retired = 0;
+        let stopped = thread::scope(|scope| {
+            let stopping = scope.spawn(|| {
+                service.control().stop("defer", || {
+                    retired += 1;
+                    Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
+                })
+            });
+            service.await_polls(3);
+            service.show(Some("ready"), true);
+            stopping.join().unwrap().unwrap()
+        });
+        assert_eq!(stopped["status"], "ready_to_stop");
+        assert_eq!(retired, 1);
+        let shown = service.shown.lock().unwrap();
+        assert_eq!(shown.stopped.as_deref(), Some("defer"));
+        assert!(!owner_held(&service.directory.join("owner.lock")).unwrap());
+    }
+
+    #[test]
+    fn stop_of_an_absent_service_survives_a_start_during_the_call() {
+        let service = Service::showing(None, false);
+        let mut retired = 0;
+        let stopped = thread::scope(|scope| {
+            let stopping = scope.spawn(|| {
+                service.control().stop("defer", || {
+                    retired += 1;
+                    if retired == 1 {
+                        service.show(None, true);
+                        return Ok(json!({"status": "owner_held"}));
+                    }
+                    Ok(json!({"status": "ready_to_stop", "disposition": "defer"}))
+                })
+            });
+            service.await_polls(3);
+            service.show(Some("ready"), true);
+            stopping.join().unwrap().unwrap()
+        });
+        assert_eq!(stopped["status"], "ready_to_stop");
+        assert_eq!(retired, 2);
+        assert_eq!(
+            service.shown.lock().unwrap().stopped.as_deref(),
+            Some("defer")
+        );
     }
 
     fn opening() -> crate::opening::Opening {
