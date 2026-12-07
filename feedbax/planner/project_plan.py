@@ -2321,7 +2321,7 @@ def _encode_row(
                     )
         params_from: dict[str, VariationEdits] = {}
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trial_set" in spec.params:
-            settings = read_payload(RolloutParameters, spec.params)
+            settings = RolloutParameters.model_validate(spec.params)
             params_from["variation"] = settings.variation
 
             def patch_value(edit: OverridePatch) -> Payload:
