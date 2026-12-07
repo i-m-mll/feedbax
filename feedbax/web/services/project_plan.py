@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
-import gc
 from itertools import chain
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
-from threading import Event, Lock
+from threading import Event
 from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
@@ -1157,34 +1156,6 @@ def _labelled_operation_descriptor(
     return descriptor.model_copy(update={"coords": coords})
 
 
-_FIRST_READS = Lock()
-_first_reads = 0
-_usual_threshold = 0
-_FIRST_READ_THRESHOLD = 50_000
-
-
-@contextmanager
-def collect_less_often() -> Iterator[None]:
-    """Collect garbage less often while a project is first read, because it keeps most of what that read makes.
-
-    A process that already collects less often keeps its threshold. Reads can overlap, and the last to end restores
-    the process's threshold: with this one, memory grows over many edits.
-    """
-    global _first_reads, _usual_threshold
-    with _FIRST_READS:
-        if not _first_reads:
-            _usual_threshold = gc.get_threshold()[0]
-            gc.set_threshold(max(_usual_threshold, _FIRST_READ_THRESHOLD), *gc.get_threshold()[1:])
-        _first_reads += 1
-    try:
-        yield
-    finally:
-        with _FIRST_READS:
-            _first_reads -= 1
-            if not _first_reads:
-                gc.set_threshold(_usual_threshold)
-
-
 class ProjectPlanService:
     def __init__(
         self, folders: ProjectFolderService, jobs: JobService,
@@ -1202,18 +1173,7 @@ class ProjectPlanService:
         stopped_checkpoint_jobs: Sequence[str] = (), maintain_validity: bool = False,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence."""
-        first = project_id not in self._asked
         self._asked.add(project_id)
-        with collect_less_often() if first else nullcontext():
-            return self._read(
-                project_id, revision=revision, source_runs=source_runs,
-                stopped_checkpoint_jobs=stopped_checkpoint_jobs, maintain_validity=maintain_validity,
-            )
-
-    def _read(
-        self, project_id: str, *, revision: str, source_runs: Iterable[RunKey],
-        stopped_checkpoint_jobs: Sequence[str], maintain_validity: bool,
-    ) -> ProjectPlanRead:
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
@@ -1243,7 +1203,7 @@ class ProjectPlanService:
         has asked for a project's results, they are left to its request, which a second read would only slow.
         """
         for project_id in project_ids:
-            with suppress(Exception), collect_less_often():
+            with suppress(Exception):
                 settled = self.folders.read_plan(project_id, revision=None, publish_models=False)
                 if not stopped.is_set() and project_id not in self._asked:
                     read_settled_project_plan(settled, self.jobs)

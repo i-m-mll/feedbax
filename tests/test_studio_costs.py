@@ -8,11 +8,9 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import wraps
-from inspect import unwrap
 import io
 import os
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 
 from fastapi.testclient import TestClient
@@ -26,6 +24,7 @@ from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import encode_request
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.planner.compile_counts import Derivation, counting
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
@@ -66,9 +65,7 @@ def _row(step: str) -> dict:
     return {"variant": "default", "step": step, "row": "default"}
 
 
-_COMPILE_WORK = {function.__code__: function.__name__ for function in map(unwrap, (
-    compose_step, StepTemplate.resolve, lower_analyze, encode_request,
-))}
+_COMPILE_WORK = (compose_step, StepTemplate.resolve, lower_analyze, encode_request)
 
 
 @contextmanager
@@ -79,26 +76,12 @@ def _compiled(composed: Counter[str] | None = None) -> Iterator[Counter[str]]:
     compositions by step.
     """
     work: Counter[str] = Counter()
-
-    def count(code, _offset):
-        work[_COMPILE_WORK[code]] += 1
-        if composed is not None and code is unwrap(compose_step).__code__:
-            composed[sys._getframe(1).f_locals["step"]] += 1
-
-    monitoring = sys.monitoring
-    started = monitoring.events.PY_START
-    tool = next(identifier for identifier in range(6) if monitoring.get_tool(identifier) is None)
-    monitoring.use_tool_id(tool, __name__)
-    try:
-        monitoring.register_callback(tool, started, count)
-        for code in _COMPILE_WORK:
-            monitoring.set_local_events(tool, code, started)
+    by_step = Derivation(compose_step, key=lambda arguments: arguments["step"])
+    with counting(by_step, *_COMPILE_WORK[1:]) as counts:
         yield work
-    finally:
-        for code in _COMPILE_WORK:
-            monitoring.set_local_events(tool, code, 0)
-        monitoring.register_callback(tool, started, None)
-        monitoring.free_tool_id(tool)
+    work.update({name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items() if count.calls})
+    if composed is not None:
+        composed.update(counts["compose_step"].inputs)
 
 
 @contextmanager
@@ -159,7 +142,7 @@ def test_a_repeated_plan_read_compiles_nothing_and_opens_no_object(tmp_path, mon
         with _compiled() as first_work, _opened(store, monkeypatch) as first_opened:
             first = _plan(client, revision)
         _saved_results(first, steps)
-        assert first_work.keys() == set(_COMPILE_WORK.values()) and first_opened
+        assert first_work.keys() == {function.__name__ for function in _COMPILE_WORK} and first_opened
 
         with _compiled() as work, _opened(store, monkeypatch) as opened:
             assert _plan(client, revision) == first
