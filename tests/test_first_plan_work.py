@@ -20,12 +20,17 @@ from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.execution import trial_resolution
 from feedbax.execution.trial_resolution import TrialPair, TrialPairs
 from feedbax.expression_builtins import register_builtins
+from feedbax.planner import project_plan
 from feedbax.planner.project_plan import PlannedRun, compile_project
 from feedbax.tasks import document
 from feedbax.tasks.document import DocumentTask, compile_task
 from feedbax.tasks.registry import PythonTaskRegistry
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import SMALL, populated_project
+
+
+pytestmark = pytest.mark.usefixtures("first_compile")
+"""Each check here is of a first compile, so none starts with what an earlier test in its process paired."""
 
 
 @pytest.fixture
@@ -69,7 +74,7 @@ def test_a_first_compile_uses_jax_only_to_evaluate_each_distinct_constant_once(m
     assert evaluated and set(evaluated.values()) == {1}
 
 
-def test_a_compile_pairs_each_model_and_task_once(monkeypatch):
+def test_a_compile_pairs_each_model_and_task_once(monkeypatch, first_compile):
     """Evaluates that share a Model and a Task should not each pay to pair them."""
     paired = Counter()
     pair = trial_resolution.pair_trial_source
@@ -82,9 +87,37 @@ def test_a_compile_pairs_each_model_and_task_once(monkeypatch):
     counts = []
     for steps in (SMALL, 2 * SMALL):
         paired.clear()
+        first_compile()
         assert not compile_project(populated_project(steps)).diagnostics
         counts.append(paired["pairs"])
     assert counts[0] == counts[1] > 0
+
+
+def test_a_later_compile_pairs_and_prepares_only_what_no_compile_in_the_process_has(monkeypatch):
+    """Studio replans after every edit and each job compiles its project; pairing again is most of a compile's cost."""
+    counts = Counter()
+    pair, prepare = trial_resolution.pair_trial_source, project_plan._Compiler._prepare_train_trial
+
+    def paired(*args, **kwargs):
+        counts["paired"] += 1
+        return pair(*args, **kwargs)
+
+    def prepared(*args, **kwargs):
+        counts["prepared"] += 1
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(trial_resolution, "pair_trial_source", paired)
+    monkeypatch.setattr(project_plan._Compiler, "_prepare_train_trial", prepared)
+    project = populated_project(SMALL)
+    first = compile_project(project)
+    assert counts["paired"] and counts["prepared"]
+    counts.clear()
+    again = compile_project(project)
+    assert not counts
+    assert again.requests == first.requests
+    with jax.enable_x64(True):
+        compile_project(project)
+    assert counts["paired"] and counts["prepared"]
 
 
 def test_a_compile_decodes_no_request(monkeypatch):

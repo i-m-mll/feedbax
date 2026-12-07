@@ -9,7 +9,7 @@ from tests.support.audit_hooks import record_audit_hooks
 
 record_audit_hooks()
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import os
 from pathlib import Path
 import shutil
@@ -136,6 +136,20 @@ def subprocess_dirty_tolerance():
         (directory / "sitecustomize.py").write_text(_SUBPROCESS_DIRTY_TOLERANCE, encoding="utf-8")
 
     return install
+
+
+@pytest.fixture
+def first_compile() -> Callable[[], None]:
+    """Forget the pairings earlier compiles in this process made, and return how to forget them again."""
+    from feedbax.execution.trial_resolution import PAIRS
+    from feedbax.planner.project_plan import TRAIN_PREPARATIONS
+
+    def forget() -> None:
+        PAIRS.clear()
+        TRAIN_PREPARATIONS.clear()
+
+    forget()
+    return forget
 
 
 @pytest.fixture
