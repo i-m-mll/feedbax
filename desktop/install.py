@@ -401,7 +401,8 @@ def install(release: Path, disposition: str) -> dict:
     others by their records.
     """
     SECONDS.clear()
-    outcome = _install(release, disposition)
+    with _timed("installer"):
+        outcome = _install(release, disposition)
     return outcome | {"seconds": dict(SECONDS)}
 
 

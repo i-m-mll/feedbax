@@ -239,7 +239,7 @@ CHANGED = {
     "no-op": "docs/deploy-acceptance.md",
 }
 COMMENT = {"python": "# deploy acceptance {}\n", "web": "// deploy acceptance {}\n", "no-op": "deploy acceptance {}\n"}
-CREDENTIAL = "deploy-acceptance"
+CREDENTIAL = "runpod"
 
 
 @dataclass
@@ -401,7 +401,7 @@ def test_deploys_follow_develop_on_a_fixture(fixture):
     print("\ndeploy over develop's release: " + json.dumps(first, sort_keys=True), flush=True)
     assert first["outcome"] == "installed" and fixture.installed_commit() == head
 
-    secret = json.dumps({"secret": f"rpa_{time.time():.0f}"})
+    secret = json.dumps({"secret": f"rpa_deploy_acceptance_{time.time():.0f}"})
     assert fixture.service("credential", "write", CREDENTIAL, stdin=secret)["status"] == "stored"
     try:
         python = fixture.deploy_change("python")

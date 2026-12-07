@@ -10,4 +10,4 @@ post-merge:
   - paths: ["web/public/icon.svg", "desktop/package.py"]
     run: uv run --offline python desktop/package.py icons
   - paths: ["."]
-    run: uv run --offline python desktop/deploy.py detach
+    run: uv run --offline --no-project python desktop/deploy.py detach
