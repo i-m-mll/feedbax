@@ -29,7 +29,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from feedbax.persistence.train_job import held_train_job_ref, read_train_job
+from feedbax.persistence.train_job import held_train_job_ref, read_held_lineage, read_train_job
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -122,6 +122,10 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         control_row = host.jobs(job_id=control_item.job_id)[0]
         control = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(control_row["outcome"]["store_success"])).receipt
         control_metrics = recorded_metrics(destination, control)
+        for item in (producer_item, control_item):
+            final = read_train_job(destination, item.job_id, expected=ContentObjectRef.model_validate(venue_row(item.job_id)["train_entry"]))
+            assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
+            assert read_held_lineage(destination, final.request.id)[0] == final
 
         # A Train that fails after a publication leaves an entry; the machine cannot close until it is collected.
         (gate / "fail-16").touch()
