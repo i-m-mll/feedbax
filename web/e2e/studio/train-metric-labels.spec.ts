@@ -18,7 +18,7 @@ async function trainToDone(request: Parameters<typeof seedManagedProject>[0], fi
 
 // Catches a Done Train whose Progress cell is empty, and charts drawn in the order the update returns its metrics
 // (coverage before train loss) rather than the order its method declares.
-test('a Done Train shows its completed updates and charts its declared metrics in declaration order', { tag: '@round' }, async ({ page, request }) => {
+test('a Done Train shows its completed updates and charts its declared metrics in declaration order', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot } = await trainToDone(request, await fixture('ordinary-files', '3'));
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
@@ -39,7 +39,7 @@ test('a Done Train shows its completed updates and charts its declared metrics i
 });
 
 // Catches a metric the method does not declare charted under its key, or dropped with nothing to say so.
-test('a metric the method does not declare is a Problem on the method and has no chart', { tag: '@round' }, async ({ page, request }) => {
+test('a metric the method does not declare is a Problem on the method and has no chart', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await trainToDone(request, await sequencePrices());
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();

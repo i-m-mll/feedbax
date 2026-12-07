@@ -17,7 +17,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Iterator, Sequence
+import tomllib
+from typing import Any, Iterator, Literal, Sequence
 
 
 SCHEMA_VERSION = 2
@@ -53,19 +54,19 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
     "tox.ini",
     "uv.lock",
 )
-# None of these expressions deselect `slow`, and that is deliberate. The
-# per-iteration default gate deselects it through `addopts` in `pyproject.toml`
-# because the `slow` tests build a real wheel and install it, which needs a
-# clean Git checkout plus a network or warm `uv` cache — resources a gate that
-# must pass on every invocation cannot promise. These expressions are passed on
-# the command line, and a command-line `-m` overrides `addopts`, so the closeout
-# bar this wrapper runs restores the `slow` tier every time. `test_full_suite_wrapper`
-# pins both halves of that relationship.
+# A whole profile runs every group: a command-line `-m` overrides the deselection in `addopts`.
+# An affected run never runs `distribution`. Every run except a profiled one runs its in-process and its
+# real-process tests as two invocations; tests/conftest.py caps and books the second.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
     "mjx": "optional_mjx or not optional_mjx",
     "all": "optional_mjx or not optional_mjx",
 }
+
+
+Group = Literal["in-process", "real-process"]
+GROUPS: tuple[Group, ...] = ("in-process", "real-process")
+NO_TESTS_COLLECTED = 5
 
 
 class TemporaryRootOwnershipError(RuntimeError):
@@ -284,7 +285,6 @@ def write_suite_profile(
         "native_threads": int(
             os.environ.get("FEEDBAX_TEST_NATIVE_THREADS", str(DEFAULT_NATIVE_THREADS))
         ),
-        "cache_disabled": os.environ.get("FEEDBAX_DISABLE_JAX_COMPILATION_CACHE") == "1",
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")
@@ -332,9 +332,7 @@ def execution_environment_digest() -> str:
     relevant = {
         key: value
         for key, value in os.environ.items()
-        if key.startswith("JAX_")
-        or key.startswith("XLA_")
-        or key == "FEEDBAX_DISABLE_JAX_COMPILATION_CACHE"
+        if key.startswith(("JAX_", "XLA_"))
     }
     return hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
 
@@ -406,7 +404,7 @@ def has_green_memo(memo_dir: Path, fingerprint: SuiteFingerprint) -> bool:
 def write_green_memo(
     memo_dir: Path,
     fingerprint: SuiteFingerprint,
-    command: Sequence[str],
+    commands: Sequence[Sequence[str]],
 ) -> Path:
     memo_dir.mkdir(parents=True, exist_ok=True)
     path = memo_file(memo_dir, fingerprint)
@@ -415,7 +413,7 @@ def write_green_memo(
         "status": "green",
         "recorded_at": datetime.now(UTC).isoformat(),
         "fingerprint": fingerprint.payload,
-        "command": list(command),
+        "commands": [list(command) for command in commands],
     }
     tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     tmp_path.replace(path)
@@ -434,18 +432,45 @@ def xdist_args() -> list[str]:
     return ["-n", os.environ.get("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "auto"), "--dist=loadgroup"]
 
 
+SIZE_UNITS = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
+
+
+def parse_size(text: str) -> int:
+    """Bytes in a size written as `admit` reads it, such as `4.5GiB`."""
+    unit = next((unit for unit in SIZE_UNITS if text.endswith(unit)), None)
+    return int(float(text.removesuffix(unit or "").removesuffix("B")) * SIZE_UNITS.get(unit, 1))
+
+
+def booked_worker_memory(group: Group, repo_root: Path) -> int:
+    """Bytes `admit` books for each worker of `group`: admit.toml's `mem_per_worker` for the in-process tests,
+    tests/conftest.py's answer to `pytest_admit_cost` for the real-process tests."""
+    if group == "real-process":
+        from tests.conftest import REAL_PROCESS_COST
+
+        return parse_size(REAL_PROCESS_COST["mem_per_worker"])
+    return parse_size(tomllib.loads((repo_root / "admit.toml").read_text(encoding="utf-8"))["mem_per_worker"])
+
+
+def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
+    """The `-m` expression of a profile, or of one of its groups; an affected run leaves out `distribution`."""
+    terms = [SUITE_MARKER_EXPRESSIONS[suite_profile]]
+    if affected:
+        terms.append("not distribution")
+    if group is not None:
+        terms.append("real_process" if group == "real-process" else "not real_process")
+    return terms[0] if len(terms) == 1 else " and ".join([f"({terms[0]})", *terms[1:]])
+
+
 def pytest_command(
     pytest_args: Sequence[str],
     *,
     suite_profile: str = "core",
     runner_args: Sequence[str] | None = None,
     collection_roots: Sequence[str] = ("tests",),
-    fast_tier: bool = False,
+    group: Group | None = None,
+    affected: bool = False,
 ) -> list[str]:
-    """The pytest command of a profile; `fast_tier` leaves out the `slow` and `round` tests."""
-    marker_expression = SUITE_MARKER_EXPRESSIONS[suite_profile]
-    if fast_tier:
-        marker_expression = f"({marker_expression}) and not slow and not round"
+    """The pytest command of a profile, or of one of its groups; see `marker_expression`."""
     resolved_runner_args = xdist_args() if runner_args is None else runner_args
     return [
         sys.executable,
@@ -454,7 +479,7 @@ def pytest_command(
         *collection_roots,
         *resolved_runner_args,
         "-m",
-        marker_expression,
+        marker_expression(suite_profile, group, affected=affected),
         *pytest_args,
     ]
 
@@ -575,14 +600,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if selection is not None:
         selection = {"base": args.affected_base, **selection}
 
+    if selection is not None and args.profile_json:
+        raise ValueError("--profile-json profiles a whole profile, not an affected run")
+    # A profile describes one pytest session, so a profiled run is one invocation.
+    groups: tuple[Group | None, ...] = (None,) if args.profile_json else GROUPS
+    commands = [
+        pytest_command(
+            passthrough,
+            suite_profile=args.suite_profile,
+            collection_roots=collection_roots,
+            group=group,
+            affected=selection is not None,
+        )
+        for group in groups
+    ]
     runner_args = xdist_args()
-    command = pytest_command(
-        passthrough,
-        suite_profile=args.suite_profile,
-        runner_args=runner_args,
-        collection_roots=collection_roots,
-        fast_tier=selection is not None and scope == "all",
-    )
     if args.print_fingerprint:
         fingerprint = build_fingerprint(
             repo_root,
@@ -606,7 +638,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.profile_json:
-        command.extend(["-p", "scripts.pytest_suite_profile"])
+        commands[0].extend(["-p", "scripts.pytest_suite_profile"])
 
     if args.dry_run:
         fingerprint = build_fingerprint(
@@ -625,7 +657,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             json.dumps(
                 {
-                    "command": command,
+                    "commands": commands,
                     "memo_allowed": fingerprint.memo_allowed,
                     "memo_dir": str(memo_dir),
                     "refusal_reasons": fingerprint.refusal_reasons,
@@ -666,20 +698,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if candidate:
         print(f"Running affected Python suite: {len(collection_roots)} related test files")
-    else:
-        print("Running:", " ".join(command))
     started = time.perf_counter()
+    returncode = 0
     with owned_suite_temporary_root() as temporary_root:
         env = {**os.environ, "TMPDIR": str(temporary_root)}
         raw_profile = temporary_root / "profile.json"
         if args.profile_json:
             env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
-        result = subprocess.run(
-            command,
-            cwd=repo_root,
-            env=env,
-            check=False,
-        )
+        for group, command in zip(groups, commands):
+            print("Running:", " ".join(command), flush=True)
+            status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
+            if group is not None and status == NO_TESTS_COLLECTED:
+                status = 0
+            returncode = returncode or status
         if args.profile_json:
             profile_data = read_suite_profile(raw_profile)
             write_suite_profile(
@@ -687,7 +718,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 profile_data,
                 fingerprint,
                 elapsed_seconds=time.perf_counter() - started,
-                returncode=result.returncode,
+                returncode=returncode,
                 cleanup_complete=False,
             )
     if args.profile_json:
@@ -696,17 +727,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             profile_data,
             fingerprint,
             elapsed_seconds=time.perf_counter() - started,
-            returncode=result.returncode,
+            returncode=returncode,
         )
     if (
-        result.returncode == 0
+        returncode == 0
         and not args.no_memo
         and not args.profile_json
         and fingerprint.memo_allowed
     ):
-        path = write_green_memo(memo_dir, fingerprint, command)
+        path = write_green_memo(memo_dir, fingerprint, commands)
         print(f"Recorded full-suite green memo: {path}")
-    return result.returncode
+    return returncode
 
 
 if __name__ == "__main__":

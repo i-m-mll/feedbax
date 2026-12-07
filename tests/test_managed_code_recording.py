@@ -1,5 +1,6 @@
 """Behavioral witnesses for managed receipt source and environment evidence."""
 
+import collections
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import importlib
@@ -587,3 +588,64 @@ def test_recorder_follows_each_delivery_project_until_it_loads_project_code(tmp_
     recorder.bind_project(second, environment_root=second)
     with pytest.raises(ValueError, match="loaded project code"):
         recorder.bind_project(first, environment_root=first)
+
+
+def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_path, monkeypatch):
+    """A warm worker serves job after job, for any project; each delivery paying again for every loaded module's
+    bytes, syntax and archive makes every job cost the whole product's source."""
+    import ast
+
+    from feedbax.validity import environment
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    monkeypatch.setattr(
+        "feedbax.validity.recording.resolve_feedbax_provenance",
+        lambda: FeedbaxProvenance(Path("/example/feedbax"), "a" * 40, False),
+    )
+
+    def run(argv):
+        append(Path(argv[0]), "result", {"outcome": "succeeded"})
+        return 0
+
+    def deliver(recorder, name):
+        project = tmp_path / name
+        project.mkdir()
+        log = tmp_path / f"{name}-worker" / "events.jsonl"
+        log.parent.mkdir()
+        log.touch()
+        recorder.bind_project(project, environment_root=None)
+        recorder.start_delivery()
+        assert _record_execution(
+            {"job_id": name, "store_root": str(store.root), "project_root": str(project),
+             "environment_root": None, "entrypoint": "example:run"},
+            recorder, log, run, [str(log)],
+        ) == 0
+        evidence = ContentObjectRef.model_validate_json(log.with_name(EVIDENCE_FILE).read_bytes())
+        return read_execution_evidence(store, evidence).trace
+
+    with SourceRoster(3, "test warm worker source") as roster:
+        roster.enable()
+        recorder = WorkerRecorder(roster, boot_ns=time.time_ns())
+        with recorder.monitor():
+            first = deliver(recorder, "first")
+            work = []
+            read_bytes, parse, store_object = Path.read_bytes, ast.parse, ImmutableArtifactBlobProvider.store_object
+            version = environment._distribution_version
+            monkeypatch.setattr(
+                Path, "read_bytes",
+                lambda self: (self.suffix == ".py" and work.append(("read", self))) or read_bytes(self),
+            )
+            monkeypatch.setattr(ast, "parse", lambda *args, **kwargs: work.append(("parse",)) or parse(*args, **kwargs))
+            monkeypatch.setattr(environment, "_distribution_version", lambda entry: work.append(("metadata", entry)) or version(entry))
+            sources = {item.content.sha256 for item in first.sources}
+            monkeypatch.setattr(
+                ImmutableArtifactBlobProvider, "store_object",
+                lambda self, data, **kwargs: (
+                    sha256(data).hexdigest() in sources and work.append(("archive", len(data)))
+                ) or store_object(self, data, **kwargs),
+            )
+            second = deliver(recorder, "second")
+    assert len(first.sources) > 50 and {item.content.sha256 for item in second.sources} >= {
+        item.content.sha256 for item in first.sources if item.path.scope == "feedbax"
+    }
+    assert collections.Counter(kind for kind, *_ in work) == {}

@@ -18,7 +18,7 @@ function submitted(page: Page, path: string) {
     response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
-test('the slot header switches, creates, duplicates, and renames a step\'s documents in place, and Activity follows a run\'s label', { tag: '@round' }, async ({ page, request }) => {
+test('the slot header switches, creates, duplicates, and renames a step\'s documents in place, and Activity follows a run\'s label', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, await fixture('history-files'));
   const runsPath = `${projectPath}/train-runs`;
   const table = page.getByRole('table', { name: 'Runs' });

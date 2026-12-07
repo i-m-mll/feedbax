@@ -251,7 +251,7 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_pat
             ended.set()
 
 
-@pytest.mark.round("Studio's follower ends when Studio shuts down, before its real Host process is ended.")
+@pytest.mark.real_process("Studio's follower ends when Studio shuts down, before its real Host process is ended.")
 def test_shutdown_ends_the_follower_before_the_host_can_be_restarted(private_host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))

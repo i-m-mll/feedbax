@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator, Sequence
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
+from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord, ContentTreeRef
 from feedbax.contracts.base import ArtifactRef
@@ -817,6 +818,7 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     return ValidityCheckEvidence(code=code, environment=environment)
 
 
+@directory_operation()
 def main(argv: Sequence[str]) -> int:
     delivery = current_delivery()
     events = _Events(delivery.event_log)

@@ -133,6 +133,8 @@ def test_plan_and_requests_keep_a_crossed_validation_rule_compact(monkeypatch, t
         assert len(evaluate.trial_names) == expected_trials
         return expression_calls, codec_nodes, len(plan.requests[train.request_id]), len(plan.requests[evaluate.request_id])
 
+    # The request codec projects each absent value once per process, so a plan of other members pays that first.
+    measure(102, 12)
     small, large = measure(101, 8), measure(227, 512)
     assert small == large, (small, large)
 

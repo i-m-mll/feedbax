@@ -9,10 +9,10 @@ import { pick, popupListbox } from './fixtures/controls';
 import { metricPlot } from './fixtures/metricPlot';
 
 test.use({ studioBackend: 'remote' });
-// Every test here needs a Studio of its own kind, which is why each is in the round tier; they share one worker.
+// Every test here needs a Studio of its own kind, which is why each is tagged @jobs; they share one worker.
 test.describe.configure({ mode: 'default' });
 
-test('Machine approval reviews the saved selection and collects the remote result', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('Machine approval reviews the saved selection and collects the remote result', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const fixtureRoot = join(studio.home, 'state', 'studio-e2e-remote');
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const path = `${projectPath}/train-runs`;
@@ -155,7 +155,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
     .toBeAttached();
 });
 
-test('A set of six remote rows keeps its Jobs states and commands across reloads', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('A set of six remote rows keeps its Jobs states and commands across reloads', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture(
     'ordinary-files', '20000', '0.001', '0.0011', '0.0012', '0.0013', '0.0014', '0.0015',
   ));

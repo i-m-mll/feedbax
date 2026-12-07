@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
 from feedbax.host import jax_cache, live_evaluate
@@ -136,7 +137,6 @@ class Host:
         self.profiles: dict[str, dict] = {}
         self.release_owner = os.environ.get("FEEDBAX_DESKTOP_RELEASE_ROOT")
         self.interpreter = os.path.realpath(sys.executable)
-        self.fresh_workers = os.environ.get("FEEDBAX_HOST_FRESH_WORKERS") == "1"
         self.retiring: set[str] = set()
         self.retiring_groups: dict[str | None, dict[int, str]] = {}
         self.exiting = False
@@ -787,7 +787,7 @@ class Host:
             if worker.job_id is not None and worker.job_id not in live:
                 state = self.store.get(worker.job_id)["state"]
                 worker.job_id = None
-                if self.fresh_workers or state != "succeeded" or worker.profile_key not in self.profiles:
+                if state != "succeeded" or worker.profile_key not in self.profiles:
                     self._close_control(worker)
             if worker.job_id is None and worker.control.fileno() >= 0:
                 idle.setdefault(worker.profile_key, []).append(worker)
@@ -840,7 +840,8 @@ class Host:
                 print(f"{abandonment}; exiting.", file=sys.stderr, flush=True)
                 return
             try:
-                self._tick(recovering=recovering)
+                with directory_operation():
+                    self._tick(recovering=recovering)
             except sqlite3.OperationalError as error:
                 if error.sqlite_errorcode != sqlite3.SQLITE_FULL or not self.reserve.exists():
                     raise
@@ -1045,7 +1046,8 @@ class Host:
                 if not raw.endswith(b"\n"):
                     return
                 message = json.loads(raw)
-                value = await self._call(message)
+                with directory_operation():
+                    value = await self._call(message)
                 exiting = isinstance(value, dict) and value.get("status") == "exiting" and self.exiting
                 reply = {"value": value}
             except HostError as error:

@@ -121,7 +121,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   ]);
 });
 
-test('authors, checkpoint-resumes and evaluates a subset from one fresh managed project', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('authors, checkpoint-resumes and evaluates a subset from one fresh managed project', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const totalUpdates = 2400;
   const home = studio.home;
   const { saved, projectPath, savedProject, plan } = await authorFirstTrain(page, request, totalUpdates);
@@ -533,7 +533,7 @@ test('the window commands, tab rail and selection history work without a pointer
   await expect(activity).toBeHidden();
 });
 
-test('the keyboard authors, runs and stops a strict checkpoint continuation and follows Results', { tag: '@round' }, async ({ page, request }) => {
+test('the keyboard authors, runs and stops a strict checkpoint continuation and follows Results', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const runsPath = `${projectPath}/train-runs`;
   const card = mapCard(page, 'train');

@@ -49,7 +49,7 @@ async function projectJobs(request: APIRequestContext, project: string) {
   return (await response.json() as StudioJobSnapshot).jobs;
 }
 
-test('shares live Jobs across windows and observes the four-slot queue', { tag: '@round' }, async ({
+test('shares live Jobs across windows and observes the four-slot queue', { tag: '@jobs' }, async ({
   page, context, request, baseURL, studio,
 }, testInfo) => {
   if (!baseURL) throw new Error('The real Studio origin is required');
@@ -195,7 +195,7 @@ raise TimeoutError("No isolated sibling published a checkpoint")
   }
 });
 
-test('opens a ninth project window while one stream serves active projects', { tag: '@round' }, async ({
+test('opens a ninth project window while one stream serves active projects', { tag: '@jobs' }, async ({
   context, page, request, baseURL,
 }) => {
   if (!baseURL) throw new Error('The real Studio origin is required');

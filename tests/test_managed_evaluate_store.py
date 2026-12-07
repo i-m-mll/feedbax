@@ -61,7 +61,7 @@ def _trained(host, tmp_path, monkeypatch):
     return jobs, folders, plan, runs, train
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "The Host dies inside the terminal Store commit of a real Evaluate, and the next Host "
     "republishes it over the committed receipt, or fails it when the committed evidence is "
     "damaged."

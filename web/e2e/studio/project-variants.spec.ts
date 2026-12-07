@@ -7,7 +7,7 @@ import { storedMembers } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test('a Model value edit changes only its authored variant and keeps exact shared Train results', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('a Model value edit changes only its authored variant and keeps exact shared Train results', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const id = await fixture('seed-variants', studio.home, 'model-variants') as string;
   const projectPath = `/api/projects/${id}`;
   const trainPath = `${projectPath}/train-runs`;

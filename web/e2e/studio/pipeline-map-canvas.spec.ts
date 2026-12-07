@@ -8,7 +8,7 @@ import { submittedFor } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test('navigates and resizes the saved pipeline canvas without changing zoom', { tag: '@round' }, async ({ page, request }, info) => {
+test('navigates and resizes the saved pipeline canvas without changing zoom', { tag: '@jobs' }, async ({ page, request }, info) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await pipelineMapCanvasSeeds());
   const region = page.locator('[data-studio-focus-region="map"]:visible');
   const canvas = page.locator('[data-map-canvas]');

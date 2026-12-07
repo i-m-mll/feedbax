@@ -83,26 +83,32 @@ def test_cleanup_attempts_every_descriptor(monkeypatch: pytest.MonkeyPatch) -> N
     assert closed == [3, 2, 1]
 
 
-def test_blobs_under_one_directory_open_its_chain_once(
+def test_blobs_in_one_operation_open_each_directory_once_and_none_stays_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     opens: Counter[str] = Counter()
+    descriptors: list[int] = []
     original = secure_fs.open_existing_path
 
     def counted(path, **options):
         opened = original(path, **options)
         if options["context"].startswith("immutable blob custody directory"):
             opens[options["context"]] += 1
+            descriptors.append(opened[0])
         return opened
 
     monkeypatch.setattr(secure_fs, "open_existing_path", counted)
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
-    refs = [store.store_object(bytes([index]) * 64) for index in range(8)]
-    for ref in refs:
-        assert store.get_object(ref) == bytes([refs.index(ref)]) * 64
-        store.verify_object(ref)
+    with secure_fs.directory_operation():
+        refs = [store.store_object(bytes([index]) * 64) for index in range(8)]
+        for ref in refs:
+            assert store.get_object(ref) == bytes([refs.index(ref)]) * 64
+            store.verify_object(ref)
 
     assert opens and max(opens.values()) == 1
+    for descriptor in descriptors:
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
 
 
 def test_a_held_chain_is_not_reused_through_a_swapped_component(tmp_path: Path) -> None:
@@ -112,12 +118,13 @@ def test_a_held_chain_is_not_reused_through_a_swapped_component(tmp_path: Path) 
         secure_fs.directory_chain, create=False, error_factory=_CallerSecurityError,
         context="test directory",
     )
-    with chain(real / "nested"):
-        pass
-    moved = tmp_path / "moved"
-    real.rename(moved)
-    real.symlink_to(moved, target_is_directory=True)
-
-    with pytest.raises(_CallerSecurityError):
+    with secure_fs.directory_operation():
         with chain(real / "nested"):
             pass
+        moved = tmp_path / "moved"
+        real.rename(moved)
+        real.symlink_to(moved, target_is_directory=True)
+
+        with pytest.raises(_CallerSecurityError):
+            with chain(real / "nested"):
+                pass

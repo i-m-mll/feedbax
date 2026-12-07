@@ -2,9 +2,9 @@
 
 Every test source outside `tests/support` is read for a sleep (in code or in the source of a job it writes), a
 wait bounded by a literal number, a loop that ends on a clock, and a comparison on a clock reading or a value
-computed from one. A claim about time in the fast tier is an order of states. A line whose duration is itself what
-a `round` test is about carries `# real clock: <what must take, or not take, this long>`; the comment is accepted
-only inside a `round` test, or in a helper of a module whose tests are all `round`.
+computed from one. A claim about time in an in-process test is an order of states. A line whose duration is itself what
+a `real_process` test is about carries `# real clock: <what must take, or not take, this long>`; the comment is accepted
+only inside a `real_process` test, or in a helper of a module whose tests are all `real_process`.
 """
 
 import ast
@@ -34,11 +34,11 @@ _CLOCK_COMPARISON = (
     " the competing one is held by a gate or set beyond the hang limit."
 )
 _FAST_REAL_CLOCK = (
-    "a `# real clock:` comment outside a `round` test. State the claim as an order of states, or mark the test"
-    " `round` if a duration is what it asserts."
+    "a `# real clock:` comment outside a `real_process` test. State the claim as an order of states, or mark the test"
+    " `real_process` if a duration is what it asserts."
 )
 _REMEDY = (
-    "If a duration is itself what the test asserts, mark the test `round` with its sentence and end the line with"
+    "If a duration is itself what the test asserts, mark the test `real_process` with its sentence and end the line with"
     " `# real clock: <what must take, or not take, this long>`."
 )
 
@@ -115,9 +115,9 @@ def _timed(node: ast.AST, names: set[str]) -> bool:
     return False
 
 
-def _is_round(decorators: list[ast.expr]) -> bool:
+def _is_real_process(decorators: list[ast.expr]) -> bool:
     return any(
-        isinstance(node, ast.Attribute) and node.attr == "round"
+        isinstance(node, ast.Attribute) and node.attr == "real_process"
         and isinstance(node.value, ast.Attribute) and node.value.attr == "mark"
         for decorator in decorators for node in ast.walk(decorator)
     )
@@ -127,7 +127,7 @@ def _round_lines(tree: ast.Module, line_count: int) -> set[int]:
     """The lines where a `# real clock:` comment is accepted."""
     module_round = any(
         isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)
-        and _is_round([node.value])
+        and _is_real_process([node.value])
         for node in tree.body
     )
     tests: list[tuple[ast.AST, bool]] = []
@@ -135,9 +135,9 @@ def _round_lines(tree: ast.Module, line_count: int) -> set[int]:
     def visit(body: list[ast.stmt], inherited: bool) -> None:
         for node in body:
             if isinstance(node, ast.ClassDef):
-                visit(node.body, inherited or _is_round(node.decorator_list))
+                visit(node.body, inherited or _is_real_process(node.decorator_list))
             elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith("test"):
-                tests.append((node, inherited or _is_round(node.decorator_list)))
+                tests.append((node, inherited or _is_real_process(node.decorator_list)))
 
     visit(tree.body, module_round)
     lines = {line for node, marked in tests if marked for line in range(node.lineno, node.end_lineno + 1)}

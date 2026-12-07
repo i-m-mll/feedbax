@@ -17,7 +17,7 @@ const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: t
 // Catches trajectories, colour and dash channels, scales or 3D panels that the inspector does not save, that the Service
 // does not draw as authored (no colour bar, one dash for every condition, no dash guide, no scene), or that a reopened
 // project no longer draws.
-test('authors coloured hand paths and 3D hidden-state trajectories in the figure inspector', { tag: '@round' }, async ({ page, request, studio }) => {
+test('authors coloured hand paths and 3D hidden-state trajectories in the figure inspector', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.figure_trajectories', 'seed', studio.home, 'figure-trajectories',
   ));

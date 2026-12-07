@@ -1,4 +1,4 @@
-.PHONY: nb2py py2nb examples2md test test-all test-round check lint lint-fatal typecheck format ci test-record
+.PHONY: nb2py py2nb examples2md test test-release check lint lint-fatal typecheck format test-record
 
 nb2py:
 	$(MAKE) -C dev nb2py
@@ -14,11 +14,10 @@ BASE ?= $(shell git merge-base HEAD develop)
 test:
 	scripts/full_suite.sh --affected-base $(BASE)
 
-test-all:
-	uv run pytest
-
-test-round:
-	uv run python -m scripts.test_round
+test-release:
+	uv lock --check
+	$(MAKE) lint-fatal
+	uv run --no-sync python scripts/affected_gate.py --reference $(ARGS)
 
 check:
 	uv run --no-sync python scripts/affected_gate.py --base $(BASE)
@@ -34,11 +33,6 @@ typecheck:
 
 format:
 	uv run ruff format feedbax tests scripts
-
-ci:
-	uv lock --check
-	scripts/full_suite.sh --no-memo
-	$(MAKE) lint-fatal
 
 test-record:
 	uv run python -m scripts.suite_record $(ARGS)

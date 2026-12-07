@@ -40,7 +40,7 @@ def test_a_host_of_different_source_bytes_is_refused(local_host, monkeypatch):
     assert host.ping() == launched
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A Studio launcher process, its Host and its backend all exit when the test runner that owns them is killed."
 )
 def test_a_test_launcher_and_its_host_exit_with_the_test_runner(tmp_path):

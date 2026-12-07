@@ -42,7 +42,7 @@ async function runSteps(page: Page, runs: string, steps: readonly string[]) {
 // Catches an Evaluate of a checkpoint that shows no Objective or one other than its Train's, a field of the inherited
 // Objective that the keyboard can reach, and a finished run whose terms have no Value or do not count the trials they cover.
 test("an Evaluate of a checkpoint reads its Train's Objective, and after the run each term's Value and Covered",
-  { tag: '@round' }, async ({ page, studio }) => {
+  { tag: '@jobs' }, async ({ page, studio }) => {
     const projectId = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'objective'));
     await page.goto(`/?project=${encodeURIComponent(projectId)}`);
     await mapStep(page, 'train').click();
@@ -87,7 +87,7 @@ test("an Evaluate of a checkpoint reads its Train's Objective, and after the run
 // Catches an Evaluate of a checkpoint with no Objective field, a chosen Objective not stored or putting its Train out of
 // date, the Train's Objective chosen back leaving a stated one (a new request, so the finished run stays out of date),
 // and an Objective whose term does not resolve refused anywhere but on that term.
-test('an Evaluate of a checkpoint states its own Objective, and states none again', { tag: '@round' }, async ({ page, request, studio }) => {
+test('an Evaluate of a checkpoint states its own Objective, and states none again', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const projectId = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed-stated-objectives', studio.home, 'stated'));
   const path = `/api/projects/${projectId}`;
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });

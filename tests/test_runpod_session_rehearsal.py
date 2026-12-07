@@ -160,7 +160,7 @@ def native_execution(tmp_path):
             _terminate_local_venue(venue)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "Studio opens a venue through the real pod entrypoint, a real `uv sync` into the venue "
     "environment and the watchdog's Host."
 )
@@ -251,7 +251,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
             release_ssh.set()
 
 
-@pytest.mark.round("A local RunPod rehearsal syncs the project's own lock at its sealed commit and trains with it.")
+@pytest.mark.real_process("A local RunPod rehearsal syncs the project's own lock at its sealed commit and trains with it.")
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
     from feedbax.project_environment import ENVIRONMENT_VARIABLE
@@ -392,7 +392,7 @@ def observe(state, ctx):
         sys.modules.pop("remote_method_probe", None)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A saved plan runs real Train and Evaluate workers in a venue built by a real `uv sync`, "
     "and is collected over SSH."
 )
@@ -538,7 +538,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
 
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A venue built by a real `uv sync` removes its own pod at an 18 s cutoff after its Host and"
     " controller detach."
 )

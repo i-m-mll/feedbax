@@ -9,9 +9,12 @@ from tests.support.audit_hooks import record_audit_hooks
 
 record_audit_hooks()
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+import itertools
+import logging.config
 import os
 from pathlib import Path
+import re
 import shutil
 
 from scripts.full_suite import auto_worker_count, configure_native_threads
@@ -19,14 +22,52 @@ from scripts.full_suite import auto_worker_count, configure_native_threads
 configure_native_threads()
 
 import pytest
+from _pytest.mark.expression import Expression
 
 import feedbax
 from feedbax import revision as _revision
 
 
 pytest_plugins = [
-    "scripts.pytest_jax_cache", "tests.support.collection", "tests.support.host", "tests.support.probe_plugin",
+    "scripts.pytest_jax_cache", "tests.support.collection", "tests.support.host", "tests.support.jax_caches",
+    "tests.support.probe_plugin",
+    "tests.support.worker_exit",
 ]
+
+
+# Each real-process test can start a Host and job workers of its own; twelve at once exhausted memory.
+REAL_PROCESS_WORKERS = 4
+# What `admit` books for each real-process worker. `pytest -m round -n 4` on develop, 6 December 2026, measured
+# each xdist worker's peak physical footprint with the Hosts and job workers it starts at 3.16 to 4.45 GiB (the
+# session's peak 11.84 GiB). admit.toml books the in-process tests' workers.
+REAL_PROCESS_COST = {"mem_per_worker": "4.5GiB", "min": 1}
+_MARKER_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def runs_real_process_tests_only(config: pytest.Config) -> bool:
+    """Whether the session's `-m` selects `real_process` tests and nothing else, whatever other markers they carry.
+
+    The default `-m` of `addopts` leaves `real_process` tests out, so a session that names none selects no
+    real-process test.
+    """
+    markexpr = config.option.markexpr
+    if not markexpr:
+        return False
+    expression = Expression.compile(markexpr)
+    others = sorted(set(_MARKER_NAME.findall(markexpr)) - {"and", "or", "not", "real_process"})
+
+    def selects(real_process: bool) -> bool:
+        return any(
+            expression.evaluate(lambda name, **_: {**dict(zip(others, values)), "real_process": real_process}.get(name, False))
+            for values in itertools.product((False, True), repeat=len(others))
+        )
+
+    return selects(True) and not selects(False)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_admit_cost(config: pytest.Config) -> dict | None:
+    return REAL_PROCESS_COST if runs_real_process_tests_only(config) else None
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -35,7 +76,8 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
     if option.collectonly or option.showfixtures or option.show_fixtures_per_test:
         return auto_worker_count(None)
     here = config.invocation_params.dir
-    return auto_worker_count([here / arg.split("::", 1)[0] for arg in config.args])
+    workers = auto_worker_count([here / arg.split("::", 1)[0] for arg in config.args])
+    return min(workers, REAL_PROCESS_WORKERS) if runs_real_process_tests_only(config) else workers
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -56,6 +98,23 @@ def _isolated_repo_snapshot_cache(tmp_path_factory: pytest.TempPathFactory) -> I
     for directory, _subdirectories, _files in os.walk(cache_dir, topdown=True):
         os.chmod(directory, 0o700)
     shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _process_logging_stays_configured() -> Iterator[None]:
+    """Refuse to reconfigure the worker's logging from a test.
+
+    ``logging.config`` closes every existing handler, and a handler that closes its stream (absl's) can close
+    pytest's capture of the worker, which errors every later test on it. Serve in-process with
+    ``tests.support.uvicorn_thread.serving``."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("A test reconfigured the process's logging; serve in-process with tests.support.uvicorn_thread.serving.")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(logging.config, "dictConfig", refuse)
+        patch.setattr(logging.config, "fileConfig", refuse)
+        yield
 
 
 _WORKING_PACKAGE_ROOT = Path(feedbax.__file__).resolve().parent
@@ -136,6 +195,20 @@ def subprocess_dirty_tolerance():
         (directory / "sitecustomize.py").write_text(_SUBPROCESS_DIRTY_TOLERANCE, encoding="utf-8")
 
     return install
+
+
+@pytest.fixture
+def first_compile() -> Callable[[], None]:
+    """Forget the pairings earlier compiles in this process made, and return how to forget them again."""
+    from feedbax.execution.trial_resolution import PAIRS
+    from feedbax.planner.project_plan import TRAIN_PREPARATIONS
+
+    def forget() -> None:
+        PAIRS.clear()
+        TRAIN_PREPARATIONS.clear()
+
+    forget()
+    return forget
 
 
 @pytest.fixture

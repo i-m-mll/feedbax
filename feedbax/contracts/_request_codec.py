@@ -36,6 +36,7 @@ from feedbax.contracts.task_document import Variable
 
 
 _SAFE_INT = (1 << 53) - 1
+_SCALARS = frozenset({str, int, float, bool})
 _WIRE_FIELDS = frozenset({"schema_id", "schema_version"})
 _FAMILY = "$family"
 _OPAQUE = "$json"
@@ -188,28 +189,34 @@ def _field_annotation(model: type[BaseModel], name: str) -> Any:
 
 def same_typed_value(left: Any, right: Any) -> bool:
     """Check exact value types before comparing structurally."""
-    if type(left) is not type(right):
-        return False
-    if left is None:
+    if left is right:
         return True
-    if type(left) in (bool, int, float, str):
+    value_type = type(left)
+    if value_type is not type(right):
+        return False
+    if value_type in _SCALARS:
         return left == right
     if isinstance(left, Enum):
-        return left is right
+        return False
     if isinstance(left, BaseModel):
-        return all(
-            same_typed_value(getattr(left, name), getattr(right, name))
-            for name in type(left).model_fields
-        )
-    if type(left) is dict:
-        return left.keys() == right.keys() and all(
-            type(key) is str and same_typed_value(value, right[key])
-            for key, value in left.items()
-        )
-    if type(left) in (list, tuple):
-        return len(left) == len(right) and all(
-            same_typed_value(a, b) for a, b in zip(left, right, strict=True)
-        )
+        for name in value_type.model_fields:
+            if not same_typed_value(getattr(left, name), getattr(right, name)):
+                return False
+        return True
+    if value_type is dict:
+        if left.keys() != right.keys():
+            return False
+        for key, value in left.items():
+            if type(key) is not str or not same_typed_value(value, right[key]):
+                return False
+        return True
+    if value_type is list or value_type is tuple:
+        if len(left) != len(right):
+            return False
+        for a, b in zip(left, right):
+            if not same_typed_value(a, b):
+                return False
+        return True
     return False
 
 
@@ -253,7 +260,7 @@ def _encoding_fields(model: type[BaseModel], rows: Mapping) -> tuple[_EncodingFi
 
 
 class PinnedFields:
-    """Reuse verified absent projections within one codec invocation or compile."""
+    """Reuse verified absent projections. A model whose validator is rebuilt has its fields read again."""
 
     def __init__(self, fields: Mapping) -> None:
         self.fields = fields
@@ -322,6 +329,8 @@ def encode(
     untagged_family: type[BaseModel] | None = None,
 ) -> Any:
     """Project a typed value into JSON. With pins, omit equal absent values."""
+    if value is None or type(value) in _SCALARS:
+        return value
     annotation = _annotation(annotation) if pins is None else pins.annotation(annotation)
     if isinstance(value, BaseModel):
         model = type(value)

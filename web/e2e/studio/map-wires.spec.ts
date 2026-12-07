@@ -29,7 +29,7 @@ async function wire(page: Page, source: string, target: string) {
   await page.mouse.up();
 }
 
-test('a map wire is selected, edited in the Inspector, removed with Backspace, and restored by Undo', { tag: '@round' }, async ({ page, request, studio }) => {
+test('a map wire is selected, edited in the Inspector, removed with Backspace, and restored by Undo', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_inputs', 'seed', studio.home, 'wires'));
   const path = '/api/projects/' + project;
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });

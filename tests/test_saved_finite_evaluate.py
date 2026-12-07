@@ -70,7 +70,7 @@ def test_invalid_finite_rule_is_rejected_during_project_validation(rule):
         Project.model_validate(definition)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A real Train worker must stop at a checkpoint on its stop file and, after a Host restart and a resume,"
     " release the finite selections of its Evaluates in their authored order."
 )
@@ -278,7 +278,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     assert all(row["launch"]["payload"]["checkpoint_catalog"] == [2, 4] for row in train_attempts)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A real Train worker stopped on its stop file must bind its exact stopped checkpoint to an Evaluate that"
     " keeps that binding across Host restarts while Last waits for the resumed Train."
 )
