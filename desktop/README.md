@@ -53,6 +53,7 @@ Measured floors, 7 December 2026, deploying a fixture at load 8 to 20 (`tests/te
 | A merge that changes no component | 1.5 s: checkout and inputs 0.9 s, keys 0.5 s |
 | A Python-only merge | 29 to 33 s: build 11 to 14 s, install 16 to 17 s |
 | A web-only merge | 36 s: build 17 s, of which the web bundle 3 s; install 17 s |
+| A merge that changes only the launcher, warm Cargo target (load 22) | 75 s: build 47 s, of which Cargo 27 s and the outer signature 2.6 s; install 25 s |
 | The first deploy, every component and a cold Cargo target | 325 s: launcher 140 s, outer signature 80 s, runtime 32 s |
 
 In a Python-only build, Feedbax takes 1.6 s, the venue 2.6 s, the outer signature 1.8 s and verification 0.9 s. The build runs Python from a copy of the runtime kept at a fixed path in the deploy's state folder, one per runtime key, because macOS scans the nested runtime the first time its Python runs at a new path (6 to 10 s); the deploy runs the staged release's installer with the same copy, as the launcher's `install` would run it. In an install, stopping the service takes 1.5 to 2.7 s, cloning and verifying the release 1.5 s, the first launcher call in the installed bundle 6.5 to 7 s while XProtect scans the new launcher, a floor of re-signing the launcher in every release, and registration to ready 3 s. The installer asks the installed release's launcher, which has run before, where the state lives, so an install deferred by live work returns in 0.6 s.
