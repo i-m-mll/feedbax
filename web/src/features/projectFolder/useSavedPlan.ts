@@ -73,7 +73,7 @@ export interface SavedPlan {
   readonly pendingSteps: ReadonlyMap<string, RegionPending>;
   /** Whether `shown` is the shown revision's full reply, with every step checked. */
   readonly complete: boolean;
-  /** Whether the full reply of any revision is held, so commands that need results can apply. */
+  /** Whether a reply of any revision with every step checked is held, so commands that need results can apply. */
   readonly opened: boolean;
   /** Whether the shown revision's plan is still to be read, so a gesture waits: until it is current or has failed. */
   readonly waiting: boolean;
@@ -248,7 +248,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, opened: !!full, error, resultsError: now ? query.error : null, read: readCurrent, whenCurrent, inTurn, refetch,
+    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, opened: opened.current, error, resultsError: now ? query.error : null, read: readCurrent, whenCurrent, inTurn, refetch,
     waiting: !current && !error,
   };
 }

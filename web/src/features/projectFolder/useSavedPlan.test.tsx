@@ -370,8 +370,8 @@ function checkedReply(checked: Readonly<Record<string, [number, Status]>>): Stud
     revision: hex(1), host_answered: true, rows: [],
     window_map: { ...fullOf(bothSteps(hex(1)), {}).window_map!, ...Object.fromEntries(
       (['steps', 'rows', 'edges', 'problems', 'requests', 'evaluations', 'analysis_elements'] as const)
-        .map((name) => [name, shares.flatMap((share) => share.window_map![name] ?? [])]),
-    ) },
+        .map((name) => [name, shares.flatMap((share): unknown[] => share.window_map![name] ?? [])]),
+    ) as Partial<NonNullable<StudioSavedTrainRuns['window_map']>> },
     pending: ['first', 'second'].filter((step) => !checked[step]).map((step_id) => ({ variant: 'base', step_id })),
     step_checks: steps.map(([step_id, [check]]) => ({ variant: 'base', step_id, check })),
   };
