@@ -30,6 +30,7 @@ from feedbax.contracts.project_io import (
 )
 from feedbax.contracts.project_resolution import BaseReaders
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
+from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import HostError, SessionAccess
@@ -46,7 +47,6 @@ from feedbax.project_folder import (
 
 
 _PROJECT_NAME = TypeAdapter(ProjectName)
-_WORKER_ENV = {"JAX_PLATFORMS", "JAX_ENABLE_X64", "XLA_FLAGS"}
 
 
 class _Admission(SessionModel):
@@ -74,7 +74,7 @@ class VenueJobs:
             if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
                 raise ValueError("Venue admission requires absolute POSIX paths.")
         if self.worker_environment is not None and any(
-            key not in _WORKER_ENV or not isinstance(value, str) or "\0" in value
+            key not in FORWARDED_KEYS or not isinstance(value, str) or "\0" in value
             for key, value in self.worker_environment.items()
         ):
             raise ValueError("Invalid venue worker environment.")

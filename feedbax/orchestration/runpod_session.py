@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 from feedbax.contracts import strict_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
+from feedbax.contracts.worker_environment import worker_environment
 from feedbax.host import watchdog
 from feedbax.host.client import HostClient, StdioAttachment
 from feedbax.host.io import private_directory
@@ -26,7 +27,7 @@ from feedbax.orchestration.repo_snapshot import (
     RepoSnapshotError, RepoSnapshotRecord, SealedRepoSnapshot, repo_snapshot_path, verify_repo_snapshot,
 )
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodPlatform
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodPlatform, RunPodResources
 from feedbax.orchestration.session import (
     Digest, OpeningReport, Positive, ProviderMachineObservation, ProviderResource, SessionDriver, SessionError, SessionLaunch, SessionModel,
     SessionOpeningFailed, SessionRealization, SessionRequest,
@@ -76,10 +77,7 @@ class RunPodEnvironment(SessionModel):
 
     @property
     def worker_environment(self) -> dict[str, str]:
-        return {
-            "JAX_PLATFORMS": "cuda" if self.backend == "gpu" else "cpu",
-            "JAX_ENABLE_X64": str(int(self.enable_x64)),
-        }
+        return worker_environment(self.backend, floating_point_bits=64 if self.enable_x64 else 32)
 
 
 @dataclass(frozen=True)
@@ -278,6 +276,7 @@ class RunPodSessionProvider:
             return replace(connection, timeout_seconds=min(connection.timeout_seconds, remaining()))
 
         layout = self._layout(resource)
+        compute_slots = RunPodResources.model_validate(launch.request.resources).compute_slots
         native = self._native_cutoff
         cutoff_proof = native.read_proof(
             bounded().run(native.proof_argv(resource, launch), b""), resource, launch,
@@ -330,7 +329,7 @@ class RunPodSessionProvider:
                 "worker_env": self.environment.worker_environment,
                 "project": identity,
             })
-            evidence = strict_json_loads(probe) | {"placement": placement}
+            evidence = strict_json_loads(probe) | {"placement": placement | {"compute_slots": compute_slots}}
             if self.environment.uv_sha256 is not None:
                 evidence["uv_sha256"] = self.environment.uv_sha256
             if cutoff_proof is not None:
@@ -369,6 +368,7 @@ class RunPodSessionProvider:
                     raise SessionOpeningFailed("RunPod Host did not respond during opening.")
                 host.ping(timeout=timeout)
                 remaining()
+                host.policy(compute=compute_slots)
                 return realized
             except HostError as error:
                 if error.code != "disconnected":

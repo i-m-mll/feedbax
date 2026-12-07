@@ -14,6 +14,7 @@ import type {
   RunPodKeyMethod, RunPodMachineOffer, StudioActivityJob,
   StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
 } from '@/generated/studioContracts';
+import { gpuComputeSlots } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioRunInspector } from './StudioRunInspector';
@@ -307,6 +308,7 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
   const nameId = useId();
   const hourlyId = useId();
   const maximumId = useId();
+  const slotsId = useId();
   const actions = useStudioJobActions();
   const queries = useQueryClient();
   const offers = useQuery({ queryKey: ['runpod-machine-offers'], queryFn: ({ signal }) => fetchRunPodMachineOffers(signal) });
@@ -314,6 +316,7 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
   const [label, setLabel] = useState('');
   const [hourly, setHourly] = useState<number | null>(null);
   const [maximum, setMaximum] = useState<number | null>(null);
+  const [slots, setSlots] = useState<number | null>(gpuComputeSlots);
   const [refusal, setRefusal] = useState<string>();
   const [busy, setBusy] = useState(false);
   function choose(offer: RunPodMachineOffer) {
@@ -325,7 +328,8 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
   const hourlyMicrousd = hourly === null ? undefined : microusd(hourly);
   const maximumMicrousd = maximum === null ? undefined : microusd(maximum);
   const ready = chosen && label.trim() && hourlyMicrousd !== undefined && hourlyMicrousd >= chosen.hourly_microusd
-    && maximumMicrousd !== undefined && maximumMicrousd > 0;
+    && maximumMicrousd !== undefined && maximumMicrousd > 0
+    && slots !== null && Number.isInteger(slots) && slots >= 1 && slots <= 64;
   async function add() {
     if (!ready) return;
     setRefusal(undefined);
@@ -334,6 +338,7 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
       await addRunPodMachine({
         label: label.trim(), gpu: chosen.gpu, hourly_microusd: hourlyMicrousd,
         ...maximumMicrousd === hourlyMicrousd ? {} : { maximum_microusd: maximumMicrousd },
+        ...slots === gpuComputeSlots ? {} : { compute_slots: slots },
       });
       await queries.invalidateQueries({ queryKey: ['execution-targets'] });
       actions.refresh();
@@ -382,6 +387,8 @@ function ActivityAddMachine({ onDone }: { onDone(): void }) {
       <label htmlFor={maximumId}><StudioName id="openingCeiling" /></label>
       <NumberField id={maximumId} value={maximum} onValueChange={setMaximum} min={0} step={0.01}
         format={{ style: 'currency', currency: 'USD', maximumFractionDigits: 6 }} disabled={busy} />
+      <label htmlFor={slotsId}><StudioName id="runsAtOnce" /></label>
+      <NumberField id={slotsId} value={slots} onValueChange={setSlots} min={1} max={64} step={1} disabled={busy} />
     </div>}
     <div className="flex flex-wrap gap-2">
       <Button type="submit" variant="primary" disabled={!ready || busy}><StudioName id="addMachine" /></Button>

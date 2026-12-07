@@ -23,9 +23,12 @@ from feedbax.contracts.project import Project
 from feedbax.web.app import create_app
 from feedbax.orchestration.session import ProviderResource
 from scripts.remote_resume_smoke import (
-    DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Checkpoint, Holding, Installation, Machines, Smoke,
-    SmokeFailed, Studio, Timing, first_loss_difference, open_window, preflight, read_checkpoints, resume_checks,
-    signals_tear_down, subject_project, write_project,
+    DEFAULT_INTERVAL, DEFAULT_UPDATES, Bounds, Checkpoint, Smoke, Timing, first_loss_difference, read_checkpoints,
+    resume_checks,
+)
+from scripts.remote_studio import (
+    SUBJECT_STEP, Holding, Installation, Machines, Studio, StudioFailed, open_window, preflight, signals_tear_down,
+    subject_project, write_project,
 )
 from tests.support.desktop_service import desktop_service
 from tests.support.host import wait_until
@@ -193,7 +196,8 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
     from feedbax.contracts.execution_target import KeepOpen
     from feedbax.contracts.jobs import StudioMachineQuote, StudioSpendingBudget
     from feedbax.orchestration.session import SessionRequest
-    from scripts.remote_resume_smoke import Machines, Smoke, driver_holdings, driver_publications, held_updates
+    from scripts.remote_resume_smoke import Smoke, held_updates
+    from scripts.remote_studio import Machines, driver_holdings, driver_publications
     from tests.support.session_venue import ENVIRONMENT
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -247,13 +251,13 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
 
 def test_the_smoke_refuses_a_machine_that_could_spend_past_its_dollar_or_stop_too_soon():
     from feedbax.contracts.jobs import RunPodMachine
-    from scripts.remote_resume_smoke import SmokeFailed, check_smoke_machine
+    from scripts.remote_resume_smoke import check_smoke_machine
 
     affordable = RunPodMachine(label="A40", gpu="NVIDIA A40", hourly_microusd=400_000, maximum_microusd=333_333)
     check_smoke_machine(affordable)
-    with pytest.raises(SmokeFailed, match="per approval"):
+    with pytest.raises(StudioFailed, match="per approval"):
         check_smoke_machine(affordable.model_copy(update={"maximum_microusd": None}))
-    with pytest.raises(SmokeFailed, match="cheaper GPU"):
+    with pytest.raises(StudioFailed, match="cheaper GPU"):
         check_smoke_machine(affordable.model_copy(update={"hourly_microusd": 1_500_000}))
 
 
@@ -375,7 +379,7 @@ class Sim(Studio):
             self.closes.append((session, timeout))
             machine = self.listed.get(session)
             if machine is None or machine.get("refuses_close"):
-                raise SmokeFailed(f"POST /api/sessions/{session}/close: {machine and machine['refuses_close'] or 'HTTP 404 Unknown machine'}")
+                raise StudioFailed(f"POST /api/sessions/{session}/close: {machine and machine['refuses_close'] or 'HTTP 404 Unknown machine'}")
             if machine["state"] != "off":
                 self.spent += 10_000
                 machine["state"] = "off"
@@ -522,7 +526,7 @@ def test_deletion_retries_until_the_inventory_confirms_it():
     Machines(dict, flaky, lambda: tuple(present), lambda *_: {}, retry_seconds=0).delete(resource)
     assert len(calls) == 3 and not present
     present.append(resource)
-    with pytest.raises(SmokeFailed):
+    with pytest.raises(StudioFailed):
         Machines(dict, lambda _resource: None, lambda: tuple(present), lambda *_: {}, retry_seconds=0).delete(resource)
 
 
@@ -580,5 +584,5 @@ def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(t
         run()
         assert earlier in dict(sim.closes)
     else:
-        with pytest.raises(SmokeFailed, match="Preflight"):
+        with pytest.raises(StudioFailed, match="Preflight"):
             run()

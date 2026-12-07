@@ -27,6 +27,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.worker_environment import FORWARDED_KEYS, RESULT_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
     LOCAL_RUN_KINDS, LOCAL_TARGET, LOCAL_TARGET_ID, AttemptTarget, ExecutionTargets,
@@ -571,7 +572,7 @@ class JobService(PlanJobReader):
             argv=(str(runtime.interpreter),),
             env={
                 key: os.environ[key]
-                for key in ("JAX_PLATFORMS", "JAX_ENABLE_X64", "XLA_FLAGS")
+                for key in sorted(FORWARDED_KEYS)
                 if key in os.environ
             },
             cwd=str(Path.cwd()),
@@ -1429,7 +1430,7 @@ class JobService(PlanJobReader):
                 worker = replace(worker, env=original["env"], preload=tuple(original["preload"]))
             else:
                 observed = original["env"]
-                numerical = {key: observed[key] for key in ("JAX_ENABLE_X64", "XLA_FLAGS") if key in observed}
+                numerical = {key: observed[key] for key in sorted(RESULT_KEYS) if key in observed}
                 worker = replace(worker, env=worker.env | numerical)
         return schedule_check(
             self.host, project=plan.project_id, project_root=plan.project_root, store=plan.store_path,

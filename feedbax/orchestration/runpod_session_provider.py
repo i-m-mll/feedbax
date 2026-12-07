@@ -23,7 +23,7 @@ from uuid import UUID
 from pydantic import Field, SecretStr, TypeAdapter
 
 from feedbax.contracts.execution_target import VenueObservation
-from feedbax.contracts.jobs import RunPodMachineOffer
+from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS, ComputeSlots, RunPodMachineOffer
 from feedbax.contracts.strict_json import strict_validate_json
 from feedbax.host.io import private_directory, sync_directory, write_json
 from feedbax.host.protocol import JsonObject
@@ -140,6 +140,10 @@ class RunPodResources(RunPodPlatform):
 
     gpu_id: Nonempty
     hourly_microusd: Positive
+    compute_slots: ComputeSlots = Field(
+        default=GPU_COMPUTE_SLOTS, exclude_if=lambda value: value == GPU_COMPUTE_SLOTS,
+    )
+    """How many compute jobs the venue Host runs at once."""
 
 
 class RunPodCutoffArm(SessionModel):

@@ -23,6 +23,7 @@ from feedbax.application.stored_regions import StoredRegionRegistries, compose_d
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, canonical_json_v2_bytes
+from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
@@ -816,7 +817,10 @@ def test_a_based_type_switch_with_new_shape_replaces_the_typed_object():
 _SETTINGS_FIXTURES = {
     MACHINES_SCHEMA: {"schema_id": MACHINES_SCHEMA, "machines": {
         "runpod-rtx-4090": {"label": "RTX 4090", "gpu": "NVIDIA GeForce RTX 4090", "hourly_microusd": 700_000},
-        "runpod-a40": {"label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000},
+        "runpod-a40": {
+            "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000,
+            "compute_slots": 6,
+        },
     }},
 }
 
@@ -830,6 +834,7 @@ def test_the_machine_document_is_parsimonious():
     assert Machines.model_validate(stored).stored() == stored
     restated = deepcopy(stored)
     restated["machines"]["runpod-rtx-4090"]["maximum_microusd"] = 700_000
+    restated["machines"]["runpod-rtx-4090"]["compute_slots"] = GPU_COMPUTE_SLOTS
     assert Machines.model_validate(restated).stored() == stored
     for path in authored_key_paths(stored):
         try:

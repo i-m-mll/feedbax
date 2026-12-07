@@ -10,16 +10,18 @@ from pathlib import Path
 import sys
 from typing import TYPE_CHECKING
 
-from pydantic import SecretStr
+from pydantic import SecretStr, TypeAdapter
 
 from feedbax.contracts.jobs import (
     RunPodAccount, RunPodAccountCandidate, RunPodAccountFacts, RunPodAccountProblem, RunPodEmailCode,
-    RunPodEmailCodeMethod, RunPodKeyMethod, RunPodMachine, RunPodMachineOffer,
+    GPU_COMPUTE_SLOTS, ComputeSlots, RunPodEmailCodeMethod, RunPodKeyMethod, RunPodMachine, RunPodMachineOffer,
     RunPodNoAccount,
 )
 
 if TYPE_CHECKING:
     from feedbax.desktop.remote_control import RemoteRunsClient
+
+_COMPUTE_SLOTS = TypeAdapter(ComputeSlots)
 
 CONSOLE_KEYS = "https://console.runpod.io/user/settings"
 
@@ -127,6 +129,13 @@ def _dollars(text: str) -> int:
     return int(microusd)
 
 
+def _runs_at_once(text: str) -> int:
+    try:
+        return _COMPUTE_SLOTS.validate_python(int(text))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text} is not a whole number from 1 to 64.") from None
+
+
 def _offer_lines(offers: Sequence[RunPodMachineOffer]) -> list[str]:
     rows = [(offer.name, f"{offer.memory_gb} GB", f"{_usd(offer.hourly_microusd)}/h",
              "Not reported" if offer.stock == "unreported" else offer.stock.title(), offer.gpu)
@@ -152,8 +161,8 @@ def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
         return 1
     offers = read.offers
     if args.add is None:
-        if args.hourly is not None or args.maximum is not None or args.label is not None:
-            print("--hourly, --maximum and --label describe a machine to --add.", file=sys.stderr)
+        if any(value is not None for value in (args.hourly, args.maximum, args.label, args.runs_at_once)):
+            print("--hourly, --maximum, --label and --runs-at-once describe a machine to --add.", file=sys.stderr)
             return 1
         print("\n".join(_offer_lines(offers)) if offers else "RunPod offers no machine on this release's CUDA version or newer.")
         return 0
@@ -167,6 +176,7 @@ def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
     added = client.add_runpod_machine(RunPodMachine(
         label=args.label or offer.name, gpu=offer.gpu, hourly_microusd=args.hourly or offer.hourly_microusd,
         maximum_microusd=args.maximum,
+        **{} if args.runs_at_once is None else {"compute_slots": args.runs_at_once},
     ))
     print(f"Added {added.machine}")
     return 0
@@ -196,6 +206,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     machines.add_argument("--hourly", type=_dollars, metavar="USD", help="the most an hour may cost; the listed price by default")
     machines.add_argument("--maximum", type=_dollars, metavar="USD", help="the most one approval may spend; one hour by default")
     machines.add_argument("--label", help="the machine's name; the GPU's name by default")
+    machines.add_argument(
+        "--runs-at-once", type=_runs_at_once, metavar="N",
+        help=f"how many runs the machine works on at once; {GPU_COMPUTE_SLOTS} by default",
+    )
     args = parser.parse_args(argv)
 
     from feedbax.desktop.release import addressed_home

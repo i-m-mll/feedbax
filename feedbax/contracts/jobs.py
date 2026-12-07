@@ -875,8 +875,15 @@ class RunPodNoAccount(StrictModel):
     state: Literal["no_account"]
 
 
+GPU_COMPUTE_SLOTS = 4
+"""How many compute jobs a GPU machine's Host runs at once when the machine does not say."""
+
+type ComputeSlots = Annotated[int, Field(ge=1, le=64, strict=True)]
+
+
 class RunPodMachine(StrictModel):
-    """A RunPod machine: a GPU type, the most an hour of it may cost, and the most one approval may spend."""
+    """A RunPod machine: a GPU type, the most an hour of it may cost, the most one approval may spend, and how many
+    compute jobs its Host runs at once."""
 
     label: str = Field(min_length=1, max_length=80)
     gpu: str = Field(min_length=1)
@@ -884,6 +891,9 @@ class RunPodMachine(StrictModel):
     hourly_microusd: int = Field(gt=0, strict=True)
     maximum_microusd: int | None = Field(default=None, gt=0, strict=True, exclude_if=lambda value: value is None)
     """One hour at ``hourly_microusd`` when absent."""
+    compute_slots: ComputeSlots = Field(
+        default=GPU_COMPUTE_SLOTS, exclude_if=lambda value: value == GPU_COMPUTE_SLOTS,
+    )
 
     @property
     def session_maximum_microusd(self) -> int:

@@ -560,6 +560,7 @@ export interface RunPodMachine {
   gpu: string;
   hourly_microusd: number;
   maximum_microusd?: number | null;
+  compute_slots?: number;
 }
 
 export interface RunPodMachineAdded {
@@ -7467,6 +7468,8 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
+export const gpuComputeSlots = 4;
+
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
 export const firstTrainTask: Document = {
@@ -8700,6 +8703,7 @@ export const RunPodMachineSchema: z.ZodType<RunPodMachine> = z.lazy(() =>
       "gpu": z.string().min(1),
       "hourly_microusd": z.number().int().safe().gt(0),
       "maximum_microusd": z.number().int().safe().gt(0).nullable().optional(),
+      "compute_slots": z.number().int().safe().gte(1).lte(64).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<RunPodMachine>;

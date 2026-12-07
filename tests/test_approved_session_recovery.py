@@ -483,7 +483,7 @@ def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_res
         code, listed = cli("machines")
         assert code == 0 and [line.split()[:2] for line in listed.splitlines()] == [["A40", "48"], ["RTX", "4090"]]
         assert cli("machines", "--add", "A40", "--hourly", "0.3") == (1, "")
-        assert cli("machines", "--add", "A40", "--maximum", "0.333333") == (0, "Added runpod-a40\n")
+        assert cli("machines", "--add", "A40", "--maximum", "0.333333", "--runs-at-once", "6") == (0, "Added runpod-a40\n")
         offers = page.get("/api/runpod-machines/offers").json()["offers"]
         rtx = next(offer for offer in offers if offer["name"] == "RTX 4090")
         added = page.post("/api/runpod-machines", json={
@@ -501,7 +501,9 @@ def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_res
         assert shown_machines["runpod-rtx-4090-2"]["profile"]["maximum_microusd"] == rtx["hourly_microusd"]
         assert read_machines(paths.settings).stored()["machines"]["runpod-a40"] == {
             "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 400_000, "maximum_microusd": 333_333,
+            "compute_slots": 6,
         }
+        assert shown_machines["runpod-a40"]["profile"]["resources"]["compute_slots"] == 6
 
         fake.refused.add("/v2/billing/balance")
         assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json() == {
