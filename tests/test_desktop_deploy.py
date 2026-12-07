@@ -120,7 +120,7 @@ class Machine:
         status = self.statuses.pop(0) if self.statuses else "installed"
         if status == "installed":
             self.installed_keys = self.keys(release.commit)
-        return {"status": status, "seconds": {}}
+        return {"status": status, "seconds": {}, "jobs": {"hosted": ["job"], "remote": []}}
 
     def notify(self, message):
         self.notices.append(message)
@@ -270,7 +270,10 @@ class Fixture:
         git(self.repository, "commit", "-qm", f"Deploy acceptance: {kind} change")
         return git(self.repository, "rev-parse", "HEAD")
 
-    def trigger(self) -> None:
+    def trigger(self, hook: bool = True) -> None:
+        """Run the post-merge hook's entries for this deploy, or with `hook` False, request a deploy by hand."""
+        if hook:
+            assert self.deploy.post_merge.record(self.repository, self.state / "hooks.jsonl")
         subprocess.run(
             ["uv", "run", "--offline", "--no-project", "python", "desktop/deploy.py", "detach", "--fixture", FIXTURE],
             cwd=self.repository, check=True, timeout=HANG_SECONDS,
@@ -377,7 +380,7 @@ def fixture(monkeypatch):
     state = deploy.state(FIXTURE)
     repository = state.parent / f"{FIXTURE}-repository"
     _remove_fixture()
-    for record in ("timings.jsonl", "ledger.jsonl", "notices.jsonl"):
+    for record in ("timings.jsonl", "ledger.jsonl", "notices.jsonl", "hooks.jsonl", "reconciled"):
         (state / record).unlink(missing_ok=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     repository.parent.mkdir(parents=True, exist_ok=True)
@@ -436,13 +439,13 @@ def test_deploys_follow_develop_on_a_fixture(fixture):
     pid = fixture.service_pid()
     waiting = fixture.commit("python")
     fixture.trigger()
-    notice = f"Build {waiting[:8]} of develop installs when the active runs finish."
+    notice = f"Build {waiting[:8]} of develop installs when remote sessions {str(session)[:8]} close."
     deadline = time.monotonic() + fixture.deploy.BUILD_LIMIT
     while notice not in {line["message"] for line in fixture.lines("notices.jsonl")}:
         assert time.monotonic() < deadline, "the deploy did not wait for the open session"
         time.sleep(0.2)  # real clock: the deploy is a detached process that reports only through its files
     assert fixture.service_pid() == pid and fixture.installed_commit() == later
     controller.close(session)
-    fixture.trigger()
+    fixture.trigger(hook=False)
     fixture.outcome(waiting, ("installed",))
     assert fixture.installed_commit() == waiting

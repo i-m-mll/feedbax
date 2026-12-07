@@ -8,8 +8,8 @@ for idle and starts a new run of the newest code; an installation in progress fi
 stages' seconds to `timings.jsonl` in the deploy's state folder.
 
 `deploy.py run` is the same run in the foreground. `deploy.py inputs` prints the build inputs for a fixture build of
-its own checkout. `--fixture <name>` deploys to that fixture, with its own state folder, and records failures and
-notices there instead of in the ledger and Notification Center.
+its own checkout. `--fixture <name>` deploys to that fixture, with its own state folder, and records failures, notices and
+the hook runs it counts there instead of in the ledger, Notification Center and the shared hook record.
 """
 
 from __future__ import annotations
@@ -78,6 +78,7 @@ def job(fixture: str | None = None) -> post_merge.Job:
         return post_merge.Job(TITLE, folder, COMMAND)
     return post_merge.Job(
         f"{TITLE} to fixture {fixture}", folder, (*COMMAND, "--fixture", fixture), FileLedger(folder / "ledger.jsonl"),
+        folder / "hooks.jsonl",
     )
 
 
@@ -240,6 +241,8 @@ class Effects:
         self.folder = folder
         self.fixture = fixture
         self.releases = folder / "releases"
+        self.runtime = folder / "runtime"
+        """The build's copy of the runtime at a fixed path, one per runtime key."""
         self.app = installation_path(PRODUCTION_BUNDLE_ID if fixture is None else FIXTURE_PREFIX + fixture)
 
     def prepare(self, run: post_merge.Run) -> Source:
@@ -286,7 +289,7 @@ class Effects:
         output = self.releases / run.commit
         result = run.command(
             self._package(
-                source, "build", "--output", output, "--native-timeout", "3600",
+                source, "build", "--output", output, "--native-timeout", "3600", "--runtime-cache", self.runtime,
                 *(("--base", base.directory) if base is not None else ()),
             ),
             timeout=BUILD_LIMIT, cwd=source.checkout,
@@ -385,12 +388,13 @@ def reconcile(run: post_merge.Run, machine: Machine) -> None:
 
 def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, timings: Timings) -> dict | None:
     """Install `release` once no window is open and no job or remote session is live; None if a request ends the wait."""
-    notified = False
+    notified = None
     while not run.requested():
         if windows := machine.gui():
-            if not notified:
-                machine.notify(f"Build {release.commit[:8]} of develop installs when you quit Studio.")
-                notified = True
+            message = f"Build {release.commit[:8]} of develop installs when you quit Studio."
+            if notified != message:
+                machine.notify(message)
+                notified = message
             with timings("wait"):
                 run.wait(None, windows)
             continue
@@ -405,12 +409,20 @@ def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, 
             return outcome
         if outcome["status"] != "deferred":
             raise RuntimeError(f"the Studio installer returned {outcome}")
-        if not notified:
-            machine.notify(f"Build {release.commit[:8]} of develop installs when the active runs finish.")
-            notified = True
+        message = f"Build {release.commit[:8]} of develop installs {_awaited(outcome['jobs'])}."
+        if notified != message:
+            machine.notify(message)
+            notified = message
         with timings("wait"):
             run.wait(JOB_RECHECK_SECONDS)
     return None
+
+
+def _awaited(jobs: dict) -> str:
+    """What a deferred install waits for, naming the remote sessions by the start of their ids."""
+    if sessions := jobs.get("remote"):
+        return "when remote sessions " + ", ".join(session[:8] for session in sessions) + " close"
+    return "when the active runs finish"
 
 
 def _notifying(machine: Machine, work: Callable[[post_merge.Run], None]) -> Callable[[post_merge.Run], None]:
