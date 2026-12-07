@@ -44,7 +44,7 @@ class InstalledInventory:
         self._parsed: dict[Path, tuple[tuple[FileStamp | None, ...], tuple[str, str] | None]] = {}
         self._versions: dict[str, str] = {}
 
-    def versions(self, *, fresh: bool = False) -> dict[str, str]:
+    def versions(self) -> dict[str, str]:
         paths = sys.path if self._paths is None else self._paths
         named = tuple(Path(path).absolute() for path in paths)
         search_stamp = tuple((path, occurrence(path)) for path in named)
@@ -55,21 +55,21 @@ class InstalledInventory:
             self._search_stamp = search_stamp
         versions = {}
         for entry in self._entries:
-            pair = self._version(entry, fresh=fresh)
+            pair = self._version(entry)
             if pair is not None:
                 versions.setdefault(*pair)
         if versions != self._versions:
             self._versions = versions
         return self._versions
 
-    def _version(self, entry: metadata.Distribution, *, fresh: bool) -> tuple[str, str] | None:
+    def _version(self, entry: metadata.Distribution) -> tuple[str, str] | None:
         path = entry._path if isinstance(entry, metadata.PathDistribution) else None
         if not isinstance(path, Path):
             # Non-filesystem providers own their metadata access and have no individual file stamps.
             return _distribution_version(entry)
         entries = (path, path / "METADATA", path / "PKG-INFO")
         stamp = tuple(occurrence(item) for item in entries)
-        if not fresh and (parsed := self._parsed.get(path)) is not None and parsed[0] == stamp:
+        if (parsed := self._parsed.get(path)) is not None and parsed[0] == stamp:
             return parsed[1]
         pair = _distribution_version(entry)
         self._parsed[path] = stamp, pair
