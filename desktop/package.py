@@ -492,8 +492,28 @@ class Build:
     toolchain: Toolchain
     target: Target
     numerical: dict[str, str]
+    runtime_cache: Path
+    """One copy of the runtime per key, outside the bundle, whose Python runs the build's steps."""
     native_build: dict | None = None
     feedbax_wheel: dict[str, dict] = field(default_factory=dict)
+
+
+def build_python(build: Build) -> Path:
+    """The Python of the cached copy of the bundle's runtime, made once per runtime key.
+
+    macOS scans a bundle when a program inside it first runs at a new path, so the build runs Python at one fixed path
+    per runtime key instead of in each bundle it assembles. Copies for other keys are removed.
+    """
+    entry = build.runtime_cache / build.target.keys["runtime"]
+    if not entry.exists():
+        build.runtime_cache.mkdir(parents=True, exist_ok=True)
+        partial = build.runtime_cache / f".{entry.name}.{os.getpid()}"
+        clone(build.contents / RUNTIME_BUNDLE, partial)
+        partial.rename(entry)
+    for other in build.runtime_cache.iterdir():
+        if other != entry:
+            discard(other)
+    return entry / Path(PYTHON).relative_to(RUNTIME_BUNDLE)
 
 
 def _site(python: Path, runtime: Path) -> Path:
@@ -595,7 +615,7 @@ def build_runtime(build: Build) -> None:
 
 def build_feedbax(build: Build) -> None:
     """Build the Feedbax wheel of the commit and install it beside the runtime, which its requirements must match."""
-    python = build.contents / PYTHON
+    python = build_python(build)
     dist = build.work / "wheel"
     if dist.exists():
         discard(dist)
@@ -649,8 +669,11 @@ def build_uv(build: Build) -> None:
 
 def build_venue(build: Build) -> None:
     run(
-        build.contents / PYTHON, "-I", "-B", "-m", "feedbax.desktop.venue_release",
-        ROOT, build.contents / "Resources" / "runpod", build.target.revision, build.toolchain.studio_uv,
+        build_python(build), "-I", "-B", "-c",
+        "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "runpy.run_module('feedbax.desktop.venue_release', run_name='__main__', alter_sys=True)",
+        build.contents / PACKAGES, ROOT, build.contents / "Resources" / "runpod", build.target.revision,
+        build.toolchain.studio_uv,
     )
 
 
@@ -770,6 +793,7 @@ def _unsign(contents: Path) -> None:
 
 def package(
     output: Path, base_directory: Path | None, identity: Identity, toolchain: Toolchain, native_timeout: int,
+    runtime_cache: Path,
 ) -> dict[str, Any]:
     """Build the staged release of the checkout's commit into `output` and return its build record."""
     output = output.resolve()
@@ -797,7 +821,7 @@ def package(
         kept = set(present)
         build = Build(
             contents, work, identity, toolchain, target,
-            _numerical_wheels(toolchain.numerical_manifest, target.wheels),
+            _numerical_wheels(toolchain.numerical_manifest, target.wheels), runtime_cache.resolve(),
         )
         builders: dict[str, Callable[[Build], None]] = {
             "launcher": lambda build: build_launcher(build, native_timeout),
@@ -889,6 +913,10 @@ def main() -> None:
     bundle.add_argument("--output", type=Path, required=True)
     bundle.add_argument("--base", type=Path, help="a staged release whose unchanged components are kept")
     bundle.add_argument("--native-timeout", type=int, default=180)
+    bundle.add_argument(
+        "--runtime-cache", type=Path, required=True,
+        help="a directory outside the checkout holding the one copy of the runtime whose Python runs build steps",
+    )
     for command in (keys, bundle):
         command.add_argument("--build-number", required=True)
         command.add_argument("--signing-identity", required=True)
@@ -915,7 +943,9 @@ def main() -> None:
             print(json.dumps(resolve_target(Path(work), identity, toolchain).keys, sort_keys=True))
         return
     scratch().mkdir(exist_ok=True)
-    print(json.dumps(package(args.output, args.base, identity, toolchain, args.native_timeout), sort_keys=True))
+    print(json.dumps(package(
+        args.output, args.base, identity, toolchain, args.native_timeout, args.runtime_cache,
+    ), sort_keys=True))
 
 
 if __name__ == "__main__":
