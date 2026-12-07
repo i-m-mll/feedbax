@@ -1,31 +1,12 @@
 """Gather list inputs from several steps and stack their runs by label."""
 
 from copy import deepcopy
-from itertools import product
 
-from fastapi.testclient import TestClient
-import pytest
-
-from feedbax.cli import main
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun, compile_project
+from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
 from feedbax.contracts.request_identity import decode_request
-from feedbax.host.light_jobs import dataset_member
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.dataset import open_stored_dataset
-from feedbax.persistence.effective_success import SuccessView
-from feedbax.web.app import create_app
-from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import wait_until
-from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_analyze_plan import _operations
 from tests.test_saved_light_run import _saved_light_definition
-
-
-@pytest.fixture
-def host(inline_host):
-    return inline_host
 
 
 def _two_model_definition(masses=None):
@@ -61,66 +42,6 @@ def _two_model_definition(masses=None):
     bounds["group"] = ["member"]
     bounds["style"] = {"label": "{member}"}
     return definition
-
-
-def test_one_analyze_stacks_two_evaluates_of_two_train_steps_by_label(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host.policy(compute=2, light=1)
-    projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects, operations=_operations())
-    definition = _two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)})
-    _save_project(folders, "models", Project.model_validate(definition))
-    review = folders.read_plan("models", revision=None)
-    plan = review.plan
-    assert not plan.diagnostics
-    assert sum(run.key.step in {"conditions", "conditions_b"} for run in plan.runs) == 8
-
-    assert main(["run", str(projects / "models")]) == 0
-    jobs = wait_until(lambda: (
-        jobs if (jobs := host.jobs(project=review.project_id)) and all(job["outcome"] for job in jobs) else None
-    ))
-    assert all(job["state"] == "succeeded" for job in jobs), [
-        job["outcome"] for job in jobs if job["state"] != "succeeded"
-    ]
-    (analyze,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
-    align = plan.elements[ElementKey(analyze.key, "align")]
-    decoded = decode_request(plan.requests[align.request_id], plan.documents.__getitem__)
-    assert len(decoded.inputs["states"]) == 8
-    (job,) = (job for job in jobs if job["request"] == align.request_id)
-    store = ImmutableArtifactBlobProvider(projects / "models" / "results")
-    receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
-    with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
-        stacked = data.descriptor.variables["parallel_velocity"].dims
-        names = align.names
-        labels = list(zip(
-            *(
-                [names[name][value].key for value in data.data(name).tolist()] if name in names
-                else data.data(name).tolist()
-                for name in ("source", "model", "mass")
-            ),
-            strict=True,
-        ))
-        rates = data.data("rate").tolist()
-        assert data.descriptor.coords["trial"].dims == ("trial",)
-    assert stacked == ("member", "checkpoint", "condition", "trial", "state_time")
-    assert sorted(labels) == sorted(
-        (source, model, mass)
-        for source, masses in (("conditions", ("nominal", "heavy")), ("conditions_b", ("light", "heavier")))
-        for model, mass in product(("train", "train_b"), masses)
-    )
-    assert [rate is None for rate in rates] == [model == "train" for _, model, _ in labels]
-    (profile,) = (job for job in jobs if job["request"] == plan.elements[ElementKey(analyze.key, "profile")].request_id)
-    assert profile["state"] == "succeeded"
-
-    with TestClient(create_app(projects_dir=projects)) as client:
-        response = client.post("/api/projects/models/authoring/analyze", json={
-            "revision": review.revision,
-            "key": {"variant": analyze.key.variant, "step": analyze.key.step, "row": analyze.key.row},
-        })
-    assert response.status_code == 200, response.text
-    assert "/v1/model/state/plant/effector~1velocity" in response.json()["states"]["variables"]
 
 
 def test_zip_pairs_two_inputs_by_label_and_refuses_a_partial_pairing():

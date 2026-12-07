@@ -2,8 +2,6 @@
 
 import json
 from pathlib import Path
-from statistics import median
-from time import perf_counter
 
 from fastapi.testclient import TestClient
 import pytest
@@ -71,11 +69,9 @@ def shipped_replay(host, tmp_path, monkeypatch, request):
 
 
 def _read(client, path, body, **selection):
-    started = perf_counter()
     response = client.post(path, json=body | selection)
-    elapsed_ms = (perf_counter() - started) * 1000
     assert response.status_code == 200, response.text
-    return response, elapsed_ms
+    return response
 
 
 def test_shared_trial_records_follow_the_common_leaves_fixture():
@@ -94,14 +90,9 @@ def test_shipped_replay_response_budgets(shipped_replay, record_property):
         ("all", {"kind": "trials"}, 950_000),
         ("mean", {"kind": "mean"}, 700_000),
     ):
-        _read(client, path, body, show=show)
-        samples = [_read(client, path, body, show=show) for _ in range(5)]
-        response = samples[0][0]
+        response = _read(client, path, body, show=show)
         size = len(response.content)
-        elapsed = median(value for _, value in samples)
         record_property(f"{mode}_bytes", size)
-        record_property(f"{mode}_warm_median_ms", elapsed)
-        print(f"{step} {mode}: {size} bytes, {elapsed:.2f} ms median warm wall time")
         measured[mode] = size, budget
         draws[mode] = response.json()
 
@@ -119,9 +110,9 @@ def test_shipped_replay_response_budgets(shipped_replay, record_property):
     assert mean["receipt"] == all_trials["receipt"]
 
     for trial in (records[0], records[-1]):
-        response, _ = _read(client, path, body, show={"kind": "trial", "id": trial["id"]})
+        response = _read(client, path, body, show={"kind": "trial", "id": trial["id"]})
         assert trial_rows(response.json()["drawn"]) == [trial]
-    response, _ = _read(client, path, body, show={"kind": "aggregate"})
+    response = _read(client, path, body, show={"kind": "aggregate"})
     assert response.json()["drawn"]["kind"] == "aggregate"
     if step == "simple-reaches":
         assert all(size <= budget for size, budget in measured.values()), measured
