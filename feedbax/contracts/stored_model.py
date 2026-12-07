@@ -10,6 +10,7 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from pydantic_core import to_jsonable_python
 
+from feedbax.contracts.identity import derived_once
 from feedbax.contracts.acausal import AcausalPhysicalDomain
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.expression_storage import StoredExpression, StoredTime, store_expression
@@ -423,6 +424,7 @@ class StoredModelDocument(StrictModel):
         validate_cross_field_refinements("StoredModelDocument", self)
         return self
 
+    @derived_once
     def lower(self, components: ModelParameterModels | None = None) -> ModelDocument:
         """Restore the runtime Model with the same port addresses and attachment sequence."""
         interior = _lower_interior(self.interior, components)

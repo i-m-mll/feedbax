@@ -32,7 +32,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.contracts.figure_document import PLOTLY_FIGURE_ROLE, FigureDocument, PlotlyFigurePort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.graph import GraphSpec
-from feedbax.contracts.identity import content_digest, optional_digest
+from feedbax.contracts.identity import content_digest, optional_digest, read_payload
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
 from feedbax.contracts.model_address import AttachmentElement, ComponentElement, FieldElement, ModelAddress
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, MODEL_DIFFERENCE_BATCHES, ModelDifference, SetField
@@ -456,7 +456,7 @@ def _train_facts(payload: Payload, python_tasks: PythonTaskRegistry) -> TrainFac
             }
         try:
             if trial.get("task") is not None:
-                stored = StoredTaskDocument.model_validate(trial["task"])
+                stored = read_payload(StoredTaskDocument, trial["task"])
                 task = stored.lower()
                 names = {id: (label,) for id, label in stored.validation_trial_labels().items()}
             elif trial.get("python_task") is not None:
@@ -1364,7 +1364,7 @@ def _model_with_stored_differences(
 ) -> ModelDocument:
     stored = StoredModelDocument.from_lowered(model, components).model_dump(mode="json", exclude_unset=True)
     content = apply_differences(stored, differences, keyed_collection=_MODEL_COLLECTION)
-    return StoredModelDocument.model_validate(content).lower(components)
+    return read_payload(StoredModelDocument, content).lower(components)
 
 
 def _producer_model_definition(
@@ -1614,7 +1614,7 @@ class _EvaluationObjective:
     def lower(cls, source: RootDocument) -> _EvaluationObjective:
         if source.schema_id != STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
             raise ValueError("Objective input requires an Objective document")
-        authored = StoredObjectiveDocument.model_validate(source.payload)
+        authored = read_payload(StoredObjectiveDocument, source.payload)
         return cls(authored, authored.lower())
 
     def problems(self, model: ModelDocument, pairing: TrialPair, functions: FunctionRegistry) -> tuple[RunProblem, ...]:
@@ -1850,10 +1850,10 @@ def _authored_family_problems(
     """Relocate generated Objective terms and present validation coordinates with authored names."""
     authored_task = None
     if task is not None and any(isinstance(problem, ValidationTrialProblem) for problem in problems):
-        authored_task = task if isinstance(task, StoredTaskDocument) else StoredTaskDocument.model_validate(task)
+        authored_task = task if isinstance(task, StoredTaskDocument) else read_payload(StoredTaskDocument, task)
     locations = tuple(_trial_place(problem) for problem in problems)
     keys = {path[1] for role, path in locations if role == "objective" and path[:1] == ("terms",) and len(path) > 1}
-    origins = _family_origins(StoredObjectiveDocument.model_validate(objective).terms, keys) if objective is not None and keys else {}
+    origins = _family_origins(read_payload(StoredObjectiveDocument, objective).terms, keys) if objective is not None and keys else {}
     placed = []
     for problem, (role, path) in zip(problems, locations, strict=True):
         if isinstance(problem, ValidationTrialProblem) and authored_task is not None:
@@ -2137,7 +2137,7 @@ def _encode_row(
             authored = lower_stored_trial_documents(stored_trial, components=components)
             if model_source is not None and authored.task is not None:
                 assert isinstance(stored_trial, dict)
-                stored_task = StoredTaskDocument.model_validate(stored_trial["task"])
+                stored_task = read_payload(StoredTaskDocument, stored_trial["task"])
                 model_source = replace(model_source, stored_task=stored_task)
             authored = _place_trial(authored, placed)
             if authored.python_task is not None:
@@ -2232,7 +2232,7 @@ def _encode_row(
                 evaluation_states=prepared.evaluation_states if isinstance(prepared, _TrainPreparation) else (),
                 evaluation_task=prepared.evaluation_task if isinstance(prepared, _TrainPreparation) else None,
                 unpaired=isinstance(prepared, tuple),
-                stored_task=(StoredTaskDocument.model_validate(payload["task"]) if documents.task is not None else None),
+                stored_task=(read_payload(StoredTaskDocument, payload["task"]) if documents.task is not None else None),
             )
             if isinstance(prepared, tuple):
                 problems = _authored_family_problems(
@@ -2646,7 +2646,7 @@ class _Compiler:
                     raise ValueError("A project Model field target must name a step or document")
                 entry = compose_document(self.project.documents.get, target.document, regions=self.regions)
                 return isinstance(entry, RootDocument) and entry.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID and _integer_model_site(
-                    StoredModelDocument.model_validate(entry.payload).lower(components), address, components,
+                    read_payload(StoredModelDocument, entry.payload).lower(components), address, components,
                 )
             parts = path.split(".", 4)
             if len(parts) == 5 and parts[0] == "steps" and parts[2:4] == ["base", "inline"]:
@@ -2688,7 +2688,7 @@ class _Compiler:
         components = self.components or _builtin_model_registry()
 
         def write_model_field(data: JsonValue, patch: SetField) -> JsonValue:
-            model = StoredModelDocument.model_validate(data).lower(components)
+            model = read_payload(StoredModelDocument, data).lower(components)
             model = resolve_effective_model(
                 model, components, lower_model_difference_values(model, components, (patch,)),
                 functions=self.functions,
@@ -2771,7 +2771,7 @@ class _Compiler:
                         raise ValueError("A variant layer needs the step's ordered deltas.")
                     if origins is not None and "deltas" not in step:
                         origins = place_source(origins, parts[:-1], source_shape([], None))
-                    step["deltas"] = [*deltas, deepcopy(patch.value)]
+                    step["deltas"] = [*deltas, patch.value]
                 else:
                     expression = apply_stored_patch_in_place(
                         data, patch, expression_site=partial(stored_project_expression_site, data),
@@ -2893,7 +2893,7 @@ class _Compiler:
             MappingProxyType(dict(self.subsets)),
             MappingProxyType({}),
             SourceSnapshot(
-                self.project.model_copy(deep=True), self.variant_sites, self.source_sweeps,
+                self.project, self.variant_sites, self.source_sweeps,
                 operations=self.operations, training_methods=self.training_methods, stored_regions=self.regions,
             ) if self.source_sweeps is not None else None,
             MappingProxyType(dict(self.exception_matches)),
@@ -3281,7 +3281,7 @@ class _Compiler:
                         roles.add("subject")
                     source = SourceSweep({
                         role: tuple(
-                            replace(member, coordinates=deepcopy(dict(member.coordinates)))
+                            replace(member, coordinates=dict(member.coordinates))
                             for member in members
                         )
                         for role, members in fanout.items() if role in roles
@@ -3365,7 +3365,7 @@ class _Compiler:
         path = "inputs.task" if explicit is not None else "payload.task" if flat else "payload.trial_documents.task"
         try:
             content = explicit.payload if explicit is not None else raw["task"]
-            task = StoredTaskDocument.model_validate(content)
+            task = read_payload(StoredTaskDocument, content)
             selected = StoredTaskDocument.from_lowered(
                 add_to_task(task.lower(), row.task_additions), validation_trials=task.validation_trials,
             ).model_dump(mode="json", exclude_unset=True)
@@ -3614,7 +3614,7 @@ class _Compiler:
                 if isinstance(payload, dict) and authored_model is not None and fields:
                     trial = payload if flat else payload["trial_documents"]
                     try:
-                        stored_task = StoredTaskDocument.model_validate(trial.get("task"))
+                        stored_task = read_payload(StoredTaskDocument, trial.get("task"))
                         model, task, set_origins = lower_trial_sets(
                             authored_model.model, stored_task.lower(), fields,
                             read, self.components or _builtin_model_registry(),
@@ -3833,7 +3833,7 @@ class _Compiler:
                     address = differences[0].address
                     raise ValueError("Model differences require an authored Model")
                 return payload, None
-            model = StoredModelDocument.model_validate(model_payload).lower(components)
+            model = read_payload(StoredModelDocument, model_payload).lower(components)
             if differences:
                 model = resolve_effective_model(
                     model, components, lower_model_difference_values(model, components, differences),
@@ -4175,7 +4175,7 @@ class _Compiler:
             if problem := _authored_graph_variation_problem(key, payload):
                 return _LoweredRow(None, (problem,), pinned_model=pinned), {}
             stored_task = (
-                StoredTaskDocument.model_validate(task_document.payload) if isinstance(task, TaskDocument) else None
+                read_payload(StoredTaskDocument, task_document.payload) if isinstance(task, TaskDocument) else None
             )
             raw, task_origins, authored_task = _lower_evaluation_task_edits(
                 raw, task, stored_task, step_seconds=model.step_seconds,
@@ -4711,7 +4711,7 @@ class _Compiler:
         project = self.variants[variant]
         authored = project.steps[name]
         kind = authored.kind
-        step = PlannedStep(kind, authored.group, MappingProxyType(deepcopy(authored.inputs)), label=authored.label)
+        step = PlannedStep(kind, authored.group, MappingProxyType(dict(authored.inputs)), label=authored.label)
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
         if role is None and kind not in ("analyze", "report", "synthesize"):
@@ -4730,7 +4730,7 @@ class _Compiler:
             self.diagnostics.append(replace(template, variant=variant))
             return ()
         self.steps[variant, name] = replace(
-            step, inputs=MappingProxyType(deepcopy(dict(template.inputs))), sweep=template.sweep,
+            step, inputs=MappingProxyType(dict(template.inputs)), sweep=template.sweep,
             can_sweep_checkpoint=kind == "evaluate" and checkpoint_sweep_refusal(
                 authored.inputs.get("subject"), template.sweep, project_swept=self.project.sweep is not None,
             ) is None,
@@ -4843,7 +4843,7 @@ class _Compiler:
                         # Carry an intentional subset exclusion through inherited checkpoint pairs.
                         self.excluded_checkpoint_rows.add(run_key)
                         continue
-            coordinates = MappingProxyType(deepcopy(dict(row.coordinates)))
+            coordinates = MappingProxyType(dict(row.coordinates))
             self.rows[run_key] = PlannedRow(
                 run_key, kind, row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
@@ -5217,7 +5217,7 @@ class _Compiler:
         runs = []
         for row in rows:
             key = RunKey(variant, name, row.id)
-            coordinates = MappingProxyType(deepcopy(dict(row.coordinates)))
+            coordinates = MappingProxyType(dict(row.coordinates))
             self.rows[key] = PlannedRow(
                 key, "report", row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
@@ -5337,7 +5337,7 @@ class _Compiler:
         for row in rows:
             key = RunKey(variant, name, row.id)
             self.rows[key] = PlannedRow(
-                key, "synthesize", row.label, MappingProxyType(deepcopy(dict(row.coordinates))),
+                key, "synthesize", row.label, MappingProxyType(dict(row.coordinates)),
                 axis_keys=MappingProxyType(dict(row.axis_value_ids)), input_axes=MappingProxyType(dict(row.input_axes)),
                 set_entries=MappingProxyType(dict(row.set_entries)),
             )
@@ -5449,7 +5449,7 @@ class _Compiler:
         runs = []
         for row in rows:
             key = RunKey(variant, name, row.id)
-            coordinates = MappingProxyType(deepcopy(dict(row.coordinates)))
+            coordinates = MappingProxyType(dict(row.coordinates))
             self.rows[key] = PlannedRow(
                 key, "analyze", row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
@@ -5622,7 +5622,7 @@ class _Compiler:
             paired, _ = pair(task, model, driver)
             task_document = paired.task_source
             assert isinstance(task_document, TaskDocument)
-            authored_task = StoredTaskDocument.model_validate(authored.payload)
+            authored_task = read_payload(StoredTaskDocument, authored.payload)
             trials = paired.task.condition_ids
             fields = planned_trial_variable_fields(
                 paired.task, (dimension,), task=task_document, trials=trials,
@@ -5648,7 +5648,7 @@ class _Compiler:
                 if not isinstance(loaded, ProjectDiagnostic):
                     authored = loaded
             if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
-                display = StoredModelDocument.model_validate(authored.payload).lower(self.components)
+                display = read_payload(StoredModelDocument, authored.payload).lower(self.components)
             return display
 
         def state_field(
@@ -6375,7 +6375,7 @@ class _Compiler:
                 )
         subset = (
             PlannedSubset(
-                deepcopy(terms), candidate_count,
+                terms, candidate_count,
                 tuple(run.key for _, run in keyed_runs), subset_document,
                 source=source,
                 best=best, metric_conditions=MappingProxyType({

@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, model_validator
 
+from feedbax.contracts.identity import derived_once
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.expression_sequence import structural_integer
@@ -341,6 +342,7 @@ class StoredTaskAdditions(StrictModel):
         _check_expression_keys(self.task_variables)
         return self
 
+    @derived_once
     def lower(self) -> TaskAdditions:
         return project_member(self, TaskAdditions, {
             "task_variables": _lower_variables,
@@ -702,6 +704,7 @@ class StoredTaskDocument(ValueRecord):
                 families.setdefault(member.source_key, []).append(member.key)
         return {key: tuple(ids) for key, ids in families.items()}
 
+    @derived_once
     def lower(self, *, first: bool = False) -> TaskDocument:
         return project_member(self, TaskDocument, {
             "variables": _lower_variables,

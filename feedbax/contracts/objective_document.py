@@ -5,6 +5,7 @@ from enum import StrEnum
 
 from pydantic import Field
 
+from feedbax.contracts.identity import derived_once
 from feedbax.contracts.expression_storage import StoredExpression, lower_expression, store_expression
 from feedbax.contracts.expression_values import (
     Expression,
@@ -110,6 +111,7 @@ class StoredObjectiveDocument(ValueRecord):
     id: str
     terms: StoredMembers[StoredObjectiveTerm] = Field(default_factory=dict)
 
+    @derived_once
     def lower(self, *, first: bool = False) -> ObjectiveDocument:
         return project_member(self, ObjectiveDocument, {
             "terms": lambda terms: tuple(

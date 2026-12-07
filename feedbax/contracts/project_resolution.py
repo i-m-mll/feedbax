@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
@@ -709,7 +708,7 @@ class _Documents:
         patches = self.row_patches.get(reference.document, ())
         if patches:
             if reference.document not in self.edited:
-                draft = deepcopy(payload)
+                draft = payload
                 expression_site = partial(stored_expression_site, document.schema_id)
                 keyed_collection = partial(stored_keyed_collection, document.schema_id)
                 prepared = []
@@ -818,7 +817,7 @@ class _Documents:
             document = self.read_document(name)
             assert document is not None and self.step is not None
             shape = (
-                deepcopy(self.shape(name)) if based
+                self.shape(name) if based
                 else source_shape(cast(RootDocument, document).payload, ValueSource("document", name), variant)
             )
             for item, prepared in zip(patches, self.edited_patches[name], strict=True):
@@ -1536,8 +1535,8 @@ class _Resolver:
             name,
             self.project.steps[name].kind,
             payload,
-            deepcopy(state.sweep),
-            deepcopy(state.inputs),
+            state.sweep,
+            state.inputs,
             (
                 dict(
                     documents.source_leaves(state.payload, state.origins, "payload")

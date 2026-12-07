@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from feedbax._recent import Recent, content_key
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_storage import lower_expression, rename_expression_references
@@ -370,7 +371,8 @@ class _Union:
             if (shared := ENTRY_MODELS.get(key)) is None:
                 variant = self.model
                 if differences:
-                    variant = StoredModelDocument.model_validate(
+                    variant = read_payload(
+                        StoredModelDocument,
                         apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, self._authored_model, differences),
                     ).lower(self.registry)
                 shared = _attachment_links(variant, additions.task_links, self.registry)

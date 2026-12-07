@@ -17,6 +17,7 @@ from feedbax._secure_fs import (
     DirectoryRecord, SecurePathRigor, close_directory_chain, open_directory_chain, open_existing_file,
     open_existing_path, recheck_directory_chain, validate_opened_path,
 )
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.loaded_model import (
@@ -55,7 +56,7 @@ def composed_loaded_model_projection(
     from feedbax.compiler.model_document import complete_model_fields
 
     try:
-        model = StoredModelDocument.model_validate(document.payload).lower(components).with_keyed_root_ports()
+        model = read_payload(StoredModelDocument, document.payload).lower(components).with_keyed_root_ports()
         return encode_imported_model_document(complete_model_fields(model, components))
     except ValueError:
         return None  # The pin may still be readable from the Store or its projection file.
