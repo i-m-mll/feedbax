@@ -117,8 +117,7 @@ class MandibleLedger:
                 "--tag", "test", "--title", title, "--message", body, "--json",
             )
         )
-        issue = created.get("issue", created)
-        issue_id = issue.get("short_id") or issue["id"][:7]
+        issue_id = created["display_id"]
         if caused_by:
             _mandible("issue", "link", issue_id, *caused_by, "--type", "caused_by")
         return issue_id
