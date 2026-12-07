@@ -2670,7 +2670,7 @@ def take_custody(
     attempt_id, request_id = attempt["id"], attempt["request"]
     destination = ImmutableArtifactBlobProvider(store)
     if state != "succeeded":
-        if held_train_job_ref(destination, attempt_id) == ref:
+        if state not in _LIVE_STATES and held_train_job_ref(destination, attempt_id) == ref:
             return ref
         return collect_train_job(
             source, destination, attempt=attempt_id, request_id=request_id,
