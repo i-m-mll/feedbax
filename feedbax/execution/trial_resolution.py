@@ -32,7 +32,7 @@ from feedbax.compiler.model_signals import (
 from feedbax.compiler.resolution import ParameterResolutionError, ParameterResolutionErrors
 from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
 from feedbax.contracts.graph import GraphSpec
-from feedbax.contracts.identity import content_digest, optional_digest
+from feedbax.contracts.identity import content_key
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ScopedValue, Site, ValueBase, ValueType
@@ -382,7 +382,8 @@ class TrialPairs:
         if isinstance(task, PythonTaskSelection):
             return paired()
         key = (
-            components, functions, content_digest(model), content_digest(task), optional_digest(graph_override),
+            components, functions, content_key(model), content_key(task),
+            None if graph_override is None else content_key(graph_override),
             to_json((input_bindings or {}, task_labels)), nominal, keyed_root_ports, input_driver,
             jax.config.jax_enable_x64,
         )

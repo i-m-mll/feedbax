@@ -1,17 +1,19 @@
-"""The content digest of an immutable compiler value, computed once per value.
+"""The identity of a compiler value by its content: one walk, interned, and a digest made from it on request.
 
 A compiler value (a document, an address, a resolved Model, a request spec) is never changed after it is built: a
-function that would change one returns a new value. Its digest is therefore a property of the object, kept beside it
-for as long as the object lives, and memo keys, work stamps and document stamps use it instead of encoding the value
-again.
+function that would change one returns a new value. Its content is therefore interned once: a frozen model, a tuple, a
+list or a mapping becomes a tuple of its class, the fields it sets and its members' keys, and equal tuples get one
+number. Memo tables key on that number (`content_key`); stamps that outlive the process use the SHA-256 made from it
+(`content_digest`), computed the first time it is asked for and kept per number.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping
 from enum import Enum
 from functools import wraps
 from hashlib import sha256
+from itertools import count
 from typing import Any, Concatenate, cast
 from weakref import finalize
 
@@ -21,47 +23,106 @@ from pydantic_core import to_json
 from feedbax._recent import Recent
 from feedbax.contracts.canonical_json import refuse_unspellable_text
 
-_DIGESTS: dict[int, str] = {}
-
-
 type Identified = object
-"""A compiler value: a model, a tuple, list or mapping of compiler values, or a JSON scalar."""
+"""A compiler value: a model, a tuple, list or mapping of compiler values, or a scalar."""
 
+_LIMIT = 1 << 18
+"""Kept contents, past which all are dropped. Numbers are never reused, so content keyed again after a drop gets a new
+number: a later lookup misses, and none is wrong."""
 
-def content_digest(value: Identified) -> str:
-    """The SHA-256 of a value's structure, the same in every process.
-
-    A model enters as its class's qualified name, the names of the fields set, and each field's name with its member's
-    digest; a tuple, list or mapping as its members in order (a mapping's with their keys); a scalar as its type and
-    exact value, so ``True``, ``1``, ``1.0`` and ``-0.0`` differ. A frozen model's digest is kept for the object's life;
-    nothing else is kept. A non-string key or a lone surrogate is refused as canonical JSON refuses it.
-    """
-    if isinstance(value, BaseModel) and value.model_config.get("frozen", False):
-        key = id(value)
-        if (digest := _DIGESTS.get(key)) is not None:
-            return digest
-        digest = _digest(value)
-        _DIGESTS[key] = digest
-        finalize(value, _DIGESTS.pop, key, None)
-        return digest
-    return _digest(value)
+_NUMBERS = count()
+_CONTENTS: dict[tuple, int] = {}
+_CONTENT_OF: dict[int, tuple] = {}
+_DIGESTS: dict[int, str] = {}
+_MODELS: dict[int, tuple[BaseModel, int]] = {}
+"""By ``id`` of a frozen model, the model, which keeps that ``id`` its own, and its number."""
+_SEQUENCES: dict[tuple[int, ...], tuple[tuple, int]] = {}
+"""By the ``id`` of each item of a tuple, a tuple of those items, which keeps those ``id`` theirs, and its number."""
 
 
 class _Unspellable(Exception):
-    pass
+    """A non-string mapping key or a lone surrogate, which canonical JSON refuses with a path."""
 
 
-def _digest(value: object) -> str:
-    hasher = sha256()
+def content_key(value: Identified) -> Hashable:
+    """A small key equal for two values exactly when their content is equal, types included.
+
+    Unlike equality, it tells ``True`` from ``1``, ``1`` from ``1.0`` and ``0.0`` from ``-0.0``, and keeps mapping order.
+    A frozen model or a tuple already keyed is found by identity. A container's key is an interned number; a scalar's is
+    its type and value.
+    """
+    if len(_CONTENTS) + len(_MODELS) + len(_SEQUENCES) > _LIMIT:
+        # Only between walks, so that every number a kept content holds still has its own content.
+        for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
+            kept.clear()
     try:
-        if isinstance(value, BaseModel):
-            _feed_model(hasher.update, value)
-        else:
-            _feed(hasher.update, value)
+        return _key(value)
     except _Unspellable:
         refuse_unspellable_text(_spelled(value))
         raise
-    return hasher.hexdigest()
+
+
+def content_digest(value: Identified) -> str:
+    """The SHA-256 of ``value``'s content, the same in every process: made from its interned content once per process."""
+    key = content_key(value)
+    try:
+        return _number_digest(key) if type(key) is int else _scalar_digest(cast(tuple, key))
+    except _Unspellable:
+        refuse_unspellable_text(_spelled(value))
+        raise
+
+
+def _key(value: object) -> Hashable:
+    cls = type(value)
+    if cls is str or cls is int or cls is bool or value is None:
+        return cls, value
+    if cls is float:
+        return cls, cast(float, value).hex()
+    if cls is dict:
+        return _mapping_key(cast(dict, value))
+    if cls is tuple:
+        identities = tuple(map(id, cast(tuple, value)))
+        if (kept_tuple := _SEQUENCES.get(identities)) is not None:
+            return kept_tuple[1]
+        key = _intern((tuple, *map(_key, cast(tuple, value))))
+        _SEQUENCES[identities] = cast(tuple, value), key
+        return key
+    if cls is list:
+        return _intern((list, *map(_key, cast(list, value))))
+    if isinstance(value, BaseModel):
+        if not value.model_config.get("frozen", False):
+            return _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
+        if (kept := _MODELS.get(id(value))) is not None and kept[0] is value:
+            return kept[1]
+        key = _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
+        _MODELS[id(value)] = value, key
+        return key
+    if isinstance(value, list):
+        return _intern((list, *map(_key, value)))
+    if isinstance(value, Mapping):
+        return _mapping_key(value)
+    if isinstance(value, Enum):
+        return cls, value.value
+    if isinstance(value, (str, int, float)):
+        return cls, value
+    raise TypeError(f"{cls.__qualname__} has no content key")
+
+
+def _mapping_key(value: Mapping) -> int:
+    items: list[Hashable] = [dict]
+    for name, member in value.items():
+        if type(name) is not str:
+            raise _Unspellable
+        items.append(name)
+        items.append(_key(member))
+    return _intern(tuple(items))
+
+
+def _intern(content: tuple) -> int:
+    if (key := _CONTENTS.get(content)) is None:
+        key = _CONTENTS.setdefault(content, next(_NUMBERS))
+        _CONTENT_OF[key] = content
+    return key
 
 
 def _spelled(value: object) -> object:
@@ -83,70 +144,77 @@ def _text(update: Callable[[bytes], object], text: str) -> None:
     update(data)
 
 
-def _feed_model(update: Callable[[bytes], object], value: BaseModel) -> None:
-    cls = type(value)
-    update(b"M")
-    _text(update, f"{cls.__module__}.{cls.__qualname__}")
-    fields = sorted(value.model_fields_set)
-    update(b"%d;" % len(fields))
-    for name in fields:
-        _text(update, name)
-    members = value.__dict__
-    update(b"%d;" % len(members))
-    for name, member in members.items():
-        _text(update, name)
-        _feed(update, member)
+def _number_digest(number: int) -> str:
+    if (digest := _DIGESTS.get(number)) is not None:
+        return digest
+    content = _CONTENT_OF[number]
+    hasher = sha256()
+    update = hasher.update
+    kind = content[0]
+    if kind is tuple or kind is list:
+        update(b"u" if kind is tuple else b"l")
+        update(b"%d;" % (len(content) - 1))
+        for member in content[1:]:
+            _feed_key(update, member)
+    elif kind is dict:
+        update(b"d%d;" % ((len(content) - 1) // 2))
+        for index in range(1, len(content), 2):
+            _text(update, content[index])
+            _feed_key(update, content[index + 1])
+    else:
+        model = cast(type[BaseModel], kind)
+        update(b"M")
+        _text(update, f"{model.__module__}.{model.__qualname__}")
+        fields = sorted(content[1])
+        update(b"%d;" % len(fields))
+        for name in fields:
+            _text(update, name)
+        names = tuple(model.__pydantic_fields__)
+        members = content[2:]
+        assert len(names) == len(members), (model, names)
+        update(b"%d;" % len(members))
+        for name, member in zip(names, members):
+            _text(update, name)
+            _feed_key(update, member)
+    digest = hasher.hexdigest()
+    _DIGESTS[number] = digest
+    return digest
 
 
-def _feed(update: Callable[[bytes], object], value: object) -> None:
-    cls = type(value)
+def _feed_key(update: Callable[[bytes], object], key: Hashable) -> None:
+    if type(key) is int:
+        update(b"k")
+        update(_number_digest(key).encode())
+    else:
+        _feed_scalar(update, cast(tuple, key))
+
+
+def _scalar_digest(key: tuple) -> str:
+    hasher = sha256()
+    _feed_scalar(hasher.update, key)
+    return hasher.hexdigest()
+
+
+def _feed_scalar(update: Callable[[bytes], object], key: tuple) -> None:
+    cls, value = key
     if cls is str:
         update(b"s")
-        _text(update, cast(str, value))
+        _text(update, value)
     elif cls is int:
-        update(b"i%d;" % cast(int, value))
+        update(b"i%d;" % value)
     elif cls is float:
         update(b"f")
-        update(cast(float, value).hex().encode())
+        update(value.encode())
         update(b";")
+    elif cls is bool:
+        update(b"t" if value else b"F")
     elif value is None:
         update(b"n")
-    elif value is True:
-        update(b"t")
-    elif value is False:
-        update(b"F")
-    elif isinstance(value, BaseModel):
-        if value.model_config.get("frozen", False):
-            update(b"m")
-            update(content_digest(value).encode())
-        else:
-            _feed_model(update, value)
-    elif isinstance(value, Mapping):
-        update(b"d%d;" % len(value))
-        for name, member in value.items():
-            if type(name) is not str:
-                raise _Unspellable
-            _text(update, name)
-            _feed(update, member)
-    elif isinstance(value, tuple):
-        update(b"u%d;" % len(value))
-        for member in value:
-            _feed(update, member)
-    elif isinstance(value, list):
-        update(b"l%d;" % len(value))
-        for member in value:
-            _feed(update, member)
-    elif isinstance(value, Enum):
-        update(b"e")
-        _text(update, f"{cls.__module__}.{cls.__qualname__}")
-        _feed(update, value.value)
-    elif isinstance(value, (str, int, float)):
+    else:
         update(b"x")
         _text(update, f"{cls.__module__}.{cls.__qualname__}")
         base = str if isinstance(value, str) else float if isinstance(value, float) else int
-        _feed(update, base(value))
-    else:
-        raise TypeError(f"{cls.__qualname__} has no content digest")
+        _feed_scalar(update, (base, value.hex() if base is float else base(value)))
 
 
 def optional_digest(value: Identified | None) -> str | None:

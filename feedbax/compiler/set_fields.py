@@ -12,7 +12,7 @@ from pydantic import JsonValue
 from feedbax._recent import Recent
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
-from feedbax.contracts.identity import content_digest, read_payload
+from feedbax.contracts.identity import content_key, read_payload
 from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_storage import lower_expression, rename_expression_references
@@ -268,7 +268,7 @@ class _Union:
 
     @cached_property
     def _model_key(self) -> bytes:
-        return content_digest(self.model)
+        return content_key(self.model)
 
     @cached_property
     def _authored_model(self) -> dict[str, JsonValue]:
@@ -367,7 +367,7 @@ class _Union:
                 if isinstance(difference, SetDocumentValue) else difference
                 for path, difference in authored.differences.items()
             }
-            key = (self.registry, self._model_key, content_digest((differences, additions.task_links)))
+            key = (self.registry, self._model_key, content_key((differences, additions.task_links)))
             if (shared := ENTRY_MODELS.get(key)) is None:
                 variant = self.model
                 if differences:

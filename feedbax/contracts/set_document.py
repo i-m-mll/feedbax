@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from pydantic import Field, ValidationError, model_validator
 
 from feedbax._recent import Recent
-from feedbax.contracts.identity import content_digest
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_family import FamilyProblem, StoredNamedFamilyMember, expand_members
@@ -198,7 +198,7 @@ def composed_set(read_document: Callable[[str], Document | None], name: str) -> 
         if isinstance(composed, ProjectDiagnostic):
             raise ValueError(f"Set {name!r}: {composed.detail}")
         raise ValueError(f"{composed.label} is not a Set document")
-    key = content_digest(composed.payload)
+    key = content_key(composed.payload)
     if (document := SETS.get(key)) is None:
         try:
             document = SetDocument.model_validate(composed.payload)

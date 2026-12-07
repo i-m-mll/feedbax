@@ -22,7 +22,7 @@ from feedbax.component_registry.declarations import (
     split_lowering_metadata,
 )
 from feedbax._recent import Recent
-from feedbax.contracts.identity import content_digest
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import (
     SourcePayload,
@@ -704,7 +704,7 @@ def resolve_graph_parameters(
     """
     registry = component_registry or ComponentRegistry()
     key = (
-        id(registry), content_digest(graph), _prototype_key(input_prototypes), identities_resolved,
+        id(registry), content_key(graph), _prototype_key(input_prototypes), identities_resolved,
         jax.config.jax_enable_x64,
     )
     if (kept := RESOLUTIONS.get(key)) is None:
