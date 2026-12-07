@@ -1,6 +1,6 @@
 """A project served from its own environment uses the app's one owner of machines and custody."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from http.cookiejar import CookieJar
 import inspect
 import json
@@ -9,12 +9,10 @@ from pathlib import Path
 import socket
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Thread
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from uuid import UUID
 
 import pytest
-import uvicorn
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.backends import end_group
@@ -44,6 +42,7 @@ from tests.support.host import private_host as host_fixture, until_exists, wait_
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
+from tests.support.uvicorn_thread import serving
 from tests.test_run_project_runtime import _interpreter
 
 host = host_fixture
@@ -101,23 +100,10 @@ def _lock(root: Path) -> ProjectLock:
     return ProjectLock(project_dir=".", snapshot=snapshot.record, feedbax="0" * 40)
 
 
-class _Server(uvicorn.Server):
-    def capture_signals(self):
-        return nullcontext()
-
-
 @contextmanager
 def _owner(app, address: Path):
-    server = _Server(uvicorn.Config(app, uds=str(address), lifespan="on", log_level="warning"))
-    thread = Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        wait_until(lambda: server.started or not thread.is_alive())
-        assert server.started
+    with serving(app, uds=str(address), lifespan="on"):
         yield
-    finally:
-        server.should_exit = True
-        thread.join(HANG_SECONDS)
 
 
 def _owner_get(address: Path, path: str):
