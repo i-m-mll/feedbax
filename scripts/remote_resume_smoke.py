@@ -551,7 +551,7 @@ def runpod_machines() -> Machines:
     """The RunPod account and session records of the installed Studio."""
     from feedbax.desktop.credentials import LauncherCredentials
     from feedbax.desktop.release import AppPaths, Release
-    from feedbax.desktop.remote_runs import desktop_runpod
+    from feedbax.desktop.remote_runs import desktop_runpod, studio_ssh_identity
     from feedbax.orchestration.runpod import SubprocessRunPodTransport
     from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
 
@@ -565,7 +565,7 @@ def runpod_machines() -> Machines:
         raise SmokeFailed("Studio has no RunPod account. Connect one with `feedbax runpod connect`.")
     root = paths.state / "jobs" / "runpod"
     acquisition = RunPodAcquisition(
-        root / "provider", SubprocessRunPodTransport(), api_key=api_key, ssh_key_path=config.ssh_identity,
+        root / "provider", SubprocessRunPodTransport(), api_key=api_key, identity=studio_ssh_identity(paths),
     )
     return Machines(root / "controller", acquisition.remove, acquisition.inventory)
 

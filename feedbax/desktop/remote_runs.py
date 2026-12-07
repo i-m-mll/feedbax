@@ -8,7 +8,7 @@ import hashlib
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field
 
 from feedbax._distribution_provenance import load_and_verify_provenance
 from feedbax.contracts.base import StrictModel
@@ -23,7 +23,7 @@ from feedbax.orchestration.runpod import SubprocessRunPodTransport
 from feedbax.orchestration.runpod_account import check_runpod_account
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodResources
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodResources, SshIdentity
 from feedbax.orchestration.session import Positive, SessionDriver, SessionError, SessionRequest
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from feedbax.web.services.runpod_connection import CredentialStore, RunPodConnection
@@ -33,14 +33,10 @@ class DesktopRunPod(StrictModel):
     schema_id: Literal["feedbax.desktop.runpod.v1"]
     profiles: Annotated[tuple[SessionTargetProfile, ...], Field(min_length=1)]
     authorization_seconds: Positive
-    ssh_identity: Path
 
-    @field_validator("ssh_identity")
-    @classmethod
-    def _absolute(cls, path: Path) -> Path:
-        if not path.is_absolute() or ".." in path.parts:
-            raise ValueError("Studio RunPod paths must be absolute.")
-        return path
+
+def studio_ssh_identity(paths: AppPaths) -> SshIdentity:
+    return SshIdentity.ensure(paths.control / "ssh")
 
 
 def _no_venue(_key: str) -> tuple[StudioVenue, ...]:
@@ -52,8 +48,10 @@ def desktop_runpod(paths: AppPaths) -> DesktopRunPod | None:
         document = read_private_json(paths.control / "runpod.json")
     except FileNotFoundError:
         return None
-    # The key is the RunPod account's, kept by the launcher; an earlier file named where to read it.
+    # The key is the RunPod account's, kept by the launcher, and the SSH identity is Studio's own;
+    # an earlier file named where to read each.
     document.pop("runpod_config", None)
+    document.pop("ssh_identity", None)
     return DesktopRunPod.model_validate(document)
 
 
@@ -89,7 +87,7 @@ def load_remote_runs(
             profiles.append(profile.model_copy(update={
                 "resources": resources.model_dump(mode="json"),
             }))
-        compose = partial(_runpod_venue, config, environment, SealedRepoSnapshot("feedbax", source, source, record),
+        compose = partial(_runpod_venue, config, paths, environment, SealedRepoSnapshot("feedbax", source, source, record),
                           release, root, transport, approval)
     runpod = RunPodConnection(
         credentials if credentials is not None else LauncherCredentials(release.resource("launcher"), "runpod"),
@@ -101,15 +99,13 @@ def load_remote_runs(
 
 
 def _runpod_venue(
-    config: DesktopRunPod, environment: RunPodEnvironment, snapshot: SealedRepoSnapshot, release: Release,
+    config: DesktopRunPod, paths: AppPaths, environment: RunPodEnvironment, snapshot: SealedRepoSnapshot, release: Release,
     root: Path, transport: SubprocessRunPodTransport, approval: DesktopApproval, api_key: str,
 ) -> tuple[StudioVenue, ...]:
-    if not config.ssh_identity.is_file():
-        return ()
     cutoff = NativeRunPodCutoff(environment.workspace, environment.bootstrap_python)
     acquisition = RunPodAcquisition(
         root / "provider", transport, api_key=api_key,
-        ssh_key_path=config.ssh_identity, running_cutoff=cutoff,
+        identity=studio_ssh_identity(paths), running_cutoff=cutoff,
     )
     provider = RunPodSessionProvider(
         acquisition, environment, snapshot,
