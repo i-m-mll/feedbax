@@ -166,42 +166,43 @@ def cde_controller_spec(
         dtype=dtype_name,
         bias_init=-5.0,
     )
-    spec.nodes.update(
+    nodes = spec.nodes | dict(
         observation=_node("Concatenate", ["in_0", "in_1"], ["output"], n_inputs=2, dtype=dtype_name),
         h0=_node(
             "Constant", [], ["output"], value=[0.0] * hidden_dim, dtype=dtype_name, trainable=True
         ),
     )
-    spec.wires.extend(
-        [
-            _wire("observation", "output", "obs_in", "input"),
-            _wire(
-                "observation",
-                "output",
-                "obs_prev_in",
-                "input",
-                recurrent_initializer={
-                    "kind": "constant",
-                    "value": [0.0] * obs_dim,
-                    "dtype": dtype_name,
-                },
-            ),
-            _wire(
-                "sum_h",
-                "output",
-                "h_prev_in",
-                "input",
-                recurrent_initializer={
-                    "kind": "node-output",
-                    "source_node": "h0",
-                    "source_port": "output",
-                    "state_slot": "hidden",
-                },
-            ),
-        ]
-    )
+    wires = [
+        *spec.wires,
+        _wire("observation", "output", "obs_in", "input"),
+        _wire(
+            "observation",
+            "output",
+            "obs_prev_in",
+            "input",
+            recurrent_initializer={
+                "kind": "constant",
+                "value": [0.0] * obs_dim,
+                "dtype": dtype_name,
+            },
+        ),
+        _wire(
+            "sum_h",
+            "output",
+            "h_prev_in",
+            "input",
+            recurrent_initializer={
+                "kind": "node-output",
+                "source_node": "h0",
+                "source_port": "output",
+                "state_slot": "hidden",
+            },
+        ),
+    ]
     return spec.model_copy(
         update={
+            "nodes": nodes,
+            "wires": wires,
             "input_ports": ["input", "feedback"],
             "input_bindings": {
                 "input": ("observation", "in_0"),

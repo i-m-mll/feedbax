@@ -167,10 +167,11 @@ def two_link_arm_6muscle_template_graph(
         SimConfig(dt=params.dt),
         solver_type=params.solver_type,
     )
-    for node in graph.nodes.values():
-        if node.type == "feedbax.MusclePath":
-            node.params["max_isometric_force"] = params.max_isometric_force
-    return graph
+    return graph.model_copy(update={"nodes": {
+        name: node.model_copy(update={"params": node.params | {"max_isometric_force": params.max_isometric_force}})
+        if node.type == "feedbax.MusclePath" else node
+        for name, node in graph.nodes.items()
+    }})
 
 
 __all__ = [

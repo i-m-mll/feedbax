@@ -22,6 +22,7 @@ import jax.numpy as jnp
 import jax.tree as jt
 from jaxtyping import PRNGKeyArray, PyTree
 
+from feedbax._frozen_json import thaw_json
 from feedbax.contracts.array_values import ArrayValueSpec
 from feedbax.contracts.model_values import ModelFacts, SignalLeafPath
 from feedbax.contracts.portable import ComponentOwner
@@ -281,7 +282,8 @@ class Wire(Module):
     target_node: str
     target_port: str
     temporality: str = field(default="instant", static=True)
-    recurrent_initializer: Optional[dict] = field(default=None, static=True)
+    recurrent_initializer: Optional[dict] = field(default=None, static=True, converter=thaw_json)
+    """A plain copy of the spec's read-only initializer: static fields are fingerprinted as plain JSON."""
     id: str | None = field(default=None, static=True)
     delay_layout: DelayLayout | None = field(default=None, static=True, repr=False)
 

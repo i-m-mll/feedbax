@@ -452,6 +452,16 @@ def _reduce(values, mask, reduction):
     return TermValue(jnp.where(n > 0, value, 0), n > 0)
 
 
+_SCALAR = ValueType(base=ValueBase.REAL)
+_TIME = ValueType(base=ValueBase.REAL, dimensions=TIME)
+_WEIGHT_NAMES = tuple(
+    ScopedValue(id=name, name=name, type=kind, level=Level.STEP)
+    for name, kind in (("t", _TIME), ("T", _TIME), ("u", _SCALAR))
+)
+"""The time and progress a weight reads besides the measure's names: one value for every compile, so a Site's names
+are keyed by identity."""
+
+
 def compile_objective(
     document: ObjectiveDocument,
     names: tuple[ScopedValue, ...],
@@ -470,15 +480,8 @@ def compile_objective(
     problems = []
     terms = []
     seen = set()
-    scalar = ValueType(base=ValueBase.REAL)
-    time = ValueType(base=ValueBase.REAL, dimensions=TIME)
-    weight_names = (
-        *names,
-        *(
-            ScopedValue(id=name, name=name, type=kind, level=Level.STEP)
-            for name, kind in (("t", time), ("T", time), ("u", scalar))
-        ),
-    )
+    scalar = _SCALAR
+    weight_names = (*names, *_WEIGHT_NAMES)
     measure_ids = {name.id for name in names}
     weight_ids = {name.id for name in weight_names}
     referenced = set()

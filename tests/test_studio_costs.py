@@ -338,6 +338,26 @@ def test_rows_that_share_a_model_walk_it_for_its_identity_once_whatever_their_nu
     assert walks[2] == walks[5], walks
 
 
+_SHARED_MEMBERS = ("GraphSpec", "ComponentSpec", "WireSpec", "ModelDocument", "TaskDocument", "ScopedValue", "CallValue")
+"""What a row's memo keys reach through the documents and scopes every row shares."""
+
+
+def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_once_whatever_their_number(first_compile):
+    """Caught: a graph, Task, Model or scope of names that every row keys is rebuilt or left unfrozen, so each row walks
+    its content again."""
+    def kind(arguments) -> str:
+        return arguments["content"][0].__name__ if isinstance(arguments["content"][0], type) else ""
+
+    compile_project(shared_rows(1))  # Builds the application's registries, which a compile does not repeat.
+    walks = {
+        rows: _compile_cold(shared_rows(rows), first_compile, Derivation("feedbax.contracts.identity:_intern", key=kind))
+        ["_intern"].inputs
+        for rows in (2, 5)
+    }
+    assert all(walks[2][name] for name in _SHARED_MEMBERS), walks[2]
+    assert {name: walks[5][name] for name in _SHARED_MEMBERS} == {name: walks[2][name] for name in _SHARED_MEMBERS}
+
+
 _STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"])
 
 
