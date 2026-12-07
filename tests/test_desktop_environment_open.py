@@ -10,7 +10,7 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event
 from types import SimpleNamespace
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -19,7 +19,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import psutil
 import pytest
-import uvicorn
 
 from feedbax.backends import end_group, rules_process
 from feedbax.desktop import backends
@@ -36,6 +35,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
+from tests.support.uvicorn_thread import serving
 from tests.test_run_project_runtime import _fake_uv, _install_package, _interpreter, _uv_project
 
 
@@ -147,17 +147,10 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
 
 @contextmanager
 def _ticket_socket(path: Path, transport: DesktopTransport):
-    server = uvicorn.Server(uvicorn.Config(transport, lifespan="off", access_log=False))
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         listener.bind(str(path))
-        listener.listen()
-        thread = Thread(target=server.run, kwargs={"sockets": [listener]})
-        thread.start()
-        try:
+        with serving(transport, [listener], lifespan="off"):
             yield
-        finally:
-            server.should_exit = True
-            thread.join(HANG_SECONDS)
 
 
 def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_path, studio_root, monkeypatch):

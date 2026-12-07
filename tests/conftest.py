@@ -10,6 +10,7 @@ from tests.support.audit_hooks import record_audit_hooks
 record_audit_hooks()
 
 from collections.abc import Callable, Iterator
+import logging.config
 import os
 from pathlib import Path
 import shutil
@@ -57,6 +58,23 @@ def _isolated_repo_snapshot_cache(tmp_path_factory: pytest.TempPathFactory) -> I
     for directory, _subdirectories, _files in os.walk(cache_dir, topdown=True):
         os.chmod(directory, 0o700)
     shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _process_logging_stays_configured() -> Iterator[None]:
+    """Refuse to reconfigure the worker's logging from a test.
+
+    ``logging.config`` closes every existing handler, and a handler that closes its stream (absl's) can close
+    pytest's capture of the worker, which errors every later test on it. Serve in-process with
+    ``tests.support.uvicorn_thread.serving``."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("A test reconfigured the process's logging; serve in-process with tests.support.uvicorn_thread.serving.")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(logging.config, "dictConfig", refuse)
+        patch.setattr(logging.config, "fileConfig", refuse)
+        yield
 
 
 _WORKING_PACKAGE_ROOT = Path(feedbax.__file__).resolve().parent

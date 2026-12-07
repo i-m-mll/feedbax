@@ -4,22 +4,13 @@ for windows and a private control socket for the native client."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 import socket
-from threading import Thread
-
-import uvicorn
 
 from feedbax.desktop.control import Endpoint
 from feedbax.desktop.transport import DesktopTransport
-from tests.support.hang import HANG_SECONDS
-from tests.support.host import wait_until
-
-
-class _Server(uvicorn.Server):
-    def capture_signals(self):
-        return nullcontext()
+from tests.support.uvicorn_thread import serving
 
 
 @contextmanager
@@ -32,13 +23,5 @@ def desktop_service(app, control: Path) -> Iterator[Endpoint]:
         transport = DesktopTransport(app, endpoint)
         transport.register_ticket_route(lambda: False)
         channel.bind(str(control))
-        server = _Server(uvicorn.Config(transport, lifespan="on", log_level="warning"))
-        thread = Thread(target=server.run, kwargs={"sockets": [listener, channel]}, daemon=True)
-        thread.start()
-        try:
-            wait_until(lambda: server.started or not thread.is_alive())
-            assert server.started
+        with serving(transport, [listener, channel], lifespan="on"):
             yield endpoint
-        finally:
-            server.should_exit = True
-            thread.join(HANG_SECONDS)
