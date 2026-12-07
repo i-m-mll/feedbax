@@ -182,7 +182,7 @@ class ServeWatch:
             for row in rows.splitlines():
                 pid_text, _, command = row.strip().partition(" ")
                 pid = int(pid_text)
-                if pid in self.seen or not command.endswith(marker):
+                if pid in self.seen or not (command.endswith(marker) or f"{marker} --owner-fd " in command):
                     continue
                 inodes = _mapped_inodes(pid)
                 if not inodes:
