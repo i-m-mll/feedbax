@@ -69,7 +69,45 @@ def canonical_json_v1_bytes(value: object) -> bytes:
 def validate_canonical_json_v2(value: object) -> None:
     """Require a value in the canonical JSON v2 input domain."""
 
-    _validate_v2_value(value, path="", active_containers=set())
+    if not _in_v2_domain(value, set()):
+        _validate_v2_value(value, path="", active_containers=set())
+
+
+def _in_v2_domain(value: object, active: set[int]) -> bool:
+    """Whether ``value`` is in the v2 input domain; `_validate_v2_value` says where it is not."""
+    value_type = type(value)
+    if value_type is dict:
+        items = value.values()  # type: ignore[union-attr]
+        for key in value:  # type: ignore[union-attr]
+            if type(key) is not str or not key.isascii() and _SURROGATE.search(key):
+                return False
+    elif value_type is list:
+        items = value
+    else:
+        return _scalar_in_v2_domain(value, value_type)
+    identity = id(value)
+    if identity in active:
+        return False
+    active.add(identity)
+    for item in items:  # type: ignore[union-attr]
+        item_type = type(item)
+        if item_type is dict or item_type is list:
+            if not _in_v2_domain(item, active):
+                return False
+        elif not _scalar_in_v2_domain(item, item_type):
+            return False
+    active.discard(identity)
+    return True
+
+
+def _scalar_in_v2_domain(value: Any, value_type: type) -> bool:
+    if value_type is str:
+        return value.isascii() or not _SURROGATE.search(value)
+    if value_type is int:
+        return -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER
+    if value_type is float:
+        return math.isfinite(value)
+    return value is None or value_type is bool
 
 
 def canonical_json_v2_bytes(value: object) -> bytes:

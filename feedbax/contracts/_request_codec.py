@@ -36,6 +36,7 @@ from feedbax.contracts.task_document import Variable
 
 
 _SAFE_INT = (1 << 53) - 1
+_SCALARS = frozenset({str, int, float, bool})
 _WIRE_FIELDS = frozenset({"schema_id", "schema_version"})
 _FAMILY = "$family"
 _OPAQUE = "$json"
@@ -253,7 +254,7 @@ def _encoding_fields(model: type[BaseModel], rows: Mapping) -> tuple[_EncodingFi
 
 
 class PinnedFields:
-    """Reuse verified absent projections within one codec invocation or compile."""
+    """Reuse verified absent projections. A model whose validator is rebuilt has its fields read again."""
 
     def __init__(self, fields: Mapping) -> None:
         self.fields = fields
@@ -322,6 +323,8 @@ def encode(
     untagged_family: type[BaseModel] | None = None,
 ) -> Any:
     """Project a typed value into JSON. With pins, omit equal absent values."""
+    if value is None or type(value) in _SCALARS:
+        return value
     annotation = _annotation(annotation) if pins is None else pins.annotation(annotation)
     if isinstance(value, BaseModel):
         model = type(value)
