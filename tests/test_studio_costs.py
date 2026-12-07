@@ -16,24 +16,26 @@ from tempfile import TemporaryDirectory
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.analysis.operations import RegisteredOperation
 from feedbax.application.project_writer import dump_text_project
+from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
-from feedbax.contracts.request_identity import encode_request
+from feedbax.contracts.request_identity import encode_request, restore_encoded_spec
 from feedbax.execution.trial_resolution import PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.planner.compile_counts import Derivation, counting
+from feedbax.planner.compile_counts import Derivation, Target, counting
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
-from tests.support.compile_projects import shared_rows
+from tests.support.compile_projects import analyzed_model, shared_rows
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
 
@@ -448,9 +450,8 @@ _SHARED_DOCUMENT_WORK = (
 )
 
 
-def _compile_cold(rows: int, forget: Callable[[], None], *derivations: str):
+def _compile_cold(project: Project, forget: Callable[[], None], *derivations: Target):
     forget()
-    project = shared_rows(rows)
     with counting(*derivations) as counts:
         assert not compile_project(project).diagnostics
     return counts
@@ -458,7 +459,7 @@ def _compile_cold(rows: int, forget: Callable[[], None], *derivations: str):
 
 def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_the_rows(first_compile):
     """Caught: a Model, Task, Objective or Analysis that every row uses validated, lowered or composed again per row."""
-    small, large = (_compile_cold(rows, first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
+    small, large = (_compile_cold(shared_rows(rows), first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
     assert {name: count.calls for name, count in large.derivations.items()} == {
         name: count.calls for name, count in small.derivations.items()
     }
@@ -467,5 +468,21 @@ def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_
 def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
     compile_project(shared_rows(1))  # Builds the application's registries, which a compile does not repeat.
-    counts = _compile_cold(2, first_compile)
+    counts = _compile_cold(shared_rows(2), first_compile)
     assert (counts.deepcopies, counts.deep_model_copies) == (0, 0)
+
+
+_PRODUCER_WORK = (restore_encoded_spec, RegisteredOperation.signal_choices, model_wire_paths)
+"""The producer-dependent work of an Analyze row: decoding the producer's request, and the Model choices it offers."""
+
+
+def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_choices_once(first_compile):
+    """Caught: an Analyze row decoding its producer's request, or listing its Model's signals and wires, again per row."""
+    once, many = (
+        Counter({name: count.calls for name, count in _compile_cold(
+            analyzed_model(rows), first_compile, *_PRODUCER_WORK,
+        ).derivations.items()})
+        for rows in (1, 4)
+    )
+    assert once["restore_encoded_spec"] == 1 and all(once.values()), once
+    assert many == once
