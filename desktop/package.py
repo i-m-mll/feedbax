@@ -25,12 +25,14 @@ import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from email.parser import BytesParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
 from packaging.markers import Marker
+from packaging.requirements import Requirement
 from packaging.tags import compatible_tags, cpython_tags, mac_platforms
 from packaging.utils import canonicalize_name, parse_wheel_filename
 
@@ -45,8 +47,12 @@ from seal import (
     FIXTURE_PREFIX,
     LAUNCHER,
     MANIFEST,
+    PACKAGES,
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
+    RUNTIME_BUNDLE,
+    RUNTIME_IDENTIFIER,
+    RUNTIME_PYTHON,
     SOCKET_ADDRESS_LIMIT,
     STAGED_BUNDLE,
     allow_owner_write,
@@ -69,7 +75,7 @@ TARGET = "aarch64-apple-darwin"
 MINIMUM_MACOS = "14.0"
 PYTHON_VERSION = (ROOT / ".python-version").read_text().strip()
 PYTHON_MINOR_VERSION = PYTHON_VERSION.rpartition(".")[0]
-PYTHON = f"Resources/python/bin/python{PYTHON_MINOR_VERSION}"
+PYTHON = f"{RUNTIME_PYTHON}/bin/python{PYTHON_MINOR_VERSION}"
 PYTHON_ARCHIVE = f"cpython-{PYTHON_VERSION}+20250311-{TARGET}-install_only.tar.gz"
 PYTHON_URL = f"https://github.com/astral-sh/python-build-standalone/releases/download/20250311/{PYTHON_ARCHIVE}"
 PYTHON_SHA256 = "652e90aeaef68e9c726f883a4c160bbbff205403de68ab2c56fced267c9a652d"
@@ -211,6 +217,15 @@ def ensure_icons() -> None:
     stamp.write_text(icon_source)
 
 
+MARKER_ENVIRONMENT = {
+    "implementation_name": "cpython", "implementation_version": PYTHON_VERSION,
+    "os_name": "posix", "platform_machine": "arm64", "platform_python_implementation": "CPython",
+    "platform_release": "23.0.0", "platform_system": "Darwin", "platform_version": "",
+    "python_full_version": PYTHON_VERSION, "python_version": PYTHON_MINOR_VERSION, "sys_platform": "darwin",
+}
+"""The bundled runtime, for environment markers."""
+
+
 def _locked_wheels(path: Path) -> dict[str, dict]:
     platform_version = tuple(map(int, MINIMUM_MACOS.split(".")))
     platforms = list(mac_platforms(platform_version, "arm64"))
@@ -220,16 +235,10 @@ def _locked_wheels(path: Path) -> dict[str, dict]:
         *compatible_tags(python, interpreter="cp{}{}".format(*python), platforms=platforms),
     ]
     preference = {tag: index for index, tag in enumerate(supported)}
-    marker_env = {
-        "implementation_name": "cpython", "implementation_version": PYTHON_VERSION,
-        "os_name": "posix", "platform_machine": "arm64", "platform_python_implementation": "CPython",
-        "platform_release": "23.0.0", "platform_system": "Darwin", "platform_version": "",
-        "python_full_version": PYTHON_VERSION, "python_version": PYTHON_MINOR_VERSION, "sys_platform": "darwin",
-    }
     result = {}
     for package in tomllib.loads(path.read_text())["packages"]:
         marker = package.get("marker")
-        if marker and not Marker(marker).evaluate(marker_env):
+        if marker and not Marker(marker).evaluate(MARKER_ENVIRONMENT):
             continue
         candidates = []
         for wheel in package.get("wheels", ()):
@@ -316,7 +325,7 @@ def stage_numerical_wheels(cache: Path) -> Path:
     return directory / "manifest.json"
 
 
-def _unpack_python(resources: Path) -> Path:
+def _unpack_python(destination: Path) -> None:
     archive = scratch() / PYTHON_ARCHIVE
     if not archive.exists():
         temporary = archive.with_suffix(".part")
@@ -331,8 +340,7 @@ def _unpack_python(resources: Path) -> Path:
     if sha256(archive) != PYTHON_SHA256:
         raise ValueError("cached Python archive SHA-256 mismatch")
     with tarfile.open(archive) as package:
-        package.extractall(resources, filter="data")
-    return resources.parent / PYTHON
+        package.extractall(destination, filter="data")
 
 
 def _rust_notices(resources: Path) -> None:
@@ -488,11 +496,11 @@ class Build:
     feedbax_wheel: dict[str, dict] = field(default_factory=dict)
 
 
-def _site(python: Path, resources: Path) -> Path:
+def _site(python: Path, runtime: Path) -> Path:
     site = Path(run(python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
                     capture=True).strip())
-    if not site.resolve().is_relative_to(resources.resolve()):
-        raise ValueError(f"Python package installation would leave the release: {site}")
+    if not site.resolve().is_relative_to(runtime.resolve()):
+        raise ValueError(f"Python package installation would leave the runtime: {site}")
     return site
 
 
@@ -565,19 +573,28 @@ def build_launcher(build: Build, native_timeout: int) -> None:
 
 
 def build_runtime(build: Build) -> None:
-    """Unpack Python and install the locked third-party wheels into it."""
-    resources = build.contents / "Resources"
-    resources.mkdir(exist_ok=True)
-    python = _unpack_python(resources)
-    site = _site(python, resources)
+    """Lay out the runtime bundle: Python, the locked third-party wheels, and the path file that finds Feedbax."""
+    bundle = build.contents / RUNTIME_BUNDLE
+    (bundle / "Contents" / "Resources").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": RUNTIME_IDENTIFIER,
+        "CFBundleName": Path(RUNTIME_BUNDLE).stem,
+        "CFBundlePackageType": "BNDL",
+        "CFBundleInfoDictionaryVersion": "6.0",
+    }))
+    python_root = build.contents / RUNTIME_PYTHON
+    _unpack_python(python_root.parent)
+    python = build.contents / PYTHON
+    site = _site(python, python_root)
     requirements = _requirements(build.work / "runtime.txt", build.target.wheels)
     _install_wheels(python, site, requirements, build.toolchain.numerical_manifest.parent)
+    run("uv", "pip", "check", "--python", python)
+    (site / "feedbax.pth").write_text(os.path.relpath(build.contents / PACKAGES, site) + "\n")
     compile_library(python, site.parent)
 
 
 def build_feedbax(build: Build) -> None:
-    """Build the Feedbax wheel of the commit and install it into the runtime."""
-    resources = build.contents / "Resources"
+    """Build the Feedbax wheel of the commit and install it beside the runtime, which its requirements must match."""
     python = build.contents / PYTHON
     dist = build.work / "wheel"
     if dist.exists():
@@ -589,10 +606,25 @@ def build_feedbax(build: Build) -> None:
     build.feedbax_wheel = {name: {
         "version": str(version), "filename": wheel.name, "url": wheel.as_uri(), "sha256": sha256(wheel),
     }}
-    site = _site(python, resources)
-    _install_wheels(python, site, _requirements(build.work / "feedbax.txt", build.feedbax_wheel), dist)
-    run("uv", "pip", "check", "--python", python)
-    compile_library(python, site.parent, site / "feedbax")
+    packages = build.contents / PACKAGES
+    _install_wheels(python, packages, _requirements(build.work / "feedbax.txt", build.feedbax_wheel), dist)
+    (metadata,) = packages.glob("feedbax-*.dist-info")
+    _check_requirements(metadata / "METADATA", build.target.wheels)
+    compile_library(python, packages)
+
+
+def _check_requirements(metadata: Path, wheels: dict[str, dict]) -> None:
+    """Refuse a Feedbax whose requirements, with the bundled extras, the runtime's wheels do not satisfy."""
+    installed = {canonicalize_name(name): wheel["version"] for name, wheel in wheels.items()}
+    for line in BytesParser().parsebytes(metadata.read_bytes(), headersonly=True).get_all("Requires-Dist", ()):
+        requirement = Requirement(line)
+        if requirement.marker is not None and not any(
+            requirement.marker.evaluate(MARKER_ENVIRONMENT | {"extra": extra}) for extra in ("", *EXTRAS)
+        ):
+            continue
+        version = installed.get(canonicalize_name(requirement.name))
+        if version is None or not requirement.specifier.contains(version, prereleases=True):
+            raise ValueError(f"the runtime does not satisfy Feedbax's requirement {line}")
 
 
 def build_studio(build: Build) -> None:
@@ -710,8 +742,11 @@ class Base:
     manifest: dict[str, Any]
 
     @classmethod
-    def load(cls, directory: Path | None, bundle_id: str) -> Base | None:
-        """The staged release at `directory`, if it is one this build can start from."""
+    def load(cls, directory: Path | None, bundle_id: str, keys: dict[str, str]) -> Base | None:
+        """The staged release at `directory`, if this build can keep any of its components.
+
+        The build's own code is an input of every key, so a base laid out by other code shares no key with the build.
+        """
         if directory is None:
             return None
         bundle = directory / STAGED_BUNDLE
@@ -719,7 +754,10 @@ class Base:
         if not path.is_file():
             return None
         manifest = json.loads(path.read_bytes())
-        if manifest.get("schema") != RELEASE_SCHEMA or manifest.get("bundle_id") != bundle_id:
+        if manifest.get("schema") != RELEASE_SCHEMA or manifest.get("bundle_id") != bundle_id or not any(
+            component["key"] == keys[name]
+            for name, component in manifest["components"].items() if name not in COMMIT_BOUND
+        ):
             return None
         return cls(bundle, manifest)
 
@@ -747,7 +785,7 @@ def package(
         contents = app / "Contents"
         with stages("keys"):
             target = resolve_target(work, identity, toolchain)
-        base = Base.load(base_directory, identity.bundle_id)
+        base = Base.load(base_directory, identity.bundle_id, target.keys)
         present: dict[str, str] = {}
         with stages("clone"):
             if base is None:
@@ -822,7 +860,7 @@ def package(
             records = components_records(base.manifest) if kept else {}
             seal(app, manifest, identity.signing_identity, build.target.keys, {name: records[name] for name in kept})
         with stages("verify"):
-            receipt = verify(app)
+            receipt = verify(app, built)
         discard(work)
         record = {
             "schema": BUILD_SCHEMA, "commit": build.target.revision,

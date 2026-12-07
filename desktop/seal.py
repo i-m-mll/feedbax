@@ -36,12 +36,17 @@ FIXTURE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 CONTROL_SOCKET = "state/config/desktop-service/service.sock"
 SOCKET_ADDRESS_LIMIT = 103
 _HELPER = (*BACKGROUND_APP.split("/"), "Contents")
-_SITE = ("Resources", "python", "lib", "python3.*", "site-packages")
+RUNTIME_BUNDLE = "Frameworks/Feedbax Runtime.bundle"
+"""Python and the third-party packages, signed as nested code so that the outer signature records it by its hash."""
+RUNTIME_IDENTIFIER = f"{PRODUCTION_BUNDLE_ID}.runtime"
+RUNTIME_PYTHON = f"{RUNTIME_BUNDLE}/Contents/Resources/python"
+PACKAGES = "Resources/feedbax"
+"""The Feedbax package and its dist-info, outside the runtime so that a new Feedbax does not re-sign the runtime; a
+path file in the runtime's site-packages adds it to `sys.path`."""
 COMPONENTS = ("launcher", "runtime", "studio", "uv", "installer", "feedbax", "venue", "release")
 _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("feedbax", (*_SITE, "feedbax")),
-    ("feedbax", (*_SITE, "feedbax-*.dist-info")),
-    ("runtime", ("Resources", "python")),
+    ("feedbax", tuple(PACKAGES.split("/"))),
+    ("runtime", tuple(RUNTIME_BUNDLE.split("/"))),
     ("studio", ("Resources", "studio")),
     ("uv", ("Resources", "uv")),
     ("uv", ("Resources", "runpod", "uv")),
@@ -66,6 +71,7 @@ _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 """Each component's roots beneath `Contents`, most specific first. A directory root owns everything beneath it except a
 deeper root of another component."""
+_RUNTIME_PYTHON_PARTS = tuple(RUNTIME_PYTHON.split("/"))
 _SEALED_RELEASE_ROOTS = ("Resources/release.json", "_CodeSignature")
 """Release roots written by sealing itself, after the component table is."""
 SEAL_GUARD = 180
@@ -305,11 +311,12 @@ def relocate_and_inventory_native(
                 raise ValueError(f"{path} requires macOS {versions[0]}, above declared {minimum}")
             relative = path.relative_to(contents)
             parts = relative.parts
+            runtime = len(_RUNTIME_PYTHON_PARTS)
             in_site_packages = (
-                len(parts) > 5 and parts[:3] == ("Resources", "python", "lib")
-                and parts[4] == "site-packages"
+                len(parts) > runtime + 3 and parts[:runtime + 1] == (*_RUNTIME_PYTHON_PARTS, "lib")
+                and parts[runtime + 2] == "site-packages"
             )
-            package = parts[5] if in_site_packages else ""
+            package = parts[runtime + 3] if in_site_packages else ""
             references = _loader_references(block)
             removed = sorted(
                 reference for kind, reference in references
@@ -450,6 +457,9 @@ def seal(
     for relative in native:
         if relative not in (LAUNCHER, BACKGROUND_PROGRAM):
             command("codesign", "--force", "--sign", identity, "--timestamp=none", contents / relative)
+    if "runtime" not in kept:
+        command("codesign", "--force", "--sign", identity, "--timestamp=none", contents / RUNTIME_BUNDLE,
+                timeout=SEAL_GUARD)
     command("codesign", "--force", "--sign", identity, "--timestamp=none", helper)
     files = unkept()
     inventory = _inventory(contents, sealed=False, entries=files)
@@ -496,8 +506,16 @@ def _verify_components(contents: Path, manifest: Mapping[str, Any], files: Itera
             raise ValueError(f"{relative} lies outside the paths of its component {name}")
 
 
-def verify(app: Path) -> dict[str, Any]:
-    """Validate the outer Apple seal and the complete manifest inventory."""
+def verify(app: Path, built: Iterable[str] = COMPONENTS) -> dict[str, Any]:
+    """Validate the Apple seal and the manifest inventory of the components in `built`, and return the receipt.
+
+    The other components are taken as their records describe them: their files must be the ones recorded, but are not
+    hashed, and nested code among them is checked only by the hash the outer signature records for it. Verifying every
+    component checks every nested signature in depth.
+    """
+    built = frozenset(built)
+    if not built <= set(COMPONENTS):
+        raise ValueError(f"unknown release components: {sorted(built - set(COMPONENTS))}")
     contents = app.resolve(strict=True) / "Contents"
     manifest_path = contents / MANIFEST
     manifest = json.loads(manifest_path.read_bytes())
@@ -525,11 +543,22 @@ def verify(app: Path) -> dict[str, Any]:
     if sha256(contents / manifest["resources"]["dependencies"]) != manifest["dependency_manifest_sha256"]:
         raise ValueError("installed dependency manifest does not match its declared identity")
     helper = _verify_background_layout(contents, manifest)
-    command("codesign", "--verify", "--deep", "--strict", app, timeout=SEAL_GUARD)
+    if "runtime" in built:
+        command("codesign", "--verify", "--deep", "--strict", app, timeout=SEAL_GUARD)
+    else:
+        command("codesign", "--verify", "--strict", app, *(() if helper is None else (helper,)), timeout=SEAL_GUARD)
     # Code-signing verification alone does not account for mode or extra files.
-    inventory = _inventory(contents, sealed=True)
+    files = _files(contents)
+    fresh = [(relative, path) for relative, path in files if component_root(relative)[0] in built]
+    inventory = _inventory(contents, sealed=True, entries=fresh)
+    recorded = manifest["inventory"]
+    for relative, _ in files:
+        if component_root(relative)[0] not in built:
+            if relative not in recorded:
+                raise ValueError("sealed payload does not match the release inventory")
+            inventory[relative] = recorded[relative]
     payload = {path: value for path, value in inventory.items() if not _unsealed(path)}
-    if payload != manifest["inventory"]:
+    if payload != recorded:
         raise ValueError("sealed payload does not match the release inventory")
     _verify_components(contents, manifest, inventory)
     description = command("codesign", "--display", "--verbose=4", app)

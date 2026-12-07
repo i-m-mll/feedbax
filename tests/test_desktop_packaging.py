@@ -157,7 +157,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
         subprocess.run(["/bin/cp", "-cR", Path(bundle).resolve(strict=True), app], check=True, timeout=HANG_SECONDS)
         contents = app / "Contents"
         python = contents / desktop_package.PYTHON
-        runtime = contents / "Resources" / "python"
+        runtime = contents / seal.RUNTIME_BUNDLE
         for cache in runtime.rglob("__pycache__/*.pyc"):
             if Path(source_from_cache(str(cache))).is_file():
                 cache.unlink()
@@ -259,6 +259,8 @@ class FakeToolchain:
         self.calls: list[tuple[str, ...]] = []
         self.installed: list[set[str]] = []
         self.signed: list[str] = []
+        self.verified: list[tuple[str, ...]] = []
+        self.hashed: list[str] = []
         self.on_vite = lambda: None
         self.pylock = ""
         self.sysroot = tmp / "sysroot"
@@ -360,13 +362,18 @@ class FakeToolchain:
             # uv records when it installed a local wheel.
             metadata = site / f"{name}-1.0.dist-info"
             metadata.mkdir()
+            if name == "feedbax":
+                (metadata / "METADATA").write_text("Name: feedbax\nRequires-Dist: numpy>=1\n")
             (metadata / "uv_cache.json").write_text(str(len(self.calls)))
             (metadata / "RECORD").write_text(f"{name}/__init__.py,,\n{metadata.name}/uv_cache.json,,\n")
 
     def command(self, *arguments, timeout=45) -> str:
         argv = tuple(str(argument) for argument in arguments)
         match argv:
-            case ("xattr", *_) | ("codesign", "--verify", *_):
+            case ("xattr", *_):
+                return ""
+            case ("codesign", "--verify", *options):
+                self.verified.append(tuple(option for option in options if option.startswith("--")))
                 return ""
             case ("xcrun", "otool", "-arch", "arm64", "-l", *files):
                 return "".join(
@@ -417,6 +424,13 @@ def staged_build(desktop_package, tmp_path, monkeypatch):
     tools = FakeToolchain(desktop_package, seal, root, tmp_path)
     monkeypatch.setattr(desktop_package, "run", tools.run)
     monkeypatch.setattr(seal, "command", tools.command)
+    record = seal._record
+
+    def hashed(contents, relative, path):
+        tools.hashed.append(relative)
+        return record(contents, relative, path)
+
+    monkeypatch.setattr(seal, "_record", hashed)
     wheels = tmp_path / "wheels"
     wheels.mkdir()
     entries, packages = [], []
@@ -442,6 +456,8 @@ def staged_build(desktop_package, tmp_path, monkeypatch):
         tools.calls.clear()
         tools.installed.clear()
         tools.signed.clear()
+        tools.verified.clear()
+        tools.hashed.clear()
         identity = desktop_package.Identity(seal.PRODUCTION_BUNDLE_ID, "0.2.0", "7", None, "-")
         output = tmp_path / "releases" / name
         record = desktop_package.package(
@@ -464,16 +480,22 @@ VITE = (("bun", "--bun", "vite"),)
 @pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
 def test_a_build_from_a_base_rebuilds_and_signs_only_what_changed(staged_build):
     tools, build = staged_build
+    seal = seal_module()
     first = build("first")
     assert first["kept"] == [] and _started(tools, *NATIVE_BUILDS, *VITE)
+    assert f"/Contents/{seal.RUNTIME_BUNDLE}" in tools.signed and tools.verified == [("--deep", "--strict")]
 
     tools.change("feedbax")
     python_only = build("python-only", base="first")
     assert python_only["kept"] == ["launcher", "runtime", "studio", "uv", "installer"]
     assert not _started(tools, *NATIVE_BUILDS, *VITE)
     assert tools.installed == [{"feedbax"}]
-    assert tools.signed == [f"/Contents/{seal_module().BACKGROUND_APP}", ""]
-    assert (python_only["contents"] / "Resources/python/lib/python3.12/site-packages/feedbax/__init__.py").read_text().startswith(
+    assert tools.signed == [f"/Contents/{seal.BACKGROUND_APP}", ""]
+    assert tools.verified == [("--strict",)]
+    assert tools.hashed and not {
+        seal.component_root(relative)[0] for relative in tools.hashed
+    } & set(python_only["kept"])
+    assert (python_only["contents"] / seal.PACKAGES / "feedbax/__init__.py").read_text().startswith(
         tools.objects["feedbax"],
     )
 
@@ -488,6 +510,18 @@ def test_a_build_from_a_base_rebuilds_and_signs_only_what_changed(staged_build):
     assert len(_started(tools, *VITE)) == 1 and not _started(tools, *NATIVE_BUILDS)
     assert tools.installed == [{"feedbax"}]
     assert (web_only["contents"] / "Resources/studio/index.html").read_text() == tools.objects["web"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
+def test_a_base_built_by_other_build_code_is_not_cloned(staged_build):
+    tools, build = staged_build
+    first = build("first")
+    earlier_layout = first["contents"] / "Resources" / "python" / "lib" / "os.py"
+    earlier_layout.parent.mkdir(parents=True)
+    earlier_layout.write_text("os")
+    tools.objects["desktop/seal.py"] += "+"
+    record = build("rebuilt", base="first")
+    assert record["kept"] == [] and record["base"] is None
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
