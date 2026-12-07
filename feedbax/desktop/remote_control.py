@@ -18,7 +18,7 @@ from pydantic import TypeAdapter
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobStopItem,
-    StudioMachineQuote, StudioVenueStream,
+    StudioMachineQuote, StudioSpendingChange, StudioVenueStream,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
@@ -62,6 +62,10 @@ class _Job(StrictModel):
 
 class _Close(StrictModel):
     session_id: UUID
+
+
+class _Spending(StrictModel):
+    change: StudioSpendingChange
 
 
 class _History(StrictModel):
@@ -137,6 +141,10 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     @app.post(ROUTE + "/close", include_in_schema=False)
     def close(body: _Close):
         return answer(lambda: owner.close(body.session_id))
+
+    @app.post(ROUTE + "/spending", include_in_schema=False)
+    def change_spending(body: _Spending):
+        return answer(lambda: owner.change_spending(body.change))
 
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: _History):
@@ -230,6 +238,10 @@ class RemoteRunsClient:
 
     def close(self, session_id: UUID) -> None:
         self._call("close", _Close(session_id=session_id), timeout=120)
+
+    def change_spending(self, change: StudioSpendingChange) -> None:
+        # The owner waits for the person's Touch ID.
+        self._call("spending", _Spending(change=change), timeout=600)
 
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],

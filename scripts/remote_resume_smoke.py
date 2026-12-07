@@ -1,8 +1,8 @@
 """Cut a remote Train midway, resume it from the checkpoint This Mac holds, and compare it with an uninterrupted Train.
 
-Billable: it opens three RunPod machines, each approved by the owner with Touch ID when Studio asks. Run it only with
-the owner's approval, never unattended, and never as part of a test suite. ``--quote`` prints the first quote and
-stops before any approval.
+Billable: it opens three RunPod machines, each approved by the owner with Touch ID when Studio asks, or with no prompt
+within a machine budget the owner granted in Studio. Run it only with the owner's approval, never unattended, and never
+as part of a test suite. ``--quote`` prints the first quote and stops before any approval.
 
 Procedure, on two copies of one project, ``control`` and ``cut``, each with its own Store:
 

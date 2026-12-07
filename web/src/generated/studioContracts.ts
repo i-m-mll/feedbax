@@ -255,6 +255,7 @@ export interface StudioJobSnapshot {
   remote_version?: number | null;
   machine_catalog_version?: number | null;
   venue_cursors?: StudioVenueCursor[];
+  spending?: StudioSpendingEveryRun | StudioSpendingGrant | null;
 }
 
 export interface StudioUnreadableJob {
@@ -487,6 +488,24 @@ export interface StudioMachineApproval {
 
 export interface StudioMachineApprovalReceipt {
   session_id: string;
+}
+
+export interface StudioSpendingBudget {
+  mode: "budget";
+  budget_microusd: number;
+  expires_at_ms: number;
+}
+
+export interface StudioSpendingEveryRun {
+  mode: "every_run";
+}
+
+export interface StudioSpendingGrant {
+  mode: "budget";
+  budget_microusd: number;
+  expires_at_ms: number;
+  spent_microusd: number;
+  held_microusd: number;
 }
 
 export interface StudioMachineQuote {
@@ -8111,6 +8130,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
       "remote_version": z.number().int().safe().gte(0).nullable().optional(),
       "machine_catalog_version": z.number().int().safe().gte(0).nullable().optional(),
       "venue_cursors": z.array(StudioVenueCursorSchema).optional(),
+      "spending": z.union([StudioSpendingEveryRunSchema, StudioSpendingGrantSchema]).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioJobSnapshot>;
@@ -8466,6 +8486,36 @@ export const StudioMachineApprovalReceiptSchema: z.ZodType<StudioMachineApproval
     })
     .strict()
 ) as unknown as z.ZodType<StudioMachineApprovalReceipt>;
+
+export const StudioSpendingBudgetSchema: z.ZodType<StudioSpendingBudget> = z.lazy(() =>
+  z
+    .object({
+      "mode": z.literal("budget"),
+      "budget_microusd": z.number().int().safe().gt(0),
+      "expires_at_ms": z.number().int().safe().gt(0),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSpendingBudget>;
+
+export const StudioSpendingEveryRunSchema: z.ZodType<StudioSpendingEveryRun> = z.lazy(() =>
+  z
+    .object({
+      "mode": z.literal("every_run"),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSpendingEveryRun>;
+
+export const StudioSpendingGrantSchema: z.ZodType<StudioSpendingGrant> = z.lazy(() =>
+  z
+    .object({
+      "mode": z.literal("budget"),
+      "budget_microusd": z.number().int().safe().gt(0),
+      "expires_at_ms": z.number().int().safe().gt(0),
+      "spent_microusd": z.number().int().safe().gte(0),
+      "held_microusd": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSpendingGrant>;
 
 export const StudioMachineQuoteSchema: z.ZodType<StudioMachineQuote> = z.lazy(() =>
   z
@@ -18600,6 +18650,9 @@ export const contractSchemas = {
   StudioRunRefusal: StudioRunRefusalSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
+  StudioSpendingBudget: StudioSpendingBudgetSchema,
+  StudioSpendingEveryRun: StudioSpendingEveryRunSchema,
+  StudioSpendingGrant: StudioSpendingGrantSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
@@ -18837,6 +18890,9 @@ export interface ContractTypeMap {
   StudioRunRefusal: StudioRunRefusal;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
+  StudioSpendingBudget: StudioSpendingBudget;
+  StudioSpendingEveryRun: StudioSpendingEveryRun;
+  StudioSpendingGrant: StudioSpendingGrant;
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
   StudioPlanStructure: StudioPlanStructure;
