@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from pydantic import Field, model_validator
 
@@ -92,11 +92,28 @@ def _entry_closure(
     return StoreClosureRef(
         roots=(ref, entry.request.object, *entry.request.documents, entry.binding,
                *(ReceiptRoot(receipt=origin) for origin in _origins(entry)),
-               *(checkpoint.content.tree for checkpoint in entry.checkpoints),
-               *(checkpoint.validity for checkpoint in entry.checkpoints if checkpoint.validity is not None),
+               *_publication_roots(entry.checkpoints),
                *history),
         include_ancestry=True,
     )
+
+
+def _publication_roots(checkpoints: tuple[TrainJobCheckpoint, ...]) -> tuple[ContentTreeRef, ...]:
+    return (
+        *(checkpoint.content.tree for checkpoint in checkpoints),
+        *(checkpoint.validity for checkpoint in checkpoints if checkpoint.validity is not None),
+    )
+
+
+class _Added(NamedTuple):
+    """What an entry's added publications introduce beyond the entry it extends."""
+
+    history: tuple[ContentObjectRef, ...]
+    """The metric history references the added publications add."""
+    roots: tuple[ContentObjectRef | ContentTreeRef, ...]
+    """The entry, the added publications' trees, and ``history``."""
+    held: frozenset[str]
+    """Digests of the objects named by the last held publication's validity tree."""
 
 
 def _verify_entry(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
@@ -113,20 +130,27 @@ def _verify_origin(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -
 
 
 def _verify_checkpoints(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry) -> None:
-    _verify_added(store, entry, entry.checkpoints, held=None)
+    _verify_added(store, entry, None)
 
 
-def _verify_added(
-    store: ImmutableArtifactBlobProvider, entry: TrainJobEntry, added: tuple[TrainJobCheckpoint, ...],
-    *, held: ContentObjectRef | None,
-) -> tuple[ContentObjectRef, ...]:
-    """Verify the checkpoints ``added`` after the metric prefix ``held``; return the history references they add."""
+def _verify_added(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry, held: TrainJobEntry | None) -> _Added:
+    """Verify the publications ``entry`` adds to ``held``, each object once.
+
+    Objects named by the last held publication's validity tree are held already and are not verified again.
+    """
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
     from feedbax.persistence.receipt_content import tree_objects
 
+    last = held.recovery if held is not None else None
+    added = entry.checkpoints[len(held.checkpoints):] if held is not None else entry.checkpoints
     history = read_metric_prefix(
-        store, entry.recovery.metrics_prefix, completed=entry.recovery.pointer.completed_updates, until=held,
+        store, entry.recovery.metrics_prefix, completed=entry.recovery.pointer.completed_updates,
+        until=last.metrics_prefix if last is not None else None,
     )
+    known = frozenset(
+        ref.sha256 for ref in tree_objects(store, last.validity)
+    ) if last is not None and last.validity is not None else frozenset()
+    verified = set(known)
     prefixes = {node.end_inclusive: ref for ref, node in history.chunks}
     for checkpoint in added:
         manifest = verify_method_checkpoint_content(store, checkpoint.pointer, checkpoint.content)
@@ -137,15 +161,21 @@ def _verify_added(
         if (
             manifest.metrics_prefix != checkpoint.metrics_prefix
             or checkpoint.metrics_prefix != prefixes.get(manifest.clock.completed_updates)
-            or (held is None and history.chunks and history.chunks[0][1].start_exclusive != manifest.clock.segment_start)
+            or (last is None and history.chunks and history.chunks[0][1].start_exclusive != manifest.clock.segment_start)
         ):
             raise ValueError("Train checkpoint metric history differs from its exact transaction")
         if checkpoint.validity is not None:
             for ref in tree_objects(store, checkpoint.validity):
-                store.verify_object(ref)
+                if ref.sha256 not in verified:
+                    store.verify_object(ref)
+                    verified.add(ref.sha256)
     for _, node in history.chunks:
         store.verify_object(node.container)
-    return history.references
+    return _Added(
+        history=history.references,
+        roots=(entry.object_ref, *_publication_roots(added), *history.references),
+        held=known,
+    )
 
 
 def extends(entry: TrainJobEntry, held: TrainJobEntry) -> bool:
@@ -168,17 +198,15 @@ def advance_train_job(store: ImmutableArtifactBlobProvider, entry: TrainJobEntry
         current = store.read_ref(name)
         if current is None:
             _verify_origin(store, entry)
-            added, kept, metrics = entry.checkpoints, (), None
+            held, kept = None, ()
         else:
             closure = read_store_closure_ref(current)
             held_ref = _entry_ref(closure, None)
             held = TrainJobEntry.model_validate_json(store.get_object(held_ref))
             if not extends(entry, held):
                 raise ValueError("Train attempt already has different retained custody")
-            added = entry.checkpoints[len(held.checkpoints):]
             kept = closure.roots[len(_entry_closure(held_ref, held, ()).roots):]
-            metrics = held.recovery.metrics_prefix
-        history = (*kept, *_verify_added(store, entry, added, held=metrics))
+        history = (*kept, *_verify_added(store, entry, held).history)
         ref = store.store_object(entry._canonical_bytes())
         replacement = _entry_closure(ref, entry, history).model_dump(mode="json")
         if current != replacement and not store.compare_and_swap_ref(name, expected=current, replacement=replacement):
