@@ -46,7 +46,7 @@ def requested_train_runs(client: Any, project: str, revision: str, timeout: floa
             arrived.clear()
             for event in events():
                 if isinstance(event, StudioPlanStepChecked | StudioPlanCheckFailed):
-                    runs = with_step_event(runs, event.model_dump(mode="json", exclude_unset=True))
+                    runs = with_step_event(runs, event.model_dump(mode="json", by_alias=True, exclude_unset=True))
     return runs
 
 

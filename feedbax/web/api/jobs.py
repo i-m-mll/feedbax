@@ -763,7 +763,7 @@ def _plan_step_event(event: PlanStepEvent) -> str:
             kind = "plan_step_checked"
         case StudioPlanCheckFailed():
             kind = "plan_check_failed"
-    return f"event: {kind}\ndata: {event.model_dump_json(exclude_unset=True)}\n\n"
+    return f"event: {kind}\ndata: {event.model_dump_json(by_alias=True, exclude_unset=True)}\n\n"
 
 
 def _watermark_event(kind: str, cursor: int) -> str:
