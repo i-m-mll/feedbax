@@ -30,10 +30,13 @@ class Service:
         self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
         self.starts = []
         self.live_work = False
+        self.controls: dict[str, Path] = {}
+        """A control directory other than the installation's that a release's launcher reports, by commit."""
 
     def __call__(self, app, action, *args, lock=None, limit=None):
         if action == "paths":
-            return {"control": str(self.control), "logs": str(self.logs)}
+            control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
+            return {"control": str(control), "logs": str(self.logs)}
         assert app == self.destination
         commit = _manifest(self.installer, app)["source_commit"]
         old = commit in self.old_launchers
@@ -473,6 +476,19 @@ def test_a_staged_release_that_fails_verification_restarts_the_stopped_release(i
     (second / "receipt.json").write_bytes(installer.json_bytes(altered))
     with pytest.raises(installer.InstallationFailed, match="does not match its receipt"):
         installer.install(second, "defer")
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY and registrations == {app, unrelated}
+    assert _settled(installer, app, control)
+
+
+def test_a_release_that_keeps_its_state_elsewhere_is_rolled_back_before_it_registers(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    service.controls["second"] = tmp_path / "elsewhere"
+    with pytest.raises(installer.InstallationFailed, match="restored build first"):
+        installer.install(_release(installer, releases, "second"), "defer")
+    assert "second" not in service.starts
     assert installer.verify(app)["source_commit"] == "first"
     assert service.summary == READY and registrations == {app, unrelated}
     assert _settled(installer, app, control)

@@ -68,7 +68,7 @@ def _build(build_number: int, base: Release | None = None) -> Release:
         seal.discard(release.directory)
     subprocess.run(
         [*deploy.PACKAGER, ROOT / "desktop" / "package.py", "build", "--output", release.directory,
-         "--build-number", str(build_number), "--fixture-name", FIXTURE,
+         "--build-number", str(build_number), "--fixture-name", FIXTURE, "--runtime-cache", CACHE / "runtime",
          *(("--base", base.directory) if base is not None else ()),
          *deploy.Inputs.resolve(ROOT, CACHE / "inputs").arguments()],
         cwd=ROOT, check=True, timeout=deploy.BUILD_LIMIT,
