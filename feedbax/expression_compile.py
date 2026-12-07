@@ -35,7 +35,7 @@ from feedbax.contracts.expression_values import (
 from feedbax.contracts.time_units import length_steps, literal_time
 from feedbax.expression_builtins import CallContext
 from feedbax.contracts.expression_check import Checked, at_path, check
-from feedbax.contracts.content_key import content_key
+from feedbax.contracts.identity import content_digest
 from feedbax.contracts.expression_registry import Evaluation, FunctionRegistry, StateReset
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.timing import runtime_time_steps
@@ -142,7 +142,7 @@ def _shared(compile: Callable[..., Compiled | tuple[Problem, ...]]) -> Callable[
             isinstance(node, CallValue | DrawValue) for _, node in walk(tree)
         )
         key = (
-            content_key(tree), content_key(site), functions,
+            content_digest(tree), content_digest(site), functions,
             field_address if addressed else bool(field_address) and all(field_address),
             period_seconds, reset_on_epoch, discrete_uniform, root_draw_key, nominal, record_points,
             jax.config.jax_enable_x64,

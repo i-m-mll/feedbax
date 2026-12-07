@@ -13,7 +13,8 @@ import numpy as np
 from jax import ShapeDtypeStruct
 
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant, linear_state_space_output_prototype
-from feedbax._recent import Recent, content_key
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_digest
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent, split_lowering_metadata
 from feedbax.compiler.resolution import GraphParameterResolution, resolve_graph_parameters
@@ -1158,7 +1159,7 @@ def lower_model_document(
     *, supplied_inputs: frozenset[str] = frozenset(),
 ) -> LoweredModelDocument:
     """Project one authored model through the graph compiler's registered declarations."""
-    key = (components, content_key(model, task), supplied_inputs, jax.config.jax_enable_x64)
+    key = (components, content_digest((model, task)), supplied_inputs, jax.config.jax_enable_x64)
     if (cached := LOWERINGS.get(key)) is None:
         try:
             cached = _lower_model_document(model, components, task, supplied_inputs)

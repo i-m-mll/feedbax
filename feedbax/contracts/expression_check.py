@@ -34,7 +34,7 @@ from feedbax.contracts.expression_values import (
     scope_problems,
 )
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.content_key import content_key
+from feedbax.contracts.identity import content_digest
 from feedbax.contracts.expression_registry import (
     Function,
     FunctionClass,
@@ -168,7 +168,7 @@ def _shared(check: Callable[..., Checked | tuple[Problem, ...]]) -> Callable[...
     ) -> Checked | tuple[Problem, ...]:
         if spans is not None or not functions.sealed:
             return check(tree, site, functions, path=path, spans=spans, missing_functions=missing_functions)
-        key = (content_key(tree), content_key(site), functions, missing_functions)
+        key = (content_digest(tree), content_digest(site), functions, missing_functions)
         if (checked := CHECKED.get(key)) is None:
             checked = check(tree, site, functions, missing_functions=missing_functions)
             CHECKED.put(key, checked)
