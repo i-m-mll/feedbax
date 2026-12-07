@@ -21,9 +21,21 @@ class TargetModel(StrictModel):
     model_config = ConfigDict(frozen=True)
 
 
+class VenueObservation(TargetModel):
+    """What the provider reported about an opening machine, and whether its SSH has answered."""
+
+    status: str = Field(min_length=1)
+    """The provider's lifecycle status, as it reported it."""
+    started_at_ms: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """When the provider says the machine's container started."""
+    ssh: Literal["unpublished", "published", "answered"]
+    """Whether the provider has published an SSH endpoint, and whether it has answered Studio."""
+
+
 class OpeningObservation(TargetModel):
     step: OpeningStep
     observed_at_ms: int = Field(gt=0)
+    venue: VenueObservation | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class KeepOpen(TargetModel):

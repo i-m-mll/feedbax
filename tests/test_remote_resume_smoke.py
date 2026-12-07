@@ -243,3 +243,44 @@ def test_the_smoke_refuses_a_machine_that_could_spend_past_its_dollar_or_stop_to
         check_smoke_machine(affordable.model_copy(update={"maximum_microusd": None}))
     with pytest.raises(SmokeFailed, match="cheaper GPU"):
         check_smoke_machine(affordable.model_copy(update={"hourly_microusd": 1_500_000}))
+
+
+def test_the_smoke_stops_with_a_machine_that_failed_to_open(tmp_path):
+    from uuid import uuid4
+
+    from scripts.remote_resume_smoke import Smoke, SmokeFailed
+
+    failure = "RunPod SSH readiness exceeded its opening deadline."
+    opened: list = []
+
+    class FailedOpening(Studio):
+        def open(self, folder):
+            return folder.name
+
+        def quote(self, project, step, target, *, continues=None):
+            return {"id": project, "machine": "A40", "hourly_microusd": 400_000, "ceiling_microusd": 333_333}
+
+        def approve(self, project, quote):
+            opened.append(uuid4())
+            return opened[-1]
+
+        def jobs(self, project):
+            return []
+
+        def sessions(self, project):
+            return {opened[-1]: {"state": "off", "opening_failure": failure, "opening_observations": [
+                {"step": "acquiring", "observed_at_ms": 1_000},
+                {"step": "connecting", "observed_at_ms": 2_000, "venue": {"status": "PROVISIONING", "ssh": "unpublished"}},
+            ]}}
+
+    class NoMachines:
+        def remaining(self, sessions):
+            return ()
+
+    subject = tmp_path / "subject"
+    subject.mkdir()
+    studio = FailedOpening(lambda _folder: None, poll_seconds=0.01, deadline_seconds=30)
+    smoke = Smoke(studio, NoMachines(), tmp_path / "work", "runpod-a40", subject, SUBJECT_STEP, INTERVAL, log=lambda _: None)
+    with pytest.raises(SmokeFailed, match="SSH readiness exceeded") as raised:
+        smoke.run()
+    assert "PROVISIONING" in str(raised.value)

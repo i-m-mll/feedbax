@@ -392,6 +392,22 @@ class Machines:
         return tuple(sorted(owned, key=lambda item: item.kind != "venue"))
 
 
+def opening_timeline(machine: Mapping[str, Any]) -> str:
+    """One line per opening observation, in seconds since the first, with what the provider reported."""
+    observations = machine.get("opening_observations") or []
+    if not observations:
+        return "No opening step was recorded."
+    origin = observations[0]["observed_at_ms"]
+    lines = []
+    for item in observations:
+        venue = item.get("venue")
+        reported = "" if venue is None else f" {venue['status']}, SSH {venue['ssh']}" + (
+            f", started at +{(venue['started_at_ms'] - origin) / 1000:.1f} s" if venue.get("started_at_ms") else ""
+        )
+        lines.append(f"  +{(item['observed_at_ms'] - origin) / 1000:.1f} s {item['step']}{reported}")
+    return "\n".join(lines)
+
+
 # The procedure
 
 @dataclass
@@ -419,7 +435,17 @@ class Smoke:
     def _store(self, folder: Path) -> Path:
         return folder / "results"
 
+    def _check_openings(self) -> None:
+        """Stop with the failure of any machine this smoke opened that failed to open, and where its time went."""
+        for project in set(self.sessions.values()):
+            listed = self.studio.sessions(project)
+            for session in (session for session, owner in self.sessions.items() if owner == project):
+                machine = listed.get(session, {})
+                if failure := machine.get("opening_failure"):
+                    raise SmokeFailed(f"Machine {session} did not open: {failure}\n" + opening_timeline(machine))
+
     def _train_attempt(self, project: str, *, continues: str | None = None, live: bool) -> str | None:
+        self._check_openings()
         for job in self.studio.jobs(project):
             if job["kind"] == "train" and job["continues"] == continues and (not live or job["status"] == "running"):
                 return job["job_id"]

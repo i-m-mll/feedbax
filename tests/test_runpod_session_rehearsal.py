@@ -238,9 +238,10 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
             release_ssh.set()
             machine = wait_until(activity_with_region)
             assert machine["region"] == "EU-TEST-2"
-            assert [item["step"] for item in machine["opening_observations"]] == [
-                "acquiring", "connecting", "copying", "installing", "starting_host",
-            ]
+            observations = machine["opening_observations"]
+            steps = [item["step"] for item in observations]
+            assert list(dict.fromkeys(steps)) == ["acquiring", "connecting", "copying", "installing", "starting_host"]
+            assert observations[steps.index("copying") - 1]["venue"]["ssh"] == "answered"
             opened = driver.record(UUID(session_id))
             assert opened.realization.probe["placement"]["region"] == "EU-TEST-2"
             assert opened.realization.probe["placement"]["realized_hourly_usd"] == 0.75

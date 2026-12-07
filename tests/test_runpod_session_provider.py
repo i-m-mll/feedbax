@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from feedbax.contracts.execution_target import VenueObservation
 from feedbax.orchestration import runpod, runpod_session_provider
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
@@ -434,21 +435,29 @@ def test_runpod_waits_for_direct_ssh_on_the_same_running_pod(tmp_path, monkeypat
     pod = fake.pods[venue.id]
     ready = pod["ssh"]
     pod["ssh"] = {"direct": None}
+    pod["status"] = "PROVISIONING"
     sleeps = []
 
     def publish_direct_endpoint(seconds: float) -> None:
         sleeps.append(seconds)
         after_cold_pull = launch.acquired_at_ms + 91_000
         monkeypatch.setattr(runpod_session_provider, "_epoch_ms", lambda: after_cold_pull)
-        pod["ssh"] = ready
+        pod.update(ssh=ready, status="RUNNING", startedAt="2026-01-01T00:01:30Z")
 
     monkeypatch.setattr(runpod_session_provider.time, "sleep", publish_direct_endpoint)
     probe = f"{resources.gpu_id}, 570.86.10, 8.9, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"
     monkeypatch.setattr(runpod, "_run_command", lambda *_args, **_kwargs: runpod.CommandResult(0, probe, ""))
 
-    endpoint = provider.endpoint(venue, opening=True)
+    observed: list[VenueObservation] = []
+    endpoint = provider.endpoint(venue, opening=True, observe=observed.append)
     assert endpoint.host == "root@127.0.0.1" and endpoint.opening_deadline is not None
     assert len(sleeps) == 1
+    started = 1_767_225_690_000
+    assert observed == [
+        VenueObservation(status="PROVISIONING", ssh="unpublished"),
+        VenueObservation(status="RUNNING", ssh="published", started_at_ms=started),
+        VenueObservation(status="RUNNING", ssh="answered", started_at_ms=started),
+    ]
     assert fake.requests.count(("POST", "/v2/pods")) == 1
     assert not any(method == "DELETE" for method, _ in fake.requests)
 

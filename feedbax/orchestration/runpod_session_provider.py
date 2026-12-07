@@ -10,7 +10,7 @@ import re
 import tempfile
 import time
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -22,6 +22,7 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, TypeAdapter
 
+from feedbax.contracts.execution_target import VenueObservation
 from feedbax.contracts.jobs import RunPodMachineOffer
 from feedbax.contracts.strict_json import strict_validate_json
 from feedbax.host.io import private_directory, sync_directory, write_json
@@ -31,6 +32,7 @@ from feedbax.orchestration.runpod import (
     RunPodDriverError,
     RunPodTransport,
     SubprocessRunPodTransport,
+    _canonical_runpod_timestamp,
     _decode_runpod_pod_inventory,
     _run_command,
     classify_pod_state,
@@ -87,6 +89,14 @@ exec "$5"
 _GPU_PROBE = "nvidia-smi --query-gpu=name,driver_version,compute_cap,uuid --format=csv,noheader"
 
 
+def _venue_observation(pod: Mapping[str, object], ssh: Literal["unpublished", "published"]) -> VenueObservation:
+    status, started = pod.get("status"), _canonical_runpod_timestamp(pod.get("startedAt"))
+    return VenueObservation(
+        status=status if isinstance(status, str) and status else "unreported", ssh=ssh,
+        started_at_ms=round(datetime.fromisoformat(started).timestamp() * 1000) if started is not None else None,
+    )
+
+
 class _ControlPlaneUnavailable(ProviderUnreachable):
     """A bounded RunPod REST request failed in transport."""
 
@@ -115,6 +125,8 @@ class RunPodPlatform(SessionModel):
     min_compute_capability: MajorMinor
     min_driver_major: Positive
     ephemeral_disk_gb: Positive
+    startup_seconds: Annotated[int, Field(gt=0, le=300, strict=True)] = 60
+    """How long a new pod may take from creation to answering SSH."""
 
 
 class RunPodResources(RunPodPlatform):
@@ -122,7 +134,6 @@ class RunPodResources(RunPodPlatform):
 
     gpu_id: Nonempty
     hourly_microusd: Positive
-    startup_seconds: Annotated[int, Field(gt=0, le=300, strict=True)] = 60
 
 
 class RunPodCutoffArm(SessionModel):
@@ -815,8 +826,12 @@ class RunPodAcquisition:
 
     def endpoint(
         self, resource: ProviderResource, *, opening: bool = False, realization_seconds: int = 345,
+        observe: Callable[[VenueObservation], None] = lambda _venue: None,
     ) -> RunPodEndpoint:
-        """Use a persisted readiness deadline for opening, or a fresh RPC budget for reconnection."""
+        """Use a persisted readiness deadline for opening, or a fresh RPC budget for reconnection.
+
+        ``observe`` receives what RunPod reports about the pod on each poll, and when its SSH first answers.
+        """
         if resource.intent is None:
             raise SessionError("RunPod SSH requires an owned venue.")
         with self._exclusive(resource.intent) as path:
@@ -859,17 +874,23 @@ class RunPodAcquisition:
                 if pod is None:
                     raise SessionOpeningFailed("RunPod venue is absent.")
                 status = classify_pod_state(pod)
-                if status.status == "dead":
-                    raise SessionOpeningFailed("RunPod venue exited during SSH readiness.")
                 ssh = pod.get("ssh")
                 # RunPod can report RUNNING before it publishes the direct SSH mapping.
-                if (
-                    pod.get("status") == "RUNNING" and isinstance(ssh, Mapping) and "direct" in ssh
-                    and status.ip is not None and status.port is not None
-                ):
-                    if ":" in status.ip:
+                ip, port = status.ip, status.port
+                published = pod.get("status") == "RUNNING" and isinstance(ssh, Mapping) and "direct" in ssh
+                venue = _venue_observation(
+                    pod, "published" if published and ip is not None and port is not None else "unpublished",
+                )
+                observe(venue)
+                if status.status == "dead":
+                    raise SessionOpeningFailed("RunPod venue exited during SSH readiness.")
+                if published and ip is not None and port is not None:
+                    if ":" in ip:
                         raise SessionOpeningFailed("RunPod did not expose an authenticated direct SSH endpoint.")
-                    endpoint = self._probe_endpoint(state, config, resource, pod, status.ip, status.port, remaining())
+                    endpoint = self._probe_endpoint(
+                        state, config, resource, pod, ip, port, remaining(),
+                        answered=lambda: observe(venue.model_copy(update={"ssh": "answered"})),
+                    )
                     if endpoint is not None:
                         remaining()
                         if opening:
@@ -891,7 +912,7 @@ class RunPodAcquisition:
 
     def _probe_endpoint(
         self, state: _PodRequested, config: RunPodResources, resource: ProviderResource,
-        pod: Mapping[str, object], ip: str, port: int, seconds: float,
+        pod: Mapping[str, object], ip: str, port: int, seconds: float, *, answered: Callable[[], None],
     ) -> RunPodEndpoint | None:
         gpu, mounts = pod.get("gpu"), pod.get("mounts")
         region, hourly, cuda = pod.get("dataCenterId"), pod.get("cost"), pod.get("cudaVersion")
@@ -919,6 +940,7 @@ class RunPodAcquisition:
             )
         )):
             return None
+        answered()
         lines = result.stdout.strip().splitlines()
         fields = [part.strip() for part in lines[0].split(",")] if len(lines) == 1 else []
         if result.returncode or len(fields) != 4:
