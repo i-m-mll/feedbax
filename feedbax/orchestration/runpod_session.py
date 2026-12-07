@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 from feedbax.contracts import strict_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
+from feedbax.contracts.worker_environment import worker_environment
 from feedbax.host import watchdog
 from feedbax.host.client import HostClient, StdioAttachment
 from feedbax.host.io import private_directory
@@ -76,10 +77,7 @@ class RunPodEnvironment(SessionModel):
 
     @property
     def worker_environment(self) -> dict[str, str]:
-        return {
-            "JAX_PLATFORMS": "cuda" if self.backend == "gpu" else "cpu",
-            "JAX_ENABLE_X64": str(int(self.enable_x64)),
-        }
+        return worker_environment(self.backend, floating_point_bits=64 if self.enable_x64 else 32)
 
 
 @dataclass(frozen=True)
