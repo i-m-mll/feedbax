@@ -10,6 +10,7 @@ import type {
 import { lastSeenQuery, recordAfterMs } from './lastSeen';
 import { ProjectEditController, type ProjectEditTransport } from './projectEditController';
 import { projectWindowPlan } from './projectWindowPlan';
+import { withStepCompiled } from './planSteps';
 import { useSavedPlan } from './useSavedPlan';
 
 const fetchSavedTrainRuns = vi.hoisted(() => vi.fn());
@@ -250,9 +251,8 @@ async function openTwoSteps() {
   const opened = { ...snapshot, project: twoSteps, variant_names: twoNames };
   /** The project as saved by an edit elsewhere, at revision 5. */
   const edited = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...opened, revision: hex(5) } };
-  const editor = new ProjectEditController({ configuration: { project: 'reach', store: 'results' }, snapshot: opened }, {
-    read: async () => edited,
-  } as unknown as ProjectEditTransport);
+  let saved = { configuration: { project: 'reach', store: 'results' }, snapshot: opened };
+  const editor = new ProjectEditController(saved, { read: async () => saved } as unknown as ProjectEditTransport);
   const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
   await waitFor(() => expect(client.getQueryState(lastSeenQuery('reach').queryKey)?.status).not.toBe('pending'));
   return {
@@ -260,7 +260,10 @@ async function openTwoSteps() {
     compile: (request: string, revision = hex(1)) => act(() => editor.planStep({
       project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(revision, 'second', request),
     })),
-    edit: () => act(() => editor.observe({ project_id: 'reach', revision: hex(5), presentation_revision: hex(2) })),
+    edit: () => act(() => {
+      saved = edited;
+      editor.observe({ project_id: 'reach', revision: hex(5), presentation_revision: hex(2) });
+    }),
     /** Each step the window draws, with the request of each of its runs. */
     steps: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps.map(({ id, runs }) =>
       [id, runs.map(({ id: run }) => result.current.drawn?.window_map?.requests
@@ -326,4 +329,19 @@ it('after an edit, draws a pending step with the runs the earlier revision gave 
   compile('request-after', hex(5));
   await waitFor(() => expect(plans.current.whole).toBe(true));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-after'] });
+});
+
+// Catches: a step left pending for good because its event was sent before the event connection opened, while the
+// reply that lists it was on its way.
+it('reads a reply again when the event connection opened while it was on its way and it lists pending steps', async () => {
+  const { editor, plans, structure, steps } = await openTwoSteps();
+  act(() => editor.connected());
+  const reads = fetchPlanStructure.mock.calls.length;
+  fetchPlanStructure.mockResolvedValue(withStepCompiled(partial(hex(1)), {
+    project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(hex(1), 'second', 'request-second'),
+  }));
+  act(() => structure.resolve(partial(hex(1))));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+  expect(steps()).toEqual({ first: ['request-first'], second: ['request-second'] });
+  expect(fetchPlanStructure.mock.calls.length - reads).toBe(1);
 });

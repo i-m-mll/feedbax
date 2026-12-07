@@ -97,13 +97,21 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     gcTime: 0,
   }, String(planVersion));
   const { project_id: projectId, revision, project, variant_names: names } = saved;
+  /** How many times the event connection has opened. */
+  const connections = useRef(0);
   /** Each kept revision's compiled steps, as they arrived; a reply read after some of them is merged with them. */
   const compiled = useRef(new Map<string, StudioPlanStepCompiled[]>());
   const structure = useQuery({
     queryKey: structureKey(projectId, revision),
     queryFn: async ({ signal }) => {
-      const reply = await fetchPlanStructure(projectId, revision, signal);
-      return (compiled.current.get(revision) ?? []).reduce(withStepCompiled, reply);
+      const read = async () => {
+        const reply = await fetchPlanStructure(projectId, revision, signal);
+        return (compiled.current.get(revision) ?? []).reduce(withStepCompiled, reply);
+      };
+      const since = connections.current;
+      const reply = await read();
+      // A reply built before the event connection opened can name steps whose events were sent before it did.
+      return connections.current !== since && reply.pending?.length ? read() : reply;
     },
     staleTime: Infinity,
     gcTime: 0,
@@ -119,6 +127,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
       queries.setQueryData<StudioPlanStructure>(structureKey(projectId, of), (held) => held && withStepCompiled(held, event));
     },
     connected: () => {
+      connections.current += 1;
       const key = structureKey(projectId, editor.getSnapshot().saved.revision);
       if (queries.getQueryData<StudioPlanStructure>(key)?.pending?.length) void queries.refetchQueries({ queryKey: key, exact: true });
     },
