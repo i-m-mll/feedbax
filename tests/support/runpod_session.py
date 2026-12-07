@@ -51,6 +51,10 @@ class FakeRunPod:
         self.realized_region = "EU-TEST-2"
         self.stock = "LOW"
         self.region_stock = {"US-TEST-1": "HIGH", self.realized_region: "LOW"}
+        self.email = "owner@example.com"
+        self.balance = 42.18
+        self.refused: set[str] = set()
+        """Paths the key lacks the permission for."""
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         method, path = request.method, request.url.path
@@ -61,6 +65,12 @@ class FakeRunPod:
         if request.url.host == "registry-1.docker.io" and method == "HEAD":
             return httpx.Response(200, headers={"Docker-Content-Digest": resources.image.split("@")[1]})
         assert request.url.host == "api.runpod.io", request.url
+        if path in self.refused:
+            return httpx.Response(403, json={"title": "Forbidden", "status": 403, "detail": "access denied"})
+        if (method, path) == ("GET", "/v2/account"):
+            return httpx.Response(200, json={"id": "user_fixture", "email": self.email})
+        if (method, path) == ("GET", "/v2/billing/balance"):
+            return httpx.Response(200, json={"balanceAmount": self.balance, "billingMode": "PREPAID"})
         if (method, path) == ("GET", f"/v2/catalog/gpus/{resources.gpu_id}"):
             return httpx.Response(200, json={
                 "id": resources.gpu_id, "price": {"secure": self.quoted_rate},
@@ -112,3 +122,19 @@ class FakeRunPod:
                 self.on_delete(item_id)
             return httpx.Response(204)
         raise AssertionError(f"Unexpected RunPod fixture request {method} {path}.")
+
+
+class MemoryCredentials:
+    """The launcher's Keychain item, in memory."""
+
+    def __init__(self, secret: str | None = None) -> None:
+        self.secret = secret
+
+    def read(self) -> str | None:
+        return self.secret
+
+    def write(self, secret: str) -> None:
+        self.secret = secret
+
+    def delete(self) -> None:
+        self.secret = None
