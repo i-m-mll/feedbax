@@ -7,17 +7,16 @@ import numpy as np
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from feedbax.contracts import (
+from feedbax.contracts.array_values import (
     ARRAY_VALUE_SCHEMA_ID,
     ARRAY_VALUE_SCHEMA_VERSION,
     ArrayValueSpec,
     ConstantArrayValueSpec,
     SparseCooArrayValueSpec,
     SparseCooEntrySpec,
-    authored_value_sha256,
     materialize_array_value,
-    semantic_value_sha256,
 )
+from feedbax.contracts.value_identity import authored_value_sha256, semantic_value_sha256
 from feedbax.contracts.graph import ComponentSpec
 
 

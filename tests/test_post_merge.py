@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from scripts import post_merge
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
 
@@ -177,12 +178,12 @@ def test_a_command_ends_with_its_children_when_a_request_arrives(root, tmp_path)
 
     thread = threading.Thread(target=run)
     thread.start()
-    _until(child.exists)
+    wait_until(child.exists)
     pid = int(child.read_text())
     test_job.request.touch()
     thread.join(HANG_SECONDS)
     assert results == [post_merge.Superseded()]
-    _until(lambda: not _alive(pid))
+    wait_until(lambda: not _alive(pid))
 
 
 JOB_SCRIPT = """
@@ -230,21 +231,15 @@ def test_a_second_trigger_starts_no_second_job_and_the_newest_commit_runs_next(r
 
     first = merge(root, "first")
     assert post_merge.trigger(test_job, root)
-    _until(lambda: events.exists() and "start" in events.read_text())
+    wait_until(lambda: events.exists() and "start" in events.read_text())
     second = merge(root, "second")
     assert post_merge.trigger(test_job, root)
-    _until(lambda: events.read_text().count("end ") == 2)
-    _until(lambda: subprocess.run(["pgrep", "-f", str(script)], capture_output=True).returncode == 1)
+    wait_until(lambda: events.read_text().count("end ") == 2)
+    wait_until(lambda: subprocess.run(["pgrep", "-f", str(script)], capture_output=True).returncode == 1)
     assert events.read_text().splitlines() == [
         f"start {first}", "end request", f"start {second}", "end exit",
     ]
 
-
-def _until(condition) -> None:
-    deadline = time.monotonic() + HANG_SECONDS
-    while not condition():
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
 
 
 def _alive(pid: int) -> bool:

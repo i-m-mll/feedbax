@@ -13,3 +13,5 @@ post-merge:
     run: uv run --offline python desktop/package.py icons
   - paths: ["."]
     run: uv run --offline --no-project python desktop/deploy.py detach
+  - paths: ["."]
+    run: uv run --offline python -m scripts.develop_run trigger

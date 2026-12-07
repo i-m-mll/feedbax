@@ -12,7 +12,7 @@ examples2md:
 BASE ?= $(shell git merge-base HEAD develop)
 
 test:
-	scripts/full_suite.sh --affected-base $(BASE)
+	scripts/full_suite.sh $(if $(T),--affected-tests $(T),--affected-base $(BASE))
 
 test-release:
 	uv lock --check

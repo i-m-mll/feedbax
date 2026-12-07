@@ -486,7 +486,7 @@ def pytest_command(
 
 def affected_test_selection(repo_root: Path, base: str) -> dict[str, Any]:
     result = subprocess.run(
-        [sys.executable, "-m", "scripts.affected_tests", "--base", base],
+        [sys.executable, "-m", "scripts.affected_tests", "--python-only", "--base", base],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -504,16 +504,28 @@ def affected_test_selection(repo_root: Path, base: str) -> dict[str, Any]:
     gate = selection.get("python")
     if not isinstance(gate, dict) or gate.get("scope") not in {"none", "selected", "all"}:
         raise RuntimeError("affected-test selection returned an invalid Python gate")
-    tests = gate.get("tests")
-    if not isinstance(tests, list) or any(
-        not isinstance(path, str)
-        or not path.startswith("tests/")
-        or ".." in Path(path).parts
-        or not (repo_root / path).is_file()
-        for path in tests
-    ):
-        raise RuntimeError("affected-test selection returned invalid Python tests")
+    for field in ("tests", "real_process"):
+        names = gate.get(field)
+        if not isinstance(names, list) or any(
+            not isinstance(name, str)
+            or not name.startswith("tests/")
+            or ".." in Path(name.partition("::")[0]).parts
+            or not (repo_root / name.partition("::")[0]).is_file()
+            for name in names
+        ):
+            raise RuntimeError(f"affected-test selection returned invalid Python {field}")
     return selection
+
+
+def group_collection_roots(selection: dict[str, Any] | None, group: Group) -> list[str]:
+    """What `group` collects: everything without a selection; with one, the in-process group takes the selected
+    files or the whole tree, and the real-process group only the tests named in `real_process`."""
+    if selection is None:
+        return ["tests"]
+    gate = selection["python"]
+    if group == "real-process":
+        return list(gate["real_process"])
+    return {"all": ["tests"], "selected": list(gate["tests"]), "none": []}[gate["scope"]]
 
 
 def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str]]:
@@ -535,12 +547,15 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
     parser.add_argument("--no-memo", action="store_true", help="Disable memo lookup and recording.")
     parser.add_argument(
         "--affected-base",
-        help="Run Python test files affected since this Git commit.",
+        help=(
+            "Run the in-process tests when Python changed since this Git commit (only the changed test files when"
+            " nothing else changed), and the real-process tests whose own code changed."
+        ),
     )
     parser.add_argument(
         "--affected-tests",
         nargs="+",
-        help="Run these already selected Python test files without selecting again.",
+        help="Run these test files or test node ids, in both groups, without selecting.",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="Print the computed command and memo state."
@@ -593,26 +608,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         affected_test_selection(repo_root, args.affected_base) if args.affected_base else None
     )
     if args.affected_tests:
-        selection = {"python": {"scope": "selected", "tests": args.affected_tests, "reason": ""}}
-    scope = selection["python"]["scope"] if selection is not None else "all"
-    candidate = selection is not None and scope != "all"
-    collection_roots = selection["python"]["tests"] if candidate else ["tests"]
+        selection = {
+            "python": {
+                "scope": "selected",
+                "tests": args.affected_tests,
+                "reason": "",
+                "real_process": args.affected_tests,
+            }
+        }
     if selection is not None:
         selection = {"base": args.affected_base, **selection}
 
     if selection is not None and args.profile_json:
         raise ValueError("--profile-json profiles a whole profile, not an affected run")
     # A profile describes one pytest session, so a profiled run is one invocation.
-    groups: tuple[Group | None, ...] = (None,) if args.profile_json else GROUPS
+    planned: list[tuple[Group | None, list[str]]] = (
+        [(None, ["tests"])]
+        if args.profile_json
+        else [(group, group_collection_roots(selection, group)) for group in GROUPS]
+    )
+    planned = [(group, roots) for group, roots in planned if roots]
+    groups = [group for group, _ in planned]
     commands = [
         pytest_command(
             passthrough,
             suite_profile=args.suite_profile,
-            collection_roots=collection_roots,
+            collection_roots=roots,
             group=group,
             affected=selection is not None,
         )
-        for group in groups
+        for group, roots in planned
     ]
     runner_args = xdist_args()
     if args.print_fingerprint:
@@ -670,7 +695,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
-    if candidate and not collection_roots:
+    if not commands:
         print("No affected Python tests")
         return 0
 
@@ -696,8 +721,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Skipping full suite: green memo {memo_file(memo_dir, fingerprint)}")
         return 0
 
-    if candidate:
-        print(f"Running affected Python suite: {len(collection_roots)} related test files")
+    if selection is not None:
+        for group, roots in planned:
+            print(f"Running affected {group} tests: {' '.join(roots)}")
     started = time.perf_counter()
     returncode = 0
     with owned_suite_temporary_root() as temporary_root:
