@@ -606,3 +606,105 @@ def test_a_stopped_checkpoint_is_one_host_call_and_starts_no_check(tmp_path, mon
     assert reply.status_code == 200 and reply.json() == {"at": 3}, reply.text
     assert calls == [("job-1", {"project": project, "manifest_root": str(store)})]
     assert counts["compose_step"].calls == 0 and not checks
+
+
+@pytest.fixture
+def kept_code(tmp_path, monkeypatch) -> Path:
+    """First-party source of Feedbax and a plug-in package, and the lock of the project's environment, in ``tmp_path``.
+
+    Returns the folder of the project ``branching``, whose environment is ``tmp_path``."""
+    from feedbax.planner import kept_compile
+    from feedbax.validity.source import SourceCatalog
+    from tests.support.compile_projects import branching
+
+    roots = {"feedbax": tmp_path / "feedbax", "plugin:package": tmp_path / "package"}
+    for root in roots.values():
+        root.mkdir()
+        (root / "module.py").write_text("")
+    monkeypatch.setattr(kept_compile, "source_catalog", lambda _project: SourceCatalog(roots))
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "uv.lock").write_text("version = 1\n")
+    projects = tmp_path / "projects"
+    _write_project(projects / "branching", branching())
+    return projects
+
+
+def _kept_read(projects: Path, cache: Path) -> tuple[frozenset[str], Counter[str]]:
+    """In a new folder service, as in a new process, the whole plan's request ids, and the steps composed for it."""
+    folders = ProjectFolder(projects, compile_cache=cache)
+    by_step = Derivation(compose_step, key=lambda arguments: arguments["step"])
+    with counting(by_step) as counts:
+        plan = folders.read_plan("branching", revision=None).plan
+    folders.close()
+    assert not plan.diagnostics
+    return frozenset(plan.requests), Counter(counts["compose_step"].inputs)
+
+
+def test_a_new_process_over_unchanged_project_and_code_compiles_no_step(kept_code, tmp_path):
+    """Caught: a backend restart compiles the whole project again although nothing it read changed."""
+    first, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert composed
+    again, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert (again, composed) == (first, Counter())
+
+
+_CHANGES = {
+    "feedbax source": lambda root: (root / "feedbax" / "module.py").write_text("x = 1\n"),
+    "plug-in source": lambda root: (root / "package" / "added.py").write_text(""),
+    "lock": lambda root: (root / "uv.lock").write_text("version = 2\n"),
+}
+
+
+@pytest.mark.parametrize("change", _CHANGES)
+def test_kept_work_is_not_read_after_the_code_or_environment_changes(change, kept_code, tmp_path):
+    """Caught: a new process uses a plan compiled by other code than its own, or by another environment."""
+    _, compiled = _kept_read(kept_code, tmp_path / "cache")
+    _CHANGES[change](tmp_path)
+    _, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert composed == compiled
+    (kept,) = (tmp_path / "cache").iterdir()
+    assert len(list(kept.iterdir())) == 1, "the work kept for the earlier code is dropped"
+
+
+def test_kept_work_is_not_used_for_a_step_whose_document_changed(kept_code, tmp_path):
+    """Caught: a new process uses a step's kept work after a document the step read was edited."""
+    from tests.support.compile_projects import branching
+
+    _kept_read(kept_code, tmp_path / "cache")
+    edited = branching()
+    edited.documents["wide-analysis"] = edited.documents["wide-analysis"].model_copy(update={"label": "Wide, renamed"})
+    _write_project(kept_code / "branching", edited)
+    _, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert composed == Counter({"wide": 1})
+
+
+def test_a_damaged_kept_step_is_compiled_again_and_written_again(kept_code, tmp_path):
+    """Caught: a damaged cache file fails the plan read, or stays damaged so that every later process pays for it."""
+    first, compiled = _kept_read(kept_code, tmp_path / "cache")
+    (kept,) = (tmp_path / "cache").glob("*/*")
+    damaged = sorted(path for path in kept.iterdir() if path.name != "reads.pickle")[0]
+    damaged.write_bytes(damaged.read_bytes()[:40])
+    again, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert again == first and 0 < composed.total() < compiled.total()
+    assert _kept_read(kept_code, tmp_path / "cache")[1] == Counter()
+
+
+def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kept_code, tmp_path):
+    """Caught: a new process uses work that relied on a Store object which has since changed."""
+    from feedbax.planner.kept_compile import KeptCompiles
+    from feedbax.planner.project_plan import BaseReaders, CompilerRegistries, _PlanWork, open_compiler
+
+    project = ProjectFolder(kept_code).read("branching").project
+    compiles = KeptCompiles(tmp_path / "cache")
+    kept = compiles.project("branching")
+    kept.bind(kept_code / "branching")
+    kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), complete=True)
+    compiles.flush()
+    for stored, reused in (("before", True), ("after", False)):
+        kept = KeptCompiles(tmp_path / "cache").project("branching")
+        kept.bind(kept_code / "branching")
+        work = kept.read()
+        assert work is not None
+        readers = BaseReaders(terminal_train=lambda _name, stored=stored: stored)
+        compiler = open_compiler(project, readers, CompilerRegistries.of(project), work)
+        assert (compiler.previous is work) == reused

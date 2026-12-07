@@ -42,7 +42,7 @@ from feedbax.web.api import (
     statistics,
     trajectories,
 )
-from feedbax.home import studio_data_root
+from feedbax.home import COMPILE_CACHE_VARIABLE, studio_data_root
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
@@ -120,6 +120,7 @@ def create_app(
                 running_environment(),
             ),
             opened_location=opened_location,
+            compile_cache=Path(cache) if (cache := os.environ.get(COMPILE_CACHE_VARIABLE)) else None,
         )
         opened = []
         for folder, identity in opened_folders:
