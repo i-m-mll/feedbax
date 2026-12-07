@@ -1,7 +1,7 @@
 """Named document inputs for the managed Train lifecycle witnesses."""
 
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.project import InlineBase, Project
+from feedbax.contracts.project import Project
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.examples import load_shipped_projects
 
@@ -14,15 +14,14 @@ COMMAND_ADDRESS = ModelAddress.model_validate({
 
 
 def managed_train_project(*, batches: int = 2, scenario: str = "simple-reaches") -> Project:
-    example = load_shipped_projects()["point-mass-reaching"]
-    step = example.steps[scenario]
-    step.label = "Train"
-    assert isinstance(step.base, InlineBase)
-    payload = step.base.inline
+    example = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    step = example["steps"][scenario]
+    step["label"] = "Train"
+    payload = step["base"]["inline"]
     payload["training_config"]["n_batches"] = batches
     trial = payload["trial_documents"]
     names = {trial[field]["document"] for field in ("model", "task", "objective")}
-    model = example.documents[trial["model"]["document"]].payload
+    model = example["documents"][trial["model"]["document"]]["payload"]
     interior = model["interior"]
     # Every leaf in this smaller Model has a semantic checkpoint representation.
     for name in ("hand-feedback", "feedback"):
@@ -32,15 +31,15 @@ def managed_train_project(*, batches: int = 2, scenario: str = "simple-reaches")
     }
     interior["wires"]["target"]["target"] = {"owner": "component", "component": "cell", "port": "input"}
     model["ports"]["outputs"] = {"command": model["ports"]["outputs"]["command"]}
-    objective = example.documents[trial["objective"]["document"]].payload
+    objective = example["documents"][trial["objective"]["document"]]["payload"]
     objective["terms"] = {"command": {
         "measure": "sqnorm(outputs.command)",
         "reduction": "last",
     }}
-    return Project(
-        documents={name: document for name, document in example.documents.items() if name in names},
-        steps={"train": step},
-    )
+    return Project.model_validate({
+        "documents": {name: document for name, document in example["documents"].items() if name in names},
+        "steps": {"train": step},
+    })
 
 
 def managed_stored_train_payload(*, batches: int = 2, scenario: str = "simple-reaches") -> dict:

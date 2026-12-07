@@ -28,7 +28,9 @@ type Identified = BaseModel | tuple[Identified, ...] | Mapping[str, Identified]
 
 
 def content_digest(value: Identified) -> str:
-    """The SHA-256 of a value's full dump and of its dump without unset fields, computed once per object.
+    """The SHA-256 of a value's full dump and of its dump without unset fields.
+
+    A frozen model's digest is kept for the object's life; a model that can change is digested at each call.
 
     Both parts enter: a collection that started as a default and is equal to it is not written, but the two values
     differ when one of them was set. A non-string key or a lone surrogate is refused as canonical JSON refuses it, since
@@ -41,12 +43,14 @@ def content_digest(value: Identified) -> str:
         return sha256("\0".join(("mapping", *(
             f"{name}\0{content_digest(member)}" for name, member in sorted(value.items())
         ))).encode()).hexdigest()
+    kept = value.model_config.get("frozen", False)
     key = id(value)
-    digest = _DIGESTS.get(key)
-    if digest is None:
-        dumps = [value.model_dump(round_trip=True, exclude_unset=unset) for unset in (False, True)]
-        refuse_unspellable_text(dumps[0])
-        digest = sha256(to_json(dumps, inf_nan_mode="constants")).hexdigest()
+    if kept and (digest := _DIGESTS.get(key)) is not None:
+        return digest
+    dumps = [value.model_dump(round_trip=True, exclude_unset=unset) for unset in (False, True)]
+    refuse_unspellable_text(dumps[0])
+    digest = sha256(to_json(dumps, inf_nan_mode="constants")).hexdigest()
+    if kept:
         _DIGESTS[key] = digest
         finalize(value, _DIGESTS.pop, key, None)
     return digest

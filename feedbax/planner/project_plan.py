@@ -2893,7 +2893,11 @@ class _Compiler:
             MappingProxyType(dict(self.subsets)),
             MappingProxyType({}),
             SourceSnapshot(
-                self.project, self.variant_sites, self.source_sweeps,
+                # Documents never change and are shared; steps can, so the snapshot keeps its own.
+                self.project.model_copy(update={
+                    "documents": dict(self.project.documents),
+                    "steps": {name: step.model_copy(deep=True) for name, step in self.project.steps.items()},
+                }), self.variant_sites, self.source_sweeps,
                 operations=self.operations, training_methods=self.training_methods, stored_regions=self.regions,
             ) if self.source_sweeps is not None else None,
             MappingProxyType(dict(self.exception_matches)),

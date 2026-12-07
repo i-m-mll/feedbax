@@ -21,6 +21,7 @@ from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_reques
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_specs import EvaluationRequestSpec
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.documents import editing
 from tests.support.model_documents import read_changed_model
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.test_project_analyze_plan import _operations
@@ -148,7 +149,8 @@ def test_saved_source_snapshot_does_not_follow_project_mutations():
     project = managed_train_project()
     original = PlanRequests.from_plan(compile_project(project, capture_sources=True))
     original_bytes = dump_plan_requests(original, None)
-    project.documents["point-mass"].payload["step_seconds"] = 0.02
+    with editing(project, "point-mass") as model:
+        model["step_seconds"] = "20 ms"
     assert dump_plan_requests(original, None) == original_bytes
 
 

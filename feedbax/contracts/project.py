@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
+from pydantic import AfterValidator, Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.base import StrictModel
+from feedbax._frozen_json import freeze_json
+from feedbax.contracts.base import SharedJson, SharedModel, StrictModel
 from feedbax.contracts.loaded_model import ImportedModelSource, LoadedModelAsset
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.matrix_core import apply_value_patch_in_place, ensure_value_collection
@@ -179,12 +180,12 @@ def check_typed_payload(schema_id: str, payload: JsonValue) -> None:
             model.model_validate(payload)
 
 
-class RootDocument(StrictModel):
+class RootDocument(SharedModel):
     """A document whose file holds its whole payload. ``label`` is only what Studio shows, and enters no request."""
 
     schema_id: NonemptyText = Field(alias="schema")
     label: NonemptyText
-    payload: JsonValue
+    payload: SharedJson
 
     @model_validator(mode="after")
     def _typed_payload(self) -> RootDocument:
@@ -192,16 +193,16 @@ class RootDocument(StrictModel):
         return self
 
 
-class SetDocumentValue(StrictModel):
-    value: JsonValue
+class SetDocumentValue(SharedModel):
+    value: SharedJson
 
 
-class RemoveDocumentValue(StrictModel):
+class RemoveDocumentValue(SharedModel):
     op: Literal["remove"]
 
 
-class OrderDocumentMembers(StrictModel):
-    order: list[str]
+class OrderDocumentMembers(SharedModel):
+    order: Annotated[list[str], AfterValidator(freeze_json)]
 
 
 type DocumentDifference = SetDocumentValue | RemoveDocumentValue | OrderDocumentMembers
@@ -217,12 +218,12 @@ def check_disjoint(differences: Mapping[DifferencePointer, DocumentDifference]) 
             raise ValueError(f"difference {pointer(inner)!r} lies under {pointer(outer)!r}")
 
 
-class DocumentBase(StrictModel):
+class DocumentBase(SharedModel):
     document: ProjectName
     unresolved: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class BasedDocument(StrictModel):
+class BasedDocument(SharedModel):
     """A document whose payload is its base's composed payload with ``differences`` applied.
 
     A difference sets or removes a value or orders a keyed collection at a JSON pointer. No difference
@@ -233,7 +234,7 @@ class BasedDocument(StrictModel):
     schema_id: NonemptyText = Field(alias="schema")
     label: NonemptyText
     base: DocumentBase
-    differences: Differences = Field(default_factory=dict)
+    differences: Annotated[Differences, AfterValidator(freeze_json)] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _disjoint_differences(self) -> BasedDocument:

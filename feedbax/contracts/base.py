@@ -7,9 +7,12 @@ import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, Optional
+from collections.abc import Mapping
+from typing import Annotated, Any, Literal, NamedTuple, Optional, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, ValidationError
+
+from feedbax._frozen_json import freeze_json
 
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 
@@ -60,6 +63,23 @@ class StrictModel(BaseModel):
     """Base model for provider-contract records."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class SharedModel(StrictModel):
+    """A record the compiler shares and keys by content: it never changes, so a change builds a new one."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        """A copy with ``update``, its JSON read-only like the rest. A copy shares its members, which never change."""
+        del deep
+        return super().model_copy(update=None if update is None else {
+            name: freeze_json(value) for name, value in update.items()
+        })
+
+
+type SharedJson = Annotated[JsonValue, AfterValidator(freeze_json)]
+"""A JSON value whose objects and arrays are read-only, so that holders of it may share it."""
 
 
 class ValidationFailure(NamedTuple):

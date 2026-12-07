@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
+from feedbax._frozen_json import thaw_json
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import build_application
@@ -76,7 +77,7 @@ def _publish_archive(model, task, registry, transaction):
 
 def _delay_archive(root, *, x64):
     project = load_shipped_projects()["point-mass-reaching"]
-    raw = project.documents["point-mass"].payload
+    raw = thaw_json(project.documents["point-mass"].payload)
     raw["interior"]["wires"]["command"]["attachments"] = {
         "lag": {"kind": "delay", "delay": "2 st"},
     }
@@ -244,7 +245,7 @@ def test_causal_archive_fit_does_not_realize_an_executable(native_archive, tmp_p
 
 def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
-    raw = project.documents["point-mass"].payload
+    raw = thaw_json(project.documents["point-mass"].payload)
     raw["interior"]["components"]["motor-noise"] = {
         "kind": "leaf", "label": "Motor noise", "type": "feedbax.RandomSample",
         "fields": {"sd": 0.5, "shape": [2]},
