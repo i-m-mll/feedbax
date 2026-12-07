@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import InitVar, dataclass, field
-from functools import cached_property
+from functools import cached_property, wraps
 import json
 from math import isfinite
 from typing import Any, NamedTuple
@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import jax.random as random
 import numpy as np
 
+from feedbax._recent import Recent
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
     CallValue,
@@ -27,11 +28,14 @@ from feedbax.contracts.expression_values import (
     ProblemCode,
     SequenceValue,
     Site,
+    UnresolvedValue,
     ValueBase,
+    walk,
 )
 from feedbax.contracts.time_units import length_steps, literal_time
 from feedbax.expression_builtins import CallContext
-from feedbax.contracts.expression_check import Checked, check
+from feedbax.contracts.expression_check import Checked, at_path, check
+from feedbax.contracts.content_key import content_key
 from feedbax.contracts.expression_registry import Evaluation, FunctionRegistry, StateReset
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.timing import runtime_time_steps
@@ -80,8 +84,24 @@ class Compiled:
     def __post_init__(self, literals: tuple[Any, ...]) -> None:
         object.__setattr__(self, "literals", literals)
 
+    def bound(self) -> Compiled:
+        """This expression for one more use, sharing its closures, with arrays of its own.
+
+        JAX lowers one array that two uses share as one constant, so a recorded program would differ from one in which
+        each use compiled its own.
+        """
+        state = State(dict(self.initial_state.values), jax.tree.map(_own, self.initial_state.slots))
+        return Compiled(
+            self.literals, self.checked, state, self.evaluate_run, self.evaluate_trial, self.evaluate_step,
+            self.observe_points,
+        )
+
     def with_trial(self, inputs: Inputs, run_values: dict[str, Any]) -> State:
         return State(self.evaluate_trial(inputs, run_values), self.initial_state.slots)
+
+
+def _own(leaf: Any) -> Any:
+    return leaf.copy() if isinstance(leaf, jax.Array) else leaf
 
 
 def _literal(value, dtype: type) -> np.ndarray:
@@ -94,6 +114,53 @@ def _path_key(path: NodePath) -> str:
     return json.dumps(path, ensure_ascii=False, separators=(",", ":"))
 
 
+def _shared(compile: Callable[..., Compiled | tuple[Problem, ...]]) -> Callable[..., Compiled | tuple[Problem, ...]]:
+    """Share ``compile``'s results, which keeps its name: a recorded computation names the closures it makes."""
+
+    @wraps(compile)
+    def shared(
+        tree: Expression,
+        site: Site,
+        functions: FunctionRegistry,
+        *,
+        field_address: tuple[str, ...],
+        period_seconds: float | None = None,
+        reset_on_epoch: bool = False,
+        discrete_uniform: bool = False,
+        path: NodePath = (),
+        root_draw_key: bool = False,
+        nominal: bool = False,
+        record_points: bool = False,
+    ) -> Compiled | tuple[Problem, ...]:
+        options = dict(
+            field_address=field_address, period_seconds=period_seconds, reset_on_epoch=reset_on_epoch,
+            discrete_uniform=discrete_uniform, root_draw_key=root_draw_key, nominal=nominal, record_points=record_points,
+        )
+        if not functions.sealed:
+            return compile(tree, site, functions, path=path, **options)
+        addressed = isinstance(tree, UnresolvedValue) or any(
+            isinstance(node, CallValue | DrawValue) for _, node in walk(tree)
+        )
+        key = (
+            content_key(tree), content_key(site), functions,
+            field_address if addressed else bool(field_address) and all(field_address),
+            period_seconds, reset_on_epoch, discrete_uniform, root_draw_key, nominal, record_points,
+            jax.config.jax_enable_x64,
+        )
+        if (compiled := COMPILED.get(key)) is None:
+            compiled = compile(tree, site, functions, **options)
+            if reset_on_epoch and isinstance(compiled, Compiled) and compiled.initial_state.slots:
+                return compiled  # Its closures hold the initial state's arrays, which `bound` cannot make its own.
+            COMPILED.put(key, compiled)
+        return compiled.bound() if isinstance(compiled, Compiled) else at_path(compiled, path)
+
+    return shared
+
+
+COMPILED: Recent[tuple, Compiled | tuple[Problem, ...]] = Recent(8192)
+
+
+@_shared
 def compile_expression(
     tree: Expression,
     site: Site,
@@ -111,6 +178,10 @@ def compile_expression(
     """Compile with dynamic literal operands.
 
     A kept sweep sample supplies the root draw's already folded key.
+
+    With a sealed registry, an expression compiles once per distinct tree, site, registry, options and x64 setting, and
+    every caller shares the result; ``path`` is applied to the shared result's Problems. The field's address is part of
+    the key only for a tree with calls, whose closures hold it.
     """
     checked = check(tree, site, functions, path=path)
     if not isinstance(checked, Checked):

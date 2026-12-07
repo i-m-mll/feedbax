@@ -47,6 +47,7 @@ TIMED = (
     "feedbax.contracts.request_identity:restore_encoded_spec",
     "feedbax.execution.trial_resolution:pair_trial_source",
     "feedbax.expression_compile:compile_expression",
+    "feedbax.contracts.expression_check:check",
     "feedbax.compiler.set_fields:lower_trial_sets",
     "feedbax.compiler.resolution:resolve_graph_parameters",
     "feedbax.tasks.document:compile_task",
@@ -61,6 +62,8 @@ TIMED = (
 COUNTED = (
     "feedbax.contracts.canonical_json:canonical_json_v2_bytes",
     "feedbax.contracts.expression_text:parse_stored_expression",
+    "feedbax.contracts.expression_text:_parsed_stored_text",
+    "feedbax.contracts.expression_check:check",
     "feedbax.contracts.model_address:ModelAddress.to_text",
     "feedbax.contracts.stored_members:project_member",
     "feedbax.component_registry.registry:ComponentRegistry.resolve_component_spec",
