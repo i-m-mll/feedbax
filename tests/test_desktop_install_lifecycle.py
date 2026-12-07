@@ -25,6 +25,7 @@ class Service:
 
     def __init__(self, installer, destination, control, logs):
         self.installer, self.destination, self.control, self.logs = installer, destination, control, logs
+        self.verified: list[tuple[str, ...]] = []
         self.state, self.registered = "unavailable", False
         self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
         self.starts = []
@@ -89,6 +90,7 @@ class Service:
 
 
 READY = {"state": "ready", "registered": True}
+BUILT = ["feedbax", "venue", "release"]
 ABSENT = {"state": "unavailable", "registered": False}
 
 
@@ -136,7 +138,8 @@ def installation(tmp_path, monkeypatch, request):
         else:
             registrations.discard(app)
 
-    def verify(app):
+    def verify(app, built=installer.COMPONENTS):
+        service.verified.append(tuple(built))
         manifest = _manifest(installer, app)
         if manifest["schema"] != importlib.import_module("seal").RELEASE_SCHEMA:
             raise ValueError("unsupported desktop release manifest")
@@ -194,6 +197,7 @@ def _release(installer, releases, revision, bundle=PRODUCTION, requirement="same
     staged = release / installer.STAGED_BUNDLE
     _bundle(installer, staged, revision, bundle, requirement=requirement)
     (release / "receipt.json").write_bytes(installer.json_bytes(installer.verify(staged)))
+    (release / "build.json").write_bytes(installer.json_bytes({"built": BUILT}))
     return release
 
 
@@ -205,7 +209,10 @@ def test_install_replacement_and_uninstall_only_touch_owned_registrations(instal
     installer, app, control, unrelated, registrations, service, _ = installation
     releases = tmp_path / "releases"
     for revision in ("first", "second"):
-        assert installer.install(_release(installer, releases, revision), "checkpoint")["status"] == "installed"
+        release = _release(installer, releases, revision)
+        service.verified.clear()
+        assert installer.install(release, "checkpoint")["status"] == "installed"
+        assert service.verified == [tuple(BUILT)], "the clone is verified as its build was"
         assert registrations == {app, unrelated}
         assert service.summary == READY
         assert not (control / "installation.json").exists()

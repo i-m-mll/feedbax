@@ -13,11 +13,12 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from seal import (
-    APP_NAME, BACKGROUND_APP, FIXTURE_PREFIX, LAUNCHER, SEAL_GUARD, STAGED_BUNDLE, allow_owner_write,
+    APP_NAME, BACKGROUND_APP, COMPONENTS, FIXTURE_PREFIX, LAUNCHER, SEAL_GUARD, STAGED_BUNDLE, allow_owner_write,
     background_identifier, MANIFEST, clone, command, installation_path, json_bytes, verify,
 )
 
@@ -59,6 +60,18 @@ INSTALL_LIMIT = STAGE_GUARD + 3 * COMMAND_GUARD + 3 * SWAP_LIMIT
 """`install`: resolve an interrupted installation, stage, replace, and roll back a failed start."""
 UNINSTALL_LIMIT = COMMAND_GUARD + SWAP_LIMIT
 """`uninstall`."""
+
+SECONDS: dict[str, float] = {}
+"""The seconds of each stage of this process's `install`, reported with its outcome."""
+
+
+@contextmanager
+def _timed(stage: str) -> Iterator[None]:
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        SECONDS[stage] = round(SECONDS.get(stage, 0.0) + time.monotonic() - start, 2)
 
 
 def _launch_services(app: Path, *, register: bool) -> None:
@@ -257,12 +270,14 @@ def _stderr_since(log: Path, mark: int) -> str:
 
 def _activate(app: Path, receipt: dict, lock: int) -> dict:
     _launch_services(app, register=True)
-    log = Path(_service(app, "paths")["logs"]) / "studio.stderr.log"
+    with _timed("installed_paths"):
+        log = Path(_service(app, "paths")["logs"]) / "studio.stderr.log"
     mark = log.stat().st_size if log.exists() else 0
-    registration = _service(app, "register", lock=lock)["status"]
-    if registration != "enabled":
-        raise RuntimeError(f"Studio background service activation returned {registration}")
-    health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
+    with _timed("start"):
+        registration = _service(app, "register", lock=lock)["status"]
+        if registration != "enabled":
+            raise RuntimeError(f"Studio background service activation returned {registration}")
+        health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
     if health["status"] != "ready":
         stderr = _stderr_since(log, mark)
         raise RuntimeError(
@@ -343,11 +358,13 @@ def _replace(journal: Path, document: dict, destination: Path, lock: int, *, sta
     if installed != new:
         if installed not in (old, None):
             raise RuntimeError("the destination contains an unexpected release")
+        built = document.get("built", COMPONENTS)
         if staged is not None:
-            clone(staged, candidate)
-            if verify(candidate) != document["new"]:
-                raise ValueError("the staged release does not match its receipt")
-        elif not candidate.exists() or verify(candidate) != document["new"]:
+            with _timed("stage"):
+                clone(staged, candidate)
+                if verify(candidate, built) != document["new"]:
+                    raise ValueError("the staged release does not match its receipt")
+        elif not candidate.exists() or verify(candidate, built) != document["new"]:
             raise RuntimeError("the interrupted installation has no verified staged release; recover it with --rollback")
         if installed is not None:
             if staged is None:
@@ -355,14 +372,16 @@ def _replace(journal: Path, document: dict, destination: Path, lock: int, *, sta
                 blocked = _stop(destination, document["disposition"], lock)
                 if blocked is not None:
                     return blocked
-            _launch_services(destination, register=False)
-            destination.rename(previous)
+            with _timed("swap"):
+                _launch_services(destination, register=False)
+                destination.rename(previous)
+                _sync(destination.parent)
+                _sync(previous.parent)
+        with _timed("swap"):
+            _launch_services(candidate, register=False)
+            candidate.rename(destination)
+            _sync(candidate.parent)
             _sync(destination.parent)
-            _sync(previous.parent)
-        _launch_services(candidate, register=False)
-        candidate.rename(destination)
-        _sync(candidate.parent)
-        _sync(destination.parent)
     health = _activate(destination, document["new"], lock)
     _finish(journal, document, destination)
     return {"status": "installed", "release": document["new"], "service": health}
@@ -373,17 +392,26 @@ def _key(release: dict | None) -> dict | None:
 
 
 def install(release: Path, disposition: str) -> dict:
-    """Install a staged release, or leave the installation as it was and raise.
+    """Install a staged release, or leave the installation as it was and raise; the outcome carries `SECONDS`.
 
     The installed release is stopped first, so an install deferred by live work stages nothing. A release that does not
     become ready is rolled back, restoring the previous one. A journal left by an interrupted run is resolved first: an
     install of this release that already put it in place is completed, any other install rolled back, an uninstall
-    completed.
+    completed. The clone of the release is verified as its build verified it: the components it built in full, the
+    others by their records.
     """
+    SECONDS.clear()
+    outcome = _install(release, disposition)
+    return outcome | {"seconds": dict(SECONDS)}
+
+
+def _install(release: Path, disposition: str) -> dict:
     staged = release / STAGED_BUNDLE
     new = json.loads((release / "receipt.json").read_bytes())
+    built = json.loads((release / "build.json").read_bytes())["built"]
     destination = installation_path(new["bundle_id"])
-    control = Path(_service(staged, "paths")["control"])
+    with _timed("staged_paths"):
+        control = Path(_service(staged, "paths")["control"])
     journal = control / "installation.json"
     with _installation(control) as lock:
         if journal.exists():
@@ -404,14 +432,15 @@ def install(release: Path, disposition: str) -> dict:
             if _service(destination, "paths")["control"] != str(control):
                 raise ValueError("the release keeps its state somewhere other than the installed release")
             _require_closed_gui(destination)
-            blocked = _stop(destination, disposition, lock)
+            with _timed("stop"):
+                blocked = _stop(destination, disposition, lock)
             if blocked is not None:
                 return blocked
         destination.parent.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=destination.parent))
         document = {
             "schema": JOURNAL_SCHEMA, "phase": "prepared", "destination": str(destination),
-            "stage": str(stage), "old": old, "new": new, "disposition": disposition,
+            "stage": str(stage), "old": old, "new": new, "disposition": disposition, "built": built,
         }
         try:
             _record(journal, document)
