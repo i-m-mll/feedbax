@@ -7,6 +7,7 @@ import builtins
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import wraps
 import io
 import os
@@ -559,40 +560,66 @@ def test_producers_with_equal_models_decode_to_one_model(first_compile):
     assert len({id(spec.trial_documents.model) for spec in decoded}) == 1
 
 
-def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_it(tmp_path, monkeypatch):
+def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_it(tmp_path, monkeypatch, inline_host):
     """Caught: `train-runs` waits for the compile, or its reply and the steps checked after it do not add up to the
-    whole check that Run reads."""
+    whole check that Run reads, for any kind of step and status."""
+    from dataclasses import replace
     from threading import Event
 
     from feedbax.web.services.project_plan import ProjectPlanService
     from tests.support.checked_runs import sent_event, with_step_checked
+    from tests.support.host import admit, inline_job, job_row, token, wait_until
 
     monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
-    with _held_steps(monkeypatch) as release, _studio(tmp_path, SMALL) as (client, _, revision):
-        # An Evaluate whose subject is a Train reads the Train's metrics into its own share, and its checkpoint rule's
-        # `from` is a field stored under another name, which a reply and an event must spell alike.
-        subject = {"step": "train-0", "checkpoint": [{"every": 1, "from": 1}]}
-        edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": "evaluate-0"},
-                                          "patches": [{"op": "replace", "path": "/inputs/subject", "value": subject}]})
-        assert edited.status_code == 200, edited.text
-        revision = edited.json()["revision"]
-        checked = Event()
-        project = client.get(_URL).json()["project_id"]
-        with client.app.state.project_folders.step_events.subscribed([project], checked.set) as events:
-            with counting(compose_step) as counts:
-                reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
-                assert reply.status_code == 200, reply.text
-                assert counts["compose_step"].calls == 0
-            runs = reply.json()
-            assert "step_checks" not in runs and len(runs["pending"]) == SMALL
-            release()
-            while runs.get("pending"):
-                assert checked.wait(60)
-                checked.clear()
-                for event in events():
-                    if event.__class__.__name__ == "StudioPlanStepChecked":
-                        runs = with_step_checked(runs, sent_event(event))
-        whole = whole_train_runs(client, project, revision)
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    with _studio(tmp_path, SMALL) as (client, _, revision):
+        # Beside the Trains, Evaluates fed by them and Analyses: a Train with no Objective, which cannot run, and a
+        # Train whose run failed.
+        project = client.get(_URL).json()
+        steps = project["project"]["steps"]
+        unrunnable = deepcopy(steps["train-0"])
+        del unrunnable["base"]["inline"]["trial_documents"]["objective"]
+        failing = deepcopy(steps["train-0"])
+        failing["base"]["inline"]["seed"] = 99
+        added = client.post(f"{_URL}/files", json={"revision": revision, "files": [
+            {"kind": "step", "id": "unrunnable", "step": unrunnable}, {"kind": "step", "id": "failing", "step": failing},
+        ]})
+        assert added.status_code == 201, added.text
+        revision = added.json()["snapshot"]["revision"]
+        settled = client.app.state.project_folders.read_plan(project["project_id"], revision=revision)
+        (run,) = (run for run in settled.plan.runs if run.key.step == "failing")
+        job = replace(
+            inline_job("failing", "raise RuntimeError('Loss became NaN.')", project=settled.project_id, request=run.request_id),
+            data={"manifest_root": str(settled.store_path), "label": "Failing"},
+        )
+        admit(inline_host, token("failing"), job)
+        wait_until(lambda: job_row(inline_host, job.id, "failed"))
+        with _held_steps(monkeypatch) as release:
+            # An Evaluate whose subject is a Train reads the Train's metrics into its own share, and its checkpoint
+            # rule's `from` is a field stored under another name, which a reply and an event must spell alike.
+            subject = {"step": "train-0", "checkpoint": [{"every": 1, "from": 1}]}
+            edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": "evaluate-0"},
+                                              "patches": [{"op": "replace", "path": "/inputs/subject", "value": subject}]})
+            assert edited.status_code == 200, edited.text
+            revision = edited.json()["revision"]
+            checked = Event()
+            with client.app.state.project_folders.step_events.subscribed([project["project_id"]], checked.set) as events:
+                with counting(compose_step) as counts:
+                    reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+                    assert reply.status_code == 200, reply.text
+                    assert counts["compose_step"].calls == 0
+                runs = reply.json()
+                assert "step_checks" not in runs and len(runs["pending"]) == len(steps) + 2
+                release()
+                while runs.get("pending"):
+                    assert checked.wait(60)
+                    checked.clear()
+                    for event in events():
+                        if event.__class__.__name__ == "StudioPlanStepChecked":
+                            runs = with_step_checked(runs, sent_event(event))
+        whole = whole_train_runs(client, project["project_id"], revision)
+    statuses = {row["key"]["step"]: row["status"] for row in whole["window_map"]["rows"]}
+    assert statuses["unrunnable"] == "cannot_run" and statuses["failing"] == "failed", statuses
     del runs["step_checks"], runs["started_check"]
     merged, expected = _unordered(runs), _unordered(whole)
     for name in expected["window_map"]:
