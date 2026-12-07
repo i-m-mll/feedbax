@@ -33,77 +33,32 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import re
-import shutil
-import signal
 import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
-import httpx
 import numpy as np
 
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
-from feedbax.examples import load_shipped_projects
+from scripts.remote_studio import (
+    SUBJECT_STEP, TERMINAL, CloseTiming, Interrupted, Machines, OpeningFailed, QuoteRefused, Studio, StudioFailed,
+    close_sessions, commit_argument, copy_project, installed_control, installed_studio, now_ms, open_window,
+    opening_timeline, outside, preflight, runpod_machines, signals_tear_down, subject_project, write_project,
+)
 
 if TYPE_CHECKING:
     from feedbax.contracts.jobs import RunPodMachine
-    from feedbax.orchestration.session import ProviderResource
 
-SUBJECT_STEP = "train"
-SUBJECT_SEED = 20261206
 DEFAULT_UPDATES = 20_000
 DEFAULT_INTERVAL = 50
 LOSS = ("train_loss",)
-APPROVAL_SECONDS = 300
-"""An approval waits for the owner's Touch ID, then freezes and stages the project."""
-TERMINAL = frozenset({"succeeded", "failed", "stopped", "interrupted", "corrupt"})
 MACHINES = ("machine 0", "machine 1", "machine 2")
-STOCK_REFUSAL = re.compile(r"no host on CUDA \S+ or newer is free|RunPod has no stock")
-"""The quote refusals of ``RunPodAcquisition`` that mean stock vanished, so another quote may succeed."""
-
-
-def subject_project(*, updates: int, interval: int) -> Project:
-    """The shipped point-mass reaching Train with Adam, saving every ``interval`` updates. Its learning rate warms up
-    over two intervals and then decays, so a resume that restarts the schedule starts again near zero."""
-    example = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    step = example["steps"]["simple-reaches"]
-    payload = step["base"]["inline"]
-    payload["settings"] = {"optimizer": {"type": "adam", "learning_rate": {
-        "type": "warmup_cosine_decay_schedule", "init_value": 0.0, "peak_value": 3e-3,
-        "warmup_steps": 2 * interval, "decay_steps": updates, "end_value": 1.5e-4,
-    }}}
-    payload["training_config"] = {"n_batches": updates, "batch_size": 16, "checkpoints": [{"every": interval}]}
-    payload["seed"] = SUBJECT_SEED
-    used = {reference["document"] for reference in payload["trial_documents"].values()}
-    return Project.model_validate({
-        "documents": {name: document for name, document in example["documents"].items() if name in used},
-        "steps": {SUBJECT_STEP: step | {"label": "Train"}},
-    })
-
-
-def write_project(folder: Path, project: Project) -> None:
-    """Write ``project`` into the new ``folder``, whose Store is its own ``results`` directory."""
-    folder.mkdir(parents=True)
-    for name, data in dump_text_project(project, ProjectConfiguration(project=folder.name, store="results")).items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-
-
-def copy_project(source: Path, folder: Path) -> None:
-    """Copy an authored project without its Store."""
-    shutil.copytree(source, folder, ignore=shutil.ignore_patterns("results"))
 
 
 # Checkpoint values
@@ -133,7 +88,7 @@ def held_updates(store: Path, attempt: str) -> tuple[int, ...]:
         return ()
     root = read_store_closure_ref(raw).roots[0]
     if not isinstance(root, ContentObjectRef):
-        raise SmokeFailed(f"The Store's entry for {attempt} is not one object.")
+        raise StudioFailed(f"The Store's entry for {attempt} is not one object.")
     entry = TrainJobEntry.model_validate_json(provider.get_object(root))
     return tuple(checkpoint.pointer.completed_updates for checkpoint in entry.checkpoints)
 
@@ -323,315 +278,6 @@ class Rate:
         return f"{(self.last[1] - self.first[1]) / seconds:.1f} updates/s over {seconds:.0f} s"
 
 
-# Studio's HTTP API
-
-class SmokeFailed(RuntimeError):
-    pass
-
-
-class QuoteRefused(SmokeFailed):
-    @property
-    def stock(self) -> bool:
-        return STOCK_REFUSAL.search(str(self)) is not None
-
-
-class OpeningFailed(SmokeFailed):
-    def __init__(self, session: UUID, reason: str, timeline: str) -> None:
-        super().__init__(f"Machine {session} did not open: {reason}")
-        self.timeline = timeline
-
-
-class Interrupted(BaseException):
-    """A signal asked the smoke to stop; teardown still runs."""
-
-
-@dataclass(frozen=True)
-class Window:
-    """A Studio window's session: its project, and a client on the backend that serves it."""
-
-    project: str
-    client: httpx.Client
-
-
-def open_window(control: Path, folder: Path) -> Window:
-    """Open ``folder`` as Studio's native client opens a window: a ticket from the app's private control socket,
-    exchanged at the origin of the backend that serves the folder for the window's session cookie."""
-    from feedbax.desktop.control import TicketRefused, call_ticket
-
-    try:
-        ready = call_ticket(control, {"project_folder": str(folder.resolve())}, timeout=120)
-    except TicketRefused as error:
-        raise SmokeFailed(f"Studio refused to open {folder}: {error.fault}") from error
-    except OSError as error:
-        raise SmokeFailed(f"Studio's control socket did not answer: {error!r}") from error
-    origin = ready["origin"]
-    client = httpx.Client(base_url=origin, headers={"Origin": origin}, timeout=60)
-    try:
-        exchanged = client.post("/_desktop/exchange", headers={"X-Feedbax-Ticket": ready["ticket"]})
-    except httpx.HTTPError as error:
-        client.close()
-        raise SmokeFailed(f"Studio did not answer the window session for {folder}: {error!r}") from error
-    if exchanged.status_code != 204:
-        client.close()
-        raise SmokeFailed(f"Studio refused the window session for {folder}: HTTP {exchanged.status_code} {exchanged.text}")
-    return Window(ready["project"]["id"], client)
-
-
-def _now_ms() -> int:
-    return time.time_ns() // 1_000_000
-
-
-@dataclass
-class Studio:
-    """The routes the Studio window uses, each on the backend that serves its project."""
-
-    open_window: Callable[[Path], Window]
-    poll_seconds: float = 0.5
-    deadline_seconds: float = 3600.0
-    """How long a wait lasts that names no deadline of its own."""
-    windows: dict[str, httpx.Client] = field(default_factory=dict)
-
-    def _call(self, project: str, method: str, path: str, *expected: int, refused=SmokeFailed, **request: Any) -> Any:
-        try:
-            response = self.windows[project].request(method, path, **request)
-        except httpx.HTTPError as error:
-            raise SmokeFailed(f"{method} {path}: {error!r}") from error
-        if response.status_code not in (expected or (200,)):
-            raise refused(f"{method} {path}: HTTP {response.status_code} {response.text}")
-        return response.json() if response.content else None
-
-    def open(self, folder: Path) -> str:
-        """Open ``folder`` in Studio; its project id."""
-        window = self.open_window(folder)
-        self.windows[window.project] = window.client
-        return window.project
-
-    def close_windows(self) -> None:
-        for client in self.windows.values():
-            client.close()
-        self.windows.clear()
-
-    def revision(self, project: str) -> str:
-        return self._call(project, "GET", f"/api/projects/{project}")["revision"]
-
-    def row(self, project: str, step: str) -> dict:
-        revision = self.revision(project)
-        rows = self._call(project, "GET", f"/api/projects/{project}/train-runs", params={"revision": revision})["rows"]
-        (row,) = (row for row in rows if row["key"]["step"] == step)
-        return row | {"revision": revision}
-
-    def quote(self, project: str, step: str, target: str, *, continues: str | None = None) -> dict:
-        row = self.row(project, step)
-        body = {"revision": row["revision"], "run_keys": [row["key"]], "target": target}
-        if continues is not None:
-            body["continues"] = continues
-        return self._call(
-            project, "POST", f"/api/projects/{project}/train-runs/quote", refused=QuoteRefused, json=body, timeout=120,
-        )
-
-    def approve(self, project: str, quote: dict) -> UUID:
-        receipt = self._call(
-            project, "POST", f"/api/projects/{project}/train-runs/approve", 202, json={"quote": quote["id"]},
-            timeout=APPROVAL_SECONDS,
-        )
-        return UUID(receipt["session_id"])
-
-    def resume_here(self, project: str, job_id: str, token: str) -> str:
-        return self._call(project, "POST", f"/api/jobs/{job_id}/resume", 202, json={"token": token})["job_id"]
-
-    def jobs(self, project: str) -> list[dict]:
-        return self._call(project, "GET", "/api/jobs", params={"project": project})["jobs"]
-
-    def job(self, project: str, job_id: str) -> dict | None:
-        return next((job for job in self.jobs(project) if job["job_id"] == job_id), None)
-
-    def spending(self, project: str) -> dict | None:
-        """How machine spending is approved, and in budget mode what is spent and held."""
-        return self._call(project, "GET", "/api/jobs", params={"project": project}).get("spending")
-
-    def sessions(self, project: str) -> dict[UUID, dict]:
-        """The app's machines, as the window of ``project`` lists them."""
-        listed = self._call(project, "GET", "/api/sessions")
-        return {UUID(item["id"]): item for item in listed if item["id"] != "local"}
-
-    def close(self, project: str, session: UUID, *, timeout: float = 60) -> None:
-        self._call(project, "POST", f"/api/sessions/{session}/close", 204, timeout=timeout)
-
-    def wait[T](self, what: str, read: Callable[[], T | None], *, until_ms: Callable[[], int | None] | None = None) -> T:
-        """Poll ``read`` until it returns a value, until ``until_ms`` (Unix ms, read at each poll), or for
-        ``deadline_seconds`` while it gives none."""
-        fixed = _now_ms() + int(self.deadline_seconds * 1000)
-        while (value := read()) is None:
-            limit = (until_ms() if until_ms is not None else None) or fixed
-            if _now_ms() > limit:
-                raise SmokeFailed(f"Timed out waiting for {what}.")
-            time.sleep(self.poll_seconds)
-        return value
-
-
-def outside[T](what: str, read: Callable[[], T]) -> T:
-    """``read`` from the app's records or the provider, whose failures are the smoke's."""
-    try:
-        return read()
-    except Exception as error:
-        raise SmokeFailed(f"{what}: {type(error).__name__}: {error}") from error
-
-
-@dataclass(frozen=True)
-class Holding:
-    """What one session's driver record says it may own at the provider."""
-
-    intent: str
-    venue: ProviderResource | None
-    closed: bool
-
-
-def driver_holdings(controller: Path) -> dict[UUID, Holding]:
-    """The sessions of the session driver rooted at ``controller``, read without taking ownership of them."""
-    from feedbax.orchestration.session import session_records
-
-    if not (controller / "sessions.sqlite3").is_file():
-        return {}
-    return {
-        record.launch.request.id: Holding(record.launch.intent, record.venue, record.phase == "closed")
-        for record in session_records(controller)
-    }
-
-
-def driver_publications(controller: Path, session: UUID, attempt: str) -> dict[int, float]:
-    """The machine's publication time of each checkpoint of ``attempt``, from the events the session driver rooted at
-    ``controller`` recorded, read without taking ownership of them."""
-    import sqlite3
-    from contextlib import closing
-
-    with closing(sqlite3.connect(f"{(controller / 'sessions.sqlite3').as_uri()}?mode=ro", uri=True)) as db:
-        rows = db.execute(
-            """SELECT json_extract(event, '$.data.key'), json_extract(event, '$.time') FROM session_events
-               WHERE session=? AND json_extract(event, '$.job_id')=? AND json_extract(event, '$.kind')='publication'""",
-            (str(session), attempt),
-        ).fetchall()
-    return {int(key.removeprefix("checkpoint:")): float(at) for key, at in rows if key.startswith("checkpoint:")}
-
-
-@dataclass(frozen=True)
-class Machines:
-    """The provider, seen from This Mac, for what Studio deliberately does not do: delete a machine mid-Train, and
-    list what remains. It reads the app's session records and never writes them."""
-
-    holdings: Callable[[], Mapping[UUID, Holding]]
-    remove: Callable[[ProviderResource], None]
-    inventory: Callable[[], Sequence[ProviderResource]]
-    publications: Callable[[UUID, str], Mapping[int, float]]
-    """When the session's machine published each checkpoint of an attempt, by update, in its Unix seconds, as far as
-    This Mac observed its events."""
-    tries: int = 3
-    retry_seconds: float = 5.0
-
-    def delete(self, resource: ProviderResource) -> None:
-        """Delete ``resource`` and confirm through the inventory that it is gone, trying up to ``tries`` times."""
-        errors = []
-        for attempt in range(self.tries):
-            if attempt:
-                time.sleep(self.retry_seconds)
-            try:
-                self.remove(resource)
-            except Exception as error:
-                errors.append(f"{type(error).__name__}: {error}")
-            try:
-                present = any((item.kind, item.id) == (resource.kind, resource.id) for item in self.inventory())
-            except Exception as error:
-                errors.append(f"inventory: {type(error).__name__}: {error}")
-                continue
-            if not present:
-                return
-        raise SmokeFailed(f"{resource.kind} {resource.id} remains after {self.tries} deletions: {'; '.join(errors)}")
-
-    def end(self, session: UUID) -> None:
-        """Delete the session's machine at the provider, without Stop and without the Host's Close."""
-        holding = outside("The session records", self.holdings).get(session)
-        if holding is None or holding.venue is None:
-            raise SmokeFailed(f"Session {session} has no machine.")
-        self.delete(holding.venue)
-
-    def remaining(self, sessions: Sequence[UUID]) -> tuple[ProviderResource, ...]:
-        """The provider resources of ``sessions`` that still exist, machines first. A session with no driver record
-        owns nothing."""
-        holdings = outside("The session records", self.holdings)
-        intents = {holdings[session].intent for session in sessions if session in holdings}
-        owned = [item for item in outside("The provider inventory", self.inventory) if item.intent in intents]
-        return tuple(sorted(owned, key=lambda item: item.kind != "venue"))
-
-
-def opening_timeline(machine: Mapping[str, Any]) -> str:
-    """One line per opening observation, in seconds since the first, with what the provider reported."""
-    observations = machine.get("opening_observations") or []
-    if not observations:
-        return "No opening step was recorded."
-    origin = observations[0]["observed_at_ms"]
-    lines = []
-    for item in observations:
-        venue = item.get("venue")
-        reported = "" if venue is None else f" {venue['status']}, SSH {venue['ssh']}" + (
-            f", started at +{(venue['started_at_ms'] - origin) / 1000:.1f} s" if venue.get("started_at_ms") else ""
-        )
-        lines.append(f"  +{(item['observed_at_ms'] - origin) / 1000:.1f} s {item['step']}{reported}")
-    return "\n".join(lines)
-
-
-# Preflight
-
-@dataclass(frozen=True)
-class Installation:
-    """The installed Studio, as the deploy sees it."""
-
-    installed_commit: Callable[[], str]
-    serving_commit: Callable[[], str]
-    window_open: Callable[[], bool]
-    """Whether a Studio window is open, which makes a deploy wait to install."""
-
-
-def preflight(
-    studio: Studio, project: str, machines: Machines, installation: Installation, *, commit: str,
-    settle_seconds: float = 180,
-) -> None:
-    """Refuse to quote anything unless Studio is ``commit``, stays so while the smoke runs, spends within a budget
-    with over an hour left, and nothing of an earlier run is open. A machine still closing is awaited first."""
-    problems = []
-    settled = _now_ms() + int(settle_seconds * 1000)
-    try:
-        studio.wait(
-            "machines that are closing to close",
-            lambda: True if all(machine["state"] != "closing" for machine in studio.sessions(project).values()) else None,
-            until_ms=lambda: settled,
-        )
-    except SmokeFailed as error:
-        problems.append(str(error))
-    for what, read in (("installed", installation.installed_commit), ("running", installation.serving_commit)):
-        if not (found := read()).startswith(commit):
-            problems.append(f"the {what} Studio is {found[:12]}, not {commit}")
-    if not installation.window_open():
-        problems.append("no Studio window is open, so a deploy could replace Studio during the smoke")
-    spending = studio.spending(project) or {"mode": "none"}
-    if spending["mode"] != "budget":
-        problems.append(f"Studio's machine spending is {spending['mode']}, not a budget")
-    elif spending["expires_at_ms"] - _now_ms() <= 3_600_000:
-        problems.append("Studio's machine budget ends within an hour")
-    for session, machine in studio.sessions(project).items():
-        if machine["state"] == "off":
-            try:
-                studio.close(project, session)
-            except SmokeFailed as error:
-                problems.append(f"closing machine {session}, which is off: {error}")
-    if listed := [f"{session} ({machine['state']})" for session, machine in studio.sessions(project).items() if machine["state"] != "off"]:
-        problems.append(f"Studio lists machines that are not off: {', '.join(listed)}")
-    if unclosed := [str(session) for session, holding in outside("The session records", machines.holdings).items() if not holding.closed]:
-        problems.append(f"sessions are not closed: {', '.join(unclosed)}")
-    if owned := [f"{item.kind} {item.id}" for item in outside("The provider inventory", machines.inventory) if item.intent is not None]:
-        problems.append(f"the provider lists resources owned by Feedbax: {', '.join(owned)}")
-    if problems:
-        raise SmokeFailed("Preflight: " + "; ".join(problems) + ".")
-
-
 # The procedure
 
 @dataclass(frozen=True)
@@ -728,7 +374,7 @@ class Smoke:
 
     def _live(self) -> None:
         if self._stop.is_set():
-            raise SmokeFailed("The smoke is stopping.")
+            raise StudioFailed("The smoke is stopping.")
 
     def _wait[T](self, what: str, read: Callable[[], T | None], **deadline: Any) -> T:
         def live() -> T | None:
@@ -756,7 +402,7 @@ class Smoke:
     def _committed(self, project: str) -> int:
         spending = self.studio.spending(project)
         if spending is None or spending["mode"] != "budget":
-            raise SmokeFailed("Studio's machine spending is not a budget.")
+            raise StudioFailed("Studio's machine spending is not a budget.")
         return spending["spent_microusd"] + spending["held_microusd"]
 
     def _approve(self, name: str, project: str, quote: dict, *, settle: bool) -> UUID:
@@ -771,7 +417,7 @@ class Smoke:
                 if committed <= self.spend_limit_microusd:
                     break
                 if time.monotonic() >= deadline:
-                    raise SmokeFailed(
+                    raise StudioFailed(
                         f"{name} would commit US${committed / 1e6:.6f} with what is spent, held and still to open; "
                         f"the limit is US${self.spend_limit_microusd / 1e6:.2f}."
                     )
@@ -789,7 +435,7 @@ class Smoke:
         for job in self.studio.jobs(project):
             if job["kind"] == "train" and job["continues"] == continues and job["job_id"] not in known:
                 if job["status"] in TERMINAL - {"succeeded"}:
-                    raise SmokeFailed(f"Attempt {job['job_id']} ended {job['status']}: {job.get('reason')}")
+                    raise StudioFailed(f"Attempt {job['job_id']} ended {job['status']}: {job.get('reason')}")
                 return job["job_id"]
         return None
 
@@ -821,7 +467,7 @@ class Smoke:
             machine = self.studio.sessions(project).get(session, {})
             self.log(f"{name}: machine {session} opened:\n{opening_timeline(machine)}")
             return session, train
-        raise SmokeFailed(f"{name} did not open in {self.timing.tries} tries: " + " | ".join(tries))
+        raise StudioFailed(f"{name} did not open in {self.timing.tries} tries: " + " | ".join(tries))
 
     def _collected(self, project: str, attempt: str, rate: Rate) -> dict | None:
         job = self.studio.job(project, attempt)
@@ -829,7 +475,7 @@ class Smoke:
             return None
         rate.observe(job)
         if job["status"] in TERMINAL - {"succeeded"}:
-            raise SmokeFailed(f"Attempt {attempt} ended {job['status']}: {job.get('reason')}")
+            raise StudioFailed(f"Attempt {attempt} ended {job['status']}: {job.get('reason')}")
         return job if job["status"] == "succeeded" else None
 
     def _cut(
@@ -847,7 +493,7 @@ class Smoke:
             if job is None:
                 return None
             if job["status"] in TERMINAL:
-                raise SmokeFailed(f"Attempt {attempt} was {job['status']} before the cut: {job.get('reason')}")
+                raise StudioFailed(f"Attempt {attempt} was {job['status']} before the cut: {job.get('reason')}")
             if job["status"] != "running":
                 return None
             rate.observe(job)
@@ -865,14 +511,14 @@ class Smoke:
         def interrupted() -> dict | None:
             job = self.studio.job(project, attempt)
             if job is not None and job["status"] in TERMINAL - {"interrupted"}:
-                raise SmokeFailed(f"Attempt {attempt} ended {job['status']} after the cut: {job.get('reason')}")
+                raise StudioFailed(f"Attempt {attempt} ended {job['status']} after the cut: {job.get('reason')}")
             return job if job is not None and job["status"] == "interrupted" and job["can_resume"] else None
 
         self._on_machine(session, project, "the interrupted attempt", interrupted)
         kept = self.held(store, attempt)
         at = max(kept)
         if at < held:
-            raise SmokeFailed(f"The interrupted attempt is held at {at}, but This Mac held {held} before the cut.")
+            raise StudioFailed(f"The interrupted attempt is held at {at}, but This Mac held {held} before the cut.")
         published = outside("The session events", lambda: self.machines.publications(session, attempt))
         lost = Lost(deleted - published[at] if at in published else None, progressed - at, sync.lags(published))
         self.cut.lost.append(lost)
@@ -894,7 +540,7 @@ class Smoke:
         last = (job.get("progress") or {}).get("total_updates")
         held = self.held(store, attempt)
         if last is None or max(held, default=None) != last:
-            raise SmokeFailed(f"Control was collected with checkpoints through {max(held, default=None)}, not the Train's last update {last}.")
+            raise StudioFailed(f"Control was collected with checkpoints through {max(held, default=None)}, not the Train's last update {last}.")
         self.control = ControlResult(attempt, self.checkpoints(store, attempt))
 
     def _cut_arm(self, project: str, store: Path) -> None:
@@ -911,7 +557,7 @@ class Smoke:
         result.continuation = self.checkpoints(store, second)
         third = self.studio.resume_here(project, second, "remote-resume-smoke-here")
         rate = Rate()
-        until = _now_ms() + int(self.timing.this_mac_seconds * 1000)
+        until = now_ms() + int(self.timing.this_mac_seconds * 1000)
         self._wait("the resume on This Mac", lambda: self._collected(project, third, rate), until_ms=lambda: until)
         self.log(f"This Mac: the Train ran {rate.line()}.")
         result.third_held = self.held(store, third)
@@ -920,7 +566,7 @@ class Smoke:
     def _arm(self, name: str, body: Callable[[], None]) -> None:
         try:
             body()
-        except SmokeFailed as error:
+        except StudioFailed as error:
             self.failures[name] = str(error)
         except Exception as error:
             self.log(traceback.format_exc())
@@ -945,7 +591,7 @@ class Smoke:
                 arm.join()
         except (Interrupted, KeyboardInterrupt) as error:
             self.failures["signal"] = f"Stopped by {str(error) or 'SIGINT'}; teardown ran."
-        except SmokeFailed as error:
+        except StudioFailed as error:
             self.failures["setup"] = str(error)
         finally:
             left = self.teardown()
@@ -1002,73 +648,15 @@ class Smoke:
         ]
         return baseline, tuple(checks)
 
-    def _listing(self, projects: set[str]) -> dict[UUID, dict]:
-        listed: dict[UUID, dict] = {}
-        for project in projects:
-            try:
-                listed |= self.studio.sessions(project)
-            except SmokeFailed as error:
-                self.log(f"Teardown: listing machines: {error}")
-        return listed
-
     def teardown(self) -> list[str]:
-        """Close every session and delete at the provider whatever remains; each step runs whatever the previous
-        one met. Returns what remains at the provider, as failures."""
+        """Close every session and delete at the provider whatever remains. Returns what remains at the provider, as
+        failures."""
         self.tearing_down = True
         self._stop.set()
         with self._approval:
             sessions = dict(self.sessions)
-        if not sessions:
-            return []
-        projects = set(sessions.values())
-        deadline = time.monotonic() + self.timing.queue_seconds
-        while True:
-            listed = self._listing(projects)
-            queued = [session for session in sessions if listed.get(session, {}).get("state") == "queued"]
-            if not queued or time.monotonic() >= deadline:
-                break
-            time.sleep(self.studio.poll_seconds)
-        if queued:
-            self.log(f"Teardown: still queued after {self.timing.queue_seconds:g} s: {', '.join(map(str, queued))}")
-        for session, project in sessions.items():
-            if (machine := listed.get(session)) is None:
-                self.log(f"Teardown: Studio does not list machine {session}.")
-                continue
-            opening = machine["state"] == "opening"
-            try:
-                self.studio.close(project, session, timeout=self.timing.close_opening_seconds if opening else self.timing.close_seconds)
-            except SmokeFailed as error:
-                self.log(f"Teardown: closing {session}: {error}")
-        try:
-            for resource in self.machines.remaining(tuple(sessions)):
-                self.log(f"Teardown: deleting {resource.kind} {resource.id} at the provider; its uncollected results are lost.")
-                try:
-                    self.machines.delete(resource)
-                except SmokeFailed as error:
-                    self.log(f"Teardown: {error}")
-            still = self.machines.remaining(tuple(sessions))
-        except SmokeFailed as error:
-            return [f"Teardown could not check the provider: {error}. Check RunPod now."]
-        if still:
-            return [f"Provider resources remain: {', '.join(f'{item.kind} {item.id}' for item in still)}. Delete them now."]
-        self.log(f"No machine or secret remains of {len(sessions)} sessions.")
-        return []
-
-
-@contextmanager
-def signals_tear_down(smoke: Smoke) -> Iterator[None]:
-    """While the smoke runs, SIGTERM, SIGHUP and SIGINT stop it and run its teardown; during teardown they wait."""
-    def interrupt(number: int, _frame: Any) -> None:
-        if not smoke.tearing_down:
-            raise Interrupted(signal.Signals(number).name)
-
-    numbers = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
-    previous = {number: signal.signal(number, interrupt) for number in numbers}
-    try:
-        yield
-    finally:
-        for number, handler in previous.items():
-            signal.signal(number, handler)
+        timing = CloseTiming(self.timing.queue_seconds, self.timing.close_opening_seconds, self.timing.close_seconds)
+        return close_sessions(self.studio, self.machines, sessions, log=self.log, timing=timing)
 
 
 SMOKE_MAXIMUM_MICROUSD = 333_333
@@ -1082,77 +670,16 @@ def check_smoke_machine(machine: RunPodMachine) -> None:
     """Refuse a machine that could spend more than the smoke allows, or that it cannot afford long enough."""
     maximum = machine.session_maximum_microusd
     if maximum > SMOKE_MAXIMUM_MICROUSD:
-        raise SmokeFailed(
+        raise StudioFailed(
             f"The machine may spend US${maximum / 1e6:.2f} per approval; the smoke allows "
             f"US${SMOKE_MAXIMUM_MICROUSD / 1e6:.6f}. Add one with `feedbax runpod machines --add <GPU> --maximum 0.333333`."
         )
     seconds = maximum * 3600 // machine.hourly_microusd
     if seconds < SMOKE_MINIMUM_SECONDS:
-        raise SmokeFailed(
+        raise StudioFailed(
             f"At its hourly ceiling the machine runs {seconds // 60} minutes within its maximum; the smoke needs "
             f"{SMOKE_MINIMUM_SECONDS // 60}. Choose a cheaper GPU."
         )
-
-
-def runpod_machines(target: str) -> Machines:
-    """The RunPod account, the machine ``target`` and the session records of the installed Studio, read as Studio
-    reads them."""
-    from feedbax.desktop.machines import read_machines
-    from feedbax.desktop.release import AppPaths
-    from feedbax.desktop.remote_runs import runpod_credentials, runpod_root, studio_ssh_identity
-    from feedbax.orchestration.runpod import SubprocessRunPodTransport
-    from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
-
-    paths = AppPaths.resolve()
-    machine = read_machines(paths.settings).machines.get(target)
-    if machine is None:
-        raise SmokeFailed(f"Studio has no machine {target}. Add one in Studio or with `feedbax runpod machines --add`.")
-    check_smoke_machine(machine)
-    api_key = runpod_credentials(_installed_release()).read()
-    if not api_key:
-        raise SmokeFailed("Studio has no RunPod account. Connect one with `feedbax runpod connect`.")
-    root = runpod_root(paths)
-    acquisition = RunPodAcquisition(
-        root / "provider", SubprocessRunPodTransport(), api_key=api_key, identity=studio_ssh_identity(paths),
-    )
-    controller = root / "controller"
-    return Machines(
-        partial(driver_holdings, controller), acquisition.remove, acquisition.inventory, partial(driver_publications, controller),
-    )
-
-
-INSTALLED_APP = Path.home() / "Applications" / "Feedbax Studio.app"
-
-
-def _installed_release():
-    from feedbax.desktop.release import Release
-
-    return Release.load(INSTALLED_APP / "Contents")
-
-
-def installed_studio(control: Path) -> Installation:
-    """The installed app's release, its running service, and its windows, read as the deploy reads them."""
-    from feedbax.desktop.control import call_control
-
-    def serving() -> str:
-        try:
-            return call_control(control, "health")["runtime"]["source_commit"]
-        except OSError as error:
-            raise SmokeFailed(f"Studio's control socket did not answer: {error!r}") from error
-
-    def window_open() -> bool:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
-        from install import gui_processes
-
-        return bool(gui_processes(INSTALLED_APP))
-
-    return Installation(lambda: _installed_release().document["source_commit"], serving, window_open)
-
-
-def _commit(value: str) -> str:
-    if not re.fullmatch(r"[0-9a-f]{7,40}", value):
-        raise argparse.ArgumentTypeError("a commit of 7 to 40 lowercase hex digits")
-    return value
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
@@ -1160,7 +687,7 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
     parser.add_argument("--venue", required=True, help="runpod:<machine>, a machine added in Studio or with `feedbax runpod machines --add`")
     parser.add_argument("--workdir", type=Path, required=True, help="a folder for the project copies and their Stores; Studio must be able to open them")
-    parser.add_argument("--commit", type=_commit, help="the commit the installed and running Studio must be; required unless --quote")
+    parser.add_argument("--commit", type=commit_argument, help="the commit the installed and running Studio must be; required unless --quote")
     parser.add_argument("--spend-limit", type=float, default=1.00, help="US$ that what Studio's budget has spent and holds, plus the ceilings still to open, may not exceed")
     parser.add_argument("--project", type=Path, help="a project folder to use instead of the default subject")
     parser.add_argument("--step", default=SUBJECT_STEP, help="the Train step of --project")
@@ -1189,7 +716,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--venue must be runpod:<machine>")
     arguments.workdir.mkdir(parents=True, exist_ok=True)
     subject = _subject(arguments)
-    control = arguments.control or _installed_control()
+    control = arguments.control or installed_control()
     studio = Studio(lambda folder: open_window(control, folder))
     try:
         if arguments.quote:
@@ -1197,7 +724,7 @@ def main(argv: list[str] | None = None) -> int:
             copy_project(subject, folder)
             print(json.dumps(studio.quote(studio.open(folder), arguments.step, target), indent=2))
             return 0
-        machines = runpod_machines(target)
+        machines = runpod_machines((target,), check=lambda _, machine: check_smoke_machine(machine))
         installation = installed_studio(control)
         smoke = Smoke(
             studio, machines, arguments.workdir, target, subject, arguments.step, arguments.interval,
@@ -1210,12 +737,6 @@ def main(argv: list[str] | None = None) -> int:
         return report.code
     finally:
         studio.close_windows()
-
-
-def _installed_control() -> Path:
-    from feedbax.desktop.release import AppPaths
-
-    return AppPaths.resolve().control / "service.sock"
 
 
 if __name__ == "__main__":
