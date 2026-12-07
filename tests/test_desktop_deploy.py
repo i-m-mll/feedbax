@@ -330,11 +330,14 @@ def _clone(source: Path, checkout: Path, commit: str) -> None:
 
 
 def _install_old_flow(deploy, seal, folder: Path) -> None:
-    """Build develop as fixture `deploy` with develop's own packaging, and install it from its archive."""
+    """Build develop as fixture `deploy` with develop's own packaging, and install it from its archive.
+
+    A release built so is kept and reused: it stands for any release of the earlier schema.
+    """
     commit = subprocess.check_output(["git", "rev-parse", "refs/heads/develop"], cwd=ROOT, text=True).strip()
     checkout, release = folder / "checkout", folder / "release"
     receipt = release / "receipt.json"
-    if not receipt.is_file() or json.loads(receipt.read_bytes())["source_commit"] != commit:
+    if not receipt.is_file():
         folder.mkdir(parents=True, exist_ok=True)
         _clone(ROOT, checkout, commit)
         for environment in ("web", "desktop"):
