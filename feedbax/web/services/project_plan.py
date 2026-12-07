@@ -1343,8 +1343,14 @@ class ProjectPlanService:
         self._checks_lock = Lock()
         folders.on_steps_compiled(self._steps_compiled)
 
+    def stop(self) -> None:
+        """Start no check or batch from now on. A batch that fails from now on, as one whose Host client has closed
+        does, ends its check without a word."""
+        self._closing.set()
+
     def close(self) -> None:
-        """Stop every check between batches, and wait for its thread to end."""
+        """Stop every check between batches, and wait for its thread to end. Close the Host client between `stop` and
+        this, so that a batch waiting on the Host ends."""
         self._closing.set()
         with self._checks_lock:
             threads = tuple(self._checks)
@@ -1460,6 +1466,9 @@ class ProjectPlanService:
             try:
                 self._check_steps(kept, check, settled, planned)
             except Exception as error:
+                if self._closing.is_set():
+                    check.draining = False
+                    return
                 _log.exception("The statuses of %s could not be checked", check.project_id)
                 code = error.code if isinstance(error, HostError) else "check_failed"
                 with kept.lock:

@@ -79,7 +79,7 @@ from feedbax.contracts.project_io import (
     text_project_fingerprint,
     text_project_settings_edit,
 )
-from feedbax.planner.compile_session import CompiledSteps, CompileSession, StepAt
+from feedbax.planner.compile_session import CompiledSteps, CompileSession, SessionClosed, StepAt
 from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
     CompilerRegistries, ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, _Compiler, _PlanWork,
@@ -617,6 +617,30 @@ type SettledStepsListener = Callable[[SettledProjectPlan, CompiledSteps], None]
 their Problems."""
 
 
+class CompileSessions:
+    """The compile sessions a folder service started, until it closes them; after that it starts none."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._open: WeakSet[CompileSession] = WeakSet()
+        self._closed = False
+
+    def add(self, session: CompileSession) -> None:
+        """Keep ``session`` to close; raise `SessionClosed` once the sessions are closed, before it compiles."""
+        with self._lock:
+            if self._closed:
+                raise SessionClosed()
+            self._open.add(session)
+
+    def close(self) -> None:
+        """Close every session: each stops between steps, and its thread has ended when this returns."""
+        with self._lock:
+            self._closed = True
+            sessions = tuple(self._open)
+        for session in sessions:
+            session.close()
+
+
 class SavedPlanMemo(ProjectPlanMemo):
     """The compile sessions of a project's recent revisions, most recent last.
 
@@ -625,15 +649,15 @@ class SavedPlanMemo(ProjectPlanMemo):
     """
 
     def __init__(
-        self, listener: SettledStepsListener | None = None, started: WeakSet[CompileSession] | None = None,
+        self, listener: SettledStepsListener | None = None, started: CompileSessions | None = None,
         kept: KeptProject | None = None,
     ) -> None:
         super().__init__()
         self.kept = kept
         """The project's work kept on disk, which a session starts from when this process has none."""
         self.lock = Lock()
-        self.started: WeakSet[CompileSession] = WeakSet() if started is None else started
-        """Every session the memo started that is still running or held, which closing the application closes."""
+        self.started = CompileSessions() if started is None else started
+        """The sessions the memo starts, which closing the application closes."""
         self.listener = listener
         self.sessions: OrderedDict[tuple[object, ...], _SavedSession] = OrderedDict()
 
@@ -1351,7 +1375,7 @@ class ProjectFolder:
         )
         self._load_examples = load_examples
         self._step_listeners: list[SettledStepsListener] = []
-        self._sessions: WeakSet[CompileSession] = WeakSet()
+        self._sessions = CompileSessions()
         self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
             lambda project_id: SavedPlanMemo(
                 self._steps_compiled, self._sessions,
@@ -1375,10 +1399,9 @@ class ProjectFolder:
             listener(settled, compiled)
 
     def close(self) -> None:
-        """Close every compile session the service started: each stops between steps, and its thread has ended when
-        this returns."""
-        for session in list(self._sessions):
-            session.close()
+        """Close every compile session the service started, and start none after: each stops between steps, and its
+        thread has ended when this returns."""
+        self._sessions.close()
         if self._kept is not None:
             self._kept.flush()
 

@@ -2985,8 +2985,24 @@ class _Compiler:
     ) -> tuple[_CompiledRun, ...]:
         key = variant, name
         if key not in self.runs:
-            self.runs[key] = self.compile_step(variant, name, (*active, key))
+            chain = (*active, key)
+            for source in self.authored_sources(variant, name):
+                if source not in chain:
+                    self.step(*source, chain)
+            self.runs[key] = self.compile_step(variant, name, chain)
         return self.runs[key]
+
+    def authored_sources(self, variant: str, name: str) -> Iterator[tuple[str, str]]:
+        """The steps the step's authored inputs name, which compile before it even when it cannot read them: what is
+        shown of its inputs reads their rows."""
+        for binding in self.variants[variant].steps[name].inputs.values():
+            for reference in binding if isinstance(binding, list) else (binding,):
+                if not isinstance(reference, StepReference):
+                    continue
+                scope = self.variants if reference.variants == "all" else reference.variants or (variant,)
+                for source in scope:
+                    if (project := self.variants.get(source)) is not None and reference.step in project.steps:
+                        yield source, reference.step
 
     def step_rows(self, variant: str, name: str) -> tuple[PlannedRow, ...]:
         """Every expanded row of a compiled step, whether or not it can run."""

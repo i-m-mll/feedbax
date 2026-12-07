@@ -6,7 +6,6 @@ from contextlib import suppress
 import gc
 import json
 from pathlib import Path
-import threading
 from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
 
 from fastapi.testclient import TestClient
@@ -16,7 +15,7 @@ from feedbax import project_folder
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStructure
-from feedbax.host import HostError
+from feedbax.host import HostClient, HostError
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner import collection
@@ -159,10 +158,47 @@ def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, mo
     monkeypatch.setattr(Thread, "start", recorded)
     with TestClient(_open_in_place(tmp_path, folder)) as client:
         revision = _answered(client.get(_project_url(client)))["revision"]
-        _answered(client.get(f"{_project_url(client)}/train-runs", params={"revision": revision}))
+        arrived = Event()
+        with client.app.state.project_folders.step_events.subscribed([_project_id(client)], arrived.set) as events:
+            _answered(client.get(f"{_project_url(client)}/train-runs", params={"revision": revision}))
+            # A check thread starts once a step compiles; the application closes while it may still be checking.
+            while not any(isinstance(event, StudioPlanStepChecked) for event in events()):
+                assert arrived.wait(HANG_SECONDS)
+                arrived.clear()
     sessions = [thread for thread in started if thread.name in {"compile-session", "plan-check"}]
     assert {thread.name for thread in sessions} == {"compile-session", "plan-check"}
     assert not [thread.name for thread in sessions if thread.is_alive()]
+
+
+def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path, monkeypatch):
+    """Caught: closing the application waits on a check whose Host call only the closing of the Host client ends, as a
+    quit or a backend restart would; or that check reports a failure the closing caused."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+    waiting, closed = Event(), Event()
+    read, close = JobService.read_plan_attempts, HostClient.close
+
+    def answered_on_close(self, *args, **kwargs):
+        if current_thread().name != "plan-check":
+            return read(self, *args, **kwargs)
+        waiting.set()
+        assert closed.wait(HANG_SECONDS)
+        raise HostError("disconnected", "The Host client closed.")
+
+    def closing(self) -> None:
+        closed.set()
+        close(self)
+
+    monkeypatch.setattr(JobService, "read_plan_attempts", answered_on_close)
+    monkeypatch.setattr(HostClient, "close", closing)
+    client = TestClient(_open_in_place(tmp_path, folder)).__enter__()
+    project = _project_id(client)
+    with client.app.state.project_folders.step_events.subscribed([project]) as events:
+        revision = _answered(client.get(_project_url(client)))["revision"]
+        _answered(client.get(f"{_project_url(client)}/train-runs", params={"revision": revision}))
+        assert waiting.wait(HANG_SECONDS)
+        ThreadPoolExecutor().submit(client.__exit__, None, None, None).result(HANG_SECONDS / 2)
+        assert not [event for event in events() if isinstance(event, StudioPlanCheckFailed)]
 
 
 def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(tmp_path, monkeypatch):
