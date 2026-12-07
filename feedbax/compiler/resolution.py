@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 from typing import Any, Mapping
 
+import jax
 import jax.numpy as jnp
 import jax.tree as jt
 
@@ -20,6 +21,7 @@ from feedbax.component_registry.declarations import (
     MissingPrototypeInput,
     split_lowering_metadata,
 )
+from feedbax._recent import Recent, content_key
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import (
     SourcePayload,
@@ -171,6 +173,14 @@ def _prototype_signature(proto: Any) -> Any:
     leaves, structure = jt.flatten(proto)
     return structure, tuple(
         (getattr(leaf, "shape", None), getattr(leaf, "dtype", None)) for leaf in leaves
+    )
+
+
+def _prototype_key(prototypes: Mapping[tuple[str, str], Any]) -> Any:
+    """What resolution reads of prototypes: the shapes and dtypes of array leaves, and other leaves' values."""
+    leaves, structure = jt.flatten(dict(prototypes))
+    return structure, tuple(
+        (leaf.shape, leaf.dtype) if hasattr(leaf, "shape") else (type(leaf), leaf) for leaf in leaves
     )
 
 
@@ -647,6 +657,10 @@ class _Completion:
         )
 
 
+RESOLUTIONS: Recent[tuple, GraphParameterResolution] = Recent(256)
+"""Parameter resolutions of graphs, by `resolve_graph_parameters`'s inputs."""
+
+
 def _token(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
@@ -659,13 +673,23 @@ def resolve_graph_parameters(
     identities_resolved: bool = False,
     allow_incomplete: bool = False,
 ) -> GraphParameterResolution:
-    """Complete each node once and infer solely from its final parameter meaning."""
+    """Complete each node once and infer solely from its final parameter meaning.
+
+    A resolution is shared by every call with the same registry, graph content, prototype shapes and dtypes, and
+    precision; it is not changed by its readers.
+    """
     registry = component_registry or ComponentRegistry()
-    graph = graph if identities_resolved else materialize_additive_channel_adapters(graph)
-    state = _Completion(graph, registry, "/graph", identities_resolved)
-    while state.advance(input_prototypes):
-        pass
-    result = state.finish()
+    key = (
+        registry, content_key(graph), _prototype_key(input_prototypes), identities_resolved,
+        jax.config.jax_enable_x64,
+    )
+    if (result := RESOLUTIONS.get(key)) is None:
+        resolved = graph if identities_resolved else materialize_additive_channel_adapters(graph)
+        state = _Completion(resolved, registry, "/graph", identities_resolved)
+        while state.advance(input_prototypes):
+            pass
+        result = state.finish()
+        RESOLUTIONS.put(key, result)
     if result.errors and not allow_incomplete:
         raise ParameterResolutionErrors(result.errors) from result.errors[0].cause
     return result

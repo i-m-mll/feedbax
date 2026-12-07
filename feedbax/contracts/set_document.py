@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 
 from pydantic import Field, ValidationError, model_validator
 
+from feedbax._recent import Recent, content_key
 from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.member_family import FamilyProblem, StoredNamedFamilyMember, expand_members
@@ -177,17 +178,33 @@ def set_from_axis(axis: NamedAxis, model: str, *, train: bool = False) -> SetDoc
     return SetDocument(entries=entries)
 
 
+SETS: Recent[bytes, SetDocument] = Recent(256)
+"""Set documents by the content of their composed payload."""
+
+
 def read_set(read_document: Callable[[str], Document | None], name: str) -> SetDocument:
     """The composed Set document ``name``; raises ValueError when it is missing or not a Set."""
+    return composed_set(read_document, name)[1]
+
+
+def composed_set(read_document: Callable[[str], Document | None], name: str) -> tuple[bytes, SetDocument]:
+    """The composed Set document ``name`` and the key of its content, shared with every reader of the same content.
+
+    Raises ValueError when it is missing or not a Set.
+    """
     composed = compose_document(read_document, name)
     if isinstance(composed, ProjectDiagnostic) or composed.schema_id != SET_DOCUMENT_SCHEMA_ID:
         if isinstance(composed, ProjectDiagnostic):
             raise ValueError(f"Set {name!r}: {composed.detail}")
         raise ValueError(f"{composed.label} is not a Set document")
-    try:
-        return SetDocument.model_validate(composed.payload)
-    except ValidationError as error:
-        raise ValueError(f"{composed.label}: {diagnostic_detail(error)}") from error
+    key = content_key(composed.payload)
+    if (document := SETS.get(key)) is None:
+        try:
+            document = SetDocument.model_validate(composed.payload)
+        except ValidationError as error:
+            raise ValueError(f"{composed.label}: {diagnostic_detail(error)}") from error
+        SETS.put(key, document)
+    return key, document
 
 
 class SetProblem(SweepExpansionError):

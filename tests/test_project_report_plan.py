@@ -1,6 +1,5 @@
 """Bind an authored Report to saved figure elements through the pure Plan."""
 
-from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -10,7 +9,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.application.project_writer import dump_text_project
-from feedbax.compiler import model_document
 from feedbax.contracts.figure_document import PlotlyFigurePort
 from feedbax.contracts.project import BasedDocument, RootDocument, Project, SetDocumentValue, Step
 from feedbax.contracts.project_inputs import StepReference
@@ -408,7 +406,7 @@ def compile_forty_step_project(tmp_path):
     return project, operations, save, read
 
 
-def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_project, monkeypatch):
+def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_project, monkeypatch, first_compile):
     project, operations, save, read = compile_forty_step_project
     read(save())
     lowered = []
@@ -427,9 +425,8 @@ def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_proje
     revised = read(text, key)
     assert lowered == [key]
 
-    with monkeypatch.context() as unmemoized:
-        unmemoized.setattr(model_document, "share_model_lowering", nullcontext)
-        expected = compile_project(text.project, operations=operations, source_runs=(key,))
+    first_compile()
+    expected = compile_project(text.project, operations=operations, source_runs=(key,))
     assert len(revised.steps) == 40
     assert not expected.diagnostics
     assert replace(revised, requests={}, documents={}) == replace(expected, requests={}, documents={})

@@ -248,3 +248,35 @@ def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp
         assert own in opened
         others[steps], opens[steps] = len(opened.keys() & receipts - {own}), opened.total()
     assert others == {SMALL: 0, LARGE: 0} and opens[SMALL] == opens[LARGE], (others, opens)
+
+
+_MODEL_WORK = (
+    "feedbax.component_registry.registry:ComponentRegistry.resolve_component_spec",
+    "feedbax.compiler.model_document:_lower_model_document",
+    "feedbax.compiler.resolution:_Completion.__init__",
+    "feedbax.contracts.stored_model:StoredModelDocument.lower",
+)
+
+
+def _model_work(first_compile, entries: int, rows: int) -> dict[str, int]:
+    from feedbax.planner.project_plan import compile_project
+    from tests.support.compile_projects import set_entries
+
+    project = set_entries(entries, rows)
+    first_compile()
+    with counting(*_MODEL_WORK) as counts:
+        plan = compile_project(project)
+    assert not plan.diagnostics, plan.diagnostics
+    return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+
+def test_an_evaluates_set_entries_and_rows_share_the_model_they_change(first_compile):
+    """Rows resolve their shared Model once; an entry adds the resolution of its own components, and no row or entry
+    resolves the whole Model again."""
+    _model_work(first_compile, 1, 1)
+    two, four, eight = (_model_work(first_compile, entries, 1) for entries in (2, 4, 8))
+    assert _model_work(first_compile, 2, 4) == two
+    assert four["_lower_model_document"] == eight["_lower_model_document"] == two["_lower_model_document"]
+    assert four["__init__"] == eight["__init__"] == two["__init__"]
+    each = (four["resolve_component_spec"] - two["resolve_component_spec"]) / 2
+    assert eight["resolve_component_spec"] - four["resolve_component_spec"] == 4 * each, (two, four, eight)
