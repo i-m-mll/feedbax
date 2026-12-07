@@ -15,15 +15,12 @@ from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Protocol
 
-from feedbax.contracts.worker_environment import placement_environment
-
 from .delivery import Delivery
-from .io import EVIDENCE_FILE, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
+from .io import EVIDENCE_FILE, GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
 from .jax_cache import install_when_imported
 from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT, VALIDITY_CHECK_ENTRYPOINT
 from .source_roster import SourceRoster
 
-_GPU_PLATFORMS = placement_environment("gpu")["JAX_PLATFORMS"]
 MAX_DELIVERIES = 50
 MAX_PEAK_RSS_BYTES = 2 * 2**30
 
@@ -61,7 +58,7 @@ def main(control_fd: str, report_fd: str, profile_path: str) -> int:
     site = Process(int(report_fd))
     if cache := os.environ.get(JAX_CACHE_ENV):
         install_when_imported(Path(cache))
-    gpu_training = profile["warm_entrypoint"] == TRAINING_ENTRYPOINT and os.environ.get("JAX_PLATFORMS") == _GPU_PLATFORMS
+    gpu_training = profile["warm_entrypoint"] == TRAINING_ENTRYPOINT and os.environ.get("JAX_PLATFORMS") == GPU_PLATFORMS
     device_lock = Path(profile_path).parent.parent / "device.lock" if gpu_training else None
     if profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS | {VALIDITY_CHECK_ENTRYPOINT}:
         boot_ns = time.time_ns()

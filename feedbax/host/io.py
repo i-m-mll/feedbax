@@ -13,6 +13,8 @@ from .protocol import JsonObject
 TOKEN_ENV = "FEEDBAX_PROCESS_IDENTITY"
 # The persistent JAX compilation cache of the Host's workers; `<root>/jax` when unset.
 JAX_CACHE_ENV = "FEEDBAX_HOST_JAX_CACHE_DIR"
+GPU_PLATFORMS = "cuda"
+"""``JAX_PLATFORMS`` for a GPU worker. The Host reads it without the rest of Feedbax."""
 JAX_CACHE_MAX_SIZE = 1024**3
 EVIDENCE_FILE = "execution-evidence.json"
 # The process whose exit ends a Host, and a Studio launcher, started with it in the environment: a test run.
