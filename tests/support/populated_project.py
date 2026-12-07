@@ -119,7 +119,7 @@ def _clone(source: Path, target: Path) -> None:
 def _kept(steps: int) -> Path:
     """The run project of `steps` steps, run now unless it was run before from the same source.
 
-    The fast tier's sizes, `SMALL` and twice `SMALL`, are run together, since most of a run's cost is its process.
+    The in-process sizes, `SMALL` and twice `SMALL`, are run together, since most of a run's cost is its process.
     """
     sizes = _FAST_SIZES if steps in _FAST_SIZES else (steps,)
     source = sha256(host_source()["sha256"].encode())

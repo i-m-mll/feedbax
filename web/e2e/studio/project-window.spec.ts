@@ -155,7 +155,7 @@ test('Run is acknowledged while it is submitted, and a disabled Run says why', a
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-test('a real Model edit updates map, drawer, and Runs from the saved plan', { tag: '@round' }, async ({ page, request }, info) => {
+test('a real Model edit updates map, drawer, and Runs from the saved plan', { tag: '@jobs' }, async ({ page, request }, info) => {
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const host = await request.get('/api/jobs');
   expect(host.ok(), await host.text()).toBe(true);

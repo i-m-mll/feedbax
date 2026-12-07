@@ -220,27 +220,27 @@ def test_profiles_and_affected_groups_select_their_categories(tmp_path: Path) ->
     (tests / "test_categories.py").write_text("""import pytest
 
 def test_core(): pass
-@pytest.mark.round("A process starts.")
-def test_round(): pass
-@pytest.mark.slow
-def test_slow(): pass
+@pytest.mark.real_process("A process starts.")
+def test_real_process(): pass
+@pytest.mark.distribution("A wheel is built.")
+def test_distribution(): pass
 @pytest.mark.optional_mjx
 def test_mjx(): pass
 @pytest.mark.optional_mjx
-@pytest.mark.round("A process starts.")
-def test_mjx_round(): pass
+@pytest.mark.real_process("A process starts.")
+def test_mjx_real_process(): pass
 """)
-    core = {"test_core", "test_round", "test_slow"}
-    mjx = {"test_mjx", "test_mjx_round"}
+    core = {"test_core", "test_real_process", "test_distribution"}
+    mjx = {"test_mjx", "test_mjx_real_process"}
     cases = {
         (None, None, False): {"test_core"},
         ("core", None, False): core,
         ("mjx", None, False): core | mjx,
         ("all", None, False): core | mjx,
-        ("core", "in-process", False): {"test_core", "test_slow"},
-        ("all", "real-process", False): {"test_round", "test_mjx_round"},
+        ("core", "in-process", False): {"test_core", "test_distribution"},
+        ("all", "real-process", False): {"test_real_process", "test_mjx_real_process"},
         ("core", "in-process", True): {"test_core"},
-        ("core", "real-process", True): {"test_round"},
+        ("core", "real-process", True): {"test_real_process"},
     }
     collection = ["--collect-only", "-q", "-p", "xdist.plugin"]
     for (profile, group, affected), expected in cases.items():

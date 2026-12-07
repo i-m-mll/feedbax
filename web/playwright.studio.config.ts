@@ -4,12 +4,12 @@ import { requireBrowserTestRunner } from './e2e/runner';
 
 requireBrowserTestRunner();
 
-// Iteration runs the tests tagged neither @round (each starts a job) nor @slow (each takes more than about 4 s of a
-// loaded worker, or needs a Studio of its own), so that a lane can run it in about a minute. Round adds both: the
-// @round tests on at most `jobWorkers` of the workers, so the jobs they start leave CPU for the tests beside them.
+// Iteration runs the tests tagged neither @jobs (each starts a job) nor @slow (each takes more than about 4 s of a
+// loaded worker, or needs a Studio of its own), so that a lane can run it in about a minute. All adds both: the
+// @jobs tests on at most `jobWorkers` of the workers, so the jobs they start leave CPU for the tests beside them.
 // Release runs only the @responsiveness measurements, on one worker, since a responsiveness budget is read only from
 // a run with nothing else beside it.
-const tiers = ['iteration', 'round', 'release'] as const;
+const tiers = ['iteration', 'all', 'release'] as const;
 const tier = (process.env.FEEDBAX_STUDIO_TIER ?? 'iteration') as (typeof tiers)[number];
 if (!tiers.includes(tier)) throw new Error(`FEEDBAX_STUDIO_TIER must be one of ${tiers.join(', ')}.`);
 const jobWorkers = 3;
@@ -25,10 +25,10 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 20_000, toPass: { timeout: 20_000 } },
   projects: tier === 'release' ? [{ name: 'release', grep: /@responsiveness/ }] : tier === 'iteration'
-    ? [{ name: 'interface', grepInvert: /@round|@slow|@responsiveness/ }]
+    ? [{ name: 'interface', grepInvert: /@jobs|@slow|@responsiveness/ }]
     : [
-      { name: 'interface', grepInvert: /@round|@responsiveness/ },
-      { name: 'jobs', grep: /@round/, grepInvert: /@responsiveness/, workers: jobWorkers, timeout: 300_000 },
+      { name: 'interface', grepInvert: /@jobs|@responsiveness/ },
+      { name: 'jobs', grep: /@jobs/, grepInvert: /@responsiveness/, workers: jobWorkers, timeout: 300_000 },
     ],
   use: {
     ...devices['Desktop Chrome'],

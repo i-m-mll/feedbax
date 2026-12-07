@@ -81,7 +81,9 @@ print(json.dumps(counts))
 """
 
 
-@pytest.mark.slow
+@pytest.mark.distribution(
+    "Two fresh processes train the same project on one compile cache; the second reads what the first compiled."
+)
 def test_a_train_reading_the_compile_cache_saves_the_checkpoints_of_a_cold_compile(tmp_path):
     from tests.test_desktop_background_activity import _project
 

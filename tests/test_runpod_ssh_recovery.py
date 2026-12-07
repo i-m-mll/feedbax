@@ -83,7 +83,7 @@ def _relay(listener, server_port, stalled, finished) -> bool:
     return False
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "OpenSSH's own stall timers expire a silent link, 8 to 18 s, and the stream is replayed."
 )
 @pytest.mark.skipif(sys.platform != "darwin", reason="uses an unprivileged macOS OpenSSH server")

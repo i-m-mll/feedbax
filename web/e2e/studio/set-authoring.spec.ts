@@ -20,7 +20,7 @@ async function fromMenu(target: Locator, command: string) {
   await target.page().getByRole('menuitem', { name: command, exact: true }).click();
 }
 
-test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inline Set', { tag: '@round' }, async ({ page, request, studio }) => {
+test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inline Set', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.set_authoring', 'seed', studio.home, 'sets'));
   const path = '/api/projects/' + project;
   const runPath = path + '/train-runs';

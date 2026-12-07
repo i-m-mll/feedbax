@@ -3,7 +3,7 @@
 CPU and memory are counted for each pytest process, for every process that inherits its
 `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
 descendant of those, which includes children started with an environment that drops the tag. Each
-Host and Studio server a test not marked `round` spawned is listed under the test's `servers`.
+Host and Studio server a test not marked `real_process` spawned is listed under the test's `servers`.
 """
 
 from collections import Counter, defaultdict
@@ -243,7 +243,7 @@ class SuiteProfiler:
 
     @pytest.hookimpl(wrapper=True)
     def pytest_runtest_protocol(self, item, nextitem):
-        if self.runs_tests and item.get_closest_marker("round") is None:
+        if self.runs_tests and item.get_closest_marker("real_process") is None:
             self.tagged.test = item.nodeid
         try:
             return (yield)

@@ -23,7 +23,7 @@ async function readPlan(request: APIRequestContext, path: string): Promise<{ sna
   return { snapshot, plan };
 }
 
-test('the saved Train field, map and Runs share sweep values and row identity', { tag: '@round' }, async ({ page, request }) => {
+test('the saved Train field, map and Runs share sweep values and row identity', { tag: '@jobs' }, async ({ page, request }) => {
   const files = await fixture('ordinary-files', '2');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   await page.goto(`/?project=${snapshot.project_id}`);
@@ -270,7 +270,7 @@ test('an authored component range reopens as its exact rule and To List keeps ro
   expect(listed.rows).toEqual(authored.rows);
 });
 
-test('a press on a run\'s row shows that run\'s Results, and a reload keeps it', { tag: '@round' }, async ({ page, request }) => {
+test('a press on a run\'s row shows that run\'s Results, and a reload keeps it', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();

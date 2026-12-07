@@ -7,7 +7,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 // Catches: no Run on a step whose inputs have not run, a Train started without the question, a Cancel that still
 // submits, a chain that needs a second click, and a Run that stays enabled once everything is Done.
-test('Run on an Analyze with nothing run asks once about its Train, then brings the chain to Done', { tag: '@round' },
+test('Run on an Analyze with nothing run asks once about its Train, then brings the chain to Done', { tag: '@jobs' },
   async ({ page, request, studio }) => {
     const project: string = JSON.parse(await runProjectFixture(
       'web.e2e.studio.fixtures.canonical_evaluate', 'seed-mean-figure', studio.home, 'run-upstream',

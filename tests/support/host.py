@@ -6,9 +6,9 @@ fixed: it is started with the environment captured at session start, each test's
 is restored. A test that finds a different Host answering, or none, fails and the Host is replaced. Every Host a test starts,
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
-The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
-`round` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
-test that is not marked `round` at the call. Starts by a child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
+In-process tests start no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
+`real_process` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
+test that is not marked `real_process` at the call. Starts by a child process of the test are not seen here; `make test-record` fails an in-process test that spawned a Host or a
 Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left. The default
 Host root (`FEEDBAX_HOST_ROOT`) is a file for the whole session, so nothing reads or writes `~/.feedbax/host`.
@@ -20,7 +20,7 @@ process whose workers are real processes; it starts no Host process.
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
 Loaded as a plugin by `tests/conftest.py`, which also brings the follower-thread check, the session-end
-sweep of leaked processes and the `round` marker's rule.
+sweep of leaked processes and the `real_process` marker's rule.
 """
 
 from collections.abc import Callable, Iterator, Mapping
@@ -90,13 +90,13 @@ def _answering(root: Path) -> int | None:
 
 
 _NOT_ROUND = (
-    "{nodeid} starts a Host and is not marked `round`. The fast tier starts no Host process: run it in process,"
-    " or mark it `round` with one sentence saying what must really happen."
+    "{nodeid} starts a Host and is not marked `real_process`. In-process tests start no Host process: run it in process,"
+    " or mark it `real_process` with one sentence saying what must really happen."
 )
 
 
 def _require_round(item: pytest.Item | None) -> None:
-    if item is None or item.get_closest_marker("round") is None:
+    if item is None or item.get_closest_marker("real_process") is None:
         pytest.fail(_NOT_ROUND.format(nodeid=item.nodeid if item is not None else "A fixture outside any test"))
 
 
@@ -651,14 +651,15 @@ def _reached(item: pytest.Item) -> Iterator:
 
 def _refusal(item: pytest.Item) -> str | None:
     """Why `item`'s marks refuse it, if they do."""
-    if item.get_closest_marker("round") is None and takes_host(item):
+    if item.get_closest_marker("real_process") is None and takes_host(item):
         return (
-            f"{item.nodeid} takes a Host fixture and is not marked `round`. The fast tier starts no Host"
-            " process: run it in process, or mark it `round` with one sentence saying what must really happen."
+            f"{item.nodeid} takes a Host fixture and is not marked `real_process`. In-process tests start no Host"
+            " process: run it in process, or mark it `real_process` with one sentence saying what must really happen."
         )
-    for mark in item.iter_markers("round"):
-        if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
-            return f"{item.nodeid}: `round` takes one sentence saying what must really happen."
+    for name in ("real_process", "distribution"):
+        for mark in item.iter_markers(name):
+            if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
+                return f"{item.nodeid}: `{name}` takes one sentence saying what must really happen."
     return None
 
 

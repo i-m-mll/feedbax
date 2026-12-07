@@ -75,7 +75,7 @@ def test_worker_retires_after_a_failure_a_left_thread_or_a_changed_source(local_
     assert after["worker_pid"] != first["worker_pid"]
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "Real Train workers, one serving its second delivery and one serving the first job of a new Host, write the same"
     " checkpoint arrays."
 )

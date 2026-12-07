@@ -78,7 +78,7 @@ def reference_steps(profile_json: Path | None, python_junit: Path | None) -> lis
         (python, ROOT, 900),
         (["bun", "run", "test"], web, 60),
         (["bun", "run", "test:e2e"], web, 60),
-        (["bun", "run", "test:studio:round"], web, 1800),
+        (["bun", "run", "test:studio:all"], web, 1800),
         (["bun", "run", "test:studio:release"], web, 600),
         (["bun", "run", "build"], web, 60),
     ]

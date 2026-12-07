@@ -41,7 +41,7 @@ def _project(root: Path, *, batches: int) -> None:
         file.write_bytes(content)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "Real Trains run under Studio's background Activity: one finishes with a verified receipt and is reported once as"
     " succeeded, and the others are stopped at a checkpoint and by force."
 )
@@ -210,7 +210,7 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
         assert not HostClient(root, interpreter=None).address.exists()
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "After a Host restart a real Train worker is imported ahead of use and the next Train runs "
     "in it."
 )
@@ -307,7 +307,7 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
         assert workers() - original == {replacement}, "The pool keeps a worker beside the one that served the Train."
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "An owned Host exits under a running real Train, and the Train resumes from its checkpoint "
     "on a new Host."
 )

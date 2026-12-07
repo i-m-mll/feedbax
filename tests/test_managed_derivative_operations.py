@@ -246,7 +246,7 @@ def _assert_fixed_point_products(dataset):
         np.testing.assert_allclose(value, expected, rtol=1e-6, atol=1e-8, err_msg=name)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A worker process with JAX's 64-bit mode, which a test process cannot switch per job, must run an installed"
     " plugin's derivative operations and record the plugin source their validity reads."
 )

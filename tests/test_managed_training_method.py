@@ -151,7 +151,7 @@ def _await_stop_gate(venue, job_id, gate):
     wait_until(read)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "An installed training method's stopped real Train is collected from its own Host and "
     "resumed on another after the first Host's store is removed."
 )

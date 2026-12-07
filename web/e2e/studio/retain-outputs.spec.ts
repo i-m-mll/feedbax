@@ -54,7 +54,7 @@ async function openProject(page: Page, projectId: string, path: string) {
 // unretained state (at rest, or the trial's start beneath), drops the root effector's track, leaves the mechanism in the
 // composite out of the drawer, puts its diagnostic on another row or none, leaves the Inspector without it, or under
 // Mean draws the mechanism from the Task's inits, beneath or in place, instead of stating its diagnostic.
-test('an Evaluate retaining outputs replays only what it recorded, stating the undrawn mechanism\'s diagnostic once', { tag: '@round' }, async ({ page, studio }) => {
+test('an Evaluate retaining outputs replays only what it recorded, stating the undrawn mechanism\'s diagnostic once', { tag: '@jobs' }, async ({ page, studio }) => {
   const projectId = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.retain_outputs', 'seed', studio.home, 'retain'));
   const path = `/api/projects/${projectId}`;
   async function choose(label: string) {

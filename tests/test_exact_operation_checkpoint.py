@@ -24,7 +24,7 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.support.host import private_host as host, job_row, wait_until  # noqa: F401 -- pytest fixture
 
 
-_ROUND = pytest.mark.round(
+_ROUND = pytest.mark.real_process(
     "A plugin distribution installed for this test must reach a real worker's training methods and operations."
 )
 

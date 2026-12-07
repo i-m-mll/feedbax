@@ -95,7 +95,7 @@ class _Studio:
         )
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "a fresh uv environment is synced, a Studio backend starts in it, and a model trains, evaluates and is analyzed "
     "by real workers; measured floor about 60 s on an M-series Mac with a warm uv and JAX cache",
 )
@@ -161,7 +161,7 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
     shutil.rmtree(repository / ".venv")
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "a fresh uv environment is synced, its project opens on a separate origin, and that origin comes back after "
     "the launcher exits and restarts",
 )

@@ -67,7 +67,7 @@ def held_job(release: Path) -> Job:
     return Job("held", "project", "request", Launch((sys.executable, "-c", held_until_released(release))))
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "Stdio attachments start one real Host process for a venue, share it, and start a successor on the same"
     " stream after it exits."
 )
@@ -208,7 +208,7 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
     asyncio.run(reopen_without_fence())
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A venue session really expires, 4 s after it opens, between a job's assignment and the end of its worker's"
     " import."
 )

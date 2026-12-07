@@ -56,7 +56,7 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
     "uv.lock",
 )
 # A whole profile runs every group: a command-line `-m` overrides the deselection in `addopts`.
-# An affected run never runs `slow`. Every run except a profiled one runs its in-process and its
+# An affected run never runs `distribution`. Every run except a profiled one runs its in-process and its
 # real-process tests as two invocations, the second on at most `REAL_PROCESS_WORKERS`.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
@@ -443,12 +443,12 @@ def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo
 
 
 def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
-    """The `-m` expression of a profile, or of one of its groups; an affected run leaves out `slow`."""
+    """The `-m` expression of a profile, or of one of its groups; an affected run leaves out `distribution`."""
     terms = [SUITE_MARKER_EXPRESSIONS[suite_profile]]
     if affected:
-        terms.append("not slow")
+        terms.append("not distribution")
     if group is not None:
-        terms.append("round" if group == "real-process" else "not round")
+        terms.append("real_process" if group == "real-process" else "not real_process")
     return terms[0] if len(terms) == 1 else " and ".join([f"({terms[0]})", *terms[1:]])
 
 
