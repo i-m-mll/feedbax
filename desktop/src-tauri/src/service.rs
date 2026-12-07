@@ -750,7 +750,7 @@ pub fn run_background() -> Result<()> {
 fn read_manifest(contents: &Path) -> Result<Manifest> {
     let manifest: Manifest =
         serde_json::from_slice(&fs::read(contents.join("Resources/release.json"))?)?;
-    if manifest.schema != "feedbax.desktop.release.v1"
+    if manifest.schema != "feedbax.desktop.release.v2"
         || manifest.service_protocol != SERVICE_PROTOCOL
     {
         return Err("Unsupported Studio release manifest or service protocol".into());

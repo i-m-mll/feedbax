@@ -1,4 +1,10 @@
-"""Assemble a signed, relocatable macOS Studio release from a clean commit."""
+"""Build a signed, relocatable macOS Studio release from a clean commit, starting from an earlier staged release.
+
+A staged release is a directory holding the signed bundle, named `Feedbax Studio` rather than `*.app`, beside its
+`receipt.json` and the `build.json` that records the seconds of each stage. The bundle is a set of components (see
+`seal.COMPONENTS`); a build clones its base and rebuilds only the components whose keys differ from the base's, and
+feedbax, venue and release, which carry the commit.
+"""
 
 from __future__ import annotations
 
@@ -14,8 +20,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import tomllib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
@@ -29,24 +40,31 @@ from seal import (
     BACKGROUND_EXECUTABLE,
     BACKGROUND_NAME,
     BACKGROUND_PROGRAM,
+    COMPONENTS,
     CONTROL_SOCKET,
     FIXTURE_PREFIX,
     LAUNCHER,
+    MANIFEST,
     PRODUCTION_BUNDLE_ID,
     RELEASE_SCHEMA,
     SOCKET_ADDRESS_LIMIT,
+    STAGED_BUNDLE,
     allow_owner_write,
     background_identifier,
+    clone,
+    components_records,
+    component_roots,
+    discard,
     fixture_root,
     json_bytes,
+    resolve_identity,
     seal,
     sha256,
+    verify,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-DESKTOP = ROOT / "desktop"
 STUDIO_SOURCE = "web"
-SCRATCH = ROOT / ".desktop-build"
 TARGET = "aarch64-apple-darwin"
 MINIMUM_MACOS = "14.0"
 PYTHON_VERSION = (ROOT / ".python-version").read_text().strip()
@@ -55,10 +73,6 @@ PYTHON = f"Resources/python/bin/python{PYTHON_MINOR_VERSION}"
 PYTHON_ARCHIVE = f"cpython-{PYTHON_VERSION}+20250311-{TARGET}-install_only.tar.gz"
 PYTHON_URL = f"https://github.com/astral-sh/python-build-standalone/releases/download/20250311/{PYTHON_ARCHIVE}"
 PYTHON_SHA256 = "652e90aeaef68e9c726f883a4c160bbbff205403de68ab2c56fced267c9a652d"
-NATIVE_TARGET = SCRATCH / "native"
-NATIVE_BINARY = NATIVE_TARGET / TARGET / "release" / "feedbax-studio"
-BACKGROUND_BINARY = NATIVE_BINARY.with_name(BACKGROUND_EXECUTABLE)
-NATIVE_RECEIPT = SCRATCH / "native.json"
 TAURI = ("bun", "run", "tauri")
 EXTRAS = ("web", "analysis", "training", "mjx")
 MJX_WHEELS = frozenset({"jax", "jaxlib", "mujoco-core", "mujoco-mjx"})
@@ -68,12 +82,34 @@ LOCKED_BUILD_INPUTS = (
 )
 WINDOW_SHELL = "vendor/window-shell"
 WHEEL_SCHEMA = "feedbax.desktop.wheels.v1"
+BUILD_SCHEMA = "feedbax.desktop.build.v1"
+BUILD_CODE = ("desktop/package.py", "desktop/seal.py")
+"""The build's own code, an input of every component."""
+FEEDBAX_INPUTS = ("feedbax", "pyproject.toml", "hatch_build.py", "README.md", "LICENSE", "desktop/build-requirements.txt")
+INSTALLER_SCRIPTS = ("install.py", "seal.py")
+STUDIO_ENVIRONMENT = {"VITE_FEEDBAX_DESKTOP": "1"}
+COMMIT_BOUND = frozenset({"feedbax", "venue", "release"})
+"""Components that record the commit they were built at, and so are built for every release."""
+UV_CACHE = "uv_cache.json"
+"""uv's record of when it installed a local wheel; removed so that identical installations are identical."""
 
 
-def run(*arguments: str | Path, cwd: Path = ROOT, env: dict | None = None,
+def scratch() -> Path:
+    return ROOT / ".desktop-build"
+
+
+def native_binary() -> Path:
+    return scratch() / "native" / TARGET / "release" / "feedbax-studio"
+
+
+def background_binary() -> Path:
+    return native_binary().with_name(BACKGROUND_EXECUTABLE)
+
+
+def run(*arguments: str | Path, cwd: Path | None = None, env: dict | None = None,
         capture: bool = False, timeout: int = 55) -> str:
     result = subprocess.run(
-        [str(argument) for argument in arguments], cwd=cwd, env=env, check=True,
+        [str(argument) for argument in arguments], cwd=cwd or ROOT, env=env, check=True,
         text=True, stdout=subprocess.PIPE if capture else None, timeout=timeout,
     )
     return result.stdout or ""
@@ -87,6 +123,11 @@ def clean_revision() -> str:
     if git("status", "--porcelain", "--untracked-files=normal"):
         raise ValueError("desktop releases require a clean, committed input checkout")
     return git("rev-parse", "HEAD^{commit}")
+
+
+def objects(revision: str, paths: tuple[str, ...]) -> dict[str, str]:
+    """The Git object of each path at a revision."""
+    return dict(zip(paths, git("rev-parse", *(f"{revision}:{path}" for path in paths)).split()))
 
 
 ICON_CANVAS = 1024
@@ -113,8 +154,8 @@ def desktop_icon_source() -> bytes:
     return ElementTree.tostring(icon)
 
 
-def checked_window_shell() -> str:
-    entry = git("ls-tree", "HEAD", "--", WINDOW_SHELL)
+def checked_window_shell(revision: str) -> str:
+    entry = git("ls-tree", revision, "--", WINDOW_SHELL)
     match = re.fullmatch(rf"160000 commit ([0-9a-f]{{40}})\t{re.escape(WINDOW_SHELL)}", entry)
     if match is None:
         raise ValueError("The shared window shell must be pinned as one Git submodule")
@@ -135,9 +176,9 @@ def checked_window_shell() -> str:
     return pin
 
 
-def native_inputs() -> dict:
-    inputs = {path: git("rev-parse", f"HEAD:{path}") for path in LOCKED_BUILD_INPUTS}
-    inputs[WINDOW_SHELL] = checked_window_shell()
+def native_inputs(revision: str) -> dict:
+    inputs = objects(revision, LOCKED_BUILD_INPUTS)
+    inputs[WINDOW_SHELL] = checked_window_shell(revision)
     return {
         "target": TARGET,
         "minimum_macos": MINIMUM_MACOS,
@@ -145,27 +186,20 @@ def native_inputs() -> dict:
         "desktop_icon_sha256": hashlib.sha256(desktop_icon_source()).hexdigest(),
         "rustc": run("rustc", "-vV", capture=True).strip(),
         "xcode_sdk": run("xcrun", "--sdk", "macosx", "--show-sdk-version", capture=True).strip(),
-        "tauri": run(*TAURI, "--version", cwd=DESKTOP, capture=True).strip(),
+        "tauri": run(*TAURI, "--version", cwd=ROOT / "desktop", capture=True).strip(),
     }
 
 
 def native_environment() -> dict:
     return dict(
-        os.environ, CARGO_TARGET_DIR=str(NATIVE_TARGET), CARGO_BUILD_JOBS="2",
+        os.environ, CARGO_TARGET_DIR=str(scratch() / "native"), CARGO_BUILD_JOBS="2",
         CARGO_INCREMENTAL="0", MACOSX_DEPLOYMENT_TARGET=MINIMUM_MACOS,
     )
 
 
-def native_binary_hashes() -> dict[str, str]:
-    return {
-        "sha256": sha256(NATIVE_BINARY),
-        "background_activity_sha256": sha256(BACKGROUND_BINARY),
-    }
-
-
 def ensure_icons() -> None:
     """Generate the gitignored app icons from `web/public/icon.svg` unless they are current."""
-    icons = DESKTOP / "src-tauri" / "icons"
+    icons = ROOT / "desktop" / "src-tauri" / "icons"
     stamp = icons / "source.txt"
     icon_source = hashlib.sha256(desktop_icon_source()).hexdigest() + "\n"
     if all((icons / name).is_file() for name in ("icon.png", "icon.icns", "source.txt")) and stamp.read_text() == icon_source:
@@ -173,23 +207,8 @@ def ensure_icons() -> None:
     icons.mkdir(parents=True, exist_ok=True)
     source = icons / "source.svg"
     source.write_bytes(desktop_icon_source())
-    run(*TAURI, "icon", source, "--output", icons, cwd=DESKTOP)
+    run(*TAURI, "icon", source, "--output", icons, cwd=ROOT / "desktop")
     stamp.write_text(icon_source)
-
-
-def build_native(timeout: int) -> None:
-    clean_revision()
-    ensure_icons()
-    inputs = native_inputs()
-    run(*TAURI, "build", "--target", TARGET, "--no-bundle", "--ci", "--", "--locked",
-        cwd=DESKTOP, env=native_environment(), timeout=timeout)
-    run("cargo", "build", "--release", "--locked", "--target", TARGET,
-        "--bin", BACKGROUND_EXECUTABLE, "--features", "background-activity-executable,custom-protocol",
-        cwd=DESKTOP / "src-tauri", env=native_environment(), timeout=timeout)
-    if checked_window_shell() != inputs["inputs"][WINDOW_SHELL]:
-        raise ValueError("shared window shell pin changed during the native build")
-    (SCRATCH / "native.json.tmp").write_bytes(json_bytes(inputs | native_binary_hashes()))
-    (SCRATCH / "native.json.tmp").replace(NATIVE_RECEIPT)
 
 
 def _locked_wheels(path: Path) -> dict[str, dict]:
@@ -297,15 +316,8 @@ def stage_numerical_wheels(cache: Path) -> Path:
     return directory / "manifest.json"
 
 
-def _release_wheels(stage: Path, manifest: Path) -> tuple[dict[str, dict], dict[str, str]]:
-    wheels = _exported_wheels(stage)
-    if "warp-lang" in wheels:
-        raise ValueError("the macOS MJX CPU profile cannot include warp-lang")
-    return wheels, _numerical_wheels(manifest, wheels)
-
-
 def _unpack_python(resources: Path) -> Path:
-    archive = SCRATCH / PYTHON_ARCHIVE
+    archive = scratch() / PYTHON_ARCHIVE
     if not archive.exists():
         temporary = archive.with_suffix(".part")
         try:
@@ -323,101 +335,9 @@ def _unpack_python(resources: Path) -> Path:
     return resources.parent / PYTHON
 
 
-def compile_library(python: Path, library: Path) -> None:
-    """Compile every module to bytecode that Python loads without checking its source.
-
-    Unpacking an app changes file times, so timestamp-checked bytecode would be ignored. The sealed
-    inventory pairs each bytecode file with its source. Forcing replaces any timestamp-checked files
-    that earlier build steps wrote, and stripping keeps the build path out of them.
-    """
-    run(python, "-I", "-B", "-m", "compileall", "-q", "-f", "-j", "0",
-        "--invalidation-mode", "unchecked-hash", "-s", library, library)
-
-
-def _package_python(
-    resources: Path, stage: Path, wheel_dir: Path, wheels: dict[str, dict], numerical: dict[str, str],
-) -> dict:
-    python = _unpack_python(resources)
-    dist = stage / "wheel"
-    run("uv", "build", "--wheel", "--python", python, "--require-hashes",
-        "--build-constraints", DESKTOP / "build-requirements.txt", "--out-dir", dist)
-    (feedbax,) = dist.glob("feedbax-*.whl")
-    name, version, _, _ = parse_wheel_filename(feedbax.name)
-    wheels[name] = {
-        "version": str(version), "filename": feedbax.name, "url": feedbax.as_uri(),
-        "sha256": sha256(feedbax),
-    }
-    requirements = stage / "wheels.txt"
-    lines = []
-    for name, wheel in sorted(wheels.items()):
-        if wheel["url"].startswith("file:"):
-            requirement = f"{name}=={wheel['version']}"
-        else:
-            requirement = f"{name} @ {wheel['url']}"
-        lines.append(f"{requirement} --hash=sha256:{wheel['sha256']}\n")
-    requirements.write_text("".join(lines))
-    site = Path(run(python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
-                    capture=True).strip())
-    if not site.resolve().is_relative_to(resources):
-        raise ValueError(f"Python package installation would leave the release: {site}")
-    run("uv", "pip", "install", "--python", python, "--target", site, "--no-deps", "--only-binary", ":all:",
-        "--no-index", "--find-links", dist, "--find-links", wheel_dir, "--link-mode", "copy",
-        "--require-hashes", "-r", requirements)
-    run("uv", "pip", "check", "--python", python)
-    if (site / "bin").exists():
-        shutil.rmtree(site / "bin")
-    compile_library(python, site.parent)
-    return {
-        "schema": "feedbax.desktop.dependencies.v1",
-        "profile": "mjx-cpu",
-        "python": {"version": PYTHON_VERSION, "url": PYTHON_URL, "sha256": PYTHON_SHA256},
-        "provider": numerical,
-        "uv_lock_sha256": sha256(ROOT / "uv.lock"),
-        "wheels": {
-            canonicalize_name(name): {k: v for k, v in item.items() if k != "url" or v.startswith("https:")}
-            for name, item in sorted(wheels.items())
-        },
-    }
-
-
-def _write_background_activity(contents: Path, identifier: str, version: str, build: str) -> str:
-    helper_contents = contents / BACKGROUND_APP / "Contents"
-    program = contents / BACKGROUND_PROGRAM
-    program.parent.mkdir(parents=True)
-    shutil.copy2(BACKGROUND_BINARY, program)
-    resources = helper_contents / "Resources"
-    resources.mkdir()
-    icon = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIconFile"]
-    shutil.copyfile(contents / "Resources" / icon, resources / icon)
-    (helper_contents / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleIdentifier": background_identifier(identifier),
-        "CFBundleExecutable": BACKGROUND_EXECUTABLE,
-        "CFBundleName": BACKGROUND_NAME,
-        "CFBundleDisplayName": BACKGROUND_NAME,
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version,
-        "CFBundleVersion": build,
-        "CFBundleIconFile": icon,
-        "LSMinimumSystemVersion": MINIMUM_MACOS,
-        "LSUIElement": True,
-    }))
-    label = background_identifier(identifier)
-    relative = f"Library/LaunchAgents/{label}.plist"
-    path = contents / relative
-    path.parent.mkdir(parents=True)
-    path.write_bytes(plistlib.dumps({
-        "Label": label,
-        "BundleProgram": f"Contents/{BACKGROUND_PROGRAM}",
-        "RunAtLoad": True,
-        "KeepAlive": {"SuccessfulExit": False},
-        "ExitTimeOut": 45,
-    }))
-    return relative
-
-
 def _rust_notices(resources: Path) -> None:
     metadata = json.loads(run(
-        "cargo", "metadata", "--manifest-path", DESKTOP / "src-tauri/Cargo.toml",
+        "cargo", "metadata", "--manifest-path", ROOT / "desktop/src-tauri/Cargo.toml",
         "--locked", "--filter-platform", TARGET, "--format-version", "1",
         "--features", "custom-protocol", capture=True,
     ))
@@ -470,93 +390,421 @@ def _rust_standard_library_notice_directory(sysroot: Path) -> Path:
     return sources.pop()
 
 
-def _write_release_archive(
-    app: Path, archive: Path, manifest: dict, signing_identity: str,
-) -> dict:
-    if manifest["bundle_id"].startswith(FIXTURE_PREFIX):
-        for directory, _, _ in os.walk(app, followlinks=False):
-            allow_owner_write(Path(directory))
-    receipt = seal(app, manifest, signing_identity)
-    run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive,
-        timeout=120)
-    receipt["archive"] = {"name": archive.name, "sha256": sha256(archive), "bytes": archive.stat().st_size}
-    return receipt
+def compile_library(python: Path, library: Path, target: Path | None = None) -> None:
+    """Compile every module beneath `target` (all of `library` by default) to bytecode loaded without checking source.
+
+    Moving an app changes file times, so timestamp-checked bytecode would be ignored. The sealed inventory pairs each
+    bytecode file with its source. Forcing replaces any timestamp-checked files that earlier build steps wrote, and
+    stripping `library` keeps the build path out of them, so a module compiles alike alone or with the whole library.
+    """
+    run(python, "-I", "-B", "-m", "compileall", "-q", "-f", "-j", "0",
+        "--invalidation-mode", "unchecked-hash", "-s", library, target or library)
 
 
-def package(args: argparse.Namespace) -> None:
+@dataclass(frozen=True)
+class Identity:
+    """What the release is, beyond its commit."""
+
+    bundle_id: str
+    version: str
+    build_number: str
+    fixture_name: str | None
+    signing_identity: str
+    """The resolved certificate fingerprint, or `-` for ad-hoc signing."""
+
+    @classmethod
+    def resolve(cls, build_number: str, signing_identity: str, fixture_name: str | None) -> Identity:
+        if not re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+){0,2}", build_number):
+            raise ValueError("macOS bundle build number must be a positive numeric version")
+        bundle_id = PRODUCTION_BUNDLE_ID
+        if fixture_name is not None:
+            bundle_id = FIXTURE_PREFIX + fixture_name
+            if len(os.fsencode(fixture_root(fixture_name) / CONTROL_SOCKET)) > SOCKET_ADDRESS_LIMIT:
+                raise ValueError(f"fixture name {fixture_name!r} makes its control socket path exceed the macOS limit")
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+        return cls(bundle_id, version, build_number, fixture_name, resolve_identity(signing_identity)[0])
+
+
+@dataclass(frozen=True)
+class Toolchain:
+    """Inputs fetched outside the checkout."""
+
+    numerical_manifest: Path
+    runpod_uv: Path
+    studio_uv: Path
+
+
+@dataclass(frozen=True)
+class Target:
+    """The commit a pass builds and the key of each component at it."""
+
+    revision: str
+    wheels: dict[str, dict]
+    keys: dict[str, str]
+
+
+def resolve_target(work: Path, identity: Identity, toolchain: Toolchain) -> Target:
     revision = clean_revision()
-    manifest_path = args.numerical_manifest.resolve(strict=True)
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    if not re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+){0,2}", args.build_number):
-        raise ValueError("macOS bundle build number must be a positive numeric version")
-    identifier = PRODUCTION_BUNDLE_ID
-    fixture = {}
-    if args.fixture_name is not None:
-        identifier = FIXTURE_PREFIX + args.fixture_name
-        root = fixture_root(args.fixture_name)
-        if len(os.fsencode(root / CONTROL_SOCKET)) > SOCKET_ADDRESS_LIMIT:
-            raise ValueError(f"fixture name {args.fixture_name!r} makes its control socket path exceed the macOS limit")
-        fixture["fixture_root"] = str(root)
-    output = args.output.resolve()
+    wheels = _exported_wheels(work)
+    if "warp-lang" in wheels:
+        raise ValueError("the macOS MJX CPU profile cannot include warp-lang")
+    sources = objects(revision, (*BUILD_CODE, *FEEDBAX_INPUTS, STUDIO_SOURCE, "desktop/install.py"))
+    feedbax = {path: sources[path] for path in FEEDBAX_INPUTS}
+    inputs = {
+        "launcher": {"native": native_inputs(revision), "version": identity.version},
+        "runtime": {
+            "python": PYTHON_SHA256, "minimum_macos": MINIMUM_MACOS, "signing": identity.signing_identity,
+            "wheels": {name: wheel["sha256"] for name, wheel in sorted(wheels.items())},
+        },
+        "studio": {
+            "source": sources[STUDIO_SOURCE], "environment": STUDIO_ENVIRONMENT,
+            "bun": run("bun", "--version", capture=True).strip(),
+        },
+        "uv": {
+            "runpod": sha256(toolchain.runpod_uv), "macos": sha256(toolchain.studio_uv),
+            "signing": identity.signing_identity,
+        },
+        "installer": {path: sources[f"desktop/{path}"] for path in INSTALLER_SCRIPTS},
+        "feedbax": feedbax,
+        "venue": feedbax,
+        "release": {"commit": revision, "build_number": identity.build_number, "bundle_id": identity.bundle_id},
+    }
+    code = {path: sources[path] for path in BUILD_CODE}
+    keys = {name: hashlib.sha256(json_bytes({"code": code, "inputs": inputs[name]})).hexdigest() for name in COMPONENTS}
+    return Target(revision, wheels, keys)
+
+
+@dataclass
+class Build:
+    """One build of a staged release; builders fill in what the release files record."""
+
+    contents: Path
+    work: Path
+    identity: Identity
+    toolchain: Toolchain
+    target: Target
+    numerical: dict[str, str]
+    native_build: dict | None = None
+    feedbax_wheel: dict[str, dict] = field(default_factory=dict)
+
+
+def _site(python: Path, resources: Path) -> Path:
+    site = Path(run(python, "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))",
+                    capture=True).strip())
+    if not site.resolve().is_relative_to(resources.resolve()):
+        raise ValueError(f"Python package installation would leave the release: {site}")
+    return site
+
+
+def _install_wheels(python: Path, site: Path, requirements: Path, *links: Path) -> None:
+    run("uv", "pip", "install", "--python", python, "--target", site, "--no-deps", "--only-binary", ":all:",
+        "--no-index", *(argument for link in links for argument in ("--find-links", link)), "--link-mode", "copy",
+        "--require-hashes", "-r", requirements)
+    if (site / "bin").exists():
+        shutil.rmtree(site / "bin")
+    for record in site.glob(f"*.dist-info/{UV_CACHE}"):
+        _forget(record)
+
+
+def _forget(path: Path) -> None:
+    """Remove an installed file whose contents vary between identical installations, and its line in RECORD."""
+    listing = path.parent / "RECORD"
+    entry = f"{path.parent.name}/{path.name},"
+    listing.write_text("".join(
+        line for line in listing.read_text().splitlines(keepends=True) if not line.startswith(entry)
+    ))
+    path.unlink()
+
+
+def _requirements(path: Path, wheels: dict[str, dict]) -> Path:
+    lines = []
+    for name, wheel in sorted(wheels.items()):
+        requirement = f"{name}=={wheel['version']}" if wheel["url"].startswith("file:") else f"{name} @ {wheel['url']}"
+        lines.append(f"{requirement} --hash=sha256:{wheel['sha256']}\n")
+    path.write_text("".join(lines))
+    return path
+
+
+def build_launcher(build: Build, native_timeout: int) -> None:
+    """Compile the launcher and Background Activity, and lay out Tauri's bundle with them."""
+    ensure_icons()
+    inputs = native_inputs(build.target.revision)
+    environment = native_environment()
+    run(*TAURI, "build", "--target", TARGET, "--no-bundle", "--ci", "--", "--locked",
+        cwd=ROOT / "desktop", env=environment, timeout=native_timeout)
+    run("cargo", "build", "--release", "--locked", "--target", TARGET,
+        "--bin", BACKGROUND_EXECUTABLE, "--features", "background-activity-executable,custom-protocol",
+        cwd=ROOT / "desktop" / "src-tauri", env=environment, timeout=native_timeout)
+    build.native_build = inputs | {
+        "sha256": sha256(native_binary()), "background_activity_sha256": sha256(background_binary()),
+    }
+    config = json.dumps({
+        "identifier": build.identity.bundle_id, "version": build.identity.version,
+        "bundle": {"macOS": {"bundleVersion": build.identity.build_number}},
+    })
+    run(*TAURI, "bundle", "--target", TARGET, "--bundles", "app", "--no-sign", "--ci",
+        "--config", config, cwd=ROOT / "desktop", env=environment)
+    bundled = native_binary().parent / "bundle" / "macos" / APP_NAME
+    try:
+        for directory, _, files in os.walk(bundled / "Contents"):
+            for name in files:
+                source = Path(directory) / name
+                destination = build.contents / source.relative_to(bundled / "Contents")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    finally:
+        discard(bundled)
+    program = build.contents / BACKGROUND_PROGRAM
+    program.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(background_binary(), program)
+    icon = plistlib.loads((build.contents / "Info.plist").read_bytes())["CFBundleIconFile"]
+    helper_resources = build.contents / BACKGROUND_APP / "Contents" / "Resources"
+    helper_resources.mkdir(parents=True)
+    shutil.copyfile(build.contents / "Resources" / icon, helper_resources / icon)
+    _rust_notices(build.contents / "Resources")
+
+
+def build_runtime(build: Build) -> None:
+    """Unpack Python and install the locked third-party wheels into it."""
+    resources = build.contents / "Resources"
+    resources.mkdir(exist_ok=True)
+    python = _unpack_python(resources)
+    site = _site(python, resources)
+    requirements = _requirements(build.work / "runtime.txt", build.target.wheels)
+    _install_wheels(python, site, requirements, build.toolchain.numerical_manifest.parent)
+    compile_library(python, site.parent)
+
+
+def build_feedbax(build: Build) -> None:
+    """Build the Feedbax wheel of the commit and install it into the runtime."""
+    resources = build.contents / "Resources"
+    python = build.contents / PYTHON
+    dist = build.work / "wheel"
+    if dist.exists():
+        discard(dist)
+    run("uv", "build", "--wheel", "--python", python, "--require-hashes",
+        "--build-constraints", ROOT / "desktop" / "build-requirements.txt", "--out-dir", dist)
+    (wheel,) = dist.glob("feedbax-*.whl")
+    name, version, _, _ = parse_wheel_filename(wheel.name)
+    build.feedbax_wheel = {name: {
+        "version": str(version), "filename": wheel.name, "url": wheel.as_uri(), "sha256": sha256(wheel),
+    }}
+    site = _site(python, resources)
+    _install_wheels(python, site, _requirements(build.work / "feedbax.txt", build.feedbax_wheel), dist)
+    run("uv", "pip", "check", "--python", python)
+    compile_library(python, site.parent, site / "feedbax")
+
+
+def build_studio(build: Build) -> None:
+    run("bun", "--bun", "vite", "build", "--outDir", build.contents / "Resources" / "studio",
+        cwd=ROOT / STUDIO_SOURCE, env=dict(os.environ, **STUDIO_ENVIRONMENT))
+
+
+def build_installer(build: Build) -> None:
+    installer = build.contents / "Resources" / "installer"
+    installer.mkdir(parents=True)
+    for script in INSTALLER_SCRIPTS:
+        shutil.copyfile(ROOT / "desktop" / script, installer / script)
+
+
+def build_uv(build: Build) -> None:
+    """Stage the uv binaries; the venue build checks them, or the macOS one before signing, against their pins."""
+    runpod = build.contents / "Resources" / "runpod"
+    runpod.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(build.toolchain.runpod_uv, runpod / "uv")
+    shutil.copy(build.toolchain.studio_uv, build.contents / "Resources" / "uv").chmod(0o755)
+
+
+def build_venue(build: Build) -> None:
+    run(
+        build.contents / PYTHON, "-I", "-B", "-m", "feedbax.desktop.venue_release",
+        ROOT, build.contents / "Resources" / "runpod", build.target.revision, build.toolchain.studio_uv,
+    )
+
+
+def build_release(build: Build) -> None:
+    """Write the files that identify this build: bundle and helper property lists, launch agent and records."""
+    identity = build.identity
+    contents = build.contents
+    info = contents / "Info.plist"
+    document = plistlib.loads(info.read_bytes())
+    document["CFBundleVersion"] = identity.build_number
+    if identity.fixture_name is not None:
+        document["CFBundleName"] = f"Feedbax Studio Fixture {identity.fixture_name}"
+        document["CFBundleDisplayName"] = document["CFBundleName"]
+    info.write_bytes(plistlib.dumps(document))
+    _write_background_activity(contents, identity.bundle_id, identity.version, identity.build_number)
+    resources = contents / "Resources"
+    (resources / "mandible-source.json").write_bytes(json_bytes({
+        "remote": git("remote", "get-url", "origin"), "commit": build.target.revision, "path": STUDIO_SOURCE,
+    }))
+    wheels = build.target.wheels | build.feedbax_wheel
+    (resources / "dependencies.json").write_bytes(json_bytes({
+        "schema": "feedbax.desktop.dependencies.v1",
+        "profile": "mjx-cpu",
+        "python": {"version": PYTHON_VERSION, "url": PYTHON_URL, "sha256": PYTHON_SHA256},
+        "provider": build.numerical,
+        "uv_lock_sha256": sha256(ROOT / "uv.lock"),
+        "wheels": {
+            canonicalize_name(name): {k: v for k, v in item.items() if k != "url" or v.startswith("https:")}
+            for name, item in sorted(wheels.items())
+        },
+    }))
+    shutil.copyfile(ROOT / "LICENSE", resources / "Feedbax-LICENSE")
+
+
+def _write_background_activity(contents: Path, identifier: str, version: str, build: str) -> str:
+    """Write the helper's property list and the launch agent that runs it; the launcher build supplies its files."""
+    helper_contents = contents / BACKGROUND_APP / "Contents"
+    icon = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIconFile"]
+    (helper_contents / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": background_identifier(identifier),
+        "CFBundleExecutable": BACKGROUND_EXECUTABLE,
+        "CFBundleName": BACKGROUND_NAME,
+        "CFBundleDisplayName": BACKGROUND_NAME,
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": build,
+        "CFBundleIconFile": icon,
+        "LSMinimumSystemVersion": MINIMUM_MACOS,
+        "LSUIElement": True,
+    }))
+    label = background_identifier(identifier)
+    relative = f"Library/LaunchAgents/{label}.plist"
+    path = contents / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(plistlib.dumps({
+        "Label": label,
+        "BundleProgram": f"Contents/{BACKGROUND_PROGRAM}",
+        "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False},
+        "ExitTimeOut": 45,
+    }))
+    return relative
+
+
+class Stages:
+    """Seconds spent in each named stage of a build."""
+
+    def __init__(self) -> None:
+        self.seconds: dict[str, float] = {}
+        self.start = time.monotonic()
+
+    @contextmanager
+    def __call__(self, name: str) -> Iterator[None]:
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            self.seconds[name] = round(self.seconds.get(name, 0.0) + time.monotonic() - start, 2)
+
+    def total(self) -> float:
+        return round(time.monotonic() - self.start, 2)
+
+
+@dataclass(frozen=True)
+class Base:
+    """A staged release whose components a build may keep."""
+
+    bundle: Path
+    manifest: dict[str, Any]
+
+    @classmethod
+    def load(cls, directory: Path | None, bundle_id: str) -> Base | None:
+        """The staged release at `directory`, if it is one this build can start from."""
+        if directory is None:
+            return None
+        bundle = directory / STAGED_BUNDLE
+        path = bundle / "Contents" / MANIFEST
+        if not path.is_file():
+            return None
+        manifest = json.loads(path.read_bytes())
+        if manifest.get("schema") != RELEASE_SCHEMA or manifest.get("bundle_id") != bundle_id:
+            return None
+        return cls(bundle, manifest)
+
+
+def _unsign(contents: Path) -> None:
+    for signed in (MANIFEST, "_CodeSignature", f"{BACKGROUND_APP}/Contents/_CodeSignature"):
+        if (contents / signed).exists():
+            discard(contents / signed)
+
+
+def package(
+    output: Path, base_directory: Path | None, identity: Identity, toolchain: Toolchain, native_timeout: int,
+) -> dict[str, Any]:
+    """Build the staged release of the checkout's commit into `output` and return its build record."""
+    output = output.resolve()
     if output.exists():
         raise FileExistsError(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".studio-package-", dir=output.parent) as temporary:
-        stage = Path(temporary)
-        wheels, numerical = _release_wheels(stage, manifest_path)
-        expected = native_inputs() | native_binary_hashes()
-        if json.loads(NATIVE_RECEIPT.read_bytes()) != expected:
-            raise ValueError("native input or binary changed; run the native build phase")
-        config = json.dumps({
-            "identifier": identifier, "version": version,
-            "bundle": {"macOS": {"bundleVersion": args.build_number}},
-        })
-        run(*TAURI, "bundle", "--target", TARGET, "--bundles", "app", "--no-sign", "--ci",
-            "--config", config, cwd=DESKTOP, env=native_environment())
-        app = stage / APP_NAME
-        (NATIVE_BINARY.parent / "bundle" / "macos" / APP_NAME).rename(app)
+    stages = Stages()
+    stage = Path(tempfile.mkdtemp(prefix=".studio-package-", dir=output.parent))
+    try:
+        work = stage / "work"
+        work.mkdir()
+        app = stage / STAGED_BUNDLE
         contents = app / "Contents"
-        if fixture:
-            info = contents / "Info.plist"
-            document = plistlib.loads(info.read_bytes())
-            document["CFBundleName"] = f"Feedbax Studio Fixture {args.fixture_name}"
-            document["CFBundleDisplayName"] = document["CFBundleName"]
-            info.write_bytes(plistlib.dumps(document))
-        resources = contents / "Resources"
-        resources.mkdir(exist_ok=True)
-        installer = resources / "installer"
-        installer.mkdir()
-        for script in ("install.py", "seal.py"):
-            shutil.copyfile(DESKTOP / script, installer / script)
-        studio = resources / "studio"
-        run("bun", "--bun", "vite", "build", "--outDir", studio, cwd=ROOT / STUDIO_SOURCE,
-            env=dict(os.environ, VITE_FEEDBAX_DESKTOP="1"))
-        (resources / "mandible-source.json").write_bytes(json_bytes({
-            "remote": git("remote", "get-url", "origin"), "commit": revision, "path": STUDIO_SOURCE,
-        }))
-        dependencies = _package_python(resources, stage, manifest_path.parent, wheels, numerical)
-        (resources / "dependencies.json").write_bytes(json_bytes(dependencies))
-        run(
-            contents / PYTHON, "-I", "-B", "-m", "feedbax.desktop.venue_release",
-            ROOT, resources / "runpod", revision, args.runpod_uv.resolve(strict=True),
-            args.studio_uv.resolve(strict=True),
+        with stages("keys"):
+            target = resolve_target(work, identity, toolchain)
+        base = Base.load(base_directory, identity.bundle_id)
+        present: dict[str, str] = {}
+        with stages("clone"):
+            if base is None:
+                contents.mkdir(parents=True)
+            else:
+                clone(base.bundle, app)
+                _unsign(contents)
+                present = {name: component["key"] for name, component in base.manifest["components"].items()}
+        kept = set(present)
+        build = Build(
+            contents, work, identity, toolchain, target,
+            _numerical_wheels(toolchain.numerical_manifest, target.wheels),
         )
-        _rust_notices(resources)
-        launch_agent = _write_background_activity(contents, identifier, version, args.build_number)
-        shutil.copyfile(ROOT / "LICENSE", resources / "Feedbax-LICENSE")
+        builders: dict[str, Callable[[Build], None]] = {
+            "launcher": lambda build: build_launcher(build, native_timeout),
+            "runtime": build_runtime, "feedbax": build_feedbax, "studio": build_studio,
+            "installer": build_installer, "uv": build_uv, "venue": build_venue, "release": build_release,
+        }
+        built: set[str] = set()
+        passes = 0
+        while True:
+            passes += 1
+            for name in builders:
+                if name not in COMMIT_BOUND and present.get(name) == build.target.keys[name]:
+                    continue
+                if name != "release":
+                    for root in component_roots(contents, name):
+                        discard(root)
+                kept.discard(name)
+                with stages(name):
+                    builders[name](build)
+                present[name] = build.target.keys[name]
+                built.add(name)
+            # A component is kept only if its inputs still have the key it was built for; otherwise another pass
+            # builds it and the commit-bound components for the checkout's new commit.
+            with stages("keys"):
+                after = resolve_target(work, identity, toolchain)
+            if after.revision == build.target.revision and after.keys == build.target.keys:
+                break
+            build.target = after
+            build.numerical = _numerical_wheels(toolchain.numerical_manifest, after.wheels)
+        native_build = build.native_build if "launcher" not in kept else base.manifest["native_build"]
         manifest = {
-            "schema": RELEASE_SCHEMA, "service_protocol": 1, "bundle_id": identifier,
-            "version": version, "build_number": args.build_number, "source_commit": revision,
+            "schema": RELEASE_SCHEMA, "service_protocol": 1, "bundle_id": identity.bundle_id,
+            "version": identity.version, "build_number": identity.build_number,
+            "source_commit": build.target.revision,
             "platform": {"architecture": "arm64", "minimum_macos": MINIMUM_MACOS},
-            "native_build": expected,
+            "native_build": native_build,
             "tooling": {
                 "bun": run("bun", "--version", capture=True).strip(),
                 "uv": run("uv", "--version", capture=True).strip(),
             },
-            "dependency_manifest_sha256": sha256(resources / "dependencies.json"),
+            "dependency_manifest_sha256": sha256(contents / "Resources" / "dependencies.json"),
             "resources": {
                 "launcher": LAUNCHER, "python": PYTHON, "studio": "Resources/studio",
-                "dependencies": "Resources/dependencies.json", "launch_agent": launch_agent,
+                "dependencies": "Resources/dependencies.json",
+                "launch_agent": f"Library/LaunchAgents/{background_identifier(identity.bundle_id)}.plist",
                 "background_activity": BACKGROUND_PROGRAM,
                 "installer": "Resources/installer",
                 "runpod_environment": "Resources/runpod/environment.json",
@@ -564,18 +812,32 @@ def package(args: argparse.Namespace) -> None:
                 "runpod_uv": "Resources/runpod/uv",
                 "uv": "Resources/uv",
             },
-        } | fixture
-        if clean_revision() != revision:
-            raise ValueError("source revision changed during packaging")
-        if checked_window_shell() != expected["inputs"][WINDOW_SHELL]:
-            raise ValueError("shared window shell pin changed during packaging")
-        archive = stage / "Feedbax-Studio-macos-arm64.zip"
-        receipt = _write_release_archive(app, archive, manifest, args.signing_identity)
-        result = stage / "release"
-        result.mkdir()
-        archive.rename(result / archive.name)
-        (result / "receipt.json").write_bytes(json_bytes(receipt))
-        result.rename(output)
+        }
+        if identity.fixture_name is not None:
+            manifest["fixture_root"] = str(fixture_root(identity.fixture_name))
+            # A fixture is removed with its folder, including the read-only venue snapshot.
+            for directory, _, _ in os.walk(app, followlinks=False):
+                allow_owner_write(Path(directory))
+        with stages("seal"):
+            records = components_records(base.manifest) if kept else {}
+            seal(app, manifest, identity.signing_identity, build.target.keys, {name: records[name] for name in kept})
+        with stages("verify"):
+            receipt = verify(app)
+        discard(work)
+        record = {
+            "schema": BUILD_SCHEMA, "commit": build.target.revision,
+            "base": base.manifest["source_commit"] if base is not None else None,
+            "built": [name for name in COMPONENTS if name in built],
+            "kept": [name for name in COMPONENTS if name in kept],
+            "passes": passes, "seconds": stages.seconds, "total_seconds": stages.total(),
+        }
+        (stage / "receipt.json").write_bytes(json_bytes(receipt))
+        (stage / "build.json").write_bytes(json_bytes(record))
+        stage.rename(output)
+        return record
+    finally:
+        if stage.exists():
+            discard(stage)
 
 
 def main() -> None:
@@ -584,16 +846,18 @@ def main() -> None:
     sub.add_parser("icons")
     wheels = sub.add_parser("wheels")
     wheels.add_argument("--cache", type=Path, required=True)
-    native = sub.add_parser("native")
-    native.add_argument("--timeout", type=int, default=180)
-    bundle = sub.add_parser("bundle")
+    keys = sub.add_parser("keys", help="print the key of each component of the checkout's commit")
+    bundle = sub.add_parser("build")
     bundle.add_argument("--output", type=Path, required=True)
-    bundle.add_argument("--build-number", required=True)
-    bundle.add_argument("--signing-identity", required=True)
-    bundle.add_argument("--fixture-name")
-    bundle.add_argument("--numerical-manifest", type=Path, required=True)
-    bundle.add_argument("--runpod-uv", type=Path, required=True)
-    bundle.add_argument("--studio-uv", type=Path, required=True)
+    bundle.add_argument("--base", type=Path, help="a staged release whose unchanged components are kept")
+    bundle.add_argument("--native-timeout", type=int, default=180)
+    for command in (keys, bundle):
+        command.add_argument("--build-number", required=True)
+        command.add_argument("--signing-identity", required=True)
+        command.add_argument("--fixture-name")
+        command.add_argument("--numerical-manifest", type=Path, required=True)
+        command.add_argument("--runpod-uv", type=Path, required=True)
+        command.add_argument("--studio-uv", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "icons":
         ensure_icons()
@@ -603,11 +867,17 @@ def main() -> None:
         return
     if sys.platform != "darwin" or platform.machine() != "arm64":
         parser.error("packaging requires macOS on Apple Silicon")
-    SCRATCH.mkdir(exist_ok=True)
-    if args.action == "native":
-        build_native(args.timeout)
-    else:
-        package(args)
+    identity = Identity.resolve(args.build_number, args.signing_identity, args.fixture_name)
+    toolchain = Toolchain(
+        args.numerical_manifest.resolve(strict=True), args.runpod_uv.resolve(strict=True),
+        args.studio_uv.resolve(strict=True),
+    )
+    if args.action == "keys":
+        with tempfile.TemporaryDirectory() as work:
+            print(json.dumps(resolve_target(Path(work), identity, toolchain).keys, sort_keys=True))
+        return
+    scratch().mkdir(exist_ok=True)
+    print(json.dumps(package(args.output, args.base, identity, toolchain, args.native_timeout), sort_keys=True))
 
 
 if __name__ == "__main__":
