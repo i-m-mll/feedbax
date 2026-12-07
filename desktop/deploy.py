@@ -87,6 +87,19 @@ class Inputs:
         )
 
 
+def package(root: Path, output: Path, inputs: Inputs, build_number: str, fixture: str | None = None) -> None:
+    """Build the native resources and bundle the release of `root`'s checkout into `output`."""
+    packager = root / "desktop" / "package.py"
+    subprocess.run([*PACKAGER, packager, "native", "--timeout", "3600"], cwd=root, check=True, timeout=3700)
+    subprocess.run(
+        [*PACKAGER, packager, "bundle", "--output", output, "--build-number", build_number,
+         *(("--fixture-name", fixture) if fixture else ()),
+         "--numerical-manifest", inputs.numerical_manifest, "--runpod-uv", inputs.runpod_uv,
+         "--studio-uv", inputs.studio_uv, "--signing-identity", inputs.signing_identity],
+        cwd=root, check=True, timeout=1800,
+    )
+
+
 def _signing_identity() -> str:
     """Return the fingerprint of the one valid Apple Development identity of the declared team."""
     valid = dict(re.findall(
@@ -185,16 +198,9 @@ class Effects:
             return release
         if release.directory.exists():
             _discard_stage(release.directory)
-        inputs = Inputs.resolve(self.root, self.cache)
-        package = self.root / "desktop" / "package.py"
-        subprocess.run([*PACKAGER, package, "native", "--timeout", "3600"], cwd=self.root, check=True, timeout=3700)
-        subprocess.run(
-            [*PACKAGER, package, "bundle", "--output", release.directory,
-             "--build-number", git(self.root, "rev-list", "--count", target),
-             "--numerical-manifest", inputs.numerical_manifest, "--runpod-uv", inputs.runpod_uv,
-             "--studio-uv", inputs.studio_uv,
-             "--signing-identity", inputs.signing_identity],
-            cwd=self.root, check=True, timeout=1800,
+        package(
+            self.root, release.directory, Inputs.resolve(self.root, self.cache),
+            git(self.root, "rev-list", "--count", target),
         )
         return release
 
