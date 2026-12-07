@@ -59,6 +59,7 @@ from feedbax.contracts.artifact_custody import ContentObjectRef, PortableContent
 from feedbax.contracts.execution_target import (
     CloseWhenIdle, ExecutionTargets, HostRuntime, KeepOpen, LocalTarget, LocalTargetProfile, OffTarget, OpeningObservation, ReadyTarget,
     SessionTarget, SessionTargetProfile, TargetOption, TargetRealization, UnreachableTarget,
+    NoAccountTarget,
 )
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument
 from feedbax.contracts.figure_document import (
@@ -253,6 +254,14 @@ from feedbax.contracts.jobs import (
     StudioSpendingBudget,
     StudioSpendingEveryRun,
     StudioSpendingGrant,
+    RunPodAccountCandidate,
+    RunPodAccountConnect,
+    RunPodAccountConnected,
+    RunPodAccountFacts,
+    RunPodAccountNone,
+    RunPodAccountOutcome,
+    RunPodAccountProblem,
+    RunPodKeyMethod,
     StudioMachineQuote,
     StudioMachineQuoteRow,
     StudioPlanStructure,
@@ -535,7 +544,7 @@ NONE_TYPE = type(None)
 
 JOB_MODELS = (
     KeepOpen, CloseWhenIdle, HostRuntime, LocalTargetProfile, SessionTargetProfile, LocalTarget, TargetRealization, SessionTarget,
-    ReadyTarget, OffTarget, UnreachableTarget, TargetOption, ExecutionTargets, OpeningObservation,
+    ReadyTarget, OffTarget, UnreachableTarget, NoAccountTarget, TargetOption, ExecutionTargets, OpeningObservation,
     JobError,
     JobOutcome,
     JobProgress,
@@ -586,6 +595,14 @@ JOB_MODELS = (
     StudioSpendingBudget,
     StudioSpendingEveryRun,
     StudioSpendingGrant,
+    RunPodAccountCandidate,
+    RunPodAccountConnect,
+    RunPodAccountConnected,
+    RunPodAccountFacts,
+    RunPodAccountNone,
+    RunPodAccountOutcome,
+    RunPodAccountProblem,
+    RunPodKeyMethod,
     StudioMachineQuote,
     StudioMachineQuoteRow,
     StudioPlanStructure,

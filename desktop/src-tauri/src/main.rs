@@ -246,6 +246,21 @@ impl Windows {
     }
 }
 
+/// The pages outside Studio that a window may link to; each opens in the default browser.
+const EXTERNAL_PAGES: [&str; 1] = ["https://console.runpod.io/user/settings"];
+
+/// A new window opens nothing in Studio: a page it may link to opens in the default browser.
+fn open_external<R: tauri::Runtime>(url: &Url) -> NewWindowResponse<R> {
+    if EXTERNAL_PAGES.contains(&url.as_str()) {
+        use objc2_app_kit::NSWorkspace;
+        use objc2_foundation::{NSString, NSURL};
+        if let Some(page) = NSURL::URLWithString(&NSString::from_str(url.as_str())) {
+            NSWorkspace::sharedWorkspace().openURL(&page);
+        }
+    }
+    NewWindowResponse::Deny
+}
+
 fn open_path(url: &Url) -> Option<PathBuf> {
     if url.scheme() != "file" || url.has_host() || url.query().is_some() || url.fragment().is_some()
     {
@@ -284,7 +299,7 @@ fn status_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                 }
             }
         })
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(|url, _| open_external(&url))
         .build()
 }
 
@@ -460,7 +475,7 @@ fn create_project(
                 && (url.path() == CONNECT_PATH || studio_menu::is_project_route(url, &shown_id))
                 || interface_notes::is_bridge(&navigating, url)
         })
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(|url, _| open_external(&url))
         .on_page_load(move |window, page| match page.event() {
             tauri::webview::PageLoadEvent::Started => {
                 studio_menu::clear(window.app_handle(), window.label(), false);
@@ -644,7 +659,7 @@ fn show_start(app: &AppHandle, ticket: &Ticket, storage_id: [u8; 16]) -> tauri::
                 None => url.path() == CONNECT_PATH,
             }
         })
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(|url, _| open_external(&url))
         .build()
         .inspect_err(|_| studio_menu::clear(app, START_LABEL, true))?;
     focus(&window)

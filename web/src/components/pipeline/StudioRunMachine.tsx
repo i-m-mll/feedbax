@@ -40,6 +40,7 @@ interface MachineChoice {
 }
 
 function profileState(profileId: string, availability: TargetOption['availability'], sessions: readonly StudioRemoteSession[]) {
+  if (availability.state === 'no_account') return { state: 'off' as const, detail: studioName('runpodAccount') };
   if (availability.state !== 'ready') return { state: availability.state, detail: availability.reason };
   const mine = sessions.filter((session) => session.profile === profileId);
   const session = busyStates.map((state) => mine.find((candidate) => candidate.state === state)).find(Boolean);
