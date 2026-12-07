@@ -52,7 +52,7 @@ from seal import (
     allow_owner_write,
     background_identifier,
     clone,
-    component_records,
+    components_records,
     component_roots,
     discard,
     fixture_root,
@@ -808,10 +808,8 @@ def package(
             for directory, _, _ in os.walk(app, followlinks=False):
                 allow_owner_write(Path(directory))
         with stages("seal"):
-            seal(
-                app, manifest, identity.signing_identity, build.target.keys,
-                {name: component_records(base.manifest, name) for name in kept},
-            )
+            records = components_records(base.manifest) if kept else {}
+            seal(app, manifest, identity.signing_identity, build.target.keys, {name: records[name] for name in kept})
         with stages("verify"):
             receipt = verify(app)
         discard(work)

@@ -125,20 +125,21 @@ def component_roots(contents: Path, name: str) -> list[Path]:
     return found
 
 
-def component_records(manifest: Mapping[str, Any], name: str) -> dict[str, dict[str, Any]]:
-    """The inventory and native records of one component of a sealed manifest."""
-    return {
-        kind: {path: record for path, record in manifest[kind].items() if component_root(path)[0] == name}
-        for kind in ("inventory", "native")
-    }
+def components_records(manifest: Mapping[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
+    """The inventory and native records of each component of a sealed manifest."""
+    return _grouped(manifest["inventory"], manifest["native"])
 
 
-def _component_digests(inventory: Mapping[str, Any], native: Mapping[str, Any]) -> dict[str, str]:
+def _grouped(inventory: Mapping[str, Any], native: Mapping[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
     grouped: dict[str, dict[str, dict[str, Any]]] = {name: {"inventory": {}, "native": {}} for name in COMPONENTS}
     for kind, records in (("inventory", inventory), ("native", native)):
         for path, record in records.items():
             grouped[component_root(path)[0]][kind][path] = record
-    return {name: hashlib.sha256(json_bytes(records)).hexdigest() for name, records in grouped.items()}
+    return grouped
+
+
+def _component_digests(inventory: Mapping[str, Any], native: Mapping[str, Any]) -> dict[str, str]:
+    return {name: hashlib.sha256(json_bytes(records)).hexdigest() for name, records in _grouped(inventory, native).items()}
 
 
 _CLONE_NOFOLLOW = 0x0001
@@ -195,24 +196,34 @@ def _unsealed(relative: str) -> bool:
 
 def _files(contents: Path) -> list[tuple[str, Path]]:
     """Every non-directory entry beneath `contents`, by relative path."""
-    entries = []
-    for directory, names, files in os.walk(contents):
-        base = Path(directory)
-        for name in files + [name for name in names if (base / name).is_symlink()]:
-            path = base / name
-            entries.append((path.relative_to(contents).as_posix(), path))
-    return sorted(entries)
+    entries: list[tuple[str, Path]] = []
+
+    def walk(directory: str, prefix: str) -> None:
+        with os.scandir(directory) as found:
+            for entry in found:
+                relative = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    walk(entry.path, relative + "/")
+                else:
+                    entries.append((relative, Path(entry.path)))
+
+    walk(str(contents), "")
+    return entries
 
 
 def _record(contents: Path, relative: str, path: Path) -> dict[str, Any]:
-    info = path.lstat()
+    info = os.lstat(path)
     if stat.S_ISLNK(info.st_mode):
         target = os.readlink(path)
         if Path(target).is_absolute() or not path.resolve(strict=True).is_relative_to(contents):
             raise ValueError(f"payload symlink leaves the installed release: {relative}")
         return {"link": target}
     if stat.S_ISREG(info.st_mode):
-        return {"sha256": sha256(path), "size": info.st_size, "mode": stat.S_IMODE(info.st_mode)}
+        digest = hashlib.sha256()
+        with open(path, "rb", buffering=0) as stream:
+            while block := stream.read(1 << 20):
+                digest.update(block)
+        return {"sha256": digest.hexdigest(), "size": info.st_size, "mode": stat.S_IMODE(info.st_mode)}
     raise ValueError(f"unsupported payload entry {relative}")
 
 
