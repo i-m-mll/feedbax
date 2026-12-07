@@ -1,5 +1,6 @@
 """Exercise local packaging inputs without building or signing a release."""
 
+import hashlib
 import importlib
 from importlib.util import source_from_cache
 import json
@@ -337,7 +338,7 @@ class FakeToolchain:
                 return str(Path(python).parents[1] / "lib" / "python3.12" / "site-packages")
             case (python, "-I", "-B", "-m", "compileall", *_) if python.endswith("python3.12"):
                 pass
-            case (python, "-I", "-B", "-m", "feedbax.desktop.venue_release", _, runpod, revision, _):
+            case (python, "-I", "-B", "-c", _, _, _, runpod, revision, _) if python.endswith("python3.12"):
                 (Path(runpod) / "source").mkdir()
                 (Path(runpod) / "source" / "commit").write_text(revision)
                 (Path(runpod) / "environment.json").write_text(revision)
@@ -462,6 +463,7 @@ def staged_build(desktop_package, tmp_path, monkeypatch):
         output = tmp_path / "releases" / name
         record = desktop_package.package(
             output, base and tmp_path / "releases" / base, identity, toolchain, native_timeout=10,
+            runtime_cache=tmp_path / "runtime-cache",
         )
         manifest = json.loads((output / seal.STAGED_BUNDLE / "Contents" / seal.MANIFEST).read_bytes())
         return record | {"manifest": manifest, "contents": output / seal.STAGED_BUNDLE / "Contents"}
@@ -510,6 +512,34 @@ def test_a_build_from_a_base_rebuilds_and_signs_only_what_changed(staged_build):
     assert len(_started(tools, *VITE)) == 1 and not _started(tools, *NATIVE_BUILDS)
     assert tools.installed == [{"feedbax"}]
     assert (web_only["contents"] / "Resources/studio/index.html").read_text() == tools.objects["web"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
+def test_build_steps_run_the_python_of_one_cached_runtime_per_key(staged_build, tmp_path):
+    tools, build = staged_build
+    seal = seal_module()
+    cache = tmp_path / "runtime-cache"
+    first = build("first")
+
+    def pythons() -> set[Path]:
+        return {Path(call[0]).parents[1] for call in tools.calls if call[0].endswith("python3.12")}
+
+    tools.change("feedbax")
+    build("python-only", base="first")
+    (entry,) = cache.iterdir()
+    assert entry.name == first["manifest"]["components"]["runtime"]["key"]
+    assert pythons() == {entry / "Contents/Resources/python"}
+    inode = entry.stat().st_ino
+
+    tools.change("feedbax")
+    build("again", base="python-only")
+    assert pythons() == {entry / "Contents/Resources/python"} and entry.stat().st_ino == inode
+
+    tools.pylock = tools.pylock.replace(hashlib.sha256(b"numpy").hexdigest(), "0" * 64)
+    runtime = build("new-runtime", base="again")
+    (replaced,) = cache.iterdir()
+    assert replaced.name == runtime["manifest"]["components"]["runtime"]["key"] != entry.name
+    assert (replaced / "Contents/Info.plist").is_file() and (runtime["contents"] / seal.RUNTIME_BUNDLE).is_dir()
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="APFS clones")
