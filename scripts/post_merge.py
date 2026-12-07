@@ -1,10 +1,11 @@
 """Run a job after every merge to develop: detached, one at a time, on the newest commit.
 
-A consumer declares a `Job` and gives it two entry points. The post-merge hook calls `trigger`, which
-records the merge and a request, then starts the job's command in its own session. That command calls
-`serve` with the job's work: `serve` holds the job's lock for one run at develop's head, files missed
-triggers and failures in the ledger, and when a later request is waiting at its end, starts the job's
-command again, so the next run is a new process of the newest code.
+The post-merge hook's first entry runs `post_merge.py record`, which appends one line to the shared hook
+record before the hook syncs dependencies. A consumer declares a `Job` and gives it two entry points. A
+later hook entry calls `trigger`, which leaves a request and starts the job's command in its own session.
+That command calls `serve` with the job's work: `serve` holds the job's lock for one run at develop's head,
+files missed hook runs and failures in the ledger, and when a later request is waiting at its end, starts
+the job's command again, so the next run is a new process of the newest code.
 
 A run sees a later request through `Run.requested` and `Run.wait`. `Run.command` runs a command that ends,
 with its process group, when a request arrives; a job that must finish what it is doing uses plain
@@ -15,6 +16,7 @@ Only the standard library is used, so a job's entry points start without importi
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import json
 import os
@@ -32,8 +34,8 @@ from pathlib import Path
 from typing import Protocol
 
 BRANCH = "refs/heads/develop"
-TRIGGER_GRACE_SECONDS = 600
-"""How long after a merge lands its trigger may still be pending: the hook runs earlier entries first."""
+RECORD_GRACE_SECONDS = 60
+"""How long the newest movement of develop is left out of the count while its hook may not have recorded."""
 TERMINATE_SECONDS = 5
 GIT_SECONDS = 60
 STARTED = "FEEDBAX_POST_MERGE_STARTED"
@@ -65,19 +67,25 @@ class MandibleLedger:
             )
 
 
+def hook_record() -> Path:
+    """The record of post-merge hook runs, shared by every job."""
+    return Path.home() / ".cache" / "feedbax-post-merge" / "hooks.jsonl"
+
+
 @dataclass(frozen=True)
 class Job:
     """A job that follows merges to develop.
 
-    `title` names the job in the ledger. `state` is the job's own directory: its lock, request, trigger
-    record and log. `command` starts the job's process from the root checkout; relative paths in it are
-    relative to the root.
+    `title` names the job in the ledger. `state` is the job's own directory: its lock, request, the
+    movement of develop it last reconciled to, and its log. `command` starts the job's process from the
+    root checkout; relative paths in it are relative to the root. `hooks` is the shared hook record.
     """
 
     title: str
     state: Path
     command: tuple[str, ...]
     ledger: Ledger = field(default_factory=MandibleLedger)
+    hooks: Path = field(default_factory=hook_record)
 
     @property
     def log(self) -> Path:
@@ -86,10 +94,6 @@ class Job:
     @property
     def request(self) -> Path:
         return self.state / "request"
-
-    @property
-    def triggers(self) -> Path:
-        return self.state / "triggers.jsonl"
 
     @property
     def reconciled(self) -> Path:
@@ -109,18 +113,31 @@ def develop(root: Path) -> str:
     return git(root, "rev-parse", f"{BRANCH}^{{commit}}")
 
 
-def trigger(job: Job, cwd: Path) -> bool:
-    """Record a merge to develop and start the job; False, doing nothing, outside the root on develop."""
+def _root_on_develop(cwd: Path) -> Path | None:
     root = repository(cwd)
     head = subprocess.run(
         ["git", "symbolic-ref", "-q", "HEAD"], cwd=cwd, capture_output=True, text=True, timeout=GIT_SECONDS,
     ).stdout.strip()
-    if head != BRANCH or cwd.resolve() != root.resolve():
+    return root if head == BRANCH and cwd.resolve() == root.resolve() else None
+
+
+def record(cwd: Path, hooks: Path) -> bool:
+    """Record that the post-merge hook ran in the root checkout on develop; False, doing nothing, elsewhere."""
+    root = _root_on_develop(cwd)
+    if root is None:
+        return False
+    hooks.parent.mkdir(parents=True, exist_ok=True)
+    with hooks.open("a") as output:
+        output.write(json.dumps({"time": time.time(), "commit": git(root, "rev-parse", "HEAD")}) + "\n")
+    return True
+
+
+def trigger(job: Job, cwd: Path) -> bool:
+    """Leave a request and start the job; False, doing nothing, outside the root checkout on develop."""
+    root = _root_on_develop(cwd)
+    if root is None:
         return False
     job.state.mkdir(parents=True, exist_ok=True)
-    record = {"commit": git(root, "rev-parse", "HEAD"), "time": time.time()}
-    with job.triggers.open("a") as triggers:
-        triggers.write(json.dumps(record) + "\n")
     job.request.touch()
     _start(job, root)
     return True
@@ -325,44 +342,74 @@ def _once(job: Job, root: Path, work: Callable[[Run], None], now: float) -> Done
 
 
 @dataclass(frozen=True)
-class Merge:
+class Movement:
+    """One move of develop, from its reflog."""
+
     commit: str
-    landed: float
-    subject: str
+    time: float
 
 
-def missed(root: Path, since: str, head: str, recorded: set[str], now: float) -> tuple[list[Merge], str]:
-    """Return the merges in `since..head` that ran no trigger, and the commit checked up to.
+def movements(root: Path) -> list[Movement]:
+    """Return the moves of develop, oldest first."""
+    lines = git(root, "reflog", "show", "--date=unix", "--format=%H %gd", BRANCH).splitlines()
+    return [Movement(commit, float(selector.rsplit("@{", 1)[1].rstrip("}")))
+            for commit, selector in (line.split(" ", 1) for line in reversed(lines))]
 
-    A merge is checked once its trigger is recorded or it landed more than the grace period ago; the
-    check stops at the first merge still within it.
+
+@dataclass(frozen=True)
+class Missed:
+    since: Movement
+    until: Movement
+    moves: int
+    runs: int
+
+
+def missed(moves: Sequence[Movement], runs: Sequence[float], since: Movement, now: float,
+           ) -> tuple[Missed | None, Movement]:
+    """Compare the moves of develop after `since` with the hook runs recorded for them.
+
+    A run counts for the newest move at or before it. The newest move is left out while it is younger
+    than the grace period, with any run already recorded for it. Returns the shortfall, if any, and the
+    move counted up to.
     """
-    log = git(root, "log", "--first-parent", "--merges", "--reverse", "--format=%H %ct %s", f"{since}..{head}")
-    found, reached = [], since
-    for line in log.splitlines():
-        commit, landed, subject = line.split(" ", 2)
-        merge = Merge(commit, float(landed), subject)
-        if commit not in recorded:
-            if now - merge.landed < TRIGGER_GRACE_SECONDS:
-                break
-            found.append(merge)
-        reached = commit
-    return found, reached
+    later = [move for move in moves if move.time > since.time]
+    if later and now - later[-1].time < RECORD_GRACE_SECONDS:
+        later = later[:-1]
+    if not later:
+        return None, since
+    end = next((move.time for move in moves if move.time > later[-1].time), float("inf"))
+    counted = sum(1 for run in runs if later[0].time <= run < end)
+    shortfall = Missed(since, later[-1], len(later), counted) if counted < len(later) else None
+    return shortfall, later[-1]
 
 
 def _report_missed(job: Job, root: Path, now: float) -> None:
-    head = develop(root)
+    moves = movements(root)
     if not job.reconciled.exists():
-        job.reconciled.write_text(head)
+        _reconcile(job, moves[-1])
         return
-    recorded = {json.loads(line)["commit"] for line in job.triggers.read_text().splitlines()} \
-        if job.triggers.exists() else set()
-    found, reached = missed(root, job.reconciled.read_text().strip(), head, recorded, now)
-    if found:
-        lines = "\n".join(f"- {merge.commit[:9]} {merge.subject}" for merge in found)
+    stored = json.loads(job.reconciled.read_text())
+    runs = [json.loads(line)["time"] for line in job.hooks.read_text().splitlines()] if job.hooks.exists() else []
+    shortfall, reached = missed(moves, runs, Movement(stored["commit"], stored["time"]), now)
+    if shortfall is not None:
         job.ledger.file(
             f"{job.title} was not triggered by a merge to develop",
-            f"These merges to develop did not run the post-merge trigger of {job.title}:\n\n{lines}",
+            f"develop moved {shortfall.moves} times in {shortfall.since.commit[:9]}..{shortfall.until.commit[:9]}, "
+            f"and the post-merge hook recorded {shortfall.runs} runs for them.",
         )
-    job.reconciled.write_text(reached)
+    _reconcile(job, reached)
 
+
+def _reconcile(job: Job, move: Movement) -> None:
+    job.reconciled.write_text(json.dumps({"commit": move.commit, "time": move.time}))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Record a run of the post-merge hook.")
+    parser.add_argument("action", choices=("record",))
+    parser.parse_args()
+    record(Path.cwd(), hook_record())
+
+
+if __name__ == "__main__":
+    main()
