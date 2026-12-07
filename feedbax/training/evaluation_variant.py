@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pydantic import TypeAdapter, ValidationError
 
+from feedbax._frozen_json import FrozenObject
+from feedbax._recent import Recent
 from feedbax.contracts.base import validation_failures
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.expression_values import Problem
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
@@ -28,10 +32,12 @@ _MANAGED_TASK = TypeAdapter(TaskDocument | PythonTaskSelection)
 
 @dataclass(frozen=True)
 class EvaluationVariant:
+    """A source graph and Task with an Evaluate's variation applied: shared by every row that applies it, so read-only."""
+
     graph: GraphSpec
     task: TaskDocument | PythonTaskSelection
-    source_overrides: dict[str, float]
-    edit_origins: dict[tuple[str, ...], str] = field(compare=False)
+    source_overrides: Mapping[str, float]
+    edit_origins: Mapping[tuple[str, ...], str] = field(compare=False)
 
     def edit_location(self, model_path: str) -> str | None:
         """Trace a resolved graph diagnostic back to the contributing edit."""
@@ -148,11 +154,27 @@ def resolve_evaluation_task(
     return task
 
 
+VARIANTS: Recent[tuple, EvaluationVariant] = Recent(256)
+"""Variants by the content of their source graph, Task and variation, so that rows which apply one share its graph and
+Task, and key them by identity."""
+
+
 def resolve_evaluation_variant(
     graph: GraphSpec, task: TaskDocument | PythonTaskSelection, patches: VariationEdits,
     *, components: ComponentRegistry,
 ) -> EvaluationVariant:
-    """Apply the existing project patch grammar with a bounded compatibility policy."""
+    """Apply the existing project patch grammar with a bounded compatibility policy, once for each distinct input."""
+    key = (components, content_key(graph), content_key(task), content_key(patches))
+    if (variant := VARIANTS.get(key)) is None:
+        variant = _resolve_evaluation_variant(graph, task, patches, components=components)
+        VARIANTS.put(key, variant)
+    return variant
+
+
+def _resolve_evaluation_variant(
+    graph: GraphSpec, task: TaskDocument | PythonTaskSelection, patches: VariationEdits,
+    *, components: ComponentRegistry,
+) -> EvaluationVariant:
     graph_payload, wire_ids = _addressable_graph(graph)
     payload = {"graph": graph_payload}
     overrides: dict[str, float] = {}
@@ -274,4 +296,4 @@ def resolve_evaluation_variant(
     present = {signal.id for signal in replacement.signals} if isinstance(replacement, TaskDocument) else set()
     if required - present:
         raise CannotRun("/params/variation", "A generated intervention input has no bound Task signal.")
-    return EvaluationVariant(variant, replacement, overrides, edit_origins)
+    return EvaluationVariant(variant, replacement, FrozenObject(overrides), FrozenObject(edit_origins))

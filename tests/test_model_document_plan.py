@@ -24,7 +24,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.studio_place import StudioModelPlace
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENT_BATCHES
 from feedbax.contracts.expression_values import LENGTH, TIME, ValueBase, ValueType
-from feedbax.contracts.graph import StudioTaskBindingSpec
+from feedbax.contracts.graph import GraphSpec, StudioTaskBindingSpec
 from feedbax.examples import load_shipped_projects
 from feedbax.contracts.jobs import JobStatus
 from feedbax.component_registry import ComponentRegistry
@@ -176,12 +176,12 @@ def test_noncontiguous_group_preserves_rollout_and_gradient(delay, initial_value
     assert isinstance(ungrouped, ModelEditResult), ungrouped
     assert ungrouped.state.document == model
 
-    cycle = lower_model_document(grouped.state.document, registry).graph
-    first_cut = next(wire for wire in cycle.subgraphs[group].wires if wire.is_recurrent)
-    first_cut.recurrent_initializer = None
-    upstream = next(wire for wire in cycle.wires if wire.source_node == flat.input_bindings["signal"][0])
-    last = cycle.output_bindings["result"]
-    upstream.source_node, upstream.source_port = last
+    raw = lower_model_document(grouped.state.document, registry).graph.model_dump(mode="json")
+    first_cut = next(wire for wire in raw["subgraphs"][group]["wires"] if wire.get("recurrent_initializer"))
+    first_cut["recurrent_initializer"] = None
+    upstream = next(wire for wire in raw["wires"] if wire["source_node"] == flat.input_bindings["signal"][0])
+    upstream["source_node"], upstream["source_port"] = raw["output_bindings"]["result"]
+    cycle = GraphSpec.model_validate(raw)
     with pytest.raises(SignalScheduleError, match="same-step cycle") as exc:
         resolve_signal_schedule(cycle)
     assert exc.value.authored_path.startswith("/graph/")
@@ -2064,13 +2064,14 @@ def test_shipped_reaching_matches_the_original_plant_feedback():
     assert not model.interior.wires["sense-hand"].attachments
     registry = ComponentRegistry()
     lowered = lower_model_document(model, registry).graph
-    baseline = lowered.model_copy(deep=True)
-    sample = next(wire for wire in baseline.wires if (wire.recurrent_initializer or {}).get("model_state_sample"))
-    feedback = next(wire for wire in baseline.wires if wire.source_node == sample.target_node)
-    del baseline.nodes[sample.target_node]
-    baseline.wires.remove(sample)
-    feedback.source_node, feedback.source_port = sample.source_node, sample.source_port
-    feedback.recurrent_initializer = {"kind": "state_output"}
+    raw = lowered.model_dump(mode="json")
+    sample = next(wire for wire in raw["wires"] if (wire.get("recurrent_initializer") or {}).get("model_state_sample"))
+    feedback = next(wire for wire in raw["wires"] if wire["source_node"] == sample["target_node"])
+    del raw["nodes"][sample["target_node"]]
+    raw["wires"].remove(sample)
+    feedback["source_node"], feedback["source_port"] = sample["source_node"], sample["source_port"]
+    feedback["recurrent_initializer"] = {"kind": "state_output"}
+    baseline = GraphSpec.model_validate(raw)
     target = jnp.linspace(-0.1, 0.1, 128, dtype=jnp.float32).reshape((64, 2))
     inputs = {"target_pos": target}
     initialization_key, rollout_key = jax.random.split(jax.random.key(42))

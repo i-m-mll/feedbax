@@ -18,7 +18,7 @@ from typing import Any, Concatenate, cast
 from weakref import finalize
 
 from pydantic import BaseModel, JsonValue
-from pydantic_core import to_json
+from pydantic_core import PydanticSerializationError, to_json
 
 from feedbax._recent import Recent
 from feedbax.contracts.canonical_json import refuse_unspellable_text
@@ -26,9 +26,12 @@ from feedbax.contracts.canonical_json import refuse_unspellable_text
 type Identified = object
 """A compiler value: a model, a tuple, list or mapping of compiler values, or a scalar."""
 
-_LIMIT = 1 << 18
-"""Kept contents, past which all are dropped. Numbers are never reused, so content keyed again after a drop gets a new
-number: a later lookup misses, and none is wrong."""
+_HELD_LIMIT = 1 << 18
+"""Models and tuples held for lookup by identity, past which they are dropped. Dropping them changes no number: a value
+keyed again is walked again and finds its content's number."""
+_CONTENT_LIMIT = 1 << 20
+"""Interned contents, past which all are dropped. Numbers are never reused, so content keyed again after a drop gets a
+new number: a later lookup misses, and none is wrong."""
 
 _NUMBERS = count()
 _CONTENTS: dict[tuple, int] = {}
@@ -51,8 +54,11 @@ def content_key(value: Identified) -> Hashable:
     A frozen model or a tuple already keyed is found by identity. A container's key is an interned number; a scalar's is
     its type and value.
     """
-    if len(_CONTENTS) + len(_MODELS) + len(_SEQUENCES) > _LIMIT:
-        # Only between walks, so that every number a kept content holds still has its own content.
+    # Only between walks, so that every number a kept content holds still has its own content.
+    if len(_MODELS) + len(_SEQUENCES) > _HELD_LIMIT:
+        _MODELS.clear()
+        _SEQUENCES.clear()
+    if len(_CONTENTS) > _CONTENT_LIMIT:
         for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
             kept.clear()
     try:
@@ -225,11 +231,21 @@ _READS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(2048)
 
 
 def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> ModelT:
-    """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read."""
+    """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read.
+
+    A payload is known by its JSON spelling. One that has a spelling only through a non-string key, which JSON would
+    merge with a string key, is refused when its spelling is first read; a later payload spelled the same is the value
+    already read.
+    """
     _require_frozen(model)
-    refuse_unspellable_text(payload)
-    key = model, sha256(to_json(payload, inf_nan_mode="constants")).digest()
+    try:
+        spelled = to_json(payload, inf_nan_mode="constants")
+    except PydanticSerializationError:
+        refuse_unspellable_text(payload)
+        raise
+    key = model, sha256(spelled).digest()
     if (value := _READS.get(key)) is None:
+        refuse_unspellable_text(payload)
         value = model.model_validate(payload)
         _READS.put(key, value)
     return cast(ModelT, value)

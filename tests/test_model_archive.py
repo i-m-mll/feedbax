@@ -513,9 +513,10 @@ def test_fit_checks_plain_wire_endpoints_and_multiplicity(native_archive, tmp_pa
     graph = GraphSpec.model_validate_json(files["graph.json"])
     index, wire = next((index, wire) for index, wire in enumerate(graph.wires) if not wire.is_recurrent)
     if change == "endpoint":
-        graph.wires[index] = wire.model_copy(update={"target_port": "different-port"})
+        wires = [*graph.wires[:index], wire.model_copy(update={"target_port": "different-port"}), *graph.wires[index + 1:]]
     else:
-        graph.wires.append(wire.model_copy(update={"id": "duplicate"}))
+        wires = [*graph.wires, wire.model_copy(update={"id": "duplicate"})]
+    graph = graph.model_copy(update={"wires": wires})
     files["graph.json"] = canonical_json_v2_bytes(graph.model_dump(mode="json"))
     store = ImmutableArtifactBlobProvider(tmp_path / "rejected")
     with stage_model_archive(_as_archive(files), model, store, components=components) as result:

@@ -34,6 +34,7 @@ from feedbax.contracts.base import (
     ArtifactValidationRecord,
     ParentRef,
     Provenance,
+    SharedModel,
     StrictModel,
     canonical_json_bytes,
     default_manifest_root,
@@ -72,7 +73,7 @@ class SpecPayload(StrictModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class OverridePatch(StrictModel):
+class OverridePatch(SharedModel):
     """Machine-readable override applied relative to a base spec."""
 
     path: str

@@ -12,6 +12,7 @@ from typing import (
 
 from pydantic import BaseModel, ValidationError
 
+from feedbax._frozen_json import thaw_json
 from feedbax._real_path import real_path
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.base import validation_failures
@@ -168,8 +169,11 @@ class ComponentParamContract:
     def build_resolved(
         self, params: Mapping[str, Any], *, config: BaseModel | None = None
     ) -> "Component":
-        """Construct canonical compiler parameters without reapplying their schema."""
-        values = dict(params)
+        """Construct canonical compiler parameters without reapplying their schema.
+
+        A graph's parameters are read-only JSON; the component gets its own plain copy, which it may keep.
+        """
+        values = thaw_json(params)
         context = {
             name: values.pop(name) for name in tuple(values) if name in self.build_context_fields
         }

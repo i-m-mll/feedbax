@@ -387,14 +387,15 @@ def test_compiled_activation_rejects_degenerate_trial_frame(
 
 
 def test_revision_one_fixed_selector_migrates_to_current() -> None:
-    spec = _graph_spec(revision=1)
-    node = spec.nodes["load"]
-    node.params["label"] = "historical label"
-    node.params.pop("lateral_force")
-    node.params["state_selector"] = {"path": ["pos", 0]}
-    node.input_ports.remove("target")
-    spec.input_ports.remove("target")
-    del spec.input_bindings["target"]
+    raw = _graph_spec(revision=1).model_dump(mode="json")
+    node = raw["nodes"]["load"]
+    node["params"]["label"] = "historical label"
+    node["params"].pop("lateral_force")
+    node["params"]["state_selector"] = {"path": ["pos", 0]}
+    node["input_ports"].remove("target")
+    raw["input_ports"].remove("target")
+    del raw["input_bindings"]["target"]
+    spec = GraphSpec.model_validate(raw)
 
     registry = ComponentRegistry()
     graph = spec_to_graph(spec, registry)
