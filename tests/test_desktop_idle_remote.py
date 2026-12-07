@@ -16,7 +16,9 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.jobs import RemoteQuoteRequest, StudioMachineQuoteRow, StudioSavedTrainKey
 from feedbax.desktop.__main__ import _register_stop
-from feedbax.orchestration.session import SessionAuthorization, SessionDriver, SessionLaunch, SessionRecord, SessionRequest
+from feedbax.orchestration.session import (
+    ProviderResource, SessionAuthorization, SessionDriver, SessionLaunch, SessionRecord, SessionRequest,
+)
 from feedbax.orchestration.session_jobs import ApprovedSessionRuns
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
@@ -30,7 +32,7 @@ def _launch(target: str) -> SessionLaunch:
     now = time.time_ns() // 1_000_000
     request = SessionRequest(
         id=uuid4(), target=target, resources={"compute": 1}, environment=ENVIRONMENT,
-        lifecycle=KeepOpen(), maximum_microusd=100_000,
+        lifecycle=KeepOpen(), maximum_microusd=100_000, profile=PROFILE,
     )
     authorization = SessionAuthorization(
         request_digest=request.digest, operator="local", method="fixture", evidence="fixture",
@@ -45,15 +47,28 @@ class Controller:
     """A session driver's state, written as another process would write it."""
 
     def __init__(self, root: Path) -> None:
-        provider = LocalVenueProvider(root.parent / "venues")
-        self.driver = SessionDriver(root, provider, verify_authorization=lambda _: None)
+        self.provider = LocalVenueProvider(root.parent / "venues")
+        self.driver = SessionDriver(root, self.provider, verify_authorization=lambda _: None)
         ApprovedSessionRuns(self.driver, lambda *_: pytest.fail("nothing attaches"))
-        self.target = provider.target
+        self.target = self.provider.target
 
-    def record(self, phase: Literal["opening", "open", "closing", "closed"]) -> UUID:
-        record = SessionRecord(launch=_launch(self.target), phase=phase)
+    def record(self, phase: Literal["opening", "open", "closing", "closed"], *, gone: bool = False) -> UUID:
+        """``gone``: the session has a machine that its provider no longer has, which reads as off."""
+        launch = _launch(self.target)
+        venue = ProviderResource(id=f"gone-{launch.request.id.hex}", intent=launch.intent, kind="venue") if gone else None
+        record = SessionRecord(launch=launch, phase=phase, venue=venue)
         self.write(record)
         return record.launch.request.id
+
+    def venue(self) -> tuple[SessionTargetProfile, StudioVenue]:
+        profile = SessionTargetProfile(
+            kind="session", id=PROFILE, label="Idle machine", driver=self.target,
+            resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+        )
+        return profile, StudioVenue(
+            self.driver, ENVIRONMENT, lambda *_: pytest.fail("no Host is reached"), 90,
+            lambda request: StudioVenueQuote(self.provider.hourly_microusd(request)),
+        )
 
     def write(self, record: SessionRecord) -> None:
         with self.driver.connection() as db:
@@ -128,16 +143,19 @@ def test_a_machine_being_approved_is_live(tmp_path):
 
 @pytest.mark.real_process(
     "Studio's service stop, deferred, leaves a real idle Host and the service running while a recorded session is"
-    " open, and stops once it is closed."
+    " being opened, even with its machine read as off, and stops once only an open session read as off remains."
 )
-def test_a_deferred_stop_waits_for_an_open_remote_session(private_host, tmp_path, monkeypatch):
+def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path, monkeypatch):
+    """Mistake: one off reading of a machine that is booting hides it, and a deploy restarts Studio while it bills;
+    or an open session whose machine is gone keeps Studio from ever being replaced."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     controller = Controller(tmp_path / "controller")
-    session = controller.record("open")
-    remote = StudioRemoteRuns((), (), attest=lambda *_: pytest.fail("nothing is approved"),
-                              controllers=(tmp_path / "controller",))
+    booting = controller.record("opening", gone=True)
+    controller.record("open", gone=True)
+    profile, venue = controller.venue()
+    remote = StudioRemoteRuns((profile,), (venue,), attest=lambda *_: pytest.fail("nothing is approved"))
     (tmp_path / "projects").mkdir()
     app = create_app(
         projects_dir=tmp_path / "projects", desktop_release=Path(sys.executable).resolve().parent.parent,
@@ -148,12 +166,16 @@ def test_a_deferred_stop_waits_for_an_open_remote_session(private_host, tmp_path
     _register_stop(app, server)
     host = private_host.ping()["pid"]
     with TestClient(app):
+        remote.observe(app.state.project_folders, app.state.job_service)
+        state = remote.state()
+        assert state is not None
+        assert [machine.session.state for machine in state.machines] == ["off", "off"], "both machines read as off"
         deferred = control.post("/_desktop/stop", json={"disposition": "defer"})
         assert deferred.status_code == 200, deferred.text
         assert deferred.json()["status"] == "deferred"
-        assert deferred.json()["jobs"]["remote"] == [str(session)]
+        assert deferred.json()["jobs"]["remote"] == [str(booting)]
         assert not server.should_exit and private_host.ping()["pid"] == host
-        controller.close(session)
+        controller.close(booting)
         stopped = control.post("/_desktop/stop", json={"disposition": "defer"})
         assert stopped.json()["status"] == "ready_to_stop", stopped.text
         assert server.should_exit
