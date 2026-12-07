@@ -8,9 +8,9 @@ import { submittedFor, trainPlan } from './stored';
 /**
  * Holds what `gate` names in a Studio on the `held` or `conditions` backend until the returned release is called:
  * `compile-gate` every step's compile, `check-gate` every check of a step's statuses, and on `conditions`,
- * `admission-gate` every submission.
+ * `admission-gate` every submission; `check-fault` on `conditions` fails every check with the Host unavailable.
  */
-export async function holdSource(studio: Studio, gate: 'compile-gate' | 'check-gate' | 'admission-gate') {
+export async function holdSource(studio: Studio, gate: 'compile-gate' | 'check-gate' | 'admission-gate' | 'check-fault') {
   const path = join(studio.home, gate);
   await writeFile(path, '');
   return () => rm(path);

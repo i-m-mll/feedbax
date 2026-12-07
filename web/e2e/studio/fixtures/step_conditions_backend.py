@@ -3,6 +3,7 @@
 - Every Train fails at once with the worker's typed failure, so a submitted Train's runs are `failed` with the Host's
   reason.
 - While the file ``admission-gate`` exists in the Studio home, a submission waits before it is admitted.
+- While the file ``check-fault`` exists, each check of a step's statuses meets a Host that is unavailable.
 - The ``compile-gate`` and ``check-gate`` files hold compiles and checks as in `held_compile_backend`.
 
 A step that cannot run has its cause in the project the test seeds.
@@ -30,6 +31,20 @@ def _hold_admission(gate: Path) -> None:
     JobService.admit_plan = held
 
 
+def _fail_checks(fault: Path) -> None:
+    from feedbax.host import HostError
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    check = ProjectPlanService._check_steps
+
+    def failing(self, *args, **kwargs):
+        if fault.exists():
+            raise HostError("unavailable", "The fixture's Host is unavailable.")
+        return check(self, *args, **kwargs)
+
+    ProjectPlanService._check_steps = failing
+
+
 def __getattr__(name: str):
     if name != "app":
         raise AttributeError(name)
@@ -38,6 +53,7 @@ def __getattr__(name: str):
     home = Path(os.environ["FEEDBAX_STUDIO_TEST_HOME"]).resolve()
     hold_gates(home)
     _hold_admission(home / "admission-gate")
+    _fail_checks(home / "check-fault")
     minimal_worker.train_with(MonkeyPatch(), home, fail=True)
     globals()["app"] = app = studio_app()
     return app
@@ -51,7 +67,7 @@ def serve() -> int:
     return main(backend_app="web.e2e.studio.fixtures.step_conditions_backend:app")
 
 
-ACTIONS = {"serve": NonSeed(serve, "starts a Studio backend whose Trains fail and whose compile, checks and admission a test can hold")}
+ACTIONS = {"serve": NonSeed(serve, "starts a Studio backend whose Trains fail and whose compile, checks and admission a test can hold, and whose checks it can fail")}
 
 
 if __name__ == "__main__":
