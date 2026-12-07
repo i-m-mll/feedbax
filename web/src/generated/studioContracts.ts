@@ -103,10 +103,15 @@ export interface UnreachableTarget {
   reason: string;
 }
 
+export interface NoAccountTarget {
+  state: "no_account";
+  driver: string;
+}
+
 export interface TargetOption {
   profile: LocalTargetProfile | SessionTargetProfile;
   run_kinds: Array<"train" | "evaluate" | "analyze" | "render" | "report" | "synthesize">;
-  availability: ReadyTarget | OffTarget | UnreachableTarget;
+  availability: ReadyTarget | OffTarget | UnreachableTarget | NoAccountTarget;
 }
 
 export interface ExecutionTargets {
@@ -256,6 +261,7 @@ export interface StudioJobSnapshot {
   machine_catalog_version?: number | null;
   venue_cursors?: StudioVenueCursor[];
   spending?: StudioSpendingEveryRun | StudioSpendingGrant | null;
+  runpod?: RunPodAccountNone | RunPodAccountConnected | null;
 }
 
 export interface StudioUnreadableJob {
@@ -506,6 +512,45 @@ export interface StudioSpendingGrant {
   expires_at_ms: number;
   spent_microusd: number;
   held_microusd: number;
+}
+
+export interface RunPodAccountCandidate {
+  candidate: string;
+  account: RunPodAccountFacts;
+}
+
+export interface RunPodAccountConnect {
+  candidate: string;
+}
+
+export interface RunPodAccountConnected {
+  state: "connected";
+  account?: RunPodAccountFacts | null;
+  problem?: RunPodAccountProblem | null;
+}
+
+export interface RunPodAccountFacts {
+  email: string | null;
+  balance_microusd: number;
+}
+
+export interface RunPodAccountNone {
+  state: "none";
+  problem?: RunPodAccountProblem | null;
+}
+
+export interface RunPodAccountOutcome {
+  problem?: RunPodAccountProblem | null;
+}
+
+export interface RunPodAccountProblem {
+  problem: "rejected" | "refused" | "unreachable" | "unexpected" | "expired" | "keychain" | "machines_open";
+  route?: "account" | "balance" | null;
+}
+
+export interface RunPodKeyMethod {
+  method: "api_key";
+  key: unknown;
 }
 
 export interface StudioMachineQuote {
@@ -7886,12 +7931,21 @@ export const UnreachableTargetSchema: z.ZodType<UnreachableTarget> = z.lazy(() =
     .strict()
 ) as unknown as z.ZodType<UnreachableTarget>;
 
+export const NoAccountTargetSchema: z.ZodType<NoAccountTarget> = z.lazy(() =>
+  z
+    .object({
+      "state": z.literal("no_account"),
+      "driver": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<NoAccountTarget>;
+
 export const TargetOptionSchema: z.ZodType<TargetOption> = z.lazy(() =>
   z
     .object({
       "profile": z.union([LocalTargetProfileSchema, SessionTargetProfileSchema]),
       "run_kinds": z.array(z.union([z.literal("train"), z.literal("evaluate"), z.literal("analyze"), z.literal("render"), z.literal("report"), z.literal("synthesize")])),
-      "availability": z.union([ReadyTargetSchema, OffTargetSchema, UnreachableTargetSchema]),
+      "availability": z.union([ReadyTargetSchema, OffTargetSchema, UnreachableTargetSchema, NoAccountTargetSchema]),
     })
     .strict()
 ) as unknown as z.ZodType<TargetOption>;
@@ -8131,6 +8185,7 @@ export const StudioJobSnapshotSchema: z.ZodType<StudioJobSnapshot> = z.lazy(() =
       "machine_catalog_version": z.number().int().safe().gte(0).nullable().optional(),
       "venue_cursors": z.array(StudioVenueCursorSchema).optional(),
       "spending": z.union([StudioSpendingEveryRunSchema, StudioSpendingGrantSchema]).nullable().optional(),
+      "runpod": z.union([RunPodAccountNoneSchema, RunPodAccountConnectedSchema]).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioJobSnapshot>;
@@ -8516,6 +8571,77 @@ export const StudioSpendingGrantSchema: z.ZodType<StudioSpendingGrant> = z.lazy(
     })
     .strict()
 ) as unknown as z.ZodType<StudioSpendingGrant>;
+
+export const RunPodAccountCandidateSchema: z.ZodType<RunPodAccountCandidate> = z.lazy(() =>
+  z
+    .object({
+      "candidate": z.string().uuid(),
+      "account": RunPodAccountFactsSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountCandidate>;
+
+export const RunPodAccountConnectSchema: z.ZodType<RunPodAccountConnect> = z.lazy(() =>
+  z
+    .object({
+      "candidate": z.string().uuid(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountConnect>;
+
+export const RunPodAccountConnectedSchema: z.ZodType<RunPodAccountConnected> = z.lazy(() =>
+  z
+    .object({
+      "state": z.literal("connected"),
+      "account": RunPodAccountFactsSchema.nullable().optional(),
+      "problem": RunPodAccountProblemSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountConnected>;
+
+export const RunPodAccountFactsSchema: z.ZodType<RunPodAccountFacts> = z.lazy(() =>
+  z
+    .object({
+      "email": z.string().nullable(),
+      "balance_microusd": z.number().int().safe(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountFacts>;
+
+export const RunPodAccountNoneSchema: z.ZodType<RunPodAccountNone> = z.lazy(() =>
+  z
+    .object({
+      "state": z.literal("none"),
+      "problem": RunPodAccountProblemSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountNone>;
+
+export const RunPodAccountOutcomeSchema: z.ZodType<RunPodAccountOutcome> = z.lazy(() =>
+  z
+    .object({
+      "problem": RunPodAccountProblemSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountOutcome>;
+
+export const RunPodAccountProblemSchema: z.ZodType<RunPodAccountProblem> = z.lazy(() =>
+  z
+    .object({
+      "problem": z.union([z.literal("rejected"), z.literal("refused"), z.literal("unreachable"), z.literal("unexpected"), z.literal("expired"), z.literal("keychain"), z.literal("machines_open")]),
+      "route": z.union([z.literal("account"), z.literal("balance")]).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodAccountProblem>;
+
+export const RunPodKeyMethodSchema: z.ZodType<RunPodKeyMethod> = z.lazy(() =>
+  z
+    .object({
+      "method": z.literal("api_key"),
+      "key": z.unknown(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodKeyMethod>;
 
 export const StudioMachineQuoteSchema: z.ZodType<StudioMachineQuote> = z.lazy(() =>
   z
@@ -18600,6 +18726,7 @@ export const contractSchemas = {
   ReadyTarget: ReadyTargetSchema,
   OffTarget: OffTargetSchema,
   UnreachableTarget: UnreachableTargetSchema,
+  NoAccountTarget: NoAccountTargetSchema,
   TargetOption: TargetOptionSchema,
   ExecutionTargets: ExecutionTargetsSchema,
   OpeningObservation: OpeningObservationSchema,
@@ -18653,6 +18780,14 @@ export const contractSchemas = {
   StudioSpendingBudget: StudioSpendingBudgetSchema,
   StudioSpendingEveryRun: StudioSpendingEveryRunSchema,
   StudioSpendingGrant: StudioSpendingGrantSchema,
+  RunPodAccountCandidate: RunPodAccountCandidateSchema,
+  RunPodAccountConnect: RunPodAccountConnectSchema,
+  RunPodAccountConnected: RunPodAccountConnectedSchema,
+  RunPodAccountFacts: RunPodAccountFactsSchema,
+  RunPodAccountNone: RunPodAccountNoneSchema,
+  RunPodAccountOutcome: RunPodAccountOutcomeSchema,
+  RunPodAccountProblem: RunPodAccountProblemSchema,
+  RunPodKeyMethod: RunPodKeyMethodSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
@@ -18840,6 +18975,7 @@ export interface ContractTypeMap {
   ReadyTarget: ReadyTarget;
   OffTarget: OffTarget;
   UnreachableTarget: UnreachableTarget;
+  NoAccountTarget: NoAccountTarget;
   TargetOption: TargetOption;
   ExecutionTargets: ExecutionTargets;
   OpeningObservation: OpeningObservation;
@@ -18893,6 +19029,14 @@ export interface ContractTypeMap {
   StudioSpendingBudget: StudioSpendingBudget;
   StudioSpendingEveryRun: StudioSpendingEveryRun;
   StudioSpendingGrant: StudioSpendingGrant;
+  RunPodAccountCandidate: RunPodAccountCandidate;
+  RunPodAccountConnect: RunPodAccountConnect;
+  RunPodAccountConnected: RunPodAccountConnected;
+  RunPodAccountFacts: RunPodAccountFacts;
+  RunPodAccountNone: RunPodAccountNone;
+  RunPodAccountOutcome: RunPodAccountOutcome;
+  RunPodAccountProblem: RunPodAccountProblem;
+  RunPodKeyMethod: RunPodKeyMethod;
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
   StudioPlanStructure: StudioPlanStructure;

@@ -4,7 +4,7 @@ import type {
   ValueType,
   ComputationChange, DriverChanged, EnvironmentDifference, ProgramsChanged, StepCountChanged, EnvironmentNotice, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource,
   StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioSavedEvaluationResult,
-  StudioSavedTrainChange, ValidityReason,
+  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem,
 } from '@/generated/studioContracts';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { ValueKind } from '@/components/values/fieldModel';
@@ -271,6 +271,15 @@ export function studioEnvironmentNotice(notice: EnvironmentNotice): StudioValidi
 
 export function studioMachineStatus(status: keyof typeof vocabulary.status.machine) {
   return vocabulary.status.machine[status];
+}
+
+/** A RunPod account's Problem, or `none` for an account that is not connected. */
+export function studioRunPodProblem(problem: RunPodAccountProblem | 'none') {
+  if (problem === 'none') return vocabulary.status.runpodProblem.none;
+  if (problem.problem === 'refused') {
+    return studioFormat('runpodRefused', { route: vocabulary.status.runpodRoute[problem.route ?? 'account'] });
+  }
+  return vocabulary.status.runpodProblem[problem.problem];
 }
 
 export function studioMachinePower(state: keyof typeof vocabulary.status.power) {

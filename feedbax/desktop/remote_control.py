@@ -19,6 +19,8 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobStopItem,
     StudioMachineQuote, StudioSpendingChange, StudioVenueStream,
+    RunPodAccount, RunPodAccountCandidate, RunPodAccountConnect, RunPodAccountOutcome, RunPodAccountProblem,
+    RunPodConnectMethod,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
@@ -146,6 +148,24 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def change_spending(body: _Spending):
         return answer(lambda: owner.change_spending(body.change))
 
+    @app.get(ROUTE + "/runpod-account", include_in_schema=False)
+    def runpod_account():
+        state = owner.state()
+        assert state is not None
+        return state.runpod
+
+    @app.post(ROUTE + "/runpod-account/check", include_in_schema=False)
+    def check_runpod_account(body: RunPodConnectMethod):
+        return answer(lambda: owner.check_runpod_account(body))
+
+    @app.post(ROUTE + "/runpod-account/connect", include_in_schema=False)
+    def connect_runpod_account(body: RunPodAccountConnect):
+        return answer(lambda: owner.connect_runpod_account(body.candidate))
+
+    @app.post(ROUTE + "/runpod-account/disconnect", include_in_schema=False)
+    def disconnect_runpod_account():
+        return answer(owner.disconnect_runpod_account)
+
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: _History):
         return answer(lambda: owner.venue_history(
@@ -161,6 +181,8 @@ _RAISE: dict[_Fault, Callable[[str], Exception]] = {
     "host": lambda detail: HostError(*detail.split("\n", 1)),
 }
 _STOPPED = TypeAdapter(list[StudioJobStopItem])
+_ACCOUNT = TypeAdapter(RunPodAccount | None)
+_CHECKED = TypeAdapter(RunPodAccountCandidate | RunPodAccountProblem)
 
 
 class RemoteRunsClient:
@@ -173,12 +195,13 @@ class RemoteRunsClient:
         self._state: RemoteRunsState | None = None
         self._fetched = float("-inf")
 
-    def _call(self, action: str, body: StrictModel | None = None, *, timeout: float = 30) -> Any:
+    def _call(self, action: str, body: StrictModel | str | None = None, *, timeout: float = 30) -> Any:
+        """``body`` is sent as JSON; a string is sent as it is, for a body that carries a secret."""
         connection = _LocalConnection(self.control, timeout=timeout)
         try:
             connection.request(
                 "POST" if body is not None else "GET", f"{ROUTE}/{action}",
-                body=body.model_dump_json() if body is not None else None,
+                body=body if isinstance(body, str) or body is None else body.model_dump_json(),
                 headers={"Content-Type": "application/json"},
             )
             response = connection.getresponse()
@@ -242,6 +265,21 @@ class RemoteRunsClient:
     def change_spending(self, change: StudioSpendingChange) -> None:
         # The owner waits for the person's Touch ID.
         self._call("spending", _Spending(change=change), timeout=600)
+
+    def runpod_account(self) -> RunPodAccount | None:
+        return _ACCOUNT.validate_python(self._call("runpod-account"))
+
+    def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
+        body = json.dumps({"method": method.method, "key": method.key.get_secret_value()})
+        return _CHECKED.validate_python(self._call("runpod-account/check", body, timeout=60))
+
+    def connect_runpod_account(self, candidate: UUID) -> RunPodAccountOutcome:
+        return RunPodAccountOutcome.model_validate(self._call(
+            "runpod-account/connect", RunPodAccountConnect(candidate=candidate), timeout=60,
+        ))
+
+    def disconnect_runpod_account(self) -> RunPodAccountOutcome:
+        return RunPodAccountOutcome.model_validate(self._call("runpod-account/disconnect", "{}", timeout=60))
 
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
