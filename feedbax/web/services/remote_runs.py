@@ -43,8 +43,8 @@ from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, SessionJobs,
-    continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_live_sessions,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, LiveSession,
+    SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_live_sessions,
 )
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
@@ -482,22 +482,32 @@ class StudioRemoteRuns:
 
     def live_sessions(self, target: str | None = None) -> tuple[UUID, ...]:
         """The sessions on ``target``, or on any venue, that are being approved, approved and not yet opened, opening,
-        open or closing, except those whose machine was last seen off."""
+        open or closing, except open sessions whose machine was last seen off.
+
+        A session being opened or closed counts whatever was last seen of its machine: an opening is observed only
+        when its record changes, so one off reading during boot would otherwise hide a machine that is billing.
+        """
         roots = {*self._controllers, *(venue.driver.root for venue in self._composed.venues.values())}
         with self._lock:
             observations = dict(self._observations)
             pending = tuple(self._quotes.values())
-        requests = [item.request for item in pending if item.authorization is not None or item.lock.locked()]
+        live = [
+            LiveSession(item.request, "approved") for item in pending
+            if item.authorization is not None or item.lock.locked()
+        ]
         for root in roots:
-            requests.extend(recorded_live_sessions(root))
+            live.extend(recorded_live_sessions(root))
 
-        def seen_off(session: UUID) -> bool:
-            observation = observations.get(session)
-            return observation is not None and observation.provider is not None and observation.provider.state == "off"
+        def open_and_seen_off(session: LiveSession) -> bool:
+            observation = observations.get(session.request.id)
+            return (
+                session.phase == "open" and observation is not None and observation.provider is not None
+                and observation.provider.state == "off"
+            )
 
         return tuple(dict.fromkeys(
-            request.id for request in requests
-            if (target is None or request.target == target) and not seen_off(request.id)
+            session.request.id for session in live
+            if (target is None or session.request.target == target) and not open_and_seen_off(session)
         ))
 
     def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
