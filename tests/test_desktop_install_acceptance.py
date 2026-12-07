@@ -26,6 +26,8 @@ import time
 
 import pytest
 
+from tests.support.hang import HANG_SECONDS
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "desktop"))
 install = importlib.import_module("install")
@@ -56,35 +58,22 @@ class Release:
         return f"{self.receipt['source_commit'][:8]} build {self.directory.name.rpartition('-')[2]}"
 
 
-def _git(*args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True, timeout=30).strip()
-
-
 def _build(build_number: int) -> Release:
     """Build fixture `accept` from HEAD, or reuse a build of a commit with the same app inputs."""
     deploy = importlib.import_module("deploy")
-    if _git("status", "--porcelain"):
+    if deploy.git(ROOT, "status", "--porcelain"):
         pytest.fail("the acceptance builds its releases from HEAD and needs a clean checkout")
     for built in sorted((CACHE / "releases").glob(f"*-{build_number}")):
         commit = built.name.rpartition("-")[0]
         same = subprocess.run(
-            ["git", "diff", "--quiet", commit, "HEAD", "--", *deploy.APP_INPUTS], cwd=ROOT, timeout=30,
+            ["git", "diff", "--quiet", commit, "HEAD", "--", *deploy.APP_INPUTS], cwd=ROOT, timeout=HANG_SECONDS,
         ).returncode == 0
         if same and (built / "receipt.json").is_file():
             return Release(built)
-    release = Release(CACHE / "releases" / f"{_git('rev-parse', 'HEAD')}-{build_number}")
+    release = Release(CACHE / "releases" / f"{deploy.git(ROOT, 'rev-parse', 'HEAD')}-{build_number}")
     if release.directory.exists():
         install._discard_stage(release.directory)
-    inputs = deploy.Inputs.resolve(ROOT, CACHE / "inputs")
-    package = ROOT / "desktop" / "package.py"
-    subprocess.run([*deploy.PACKAGER, package, "native", "--timeout", "3600"], cwd=ROOT, check=True, timeout=3700)
-    subprocess.run(
-        [*deploy.PACKAGER, package, "bundle", "--output", release.directory, "--build-number", str(build_number),
-         "--fixture-name", FIXTURE, "--numerical-manifest", inputs.numerical_manifest,
-         "--runpod-uv", inputs.runpod_uv, "--studio-uv", inputs.studio_uv,
-         "--signing-identity", inputs.signing_identity],
-        cwd=ROOT, check=True, timeout=1800,
-    )
+    deploy.package(ROOT, release.directory, deploy.Inputs.resolve(ROOT, CACHE / "inputs"), str(build_number), FIXTURE)
     return release
 
 
@@ -165,7 +154,7 @@ def _python_inode(app: Path) -> int:
 
 def _mapped_inodes(pid: int) -> set[int]:
     rows = subprocess.run(
-        ["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "txt", "-Fi"], capture_output=True, text=True, timeout=30,
+        ["/usr/sbin/lsof", "-a", "-p", str(pid), "-d", "txt", "-Fi"], capture_output=True, text=True, timeout=HANG_SECONDS,
     ).stdout
     return {int(row[1:]) for row in rows.splitlines() if row.startswith("i") and row[1:].isdigit()}
 
@@ -183,7 +172,7 @@ class ServeWatch:
     def run(self) -> None:
         marker = f" -m feedbax.desktop --contents {APP / 'Contents'} serve"
         while not self.done.is_set():
-            rows = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,command="], text=True, timeout=30)
+            rows = subprocess.check_output(["/bin/ps", "-axww", "-o", "pid=,command="], text=True, timeout=HANG_SECONDS)
             for row in rows.splitlines():
                 pid_text, _, command = row.strip().partition(" ")
                 pid = int(pid_text)
@@ -207,11 +196,12 @@ def _watching(watch: ServeWatch) -> Iterator[ServeWatch]:
         yield watch
     finally:
         watch.done.set()
-        thread.join(30)
+        thread.join(HANG_SECONDS)
+        assert not thread.is_alive(), "the serve watch did not stop"
 
 
 def _ready_as(release: Release) -> dict:
-    health = _service("health", "--wait", "30")
+    health = _service("health", "--wait", f"{install.START_GUARD:g}")
     assert health["status"] == "ready", health
     assert health["release"] == release.receipt["manifest_sha256"], health
     return health
@@ -241,7 +231,7 @@ def _start_idle_host(app: Path) -> int:
         "os.environ['FEEDBAX_DESKTOP_RELEASE_ROOT'] = str(release.contents)\n"
         "HostClient(paths.host, interpreter=release.resource('python')).ping()\n"
     )
-    subprocess.run([python, "-I", "-B", "-c", starter], env=PLAIN_PATH, check=True, timeout=120)
+    subprocess.run([python, "-I", "-B", "-c", starter], env=PLAIN_PATH, check=True, timeout=HANG_SECONDS)
     hosts = install._bundle_hosts(app)
     assert len(hosts) == 1, hosts
     return next(iter(hosts))
@@ -275,7 +265,7 @@ def test_installing_a_fixture_release_over_another(releases):
             os.kill(pid, signal.SIGSTOP)
 
             def resume() -> None:
-                time.sleep(HOLD_SECONDS)
+                time.sleep(HOLD_SECONDS)  # real clock: the new serve stays stopped past the old 20 s health wait
                 os.kill(pid, signal.SIGCONT)
                 continued.set()
 
@@ -286,10 +276,11 @@ def test_installing_a_fixture_release_over_another(releases):
             started = time.monotonic()
             installed = _install(second, second)
             finished = time.monotonic()
+            held_through = continued.is_set()
         assert installed.returncode == 0, installed.stderr
         assert watch.acted, "no serve of the new release was seen"
+        assert held_through, "the install returned while the new serve was still held stopped"
         stopped_at = watch.acted[0][1]
-        assert continued.is_set() and finished > stopped_at + HOLD_SECONDS
         _ready_as(second)
         _no_journal()
         _report(

@@ -22,8 +22,10 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
 from feedbax.web.app import create_app
+from feedbax.web.services import project_plan
 from feedbax.web.services.project_plan import ProjectPlanService, collect_less_often
 from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.populated_project import SMALL, saved_project
 from tests.test_studio_costs import _absent_host, _opened  # noqa: F401  (the fixture applies here too)
@@ -286,7 +288,13 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
 
 
 @pytest.fixture
-def default_collector():
+def only_first_read():
+    """Wait out a first read still in progress, such as the read-ahead an earlier test's Studio leaves running."""
+    wait_until(lambda: not project_plan._first_reads)
+
+
+@pytest.fixture
+def default_collector(only_first_read):
     process = gc.get_threshold()
     gc.set_threshold(700, *process[1:])
     yield
@@ -307,6 +315,7 @@ def test_the_collector_returns_to_its_usual_setting_after_overlapping_first_read
     assert gc.get_threshold() == usual
 
 
+@pytest.mark.usefixtures("only_first_read")
 def test_a_first_read_never_makes_the_collector_run_more_often():
     rare = gc.get_threshold()
     gc.set_threshold(1_000_000, *rare[1:])
