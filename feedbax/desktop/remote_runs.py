@@ -70,7 +70,7 @@ def load_remote_runs(
     )
     remote = StudioRemoteRuns(
         (), (), attest=approval, spending=approval, runpod=runpod,
-        machines=SettingsMachines(paths.settings, environment.platform),
+        machines=SettingsMachines(paths.settings, environment.platform), controllers=(root / "controller",),
     )
     approval.spend = remote.session_spend
     return remote
