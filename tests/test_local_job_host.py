@@ -1151,6 +1151,35 @@ def test_shutdown_ends_the_host_with_its_live_jobs_and_workers(tmp_path, monkeyp
         assert job_row(successor, job.id)["outcome"]["error"]["code"] == "service_stopped"
 
 
+def test_a_host_that_holds_its_root_before_binding_its_address_is_not_absent(tmp_path, monkeypatch):
+    import math
+    from feedbax.host.daemon import Host
+    from tests.support.inline_host import InlineExecutor
+
+    monkeypatch.delenv("FEEDBAX_DESKTOP_RELEASE_ROOT", raising=False)
+    runtime = os.path.realpath(sys.executable)
+    release = str(Path(runtime).parent.parent)
+    client = HostClient(tmp_path / "host", interpreter=None)
+
+    def retire() -> str:
+        return client.retire_runtime(runtime, release, "defer")["status"]
+
+    async def scenario() -> tuple[str, str]:
+        host = Host(client.root, idle_exit_seconds=math.inf, executor=InlineExecutor())
+        unbound = await asyncio.to_thread(retire)
+        serving = asyncio.create_task(host.run())
+        try:
+            answered = await asyncio.to_thread(wait_until, lambda: (status := retire()) != "unanswered" and status)
+        finally:
+            serving.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await serving
+        return unbound, answered
+
+    assert asyncio.run(scenario()) == ("unanswered", "released")
+    assert retire() == "absent"
+
+
 def test_shutdown_raises_for_a_host_that_does_not_answer(tmp_path):
     import socket
 

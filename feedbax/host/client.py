@@ -475,7 +475,8 @@ class HostClient:
     def retire_runtime(self, runtime: str, release: str, mode: ShutdownMode) -> JsonObject:
         """Take one step toward retiring the installed runtime on the existing Host, without launching one.
 
-        Call it again until it returns `released`, or `absent` once the Host has exited.
+        Call it again until it returns `released`, or `absent` once no Host holds the root. `unanswered` is a Host
+        that is starting or exiting.
         """
         return self._call_existing("retire_runtime", runtime=runtime, release=release, mode=mode)
 
@@ -490,13 +491,8 @@ class HostClient:
         does not answer, or that outlives `timeout` seconds, raises `HostError`.
         """
         deadline = time.monotonic() + timeout
-        try:
-            result = self._call_existing("shutdown", timeout=timeout, mode=mode)
-        except HostError as error:
-            # An exiting Host removes its address, then releases its lock; a listener that is not one does neither.
-            # The lock is read first: once it is free, the address is already gone.
-            if error.code != "disconnected" or (not self._host_lock_held() and self.address.exists()):
-                raise
+        result = self._call_existing("shutdown", timeout=timeout, mode=mode)
+        if result["status"] == "unanswered":
             result = {"status": "exited", "jobs": []}
         if result["status"] == "deferred":
             return result
@@ -509,11 +505,28 @@ class HostClient:
         return result if result["status"] == "absent" else {"status": "exited", "jobs": result["jobs"]}
 
     def _call_existing(self, op: str, *, timeout: float = HANG_SECONDS, **request: Json) -> JsonObject:
+        """Call the Host at this root without starting one; a Host that gives no answer is judged by its lock.
+
+        `absent` when the address refuses and no Host holds the root. `unanswered` when a Host is starting (it holds
+        the root and has not bound its address) or exiting (it has closed its address, or closed this request
+        unanswered); ask again.
+        """
         try:
             return cast(JsonObject, self._call(op, timeout=timeout, start_host=False, **request))
         except HostError as error:
-            if isinstance(error.__cause__, (FileNotFoundError, ConnectionRefusedError)):
+            cause = error.__cause__
+            if self._attachment is not None or not isinstance(
+                cause, (FileNotFoundError, ConnectionRefusedError, ConnectionResetError, EOFError)
+            ):
+                raise
+            # An exiting Host removes its address, then releases its lock; a listener that is not one does neither.
+            # The lock is read first: once it is free, the address is already gone.
+            if self._host_lock_held():
+                return {"status": "unanswered"}
+            if isinstance(cause, (FileNotFoundError, ConnectionRefusedError)):
                 return {"status": "absent"}
+            if not self.address.exists():
+                return {"status": "unanswered"}
             raise
 
     def mark_satisfied(self, job_id: str, edge: Edge) -> None:
