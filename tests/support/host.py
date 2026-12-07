@@ -458,6 +458,19 @@ def inline_host(_shared_inline_host) -> Iterator[HostClient]:
         admin.policy(**policy)
 
 
+@pytest.fixture(scope="module")
+def module_inline_host(request, _shared_inline_host) -> Iterator[HostClient]:
+    """`inline_host` for a module-scoped fixture whose jobs run once for the module's tests.
+
+    Its keys are namespaced by the module; the jobs it admits must have ended when the fixture's setup returns.
+    """
+    inline = _shared_inline_host
+    if not inline.running():
+        pytest.fail(f"The inline Host at {inline.root} has stopped.")
+    with _following(inline.root, f"{request.module.__name__}-"):
+        yield _client(inline.root)
+
+
 @pytest.fixture
 def local_host(tmp_path) -> Iterator[HostClient]:
     """A Host of the test's own, served in this process, whose workers are real processes; see `inline_host_at`.

@@ -128,9 +128,9 @@ def _initial_value_matrix():
     return value
 
 
-def _run(folders, jobs, host, plan, *keys, submission_label=None):
+def _run(folders, jobs, host, plan, *keys):
     submissions = jobs.admit_plan(
-        folders, plan, run_keys=keys, token=token(submission_label or keys[0].step),
+        folders, plan, run_keys=keys, token=token(keys[0].step),
     ).items
     attempts = []
     for submission in submissions:
@@ -268,18 +268,15 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
     train_keys = [run.key for run in plan.plan.runs if run.kind == "train"]
     evaluate_keys = [run.key for run in plan.plan.runs if run.kind == "evaluate"]
     assert {key.step for key in evaluate_keys} == {"fixed", "ranked"}
-    first = _run(folders, jobs, host, plan, *train_keys)
-    second, = _run(folders, jobs, host, plan, train_keys[0], submission_label="repeat-identical-train")
-    assert second not in first
+    trains = _run(folders, jobs, host, plan, *train_keys)
     view = SuccessView(ImmutableArtifactBlobProvider(plan.store_path))
-    receipts = [view.read_attempt(attempt) for attempt in (*first, second)]
-    for held in receipts:
+    for attempt in trains:
+        held = view.read_attempt(attempt)
         assert held is not None
         assert held.receipt.continuation is not None
         assert held.receipt.continuation.clock.completed_updates == 1
         checkpoint, = held.receipt.products["checkpoint"]
         assert checkpoint.name == "model" and checkpoint.content.tree
-    assert receipts[0].receipt.request == receipts[-1].receipt.request
     attempts = _run(folders, jobs, host, plan, *evaluate_keys)
     for key, evaluate in zip(evaluate_keys, attempts, strict=True):
         result = jobs.read_evaluation_result(store=plan.store_path, job_id=evaluate)

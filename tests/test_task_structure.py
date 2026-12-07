@@ -33,10 +33,10 @@ def _project(tmp_path, task: StoredTaskDocument | None = None):
 
 
 def _change(project, change, *, body=None, step="train", store_choice=None) -> StudioTrialAuthoring:
-    row = next(row for row in project.plan().rows if row.key.step == step)
+    """The trial authoring of `step`'s one run, with `change` or `body` applied but not saved."""
     response = project.client.post(f"{_URL}/authoring/trials", json={
         "revision": project.snapshot()["revision"],
-        "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
+        "run": {"variant": "default", "step": step, "row": "default"},
         "change": body if change is None else {"kind": "structure", "changes": change if isinstance(change, list) else [change]},
         "store_choice": store_choice,
     })
@@ -360,6 +360,7 @@ def test_each_structural_change_is_drawn_as_stored_and_leaves_a_document_that_co
     such as a new type on a member whose values were of the old one, that leaves a Problem."""
     project = _project(tmp_path)
     with project.client:
+        read = _change(project, None)
         for changes in (
             [{"op": "add", "member": "variable", "name": "gain"}],
             [{"op": "rename", "member": "variable", "id": "gain", "name": "g"}],
@@ -387,7 +388,7 @@ def test_each_structural_change_is_drawn_as_stored_and_leaves_a_document_that_co
             [{"op": "remove", "member": "signal", "id": "extra"}],
             [{"op": "link", "address_text": LINKED.to_authored_text(), "variable": "target"}],
         ):
-            drawn = _drawn(_change(project, None), changes)
+            drawn = _drawn(read, changes)
             assert drawn.kind == "drawn", (changes, drawn)
             stored = _change(project, changes)
             assert stored.files, (changes, stored.problems)
@@ -428,6 +429,7 @@ def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_
     members are not named from their index values with those values bound in what they give."""
     project = _project(tmp_path)
     with project.client:
+        view = _change(project, None)
         for changes in (
             [{"op": "add_validation_trial", "name": "Hold"}],
             [{"op": "add_validation_index_value", "trial": "Hold", "index": "axis", "label": "x", "value": "[1, 0]"},
@@ -436,13 +438,13 @@ def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_
              {"op": "add_validation_index_value", "trial": "Hold", "index": "sign", "label": "+", "value": "1"}],
             [{"op": "set_validation_index", "trial": "Hold", "index": "repeat", "rule": "0..1"}],
         ):
-            drawn = _drawn(_change(project, None), changes)
+            drawn = _drawn(view, changes)
             assert drawn.kind == "drawn", (changes, drawn)
             stored = _change(project, changes)
             assert stored.files, (changes, stored.problems)
             _save(project, stored)
-            assert drawn.task == _change(project, None).task, changes
-        view = _change(project, None)
+            view = _change(project, None)
+            assert drawn.task == view.task, changes
         assert view.families["/task/validation_trials/Hold"].member_count == 8
         stored = view.task.validation_trials["Hold"].model_dump(mode="json")
         trial = StoredValidationTrial.model_validate(stored | {"variables": stored["variables"] | {"start": "0.1 m * sign * repeat * axis"}})

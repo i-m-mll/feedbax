@@ -40,13 +40,20 @@ def host(inline_host):
     return inline_host
 
 
+def _definition():
+    """`definition` whose Train saves only its start and its last update, which the Evaluate reads."""
+    raw = definition("last")
+    del raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"]
+    return raw
+
+
 def _trained(host, tmp_path, monkeypatch):
     """A saved project whose Train has succeeded on `host`."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, PROJECT, Project.model_validate(definition("last")))
+    _save_project(folders, PROJECT, Project.model_validate(_definition()))
     plan = folders.read_plan(PROJECT, revision=None)
     runs = {run.kind: run for run in plan.plan.runs}
     (train,) = jobs.admit_plan(folders, plan, run_keys=(runs["train"].key,), token=token("train")).items
@@ -206,10 +213,10 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         report = StoreCheckResult.model_validate_json(output.out)
         return report, [json.loads(line) for line in output.err.splitlines()]
 
-    for selection in ([], ["--attempt", train.job_id], ["--attempt", attempt], ["--attempt", prior["id"]]):
-        report, diagnostics = checked(selection, 0)
-        assert report.verified_objects and report.verified_bytes
-        assert report.findings == () and diagnostics == []
+    # Every selection is checked again below, where its exact findings rule out one on intact evidence.
+    report, diagnostics = checked([], 0)
+    assert report.verified_objects and report.verified_bytes
+    assert report.findings == () and diagnostics == []
     producer_request = store.object_path(train_success.receipt.request.object)
     parked_request = producer_request.with_suffix(".held")
     producer_request.rename(parked_request)
@@ -220,7 +227,6 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         assert any(finding.code == "check_incomplete" for finding in report.findings)
     finally:
         parked_request.rename(producer_request)
-    checked(["--attempt", train.job_id], 0)
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.persistence.evaluation_subject import read_terminal_train_subject
     from feedbax.persistence.receipt_content import success_content_objects
@@ -240,7 +246,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         pin = TerminalTrainSubject.model_validate(binding["terminal"])
         with pytest.raises(ArtifactBlobIntegrityError, match=model_array.sha256):
             read_terminal_train_subject(store, pin, runs["train"].request_id)
-        new_definition = definition("last")
+        new_definition = _definition()
         new_definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
         _save_project(folders, project, Project.model_validate(new_definition))
         new_plan = folders.read_plan(project, revision=None)
@@ -255,7 +261,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
                    for row in attempts.by_request[runs["evaluate"].request_id])
     finally:
         assert store.store_object(model_raw) == model_array
-        _save_project(folders, project, Project.model_validate(definition("last")))
+        _save_project(folders, project, Project.model_validate(_definition()))
     with writable_store_object(train_path):
         damaged_train = train_raw[:-1] + bytes([train_raw[-1] ^ 1])
         try:
@@ -273,7 +279,6 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
                        if row.job_id in {attempt, prior["id"]})
         finally:
             train_path.write_bytes(train_raw)
-    checked(["--attempt", train.job_id], 0)
     with original.open_states(verify=True) as dataset:
         position = dataset.descriptor.attrs["trial_record"]["positions"][0]
         trial = dataset.data("trial")[1]
