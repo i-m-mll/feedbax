@@ -248,3 +248,129 @@ def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp
         assert own in opened
         others[steps], opens[steps] = len(opened.keys() & receipts - {own}), opened.total()
     assert others == {SMALL: 0, LARGE: 0} and opens[SMALL] == opens[LARGE], (others, opens)
+
+
+_STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"])
+
+
+def _branching_folder(root: Path) -> tuple[ProjectFolder, str]:
+    """`branching()` saved as the project ``branching`` under ``root``, and a folder service over ``root``."""
+    from tests.support.compile_projects import branching
+
+    _write_project(root / "branching", branching())
+    return ProjectFolder(root), "branching"
+
+
+def _write_project(folder: Path, project: Project) -> None:
+    for name, data in dump_text_project(project, ProjectConfiguration(project=folder.name, store="results")).items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+
+
+def test_asking_for_one_step_compiles_the_steps_it_reads_and_then_each_step_once(tmp_path):
+    """Caught: a request for one step waits for steps it does not read, or the compile after it repeats a step."""
+    from tests.support.compile_projects import BRANCHES, CHAIN
+
+    folders, project = _branching_folder(tmp_path)
+    revision = folders.read(project).revision
+    with counting(_STEP_COMPILES) as counts:
+        asked = folders.read_plan(project, revision=revision, steps={("default", CHAIN[-1])}).plan
+        whole = folders.read_plan(project, revision=revision).plan
+    assert {step for _, step in asked.steps} == set(CHAIN)
+    assert {step for _, step in whole.steps} == {*CHAIN, "wide", *(step for branch in BRANCHES for step in branch)}
+    assert dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys((step for _, step in whole.steps), 1)
+
+
+def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
+    """Caught: an edit to one step compiles the project's other steps again."""
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    folders.read_plan(project, revision=folders.read(project).revision)
+    edited = branching()
+    edited.steps["alone"].label = "Alone, renamed"
+    _write_project(tmp_path / project, edited)
+    revision = folders.read(project).revision
+    by_step = Derivation(compose_step, key=lambda arguments: arguments["step"])
+    with counting(by_step) as counts:
+        plan = folders.read_plan(project, revision=revision).plan
+    assert plan.steps["default", "alone"].label == "Alone, renamed"
+    assert dict(counts["compose_step"].inputs) == {"alone": 1}
+
+
+@contextmanager
+def _held_steps(monkeypatch) -> Iterator[Callable[[], None]]:
+    """Hold every compile session's steps until the function given is called."""
+    from threading import Event
+
+    from feedbax.planner.compile_session import CompileSession
+
+    released = Event()
+    step = CompileSession._step
+
+    def held(self, at):
+        assert released.wait(60)
+        return step(self, at)
+
+    monkeypatch.setattr(CompileSession, "_step", held)
+    try:
+        yield released.set
+    finally:
+        released.set()
+
+
+def test_the_plan_structure_answers_before_any_step_and_the_step_events_complete_it(tmp_path, monkeypatch):
+    """Caught: the plan structure waits for the compile, or its reply and the steps sent after it do not add up to the
+    whole plan structure."""
+    from feedbax.contracts.jobs import StudioPlanStructure
+    from feedbax.web.services.project_plan import ProjectPlanService, plan_structure
+
+    folders, project = _branching_folder(tmp_path / "projects")
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    with _held_steps(monkeypatch) as release, TestClient(create_app(
+        projects_dir=tmp_path / "projects", automatic_run="off",
+    )) as client:
+        service = client.app.state.project_plan
+        opened = client.get(f"/api/projects/{project}").json()
+        project, revision = opened["project_id"], opened["revision"]
+        with service.step_events.subscribed([project]) as compiled_steps, counting(compose_step) as counts:
+            reply = client.get(f"/api/projects/{project}/plan-structure", params={"revision": revision})
+            assert reply.status_code == 200, reply.text
+            assert counts["compose_step"].calls == 0
+            release()
+            whole = plan_structure(
+                client.app.state.project_folders.read_plan(project, revision=revision),
+                evaluation_tasks=client.app.state.job_service.registries.python_tasks,
+            )
+            events = compiled_steps()
+    partial = StudioPlanStructure.model_validate(reply.json())
+    assert partial.window_map.steps == [] and len(partial.pending) == len(whole.window_map.steps)
+    merged = partial.model_dump(mode="json")
+    pending = {(step["variant"], step["step_id"]) for step in merged.pop("pending")}
+    for event in events:
+        assert event.project_id == project and event.structure.revision == revision
+        pending.remove((event.step.variant, event.step.step_id))
+        part = event.structure.model_dump(mode="json")
+        merged["rows"] += part["rows"]
+        for name, items in part["window_map"].items():
+            if name not in ("variants", "regroup_refused"):
+                merged["window_map"].setdefault(name, []).extend(items)
+    assert not pending
+    expected = whole.model_dump(mode="json")
+    merged, expected = _unordered(merged), _unordered(expected)
+    for name in expected["window_map"]:
+        assert merged["window_map"][name] == expected["window_map"][name], name
+    assert merged == expected
+
+
+def _unordered(structure: dict) -> dict:
+    """``structure`` with each list a sorted list of its items' JSON."""
+    import json
+
+    def items(value):
+        return sorted(json.dumps(item, sort_keys=True) for item in value)
+
+    return {
+        "revision": structure["revision"], "rows": items(structure["rows"]),
+        "window_map": {name: items(value) for name, value in structure["window_map"].items()},
+    }

@@ -213,7 +213,9 @@ class ProjectFolderService(ProjectFolder):
                     if body.evaluate_scope is not None:
                         raise ProjectFolderInvalid("Choose an Evaluate run for this Model selection.")
                     key = RunKey(run.variant, run.step, run.row)
-                    plan = self.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+                    plan = self.read_plan(
+                        project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
+                    ).plan
                     if body.rows or body.axes:
                         selection_scope(snapshot.project, plan, key, tuple(body.rows), body.axes or None)
                     definition = plan.selected_definitions.get(key)

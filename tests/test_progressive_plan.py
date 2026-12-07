@@ -113,7 +113,7 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles_and_shutdown_
     or stopping a backend waits for its compile."""
     folder = tmp_path / "authored"
     _continued_train(folder)
-    _hold(monkeypatch, gate, project_folder, "compile_project")
+    _hold(monkeypatch, gate, project_folder, "open_compiler")
     # A test client returns from a request once its background work has ended, and this compile is held.
     monkeypatch.setattr(project_routes, "_compile_saved_revision", lambda *_: None)
     workers = ThreadPoolExecutor()
@@ -148,13 +148,13 @@ def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch
     receipts = {ref.sha256 for ref in attempts.values()}
 
     compiled, early, asked = Counter(), Event(), Event()
-    compile_project, account, read_attempts = (
-        project_folder.compile_project, ResultView.account, JobService.read_plan_attempts,
+    open_compiler, account, read_attempts = (
+        project_folder.open_compiler, ResultView.account, JobService.read_plan_attempts,
     )
 
     def counted(*args, **kwargs):
         compiled["plan"] += 1
-        return compile_project(*args, **kwargs)
+        return open_compiler(*args, **kwargs)
 
     def overlapped(*args, **kwargs):
         if current_thread().name == "plan-read-ahead" and not early.is_set():
@@ -167,7 +167,7 @@ def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch
             asked.set()
         return read_attempts(*args, **kwargs)
 
-    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(project_folder, "open_compiler", counted)
     monkeypatch.setattr(ResultView, "account", overlapped)
     monkeypatch.setattr(JobService, "read_plan_attempts", entered)
     with _opened(store, monkeypatch) as opened, TestClient(_open_in_place(tmp_path, folder)) as client:
@@ -187,20 +187,20 @@ def test_a_windows_two_plan_requests_share_one_compile_without_an_early_read(tmp
     folder = tmp_path / "saved"
     saved_project(SMALL, folder)
     compiled = Counter()
-    compile_project, memo = project_folder.compile_project, project_folder.SavedPlanMemo
+    open_compiler, memo = project_folder.open_compiler, project_folder.SavedPlanMemo
     together = Barrier(2)
 
     def counted(*args, **kwargs):
         compiled["plan"] += 1
-        return compile_project(*args, **kwargs)
+        return open_compiler(*args, **kwargs)
 
-    def created():
+    def created(*args):
         # Two requests that each create a memo meet here. One alone has to give up waiting for the other.
         with suppress(BrokenBarrierError):
             together.wait(0.5)  # real clock: the one request that creates a memo waits this long for another
-        return memo()
+        return memo(*args)
 
-    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(project_folder, "open_compiler", counted)
     monkeypatch.setattr(project_folder, "SavedPlanMemo", created)
     monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with TestClient(_open_in_place(tmp_path, folder)) as client:

@@ -38,6 +38,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
+    StudioPlanStepCompiled,
     StudioPlanStructure,
     StudioSavedTrainRuns,
     StudioSpendingChange,
@@ -635,7 +636,14 @@ async def job_events(
         for cursor in await run_in_threadpool(remote.venue_cursors)
     } if remote is not None and projects else {}
 
+    step_events = request.app.state.project_plan.step_events
+
     async def stream() -> AsyncIterator[str]:
+        with step_events.subscribed(folders) as compiled_steps:
+            async for chunk in events(compiled_steps):
+                yield chunk
+
+    async def events(compiled_steps: Callable[[], list[StudioPlanStepCompiled]]) -> AsyncIterator[str]:
         head = boundary
         page = initial_page
         cursor = start
@@ -690,6 +698,9 @@ async def job_events(
                         observed_folders.add(revision.project_id)
                         changed_plans.add(revision.project_id)
 
+            if replay_complete:
+                for compiled in compiled_steps():
+                    yield f"event: plan_step\ndata: {compiled.model_dump_json(exclude_unset=True)}\n\n"
             for folder in sorted(changed_plans):
                 change = StudioProjectPlanChanged(project_id=folder)
                 yield f"event: project_plan_changed\ndata: {change.model_dump_json()}\n\n"

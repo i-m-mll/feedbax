@@ -20,7 +20,7 @@ from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.project_inputs import NonemptyText, SelectedAxisValueProblem, StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import NonemptyText, ProjectName, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
@@ -655,12 +655,31 @@ class StudioProjectWindowMap(StudioPlanMap):
     analysis_elements: list[StudioProjectWindowMapElement] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
+class StudioPlanStepAddress(StrictModel):
+    variant: str
+    step_id: str
+
+
 class StudioPlanStructure(StrictModel):
-    """A revision's plan before its results are read."""
+    """A revision's plan before its results are read: the steps compiled so far, and the others pending."""
 
     revision: str
     rows: list[StudioPlanTrainRow]
     window_map: StudioPlanMap
+    pending: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Steps not compiled yet. Each arrives as a `plan_step` event, whose lists extend these."""
+
+
+class StudioPlanStepCompiled(StrictModel):
+    """One step's share of a revision's plan structure, sent on the event connection when the step compiles.
+
+    Its structure holds the step, its rows, the edges that end at them, its Problems, requests, evaluations, Analyze
+    elements and figures; no variants and no pending steps.
+    """
+
+    project_id: ProjectName
+    step: StudioPlanStepAddress
+    structure: StudioPlanStructure
 
 
 class StudioSeenRun(StrictModel):

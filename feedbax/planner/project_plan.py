@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from functools import cache, cached_property, partial
 from threading import Lock
 from types import MappingProxyType
@@ -2457,6 +2457,17 @@ class _PlanWork:
     initial_rows: dict[RunKey, _WorkEntry[_InitialEvaluate]] = field(default_factory=dict)
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
 
+    def copy(self) -> _PlanWork:
+        """The work so far, in containers the compile that goes on writing this work does not change."""
+        return _PlanWork(**{
+            item.name: (
+                value.fork() if isinstance(value, RequestDocumentMemo)
+                else {kind: dict(reads) for kind, reads in value.items()} if item.name == "external_reads"
+                else type(value)(value)
+            )
+            for item in fields(self) for value in (getattr(self, item.name),)
+        })
+
 
 def observe_plan_input[Key, T](reader: Callable[[Key], T], observations: dict[Key, object], name: Key) -> T:
     """Read ``name`` and record what was read, a failed read included, so a later compile can check it is unchanged."""
@@ -2600,6 +2611,8 @@ class _Compiler:
         self.model_sources: dict[RunKey, _ModelSource] = {}
         self.terminal_sources: dict[RequestId, TerminalTrainSource] = {}
         self.element_holders: dict[str, ElementHolders] = {}
+        self.numbered_rows: dict[RunKey, tuple[PlannedRow, PlannedRow]] = {}
+        """Each row of a compiled step, and the row numbered within its step, for `snapshot`."""
 
     @cached_property
     def trial_pairs(self) -> TrialPairs:
@@ -2835,52 +2848,73 @@ class _Compiler:
         from feedbax.compiler.model_document import share_model_lowering
 
         with share_model_lowering(), collect_less_often():
-            plan = self._plan()
+            self.prepare()
+            for at in self.order():
+                self.step(*at, ())
+            plan = self.snapshot()
             self.trial_preparations.clear()
             return plan if self.retain_definitions else plan.with_definitions(self.wanted_sources)
 
-    def _plan(self) -> ProjectPlan:
+    def prepare(self) -> None:
+        """Expand the variants and report what reads only documents, before any step compiles."""
         self.expand_variants()
         if self.previous is not None:
             self.authored_inputs.update(
                 (variant, _AuthoredInputs(project)) for variant, project in self.variants.items()
             )
-        for variant, project in self.variants.items():
-            for name in sorted(project.steps):
-                self.step(variant, name, ())
         self.diagnostics.extend(self.shared_key_diagnostics())
+
+    def order(self) -> tuple[tuple[str, str], ...]:
+        """Every step of every variant, in the order a compile with nothing asked visits them."""
+        return tuple((variant, name) for variant, project in self.variants.items() for name in sorted(project.steps))
+
+    def compiled(self, variant: str, name: str) -> bool:
+        return (variant, name) in self.runs
+
+    def snapshot(
+        self, definitions: Callable[[RunKey], SelectedRunDefinition | None] | None = None,
+    ) -> ProjectPlan:
+        """The plan of the steps compiled so far, numbered per step, sharing nothing the compiler goes on to change.
+
+        Call it between steps. ``definitions`` reads a run's definition in place of the compiler's own reader.
+        """
         counts = Counter((key.variant, key.step) for key in self.rows)
         numbered: Counter[tuple[str, str]] = Counter()
+        rows: dict[RunKey, PlannedRow] = {}
         for key, row in self.rows.items():
             at = key.variant, key.step
             numbered[at] += 1
-            self.rows[key] = replace(
-                row, number=numbered[at], step_name=self.steps[at].label if counts[at] == 1 else None,
-            )
+            kept = self.numbered_rows.get(key)
+            if kept is None or kept[0] is not row:
+                kept = row, replace(
+                    row, number=numbered[at], step_name=self.steps[at].label if counts[at] == 1 else None,
+                )
+                self.numbered_rows[key] = kept
+            rows[key] = kept[1]
         return ProjectPlan(
             self.variant_order,
-            MappingProxyType(self.steps),
-            tuple(self.rows.values()),
+            MappingProxyType(dict(self.steps)),
+            tuple(rows.values()),
             tuple(
-                cast(PlannedRun, self.rows[run.key])
+                cast(PlannedRun, rows[run.key])
                 for runs in self.runs.values() for run in runs if isinstance(run, PlannedRun)
             ),
-            MappingProxyType(self.requests),
-            MappingProxyType(self.documents),
+            MappingProxyType(dict(self.requests)),
+            MappingProxyType(dict(self.documents)),
             tuple(self.diagnostics),
-            MappingProxyType(self.subsets),
+            MappingProxyType(dict(self.subsets)),
             MappingProxyType({}),
             SourceSnapshot(
                 self.project.model_copy(deep=True), self.variant_sites, self.source_sweeps,
                 operations=self.operations, training_methods=self.training_methods, stored_regions=self.regions,
             ) if self.source_sweeps is not None else None,
-            MappingProxyType(self.exception_matches),
+            MappingProxyType(dict(self.exception_matches)),
             MappingProxyType(dict(self.variants)),
             MappingProxyType({
                 name: _variant_label(self.variant_rows[name], number)
                 for number, name in enumerate(self.variant_order, 1) if name in self.variant_rows
             }),
-            self.run_definition if self.retain_definitions or self.wanted_sources else None,
+            (definitions or self.run_definition) if self.retain_definitions or self.wanted_sources else None,
         )
 
     def holders(self, variant: str) -> ElementHolders:
@@ -6409,43 +6443,83 @@ def compile_project(
     retain_definitions: bool = False,
 ) -> ProjectPlan:
     """Plan static requests and value sources with the supplied declaration registries."""
-    if operations is None:
-        operations = load_application().bundle.operations
-    if python_tasks is None:
-        python_tasks = application_python_tasks()
-    if training_methods is None:
-        training_methods = load_application().bundle.training_methods
-    if synthesis_methods is None and any(step.kind == "synthesize" for step in project.steps.values()):
-        synthesis_methods = load_application().bundle.synthesis_methods
-    readers = replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()})
+    registries = CompilerRegistries.of(
+        project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
+        training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
+    )
     if capture_sources or memo is None or readers.run is not None or readers.row is not None:
         return _Compiler(
-            project, readers, source_runs, operations=operations, components=components,
-            functions=functions, python_tasks=python_tasks, figure_templates=figure_templates, training_methods=training_methods,
-            synthesis_methods=synthesis_methods, capture_sources=capture_sources, retain_definitions=retain_definitions,
+            project, replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()}),
+            source_runs, operations=registries.operations, components=components,
+            functions=functions, python_tasks=registries.python_tasks, figure_templates=figure_templates,
+            training_methods=registries.training_methods, synthesis_methods=registries.synthesis_methods,
+            capture_sources=capture_sources, retain_definitions=retain_definitions,
         ).plan()
-    authority = compiler_authority(
-        components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
-        stored_regions=readers.stored_regions,
-    )
+    authority = registries.authority(readers.stored_regions)
     ticket, previous = memo._begin(authority)
-    if not same_plan_inputs(readers, previous.external_reads):
-        previous = _PlanWork()
-    readers, external_reads = observing_plan_inputs(readers)
-    compiler = _Compiler(
-        project, readers, source_runs, previous, components, functions, operations=operations, python_tasks=python_tasks,
-        training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
-        retain_definitions=retain_definitions,
+    compiler = open_compiler(
+        project, readers, registries, previous, source_runs=source_runs, retain_definitions=retain_definitions,
     )
     plan = compiler.plan()
-    compiler.work.external_reads = external_reads
-    if authority == compiler_authority(
-        components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
-        stored_regions=readers.stored_regions,
-    ):
+    if authority == registries.authority(readers.stored_regions):
         memo._publish(ticket, authority, compiler.work)
     compiler.previous = None
     return plan
+
+
+@dataclass(frozen=True)
+class CompilerRegistries:
+    """The declaration registries one compile reads, with the application's where none was given."""
+
+    operations: OperationRegistry
+    python_tasks: PythonTaskRegistry
+    training_methods: TrainingMethodRegistry
+    components: ComponentRegistry | None = None
+    functions: FunctionRegistry | None = None
+    figure_templates: FigureTemplateRegistry | None = None
+    synthesis_methods: SynthesisMethodRegistry | None = None
+
+    @classmethod
+    def of(
+        cls, project: Project, *, operations: OperationRegistry | None = None,
+        components: ComponentRegistry | None = None, functions: FunctionRegistry | None = None,
+        python_tasks: PythonTaskRegistry | None = None, training_methods: TrainingMethodRegistry | None = None,
+        figure_templates: FigureTemplateRegistry | None = None, synthesis_methods: SynthesisMethodRegistry | None = None,
+    ) -> CompilerRegistries:
+        if synthesis_methods is None and any(step.kind == "synthesize" for step in project.steps.values()):
+            synthesis_methods = load_application().bundle.synthesis_methods
+        return cls(
+            operations if operations is not None else load_application().bundle.operations,
+            python_tasks if python_tasks is not None else application_python_tasks(),
+            training_methods if training_methods is not None else load_application().bundle.training_methods,
+            components, functions, figure_templates, synthesis_methods,
+        )
+
+    def authority(self, stored_regions: StoredRegionResolver | None) -> tuple[object, ...]:
+        return compiler_authority(
+            self.components, self.operations, self.functions, self.python_tasks, self.training_methods,
+            self.figure_templates, self.synthesis_methods, stored_regions=stored_regions,
+        )
+
+
+def open_compiler(
+    project: Project, readers: BaseReaders, registries: CompilerRegistries, previous: _PlanWork | None, *,
+    source_runs: Iterable[RunKey] = (), retain_definitions: bool = True,
+) -> _Compiler:
+    """A compiler that reuses ``previous`` work whose external reads still read the same, and records its own reads in
+    its work."""
+    readers = replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()})
+    if previous is not None and not same_plan_inputs(readers, previous.external_reads):
+        previous = None
+    readers, external_reads = observing_plan_inputs(readers)
+    compiler = _Compiler(
+        project, readers, source_runs, previous or _PlanWork(), registries.components, registries.functions,
+        operations=registries.operations, python_tasks=registries.python_tasks,
+        training_methods=registries.training_methods, figure_templates=registries.figure_templates,
+        synthesis_methods=registries.synthesis_methods, retain_definitions=retain_definitions,
+    )
+    compiler.work.external_reads = external_reads
+    return compiler
 
 
 @dataclass(frozen=True)
