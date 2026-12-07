@@ -2319,8 +2319,10 @@ def _encode_row(
                         evaluation_problem=replace(evaluation, document=model_source.document)
                         if isinstance(evaluation, ProjectDiagnostic) else None,
                     )
+        params_from: dict[str, VariationEdits] = {}
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trial_set" in spec.params:
-            settings = RolloutParameters.model_validate(spec.params)
+            settings = read_payload(RolloutParameters, spec.params)
+            params_from["variation"] = settings.variation
 
             def patch_value(edit: OverridePatch) -> Payload:
                 return edit.model_dump(mode="json", exclude={"value"} if edit.op == "remove" else None)
@@ -2363,6 +2365,7 @@ def _encode_row(
                 {role: (binding.request_member,) for role, binding in inputs.items()},
                 document_memo=document_memo,
                 capture_train_task=kind == "train",
+                params_from=params_from,
             )
             encoded_spec = spec if lowering_stamp is not None else None
     except ValidationError as error:

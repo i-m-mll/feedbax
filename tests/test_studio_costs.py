@@ -19,6 +19,8 @@ import pytest
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.application.project_writer import dump_text_project
 from feedbax.compiler.model_signals import model_wire_paths
+from feedbax.contracts._request_codec import encode
+from feedbax.contracts.request_specs import TrialDocuments
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
@@ -486,3 +488,12 @@ def test_analyze_rows_of_one_producer_decode_its_request_and_offer_its_model_cho
     )
     assert once["restore_encoded_spec"] == 1 and all(once.values()), once
     assert many == once
+
+
+def test_train_rows_that_share_their_trial_documents_encode_them_once(first_compile):
+    """Caught: a Train row encoding the trial documents an earlier row of the compile already encoded."""
+    projected = Derivation(encode, key=lambda arguments: type(arguments["value"]))
+    encoded = (
+        _compile_cold(shared_rows(rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
+    )
+    assert tuple(encoded) == (1, 1)
