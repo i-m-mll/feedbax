@@ -1,5 +1,5 @@
 import type {
-  StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioProjectWindowMap,
+  StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioProjectWindowMap,
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import type { ShownMap, ShownPlan } from './shownPlan';
@@ -83,49 +83,73 @@ export function withPendingShares(
   return { plan: from.size ? { ...plan, rows, window_map } : plan, from };
 }
 
-/** The check `runs` holds a step's share from, if any. */
-const heldCheck = (runs: StudioSavedTrainRuns, id: string) =>
-  runs.step_checks?.find((held) => addressId(held) === id)?.check;
+/** The latest check `runs` holds of a step, a share or a failure, if any. */
+const heldCheck = (runs: StudioSavedTrainRuns, id: string) => Math.max(
+  0, ...[...runs.step_checks ?? [], ...runs.failed ?? []].filter((held) => addressId(held) === id).map(({ check }) => check),
+);
 
-/**
- * `runs` with the share of a step checked as `event` says in place of the step's own, unless `runs` holds the step from
- * a check at least as late. A step is pending while `runs` holds no share of it. An event of another revision leaves
- * `runs` as it is.
- */
-export function withStepChecked(runs: StudioSavedTrainRuns, event: StudioPlanStepChecked): StudioSavedTrainRuns {
-  const id = addressId(event.step);
-  const held = heldCheck(runs, id);
-  if (event.revision !== runs.revision || held !== undefined && held >= event.check || !runs.window_map) return runs;
+/** `runs` with nothing of step `id`: neither its share nor its place among the pending, checked or failed steps. */
+function withoutStep(runs: StudioSavedTrainRuns, id: string): StudioSavedTrainRuns {
   const mine = ({ variant, step }: { variant?: string | null; step?: string | null }) =>
     variant != null && step != null && stepAddressId(variant, step) === id;
   const others = <T extends { key: StudioSavedTrainKey }>(items: T[]) => items.filter(({ key }) => !mine(key));
   const map = runs.window_map;
-  const kept: StudioProjectWindowMap = {
-    ...map,
-    steps: map.steps.filter(({ variant, step_id }) => !mine({ variant, step: step_id })),
-    rows: others(map.rows),
-    edges: map.edges.filter(({ to_key }) => !mine(to_key)),
-    problems: map.problems.filter((problem) => !mine(problem)),
-    requests: map.requests && others(map.requests),
-    evaluations: map.evaluations && others(map.evaluations),
-    analysis_elements: map.analysis_elements && others(map.analysis_elements),
-    analysis_figures: map.analysis_figures && others(map.analysis_figures),
-  };
-  const share = event.runs;
+  const listed = <T extends StudioPlanStepAddress>(items: T[] | undefined) => items?.filter((address) => addressId(address) !== id);
   return {
     ...runs,
-    host_answered: runs.host_answered && share.host_answered,
-    rows: [...others(runs.rows), ...share.rows],
-    window_map: share.window_map ? extended(kept, share.window_map) : kept,
-    pending: runs.pending?.filter((address) => addressId(address) !== id),
-    step_checks: [
-      ...runs.step_checks?.filter((address) => addressId(address) !== id) ?? [],
-      { variant: event.step.variant, step_id: event.step.step_id, check: event.check },
-    ],
+    rows: others(runs.rows),
+    window_map: map && {
+      ...map,
+      steps: map.steps.filter(({ variant, step_id }) => !mine({ variant, step: step_id })),
+      rows: others(map.rows),
+      edges: map.edges.filter(({ to_key }) => !mine(to_key)),
+      problems: map.problems.filter((problem) => !mine(problem)),
+      requests: map.requests && others(map.requests),
+      evaluations: map.evaluations && others(map.evaluations),
+      analysis_elements: map.analysis_elements && others(map.analysis_elements),
+      analysis_figures: map.analysis_figures && others(map.analysis_figures),
+    },
+    pending: listed(runs.pending),
+    step_checks: listed(runs.step_checks),
+    failed: listed(runs.failed),
   };
 }
 
-/** `plan` with each step `runs` holds checked drawn from `runs`, with its statuses and results, in place of its own. */
+/**
+ * `runs` with the share of a step checked as `event` says in place of what it holds of the step, unless it holds the
+ * step from the same check or a later one, a share or a failure. An event of another revision leaves `runs` as it is.
+ */
+export function withStepChecked(runs: StudioSavedTrainRuns, event: StudioPlanStepChecked): StudioSavedTrainRuns {
+  const id = addressId(event.step);
+  if (event.revision !== runs.revision || heldCheck(runs, id) >= event.check || !runs.window_map) return runs;
+  const kept = withoutStep(runs, id);
+  const share = event.runs;
+  return {
+    ...kept,
+    host_answered: runs.host_answered && share.host_answered,
+    rows: [...kept.rows, ...share.rows],
+    window_map: share.window_map ? extended(kept.window_map!, share.window_map) : kept.window_map,
+    step_checks: [...kept.step_checks ?? [], { variant: event.step.variant, step_id: event.step.step_id, check: event.check }],
+  };
+}
+
+/**
+ * `runs` with each step of `event` failed, unless it holds the step from the same check or a later one: the step's
+ * share leaves the reply, and what the window drew of it stays, unchecked.
+ */
+export function withCheckFailed(runs: StudioSavedTrainRuns, event: StudioPlanCheckFailed): StudioSavedTrainRuns {
+  if (event.revision !== runs.revision) return runs;
+  return event.steps.reduce((held, step) => {
+    const id = addressId(step);
+    if (heldCheck(held, id) >= event.check) return held;
+    const kept = withoutStep(held, id);
+    return { ...kept, failed: [...kept.failed ?? [], { ...step, check: event.check, code: event.code }] };
+  }, runs);
+}
+
+/** The steps `runs` holds failed, by their ids. */
+export const failedSteps = (runs: StudioSavedTrainRuns | undefined) => new Set(runs?.failed?.map(addressId));
+
 export function withCheckedSteps(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPlan {
   const map = plan.window_map;
   const checked = new Set(runs.step_checks?.map(addressId));

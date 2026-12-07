@@ -1,5 +1,5 @@
 import type {
-  StudioJobEvent, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
+  StudioJobEvent, StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
 } from '@/generated/studioContracts';
 
 export type StudioJobConnection = 'connecting' | 'connected' | 'disconnected';
@@ -22,6 +22,7 @@ export type StudioJobMessage =
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
   | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
   | { type: 'folder-revision'; revision: StudioProjectRevision };
 
 /** A subscriber's end of the window's job stream, shaped like a MessagePort. */

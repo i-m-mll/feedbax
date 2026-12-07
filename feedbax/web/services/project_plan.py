@@ -12,7 +12,7 @@ import logging
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
-from threading import Event, Lock, Thread
+from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
@@ -60,9 +60,11 @@ from feedbax.contracts.jobs import (
     StudioPlanRequest,
     StudioPlanStep,
     StudioPlanStepAddress,
+    StudioPlanCheckFailed,
     StudioPlanStepCheck,
     StudioPlanStepChecked,
     StudioPlanStepCompiled,
+    StudioPlanStepFailure,
     StudioPlanStructure,
     StudioStoppedCheckpoint,
     StudioPlanSubset,
@@ -651,7 +653,8 @@ class _SessionStructure:
     """Each step's share of the checked plan, with the number of the check it came from."""
     check: _Check | None = None
     """The latest check, which supersedes the others."""
-    failure: BaseException | None = None
+    failed: dict[StepAt, tuple[int, str]] = field(default_factory=dict)
+    """Each step whose check failed, with the number of that check and its code."""
     lock: Lock = field(default_factory=Lock)
 
 
@@ -660,9 +663,10 @@ _RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
-    pending: Iterable[StepAt],
+    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt],
 ) -> StudioSavedTrainRuns:
-    """The variants of ``header`` with each step's checked share added, and ``pending`` the steps that have none."""
+    """The variants of ``header`` with each step's checked share added, ``failed`` the steps whose latest check
+    failed, and ``pending`` the steps that have neither."""
     shares = tuple(shares)
     maps = [share.window_map for _, _, share in shares]
     assert all(map is not None for map in maps)
@@ -679,6 +683,10 @@ def joined_runs(
         pending=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in pending],
         step_checks=[
             StudioPlanStepCheck(variant=variant, step_id=step, check=check) for (variant, step), check, _ in shares
+        ],
+        failed=[
+            StudioPlanStepFailure(variant=variant, step_id=step, check=check, code=code)
+            for (variant, step), check, code in failed
         ],
     )
 
@@ -1330,7 +1338,34 @@ class ProjectPlanService:
         self._asked: set[str] = set()
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
+        self._closing = Event()
+        self._checks: set[Thread] = set()
+        self._checks_lock = Lock()
         folders.on_steps_compiled(self._steps_compiled)
+
+    def close(self) -> None:
+        """Stop every check between batches, and wait for its thread to end."""
+        self._closing.set()
+        with self._checks_lock:
+            threads = tuple(self._checks)
+        for thread in threads:
+            thread.join()
+
+    def _start_drain(self, kept: _SessionStructure, check: _Check) -> None:
+        def drain() -> None:
+            try:
+                self._drain(kept, check)
+            finally:
+                with self._checks_lock:
+                    self._checks.discard(current_thread())
+
+        with self._checks_lock:
+            if self._closing.is_set():
+                check.draining = False
+                return
+            thread = Thread(target=drain, name="plan-check", daemon=True)
+            self._checks.add(thread)
+            thread.start()
 
     def _session_structure(self, session: int) -> _SessionStructure:
         with self._structures_lock:
@@ -1365,7 +1400,7 @@ class ProjectPlanService:
             start = not check.draining
             check.draining = True
         if start:
-            Thread(target=self._drain, args=(kept, check), name="plan-check", daemon=True).start()
+            self._start_drain(kept, check)
 
     def check(
         self, project_id: str, *, revision: str,
@@ -1380,22 +1415,24 @@ class ProjectPlanService:
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
         with kept.lock:
-            failure, kept.failure = kept.failure, None
             header = self._header(kept, progress)
             kept.order = progress.order
             check = kept.check = _Check(
                 next(_checks), progress.prepared.project_id, list(kept.published),
                 draining=bool(kept.published),
             )
-            shares = [(at, *kept.checked[at]) for at in progress.order if at in kept.checked]
-        if failure is not None:
-            raise failure
+            shares, failed, pending = [], [], []
+            for at in progress.order:
+                share, failure = kept.checked.get(at), kept.failed.get(at)
+                if failure is not None and (share is None or failure[0] > share[0]):
+                    failed.append((at, *failure))
+                elif share is not None:
+                    shares.append((at, *share))
+                else:
+                    pending.append(at)
         if check.draining:
-            Thread(target=self._drain, args=(kept, check), name="plan-check", daemon=True).start()
-        return joined_runs(
-            progress.prepared.revision, header.window_map, shares,
-            (at for at in progress.order if all(at != shared for shared, _, _ in shares)),
-        )
+            self._start_drain(kept, check)
+        return joined_runs(progress.prepared.revision, header.window_map, shares, failed, pending)
 
     def _header(self, kept: _SessionStructure, progress: PlanProgress) -> StudioPlanStructure:
         if kept.header is None:
@@ -1406,24 +1443,34 @@ class ProjectPlanService:
         return kept.header
 
     def _drain(self, kept: _SessionStructure, check: _Check) -> None:
-        """Check the compiled steps ``check`` has not checked, until none is left or a newer check supersedes it."""
-        try:
-            while True:
-                with kept.lock:
-                    batch = tuple(dict.fromkeys(check.queue))
-                    check.queue.clear()
-                    if kept.check is not check or not batch:
-                        check.draining = False
-                        return
-                    settled = kept.settled
-                    planned = {at: kept.steps[at].window_map for at in batch}
-                assert settled is not None
-                self._check_steps(kept, check, settled, planned)
-        except BaseException as error:
-            _log.exception("The statuses of %s could not be checked", check.project_id)
+        """Check the compiled steps ``check`` has not checked, until none is left or a newer check supersedes it.
+
+        A batch whose check fails is recorded as failed and sent to the event connections, and the check goes on.
+        """
+        while True:
             with kept.lock:
-                check.draining = False
-                kept.failure = error
+                batch = tuple(dict.fromkeys(check.queue))
+                check.queue.clear()
+                if kept.check is not check or not batch or self._closing.is_set():
+                    check.draining = False
+                    return
+                settled = kept.settled
+                planned = {at: kept.steps[at].window_map for at in batch}
+            assert settled is not None
+            try:
+                self._check_steps(kept, check, settled, planned)
+            except Exception as error:
+                _log.exception("The statuses of %s could not be checked", check.project_id)
+                code = error.code if isinstance(error, HostError) else "check_failed"
+                with kept.lock:
+                    if kept.check is not check:
+                        continue
+                    for at in batch:
+                        kept.failed[at] = check.number, code
+                self.folders.step_events.publish(StudioPlanCheckFailed(
+                    project_id=check.project_id, revision=settled.revision, check=check.number, code=code,
+                    steps=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in batch],
+                ))
 
     def _check_steps(
         self, kept: _SessionStructure, check: _Check, settled: SettledProjectPlan, planned: Mapping[StepAt, StudioPlanMap],

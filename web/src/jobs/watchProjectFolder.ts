@@ -1,5 +1,5 @@
 import type {
-  StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
+  StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision,
 } from '@/generated/studioContracts';
 import type { StudioJobCommand, StudioJobPort } from './studioJobConnection';
 import { openJobPort } from './studioJobStream';
@@ -12,6 +12,7 @@ export function watchProjectFolder(
     planChanged?: (event: StudioProjectPlanChanged) => void;
     planStep?: (event: StudioPlanStepCompiled) => void;
     planStepChecked?: (event: StudioPlanStepChecked) => void;
+    planCheckFailed?: (event: StudioPlanCheckFailed) => void;
   },
 ): () => void {
   let port: StudioJobPort | null = null;
@@ -27,6 +28,7 @@ export function watchProjectFolder(
       if (data.type === 'project-plan-changed' && data.change.project_id === id) handlers.planChanged?.(data.change);
       if (data.type === 'plan-step' && data.compiled.project_id === id) handlers.planStep?.(data.compiled);
       if (data.type === 'plan-step-checked' && data.checked.project_id === id) handlers.planStepChecked?.(data.checked);
+      if (data.type === 'plan-check-failed' && data.failed.project_id === id) handlers.planCheckFailed?.(data.failed);
     };
     opened.postMessage({ type: 'subscribe-folder', folderId: id } satisfies StudioJobCommand);
   }

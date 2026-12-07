@@ -644,6 +644,21 @@ export interface StudioPlanStepChecked {
   runs: StudioSavedTrainRuns;
 }
 
+export interface StudioPlanCheckFailed {
+  project_id: string;
+  revision: string;
+  check: number;
+  steps: StudioPlanStepAddress[];
+  code: string;
+}
+
+export interface StudioPlanStepFailure {
+  variant: string;
+  step_id: string;
+  check: number;
+  code: string;
+}
+
 export interface StudioStoppedCheckpoint {
   at: number | null;
 }
@@ -674,6 +689,7 @@ export interface StudioSavedTrainRuns {
   review?: StudioPlanReviewEntry[] | null;
   pending?: StudioPlanStepAddress[];
   step_checks?: StudioPlanStepCheck[];
+  failed?: StudioPlanStepFailure[];
 }
 
 export interface StudioPlanRequestAddress {
@@ -8866,6 +8882,29 @@ export const StudioPlanStepCheckedSchema: z.ZodType<StudioPlanStepChecked> = z.l
     .strict()
 ) as unknown as z.ZodType<StudioPlanStepChecked>;
 
+export const StudioPlanCheckFailedSchema: z.ZodType<StudioPlanCheckFailed> = z.lazy(() =>
+  z
+    .object({
+      "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "revision": z.string(),
+      "check": z.number().int().safe().gte(1),
+      "steps": z.array(StudioPlanStepAddressSchema).min(1),
+      "code": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanCheckFailed>;
+
+export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.lazy(() =>
+  z
+    .object({
+      "variant": z.string(),
+      "step_id": z.string(),
+      "check": z.number().int().safe().gte(1),
+      "code": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepFailure>;
+
 export const StudioStoppedCheckpointSchema: z.ZodType<StudioStoppedCheckpoint> = z.lazy(() =>
   z
     .object({
@@ -8914,6 +8953,7 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
       "review": z.array(StudioPlanReviewEntrySchema).nullable().optional(),
       "pending": z.array(StudioPlanStepAddressSchema).optional(),
       "step_checks": z.array(StudioPlanStepCheckSchema).optional(),
+      "failed": z.array(StudioPlanStepFailureSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRuns>;
@@ -18999,6 +19039,8 @@ export const contractSchemas = {
   StudioPlanStepCompiled: StudioPlanStepCompiledSchema,
   StudioPlanStepCheck: StudioPlanStepCheckSchema,
   StudioPlanStepChecked: StudioPlanStepCheckedSchema,
+  StudioPlanCheckFailed: StudioPlanCheckFailedSchema,
+  StudioPlanStepFailure: StudioPlanStepFailureSchema,
   StudioStoppedCheckpoint: StudioStoppedCheckpointSchema,
   StudioSeenRun: StudioSeenRunSchema,
   StudioLastSeen: StudioLastSeenSchema,
@@ -19261,6 +19303,8 @@ export interface ContractTypeMap {
   StudioPlanStepCompiled: StudioPlanStepCompiled;
   StudioPlanStepCheck: StudioPlanStepCheck;
   StudioPlanStepChecked: StudioPlanStepChecked;
+  StudioPlanCheckFailed: StudioPlanCheckFailed;
+  StudioPlanStepFailure: StudioPlanStepFailure;
   StudioStoppedCheckpoint: StudioStoppedCheckpoint;
   StudioSeenRun: StudioSeenRun;
   StudioLastSeen: StudioLastSeen;

@@ -8,9 +8,9 @@ from contextlib import contextmanager
 from itertools import count
 from threading import Lock
 
-from feedbax.contracts.jobs import StudioPlanStepChecked, StudioPlanStepCompiled
+from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStepCompiled
 
-type PlanStepEvent = StudioPlanStepCompiled | StudioPlanStepChecked
+type PlanStepEvent = StudioPlanStepCompiled | StudioPlanStepChecked | StudioPlanCheckFailed
 
 
 class PlanStepEvents:

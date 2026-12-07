@@ -705,8 +705,16 @@ class StudioPlanStepCheck(StudioPlanStepAddress):
     """The check this step's statuses came from. A later check has a higher number, within one backend process."""
 
 
+class StudioPlanStepFailure(StudioPlanStepAddress):
+    check: int = Field(ge=1)
+    """The check that failed."""
+    code: str
+    """A Host error code the `train-runs` route gives, or `check_failed`."""
+
+
 class StudioSavedTrainRuns(StrictModel):
-    """A revision's plan with the statuses and results of each step checked so far, and the others pending."""
+    """A revision's plan with the statuses and results of each step checked so far, the steps whose latest check
+    failed, and the others pending. Each step is in exactly one of the three."""
 
     revision: str
     host_answered: bool
@@ -717,6 +725,8 @@ class StudioSavedTrainRuns(StrictModel):
     """Steps not checked yet. Each arrives as a `plan_step_checked` event, whose lists replace the step's."""
     step_checks: list[StudioPlanStepCheck] = Field(default_factory=list, exclude_if=lambda value: not value)
     """For each checked step, the check its share came from. A share from a later check replaces it."""
+    failed: list[StudioPlanStepFailure] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Steps whose latest check failed; a later check of the step replaces the failure."""
 
 
 class StudioPlanStepChecked(StrictModel):
@@ -730,6 +740,19 @@ class StudioPlanStepChecked(StrictModel):
     step: StudioPlanStepAddress
     check: int = Field(ge=1)
     runs: StudioSavedTrainRuns
+
+
+class StudioPlanCheckFailed(StrictModel):
+    """A check of some of a revision's steps failed, sent on the event connection in place of their shares.
+
+    ``code`` is a Host error code the `train-runs` route gives, or `check_failed` for any other failure.
+    """
+
+    project_id: ProjectName
+    revision: str
+    check: int = Field(ge=1)
+    steps: list[StudioPlanStepAddress] = Field(min_length=1)
+    code: str
 
 
 class StudioSavedMachineQuoteRequest(StrictModel):

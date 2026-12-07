@@ -1,11 +1,11 @@
-import type { StudioPlanStepChecked, StudioSavedTrainRuns } from '../../../src/generated/studioContracts';
-import { withStepChecked } from '../../../src/features/projectFolder/planSteps';
+import type { StudioPlanCheckFailed, StudioPlanStepChecked, StudioSavedTrainRuns } from '../../../src/generated/studioContracts';
+import { withCheckFailed, withStepChecked } from '../../../src/features/projectFolder/planSteps';
 
 const waitMs = 120_000;
 
 /**
- * The revision's `train-runs` reply once every step is checked: the reply, with each `plan_step_checked` event merged
- * by the page's rule until none is pending. Listens on the event connection before asking, so no step's event is
+ * The revision's `train-runs` reply once no step is pending: the reply, with each `plan_step_checked` or
+ * `plan_check_failed` event merged by the page's rule until none is. Listens on the event connection before asking, so no step's event is
  * missed. `projectPath` is the project's `/api/projects/…` path and `origin` the Service's, the `baseURL` fixture.
  */
 export async function checkedTrainRuns(origin: string, projectPath: string, revision: string): Promise<StudioSavedTrainRuns> {
@@ -20,9 +20,11 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
     if (!reply.ok) throw new Error(`train-runs answered ${reply.status}: ${await reply.text()}`);
     let runs = await reply.json() as StudioSavedTrainRuns;
     while (runs.pending?.length) {
-      const event = await next(events, (kind, data) =>
-        kind === 'plan_step_checked' && (data as StudioPlanStepChecked).project_id === project) as StudioPlanStepChecked;
-      runs = withStepChecked(runs, event);
+      const [kind, event] = await next(events, (kind, data) =>
+        (kind === 'plan_step_checked' || kind === 'plan_check_failed') && (data as StudioPlanStepChecked).project_id === project);
+      runs = kind === 'plan_check_failed'
+        ? withCheckFailed(runs, event as StudioPlanCheckFailed)
+        : withStepChecked(runs, event as StudioPlanStepChecked);
     }
     return runs;
   } finally {
@@ -34,7 +36,7 @@ async function next(events: AsyncGenerator<[string, unknown]>, wanted: (kind: st
   for (;;) {
     const { value, done } = await events.next();
     if (done) throw new Error('The event connection closed before the event the test waits for.');
-    if (wanted(...value)) return value[1];
+    if (wanted(...value)) return value;
   }
 }
 

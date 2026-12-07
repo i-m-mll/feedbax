@@ -40,6 +40,8 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
+    StudioPlanCheckFailed,
+    StudioPlanStepChecked,
     StudioPlanStepCompiled,
     StudioStoppedCheckpoint,
     StudioPlanStructure,
@@ -754,7 +756,13 @@ async def job_events(
 
 
 def _plan_step_event(event: PlanStepEvent) -> str:
-    kind = "plan_step" if isinstance(event, StudioPlanStepCompiled) else "plan_step_checked"
+    match event:
+        case StudioPlanStepCompiled():
+            kind = "plan_step"
+        case StudioPlanStepChecked():
+            kind = "plan_step_checked"
+        case StudioPlanCheckFailed():
+            kind = "plan_check_failed"
     return f"event: {kind}\ndata: {event.model_dump_json(exclude_unset=True)}\n\n"
 
 

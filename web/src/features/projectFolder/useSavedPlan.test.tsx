@@ -390,6 +390,11 @@ async function openChecked() {
     check: (step: string, check: number, status: Status) => act(() => editor.planStepChecked({
       project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: checkedOf(hex(1), step, status),
     })),
+    fail: (step: string, check: number, code: string) => act(() => editor.planCheckFailed({
+      project_id: 'reach', revision: hex(1), steps: [{ variant: 'base', step_id: step }], check, code,
+    })),
+    /** The steps with a Problem of a failed check. */
+    unchecked: () => result.current.shown?.window_map?.problems.filter(({ code }) => code === 'check_failed').map(({ step }) => step),
     /** Each step's run as drawn: its checked status, or the status it was last seen with. */
     statuses: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps
       .map(({ id, runs: [run] }) => [id, run.state ? { state: run.state } : { seen: run.seen?.status }])),
@@ -437,4 +442,34 @@ it('after the event connection reconnects, takes the new process\'s shares whate
   await waitFor(() => expect(plans.current.complete).toBe(false));
   check('second', 1, 'stale');
   await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'stale' } }));
+});
+
+// Catches: a step whose check failed left looking checked, losing what it showed, or with no Problem to say so; or a
+// later check that does not clear it.
+it('keeps a step whose check failed drawn as last seen with a Problem, until a later check of it', async () => {
+  const { plans, reply, check, fail, statuses, unchecked } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [1, 'failed'], second: [1, 'succeeded'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  fail('second', 2, 'check_failed');
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { seen: 'succeeded' } }));
+  expect(unchecked()).toEqual(['second']);
+  expect([plans.current.complete, plans.current.resultsError]).toEqual([false, null]);
+  check('second', 3, 'stale');
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'stale' } }));
+  expect([plans.current.complete, unchecked()]).toEqual([true, []]);
+});
+
+// Catches: a Host error stated on each step it reached rather than once, or still stated once the Host answers.
+it('states a check the Host failed as a failed read of the results, until a later check succeeds', async () => {
+  const { plans, reply, check, fail, statuses, unchecked } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [1, 'failed'], second: [1, 'succeeded'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  fail('first', 2, 'unavailable');
+  fail('second', 2, 'unavailable');
+  await waitFor(() => expect(plans.current.resultsError).not.toBeNull());
+  expect([statuses(), unchecked()]).toEqual([{ first: { seen: 'failed' }, second: { seen: 'succeeded' } }, []]);
+  check('first', 3, 'failed');
+  check('second', 3, 'succeeded');
+  await waitFor(() => expect(plans.current.resultsError).toBeNull());
+  expect(plans.current.complete).toBe(true);
 });
