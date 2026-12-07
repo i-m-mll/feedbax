@@ -2,10 +2,13 @@ import clsx from 'clsx';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand } from '@/features/projectWindow/studioCommands';
 import { holdWhile } from '@/features/projectWindow/heldGestures';
 import { useId, useState, type PropsWithChildren } from 'react';
-import { changeStudioMachineSpending, closeStudioMachine } from '@/api/jobs';
+import {
+  changeStudioMachineSpending, checkRunPodAccount, closeStudioMachine, connectRunPodAccount, disconnectRunPodAccount,
+} from '@/api/jobs';
 import { statusCounted, uncountedRun } from '@/components/ui/StatusMark';
 import type {
-  StudioActivityJob, StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
+  RunPodAccountCandidate, RunPodAccountConnected, RunPodAccountNone, RunPodAccountProblem, StudioActivityJob,
+  StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
 } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
@@ -13,7 +16,7 @@ import { StudioRunInspector } from './StudioRunInspector';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
   studioDateTime, studioDefinitionStatus, studioMachinePower, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioReason,
-  studioStep, type StudioResultState, type StudioRunStatusId,
+  studioRunPodProblem, studioStep, type StudioResultState, type StudioRunStatusId,
 } from './studioVocabulary';
 
 /** The state a finished job's result is in, where the window knows its validity. */
@@ -293,6 +296,82 @@ function ActivitySpending({ spending }: { spending: StudioSpendingEveryRun | Stu
   </section>;
 }
 
+/** RunPod's console page where a person creates API keys; the desktop app opens it in the default browser. */
+const runpodKeysPage = 'https://console.runpod.io/user/settings';
+
+function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPodAccountConnected }) {
+  const heading = useId();
+  const keyId = useId();
+  const actions = useStudioJobActions();
+  const [key, setKey] = useState('');
+  const [candidate, setCandidate] = useState<RunPodAccountCandidate>();
+  const [refusal, setRefusal] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  async function act(step: () => Promise<RunPodAccountProblem | null | undefined>) {
+    setRefusal(undefined);
+    setBusy(true);
+    try {
+      const problem = await step();
+      if (problem) setRefusal(studioRunPodProblem(problem));
+    } catch (cause) {
+      setRefusal(studioRegionIssue('runpodAccount', cause).reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const check = () => act(async () => {
+    const checked = await checkRunPodAccount(key.trim());
+    if ('problem' in checked) return checked;
+    setKey('');
+    setCandidate(checked);
+    return undefined;
+  });
+  const connect = (id: string) => act(async () => {
+    setCandidate(undefined);
+    const { problem } = await connectRunPodAccount(id);
+    actions.refresh();
+    return problem;
+  });
+  const disconnect = () => act(async () => {
+    const { problem } = await disconnectRunPodAccount();
+    actions.refresh();
+    return problem;
+  });
+  const facts = candidate?.account ?? (account.state === 'connected' ? account.account : undefined);
+  const problem = account.problem ?? (account.state === 'none' ? 'none' : undefined);
+  return <section aria-labelledby={heading} className="space-y-2 rounded-md border border-shell-divider px-3 py-2 text-sm">
+    <header className="flex items-baseline justify-between gap-2">
+      <h3 id={heading} className="font-medium"><StudioName id="runpodAccount" /></h3>
+      {problem && <span data-problem="" className="text-shell-status-failure">{studioRunPodProblem(problem)}</span>}
+    </header>
+    {facts && <dl className="grid grid-cols-[auto_1fr] gap-x-3">
+      <dt><StudioName id="accountEmail" /></dt><dd>{facts.email ?? '—'}</dd>
+      <dt><StudioName id="accountBalance" /></dt><dd>{studioMoney(facts.balance_microusd)}</dd>
+    </dl>}
+    {candidate ? <div className="flex flex-wrap gap-2">
+      <Button variant="primary" disabled={busy} onClick={() => void connect(candidate.candidate)}>
+        <StudioName id="connectAccount" />
+      </Button>
+      <Button disabled={busy} onClick={() => setCandidate(undefined)}><StudioName id="cancel" /></Button>
+    </div> : account.state === 'connected' ? <Button disabled={busy} onClick={() => void disconnect()}>
+      <StudioName id="disconnectAccount" />
+    </Button> : <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void check(); }}>
+      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3">
+        <label htmlFor={keyId}><StudioName id="apiKey" /></label>
+        <TextField id={keyId} type="password" autoComplete="off" spellCheck={false} value={key} disabled={busy}
+          onValueChange={setKey} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={busy || !key.trim()}><StudioName id="checkAccount" /></Button>
+        <a href={runpodKeysPage} target="_blank" rel="noreferrer" className="underline">
+          <StudioName id="openRunPodKeys" />
+        </a>
+      </div>
+    </form>}
+    {refusal && <p role="alert">{refusal}</p>}
+  </section>;
+}
+
 function ActivityCommand({
   name,
   job,
@@ -377,6 +456,8 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
   const machineByJob = new Map(remoteMachines.flatMap((session) => session.job_ids.map((id) => [id, session.name] as const)));
   const spending = snapshot.data?.spending;
   const spendingField = spending && <ActivitySpending spending={spending} />;
+  const runpod = snapshot.data?.runpod;
+  const runpodField = runpod && <ActivityRunPodAccount account={runpod} />;
   const machineField = machine && (
     <dl className="flex justify-between rounded-md border border-shell-divider px-3 py-2 text-sm">
       <dt className="font-medium"><StudioName id="thisMac" /></dt>
@@ -405,6 +486,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
       empty={(
         <>
           {machineField}
+          {runpodField}
           {spendingField}
           {remoteMachines.map((session) => <ActivityMachine key={session.id} machine={session} />)}
           <ul aria-label={studioName('runs')} className="min-h-10 rounded-md border border-dashed border-shell-divider" />
@@ -412,6 +494,7 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
       )}
     >
       {machineField}
+      {runpodField}
       {spendingField}
       {remoteMachines.map((session) => <ActivityMachine key={session.id} machine={session} />)}
       <ul aria-label={studioName('runs')} className="space-y-3">
