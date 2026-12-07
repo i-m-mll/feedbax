@@ -233,19 +233,26 @@ def _validate_v2_string(value: str, *, path: str) -> None:
         )
 
 
-def refuse_lone_surrogates(value: object, *, path: str = "") -> None:
-    """Raise the canonical `LONE_SURROGATE` error at the first string or key of ``value`` that holds one."""
+def refuse_unspellable_text(value: object, *, path: str = "") -> None:
+    """Raise canonical JSON's error at the first non-string key or lone surrogate in ``value``.
+
+    These are what a JSON spelling of ``value`` would merge with another value (the key ``1`` and ``"1"``) or could not
+    write. Other values outside the canonical domain, such as a non-finite number, are left to whoever spells them.
+    """
     if isinstance(value, str):
         _validate_v2_string(value, path=path)
     elif isinstance(value, dict):
         for key, item in value.items():
-            child = f"{path}/{_json_pointer_token(key)}" if isinstance(key, str) else path
-            if isinstance(key, str):
-                _validate_v2_string(key, path=child)
-            refuse_lone_surrogates(item, path=child)
+            if type(key) is not str:
+                raise CanonicalJsonError(
+                    CanonicalJsonErrorCode.NON_STRING_KEY, path=path, detail="object keys must be strings",
+                    value_type=type(key).__name__,
+                )
+            _validate_v2_string(key, path=path)
+            refuse_unspellable_text(item, path=f"{path}/{_json_pointer_token(key)}")
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
-            refuse_lone_surrogates(item, path=f"{path}/{index}")
+            refuse_unspellable_text(item, path=f"{path}/{index}")
 
 
 def _json_pointer_token(value: str) -> str:
