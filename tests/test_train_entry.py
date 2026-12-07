@@ -15,34 +15,11 @@ from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.train_job import advance_train_job, read_train_job
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.hang import HANG_SECONDS
 from tests.support.host import private_host as host_fixture, wait_until
+from tests.support.publication_gate import publication_gate
 from tests.test_canonical_train_admission import _saved_chain
 
 host = host_fixture
-
-_GATE = """
-import os
-from pathlib import Path
-from time import monotonic, sleep
-from feedbax.host.training_worker import _Events
-
-append = _Events.append
-
-def held_after_publication(self, kind, data, *, sync=False):
-    append(self, kind, data, sync=sync)
-    if kind == "publication":
-        root = Path(os.environ["ENTRY_GATE_ROOT"])
-        completed = data["checkpoint_product"]["checkpoint"]["completed_updates"]
-        (root / f"published-{completed}").write_text(str(os.getpid()))
-        deadline = monotonic() + HANG_SECONDS
-        while not (root / f"release-{completed}").exists():
-            if monotonic() > deadline:
-                raise TimeoutError(f"checkpoint {completed} was not released")
-            sleep(.002)
-
-_Events.append = held_after_publication
-"""
 
 
 @pytest.mark.round("A real Train worker publishes checkpoints to its Host, and is killed with signal 9.")
@@ -53,14 +30,10 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     jobs = JobService(host, new_application_registry_bundle())
     gate = tmp_path / "gate"
-    gate.mkdir()
-    (gate / "entry_gate.py").write_text(f"HANG_SECONDS = {HANG_SECONDS}\n" + _GATE)
     worker = jobs._training_worker
-    jobs._training_worker = replace(
-        worker,
-        env=worker.env | {"ENTRY_GATE_ROOT": str(gate), "PYTHONPATH": f"{gate}:{Path.cwd()}"},
-        preload=(*worker.preload, "entry_gate"),
-    )
+    jobs._training_worker = replace(worker, env=worker.env | publication_gate(gate))
+    for update in (0, 2, 4):
+        (gate / f"hold-{update}").touch()
     assert store.store_id
     entries = Path(store.root) / "refs" / "jobs"
     entries.mkdir(parents=True, exist_ok=True)
@@ -77,7 +50,7 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
         published = []
 
         def publication(completed):
-            wait_until(lambda: (gate / f"published-{completed}").exists())
+            wait_until(lambda: (gate / f"at-{completed}").exists())
             current = wait_until(
                 lambda: (current := row())["checkpoint"]
                 and current["checkpoint"]["completed_updates"] == completed and current
@@ -94,16 +67,16 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
         assert unwritable["train_entry"] is None and unwritable["train_entry_error"] is not None
     finally:
         entries.chmod(0o700)
-    (gate / "release-0").touch()
+    (gate / "hold-0").unlink()
 
-    retried = publication(16)
+    retried = publication(2)
     assert retried["state"] == "running" and retried["train_entry_error"] is None
     assert entry_of(retried) == published
-    (gate / "release-16").touch()
+    (gate / "hold-2").unlink()
 
-    third = publication(32)
+    third = publication(4)
     assert entry_of(third) == published
-    os.kill(int((gate / "published-32").read_text()), signal.SIGKILL)
+    os.kill(int((gate / "at-4").read_text()), signal.SIGKILL)
     killed = wait_until(lambda: (current := row())["outcome"] is not None and current)
     assert killed["state"] == "interrupted", killed["outcome"]
     assert killed["train_entry"] == third["train_entry"]

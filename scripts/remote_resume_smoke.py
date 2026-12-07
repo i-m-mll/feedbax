@@ -8,8 +8,8 @@ Procedure, on two copies of one project, ``control`` and ``cut``, each with its 
 
 1. Machine 0 trains ``control`` to the end; machine 1 trains ``cut``. Both open at once. Machine 0 closes as soon as
    ``control`` is collected.
-2. When This Mac holds a checkpoint of ``cut`` at update k >= 2 intervals and the Train still runs, machine 1 is
-   deleted at the provider, without Stop or Close. The attempt must appear on This Mac interrupted at k.
+2. When This Mac holds a checkpoint of ``cut`` at update k >= 2 intervals, machine 1 is deleted at the provider,
+   without Stop or Close, right after a poll that sees the Train's progress advance. The attempt must appear on This Mac interrupted at k.
 3. Machine 2 resumes it. When This Mac holds the continuation's checkpoint at k2 >= k + 2 intervals, machine 2 is
    deleted in the same way.
 4. This Mac resumes the second interrupted attempt to the end.
@@ -218,18 +218,18 @@ class SyncLog:
     interval: int
     published: dict[int, float] = field(default_factory=dict)
     held: dict[int, float] = field(default_factory=dict)
-    progressed: int = -1
-    advanced: float = -math.inf
-    """When the observed progress last changed."""
+    progressed: int | None = None
 
-    def observe(self, now: float, progressed: int, held: tuple[int, ...]) -> None:
-        if progressed != self.progressed:
-            self.progressed, self.advanced = progressed, now
+    def observe(self, now: float, progressed: int, held: tuple[int, ...]) -> bool:
+        """Record one poll; whether the Train's progress advanced since the previous poll."""
+        advanced = self.progressed is not None and progressed != self.progressed
+        self.progressed = progressed
         first = 0 if self.origin == 0 else self.origin + self.interval
         for update in (*range(first, progressed + 1, self.interval), *held):
             self.published.setdefault(update, now)
         for update in held:
             self.held.setdefault(update, now)
+        return advanced
 
     def lags(self) -> dict[int, float]:
         return {update: self.held[update] - self.published[update] for update in sorted(self.held)}
@@ -373,8 +373,6 @@ class Smoke:
     bounds: Bounds = field(default_factory=Bounds)
     sync_bound_seconds: float = 30.0
     """A checkpoint the machine published longer than this before it was deleted must be held on This Mac."""
-    progress_seconds: float = 5.0
-    """A cut is judged only if the Train's observed progress advanced this recently before the deletion."""
     log: Callable[[str], None] = print
     sessions: list[UUID] = field(default_factory=list)
 
@@ -410,7 +408,8 @@ class Smoke:
         self, name: str, project: str, store: Path, attempt: str, session: UUID, *, origin: int, after: int,
     ) -> tuple[int, Check]:
         """End ``session`` once This Mac holds a checkpoint of ``attempt``, which starts at update ``origin``, at
-        ``after`` or later while it still runs. Return the update the interrupted attempt is held at, and the check
+        ``after`` or later, right after a poll that saw the Train's progress advance: the machine was running then,
+        and every publication before that poll was observed. Return the update the interrupted attempt is held at, and the check
         that every checkpoint published ``sync_bound_seconds`` before the deletion is held."""
         sync = SyncLog(origin, self.interval)
 
@@ -422,18 +421,13 @@ class Smoke:
                 raise Inconclusive(f"Attempt {attempt} was {job['status']} before the cut.")
             progressed = (job.get("progress") or {}).get("completed_updates", origin)
             held = held_updates(store, attempt)
-            sync.observe(time.monotonic(), progressed, held)
+            advanced = sync.observe(time.monotonic(), progressed, held)
             reached = [update for update in held if update >= after]
-            return (max(reached), progressed) if reached else None
+            return (max(reached), max(progressed, *held)) if reached and advanced else None
 
-        held, progressed = self.studio.wait(f"a held checkpoint at {after} or later", ready)
+        held, progressed = self.studio.wait(f"a held checkpoint at {after} or later as the Train advances", ready)
         deleted = time.monotonic()
         self.machines.end(session)
-        if deleted - sync.advanced > self.progress_seconds:
-            raise Inconclusive(
-                f"{name}: the Train's progress was last seen to advance {deleted - sync.advanced:.1f} s before the "
-                "deletion, so later publications may not have been observed.",
-            )
         self.log(f"{name}: ended the machine at the provider, holding {held} of {progressed} updates.")
 
         def interrupted() -> dict | None:
