@@ -235,10 +235,10 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
                 loop.remove_signal_handler(signum)
 
 
-def _retire_host(release: Release, paths: AppPaths, disposition: str) -> dict:
+def _retire_host(release: Release, paths: AppPaths, disposition: str, seconds: float) -> dict:
     import time
     host = HostClient(paths.host, interpreter=None)
-    deadline = time.monotonic() + (7 if disposition == "interrupt" else 30)
+    deadline = time.monotonic() + seconds
     while True:
         try:
             result = host.retire_runtime(str(release.resource("python")), str(release.contents), disposition)
@@ -264,9 +264,12 @@ def main() -> None:
     parser.add_argument("action", choices=("serve", "paths", "retire-host"))
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
+    parser.add_argument("--wait", type=float)
     args = parser.parse_args()
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
+    if (args.wait is None) == (args.action == "retire-host"):
+        parser.error("--wait is required for retire-host and accepted by nothing else")
     os.umask(0o077)
     release = Release.load(args.contents)
     if Path(sys.executable).resolve(strict=True) != release.resource("python"):
@@ -287,7 +290,7 @@ def main() -> None:
     if args.action == "retire-host":
         try:
             with _service_lock(paths.control, args.owner_fd):
-                print(json.dumps(_retire_host(release, paths, args.disposition)))
+                print(json.dumps(_retire_host(release, paths, args.disposition, args.wait)))
         except _OwnerHeld:
             print(json.dumps({"status": "owner_held"}))
         return

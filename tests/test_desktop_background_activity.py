@@ -488,7 +488,7 @@ def test_retiring_an_idle_owned_host_reports_ready_to_stop_once_it_has_released_
 
     with inline_host_at(tmp_path / "host") as client:
         result = _retire_host(
-            SimpleNamespace(resource=lambda name: runtime, contents=release), SimpleNamespace(host=client.root), "defer",
+            SimpleNamespace(resource=lambda name: runtime, contents=release), SimpleNamespace(host=client.root), "defer", 30,
         )
         assert result == {"status": "ready_to_stop", "disposition": "defer"}
         assert not held(client.root / "host.lock")
