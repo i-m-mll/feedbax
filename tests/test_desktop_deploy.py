@@ -1,13 +1,23 @@
-"""Reconcile the owner's installed Studio toward develop with fake build and install steps."""
+"""Deploy develop's newest merge: by component keys, newest request first, installing only when Studio is idle."""
+
+from __future__ import annotations
 
 import importlib
-from pathlib import Path
+import json
+import os
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
 from tests.support.hang import HANG_SECONDS
+
+pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
+
+KEYS = {"launcher": "l", "runtime": "r", "studio": "s", "uv": "u", "installer": "i", "feedbax": "f", "venue": "f",
+        "release": "commit-1"}
 
 
 @pytest.fixture
@@ -17,103 +27,204 @@ def deploy(monkeypatch, tmp_path):
     return importlib.import_module("deploy")
 
 
-def test_installed_build_is_current_until_an_app_input_changes(deploy, tmp_path):
-    repo = tmp_path / "repo"
-    (repo / "feedbax").mkdir(parents=True)
-    (repo / "docs").mkdir()
-
-    def commit(path, text):
-        (repo / path).write_text(text)
-        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, timeout=HANG_SECONDS)
-        subprocess.run(
-            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
-             "commit", "-qm", path], cwd=repo, check=True, timeout=HANG_SECONDS,
-        )
-        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-
-    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=HANG_SECONDS)
-    installed = commit("feedbax/model.py", "one")
-    documentation = commit("docs/notes.md", "notes")
-    program = commit("feedbax/model.py", "two")
-    effects = deploy.Effects(repo, tmp_path / "cache")
-    assert effects.current(installed, documentation)
-    assert not effects.current(installed, program)
-    assert not effects.current("0" * 40, documentation)
+@pytest.fixture
+def restarts(deploy, monkeypatch):
+    """The jobs `serve` started again for a request that arrived during a run."""
+    started = []
+    monkeypatch.setattr(deploy.post_merge, "_start", lambda job, root: started.append(job.title))
+    return started
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
-def test_a_deploy_requested_while_one_waits_installs_only_the_newest_develop(deploy, tmp_path):
-    cache = tmp_path / "cache"
-    window = subprocess.Popen(["/bin/sleep", str(HANG_SECONDS)])
-    waiting = threading.Event()
-
-    class Machine(deploy.Effects):
-        def __init__(self):
-            self.develop = "first"
-            self.builds, self.installs, self.notices = [], [], []
-
-        def target(self):
-            return self.develop
-
-        def installed(self):
-            return self.installs[-1] if self.installs else None
-
-        def current(self, installed, target):
-            return installed == target
-
-        def build(self, target):
-            self.builds.append(target)
-            return deploy.Release(target, cache / target)
-
-        def gui(self):
-            if window.poll() is None:
-                waiting.set()
-                return [window.pid]
-            return []
-
-        def install(self, release):
-            self.installs.append(release.commit)
-            return {"status": "installed"}
-
-        def notify(self, message):
-            self.notices.append(message)
-
-    machine = Machine()
-    result = {}
-    first = threading.Thread(target=lambda: result.update(commit=deploy.deploy(machine, cache)))
-    first.start()
-    try:
-        assert waiting.wait(HANG_SECONDS)
-        waiting.clear()
-        machine.develop = "second"
-        assert deploy.deploy(machine, cache) is None
-        assert waiting.wait(HANG_SECONDS)
-        assert machine.builds[-1] == "second"
-    finally:
-        window.terminate()
-        window.wait(HANG_SECONDS)
-        first.join(HANG_SECONDS)
-    assert result == {"commit": "second"}
-    assert machine.builds == ["first", "second"] and machine.installs == ["second"]
+def git(root: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+    return subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", *args], cwd=root, env=env, check=True, capture_output=True, text=True,
+        timeout=HANG_SECONDS,
+    ).stdout.strip()
 
 
-@pytest.mark.parametrize("branch, deploys", [("develop", True), ("feature/lane", False)])
-def test_only_a_merge_into_the_root_develop_checkout_starts_a_deploy(deploy, tmp_path, monkeypatch, branch, deploys):
+@pytest.fixture
+def root(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", branch, str(root)], check=True)
-    started = []
-    monkeypatch.setattr(deploy, "repository", lambda: root)
-    popen = subprocess.Popen
+    git(root, "init", "-q", "-b", "develop")
+    return root
 
-    def launch(command, *args, **kwargs):
-        if "--report" in command:
-            started.append(command)
-            return None
-        return popen(command, *args, **kwargs)
 
-    monkeypatch.setattr(deploy.subprocess, "Popen", launch)
-    monkeypatch.setattr(sys, "argv", ["deploy.py", "detach"])
-    monkeypatch.chdir(root)
-    deploy.main()
-    assert bool(started) is deploys
+def merge(root: Path, name: str) -> str:
+    (root / name).write_text(name)
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", name)
+    return git(root, "rev-parse", "HEAD")
+
+
+@dataclass
+class Ledger:
+    filed: list[str] = field(default_factory=list)
+
+    def file(self, title: str, body: str) -> None:
+        self.filed.append(f"{title}: {body}")
+
+
+@dataclass
+class Machine:
+    """Studio and the build as `reconcile` sees them; a build or an install may be held by the test."""
+
+    folder: Path
+    exited: type
+    keys_of: dict[str, dict[str, str]] = field(default_factory=dict)
+    installed_keys: dict[str, str] | None = None
+    statuses: list[str] = field(default_factory=list)
+    builds: list[tuple[str, str | None]] = field(default_factory=list)
+    installs: list[str] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)
+    hold_build: bool = False
+    in_install: threading.Event = field(default_factory=threading.Event)
+    finish_install: threading.Event | None = None
+
+    def prepare(self, run):
+        return run.commit
+
+    def keys(self, source):
+        return self.keys_of.get(source, KEYS | {"feedbax": source, "venue": source, "release": source})
+
+    def installed(self):
+        return self.installed_keys
+
+    def staged(self):
+        found = [path for path in (self.folder / "releases").glob("*") if path.is_dir()]
+        return Release(found[0]) if found else None
+
+    def build(self, run, source, base):
+        self.builds.append((run.commit, base.commit if base else None))
+        if self.hold_build:
+            result = run.command(["/bin/sleep", str(HANG_SECONDS)])
+            if not isinstance(result, self.exited):
+                return None
+        if base is not None:
+            base.directory.rename(base.directory.with_name(run.commit))
+        else:
+            (self.folder / "releases" / run.commit).mkdir(parents=True)
+        return Release(self.folder / "releases" / run.commit)
+
+    def gui(self):
+        return []
+
+    def install(self, release):
+        self.installs.append(release.commit)
+        self.in_install.set()
+        if self.finish_install is not None:
+            assert self.finish_install.wait(HANG_SECONDS)
+        status = self.statuses.pop(0) if self.statuses else "installed"
+        if status == "installed":
+            self.installed_keys = self.keys(release.commit)
+        return {"status": status, "seconds": {}, "jobs": {"hosted": ["job"], "remote": []}}
+
+    def notify(self, message):
+        self.notices.append(message)
+
+
+@dataclass(frozen=True)
+class Release:
+    directory: Path
+
+    @property
+    def commit(self) -> str:
+        return self.directory.name
+
+    @property
+    def build(self) -> dict:
+        return {"built": ["feedbax"], "seconds": {}}
+
+
+def timings(machine: Machine) -> list[dict]:
+    return [json.loads(line) for line in (machine.folder / "timings.jsonl").read_text().splitlines()]
+
+
+def serve(deploy, job, root, machine):
+    return deploy.post_merge.serve(job, root, lambda run: deploy.reconcile(run, machine))
+
+
+def make_job(deploy, tmp_path, ledger):
+    return deploy.post_merge.Job("Test deploy", tmp_path / "state", ("/usr/bin/false",), ledger)
+
+
+def test_a_merge_that_changes_no_component_key_builds_nothing(deploy, root, tmp_path, restarts):
+    job = make_job(deploy, tmp_path, Ledger())
+    first = merge(root, "one")
+    machine = Machine(job.state, deploy.post_merge.Exited)
+    assert isinstance(serve(deploy, job, root, machine), deploy.post_merge.Done)
+    assert machine.installs == [first]
+    second = merge(root, "docs")
+    machine.keys_of[second] = machine.keys(first) | {"release": second}
+    serve(deploy, job, root, machine)
+    assert machine.builds == [(first, None)] and machine.installs == [first]
+    assert [line["outcome"] for line in timings(machine)] == ["installed", "current"]
+
+
+def test_a_request_during_a_build_ends_it_and_starts_a_new_process(deploy, root, tmp_path, restarts):
+    job = make_job(deploy, tmp_path, Ledger())
+    merge(root, "one")
+    machine = Machine(job.state, deploy.post_merge.Exited, hold_build=True)
+    result = {}
+    running = threading.Thread(target=lambda: result.update(outcome=serve(deploy, job, root, machine)))
+    running.start()
+    try:
+        sleeper = None
+        while sleeper is None:
+            rows = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid=,command="], text=True, timeout=HANG_SECONDS)
+            sleeper = next((int(row.split()[0]) for row in rows.splitlines()
+                            if row.split()[1] == str(os.getpid()) and f"sleep {HANG_SECONDS}" in row), None)
+        merge(root, "two")
+        job.request.touch()
+    finally:
+        running.join(HANG_SECONDS)
+    assert isinstance(result["outcome"], deploy.post_merge.Done)
+    with pytest.raises(ProcessLookupError):
+        os.kill(sleeper, 0)
+    assert machine.installs == []
+    assert timings(machine)[-1]["outcome"] == "superseded"
+    assert restarts == [job.title]
+
+
+def test_a_request_during_an_install_waits_for_it_and_the_newest_deploys_after(deploy, root, tmp_path, restarts):
+    job = make_job(deploy, tmp_path, Ledger())
+    first = merge(root, "one")
+    machine = Machine(job.state, deploy.post_merge.Exited, finish_install=threading.Event())
+    running = threading.Thread(target=serve, args=(deploy, job, root, machine))
+    running.start()
+    try:
+        assert machine.in_install.wait(HANG_SECONDS)
+        newest = merge(root, "two")
+        job.request.touch()
+    finally:
+        machine.finish_install.set()
+        running.join(HANG_SECONDS)
+    assert machine.installs == [first] and timings(machine)[-1]["outcome"] == "installed"
+    assert restarts == [job.title]
+    machine.finish_install = None
+    serve(deploy, job, root, machine)
+    assert machine.installs == [first, newest]
+    assert machine.builds == [(first, None), (newest, first)]
+
+
+def test_a_deferred_deploy_installs_the_newest_staged_release_once_idle(deploy, root, tmp_path, restarts):
+    job = make_job(deploy, tmp_path, Ledger())
+    first = merge(root, "one")
+    machine = Machine(job.state, deploy.post_merge.Exited, statuses=["deferred"])
+    running = threading.Thread(target=serve, args=(deploy, job, root, machine))
+    running.start()
+    try:
+        assert machine.in_install.wait(HANG_SECONDS)
+        newest = merge(root, "two")
+        job.request.touch()
+    finally:
+        running.join(HANG_SECONDS)
+    assert machine.installs == [first] and machine.installed_keys is None
+    assert machine.notices == [f"Build {first[:8]} of develop installs when the active runs finish."]
+    assert timings(machine)[-1]["outcome"] == "superseded"
+    serve(deploy, job, root, machine)
+    assert machine.builds == [(first, None), (newest, first)]
+    assert machine.installs == [first, newest] and machine.installed_keys == machine.keys(newest)
+    assert [path.name for path in (job.state / "releases").iterdir()] == [newest]

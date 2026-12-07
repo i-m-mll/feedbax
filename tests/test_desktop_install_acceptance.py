@@ -1,11 +1,11 @@
 """Install one real fixture build over another, under the conditions that broke the deploys of [issue:ebf2414].
 
-Both releases are fixture `accept`, built from HEAD with build numbers 1 and 2. `FEEDBAX_ACCEPTANCE_FIRST_RELEASE`
-names a release directory (archive and receipt) to install first instead, such as a build of the commit before a
-change to the installer, so that the test also retires a launcher from before the change. Builds are kept in
-`~/.cache/feedbax-acceptance` by commit and build number, and reused while the app's inputs are unchanged. Releases are signed with deploy's identity: launchd
-refuses to start an ad-hoc signed background item registered again over an earlier one. Run with `-s` to see the
-measured times.
+Both releases are fixture `accept`, staged from HEAD with build numbers 1 and 2, the second from the first.
+`FEEDBAX_ACCEPTANCE_FIRST_RELEASE` names a staged release to install first instead, such as a build of the commit
+before a change to the installer, so that the test also retires a launcher from before the change. Builds are kept
+in `~/.cache/feedbax-acceptance` by build number and reused while HEAD is the commit they were built at. Releases are
+signed with deploy's Apple Development identity: an ad-hoc release's designated requirement is its code hash, so the
+installer refuses one ad-hoc release over another. Run with `-s` to see the measured times.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
@@ -46,8 +45,8 @@ class Release:
     directory: Path
 
     @property
-    def archive(self) -> Path:
-        return self.directory / "Feedbax-Studio-macos-arm64.zip"
+    def launcher(self) -> Path:
+        return self.directory / seal.STAGED_BUNDLE / "Contents" / seal.LAUNCHER
 
     @property
     def receipt(self) -> dict:
@@ -55,25 +54,25 @@ class Release:
 
     @property
     def name(self) -> str:
-        return f"{self.receipt['source_commit'][:8]} build {self.directory.name.rpartition('-')[2]}"
+        return f"{self.receipt['source_commit'][:8]} build {self.receipt['build_number']}"
 
 
-def _build(build_number: int) -> Release:
-    """Build fixture `accept` from HEAD, or reuse a build of a commit with the same app inputs."""
+def _build(build_number: int, base: Release | None = None) -> Release:
+    """Stage fixture `accept` from HEAD, or reuse the staged release of HEAD with this build number."""
     deploy = importlib.import_module("deploy")
-    if deploy.git(ROOT, "status", "--porcelain"):
-        pytest.fail("the acceptance builds its releases from HEAD and needs a clean checkout")
-    for built in sorted((CACHE / "releases").glob(f"*-{build_number}")):
-        commit = built.name.rpartition("-")[0]
-        same = subprocess.run(
-            ["git", "diff", "--quiet", commit, "HEAD", "--", *deploy.APP_INPUTS], cwd=ROOT, timeout=HANG_SECONDS,
-        ).returncode == 0
-        if same and (built / "receipt.json").is_file():
-            return Release(built)
-    release = Release(CACHE / "releases" / f"{deploy.git(ROOT, 'rev-parse', 'HEAD')}-{build_number}")
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=HANG_SECONDS).strip()
+    release = Release(CACHE / "releases" / str(build_number))
+    if (release.directory / "build.json").is_file() and release.receipt["source_commit"] == head:
+        return release
     if release.directory.exists():
-        install._discard_stage(release.directory)
-    deploy.package(ROOT, release.directory, deploy.Inputs.resolve(ROOT, CACHE / "inputs"), str(build_number), FIXTURE)
+        seal.discard(release.directory)
+    subprocess.run(
+        [*deploy.PACKAGER, ROOT / "desktop" / "package.py", "build", "--output", release.directory,
+         "--build-number", str(build_number), "--fixture-name", FIXTURE, "--runtime-cache", CACHE / "runtime",
+         *(("--base", base.directory) if base is not None else ()),
+         *deploy.Inputs.resolve(ROOT, CACHE / "inputs").arguments()],
+        cwd=ROOT, check=True, timeout=deploy.BUILD_LIMIT,
+    )
     return release
 
 
@@ -81,7 +80,7 @@ def _build(build_number: int) -> Release:
 def releases() -> tuple[Release, Release]:
     given = os.environ.get("FEEDBAX_ACCEPTANCE_FIRST_RELEASE")
     first = Release(Path(given)) if given else _build(1)
-    second = _build(2)
+    second = _build(2, first)
     for release in (first, second):
         assert release.receipt["bundle_id"] == seal.FIXTURE_PREFIX + FIXTURE, release.directory
     return first, second
@@ -117,22 +116,13 @@ class Installed:
 
 
 def _install(release: Release, installer: Release) -> Installed:
-    """Install with `installer`'s installer, from an unpacked copy that Launch Services never sees."""
-    with tempfile.TemporaryDirectory(prefix="feedbax-acceptance-") as directory:
-        unpack = Path(directory)
-        subprocess.run(
-            ["/usr/bin/ditto", "-x", "-k", installer.archive, unpack], check=True, timeout=install.UNPACK_GUARD,
-        )
-        launcher = (unpack / seal.APP_NAME).rename(unpack / "Feedbax Studio") / "Contents" / seal.LAUNCHER
-        started = time.monotonic()
-        result = subprocess.run(
-            [launcher, "install", "--archive", release.archive, "--receipt", release.directory / "receipt.json",
-             "--jobs", "defer"],
-            capture_output=True, text=True, timeout=install.INSTALL_LIMIT + install.COMMAND_GUARD,
-        )
-        seconds = time.monotonic() - started
-        install._discard_stage(unpack)
-    return Installed(result.returncode, result.stdout, result.stderr, seconds)
+    """Install `release` with `installer`'s installer, run from its staged bundle."""
+    started = time.monotonic()
+    result = subprocess.run(
+        [installer.launcher, "install", "--release", release.directory, "--jobs", "defer"],
+        capture_output=True, text=True, timeout=install.INSTALL_LIMIT + install.COMMAND_GUARD,
+    )
+    return Installed(result.returncode, result.stdout, result.stderr, time.monotonic() - started)
 
 
 @contextmanager

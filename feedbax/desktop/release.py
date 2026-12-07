@@ -12,7 +12,7 @@ from typing import Any
 
 from feedbax.home import HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE, home_directory
 
-RELEASE_SCHEMA = "feedbax.desktop.release.v1"
+RELEASE_SCHEMA = "feedbax.desktop.release.v2"
 SERVICE_PROTOCOL = 1
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
 FIXTURE_BUNDLE_PREFIX = f"{PRODUCTION_BUNDLE_ID}.fixture."

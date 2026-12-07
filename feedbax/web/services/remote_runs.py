@@ -43,8 +43,8 @@ from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, SessionJobs,
-    continued_attempts, freeze_saved_delegation, queue_session_stops,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, LiveSession,
+    SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_live_sessions,
 )
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
@@ -198,6 +198,10 @@ class RemoteRunsOwner(Protocol):
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None: ...
 
     def stop_collection(self) -> None: ...
+
+    def live_sessions(self) -> tuple[UUID, ...]:
+        """The sessions that keep Studio from being replaced: being approved, opening, open or closing."""
+        ...
 
 
 def remote_catalog(state: RemoteRunsState, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
@@ -371,16 +375,18 @@ class StudioRemoteRuns:
         self, profiles: Iterable[SessionTargetProfile], venues: Iterable[StudioVenue],
         *, attest: Callable[[StudioMachineQuote, SessionRequest], SessionAuthorization],
         spending: SpendingApproval | None = None, runpod: RunPodConnection | None = None,
-        machines: MachineStore | None = None,
+        machines: MachineStore | None = None, controllers: Iterable[Path] = (),
         refresh_seconds: float = 0.75, provider_retry_seconds: float = 5,
     ) -> None:
         """``spending`` shows and changes how ``attest`` approves spending; without it, the window cannot change it.
 
         ``runpod`` connects the RunPod account and adds its venue to ``venues`` while it is connected.
         ``machines`` adds its profiles to ``profiles`` and keeps the RunPod machines a person adds.
+        ``controllers`` are session drivers' roots whose live sessions count even while no venue of theirs is composed.
         ``refresh_seconds`` paces opening and observation; ``provider_retry_seconds`` paces outage probes.
         """
         self._fixed_profiles = tuple(profiles)
+        self._controllers = tuple(root.resolve() for root in controllers)
         self._machines = machines
         self._fixed_venues = tuple(venues)
         self._account_venues: tuple[StudioVenue, ...] = ()
@@ -488,22 +494,38 @@ class StudioRemoteRuns:
             self._version += 1
 
     def _account_in_use(self) -> bool:
-        """Whether a machine of the RunPod venue is opening, open or not yet seen off."""
         assert self._runpod is not None
-        target = self._runpod.target
+        return bool(self.live_sessions(self._runpod.target))
+
+    def live_sessions(self, target: str | None = None) -> tuple[UUID, ...]:
+        """The sessions on ``target``, or on any venue, that are being approved, approved and not yet opened, opening,
+        open or closing, except open sessions whose machine was last seen off.
+
+        A session being opened or closed counts whatever was last seen of its machine: an opening is observed only
+        when its record changes, so one off reading during boot would otherwise hide a machine that is billing.
+        """
+        roots = {*self._controllers, *(venue.driver.root for venue in self._composed.venues.values())}
         with self._lock:
-            observations = tuple(self._observations.values())
-            openings = self._visible_openings
+            observations = dict(self._observations)
             pending = tuple(self._quotes.values())
-        if any(entry.request.target == target for entry in openings):
-            return True
-        if any(item.request.target == target and item.authorization is not None for item in pending):
-            return True
-        return any(
-            observation.record.launch.request.target == target and observation.record.phase != "closed"
-            and not (observation.provider is not None and observation.provider.state == "off")
-            for observation in observations
-        )
+        live = [
+            LiveSession(item.request, "approved") for item in pending
+            if item.authorization is not None or item.lock.locked()
+        ]
+        for root in roots:
+            live.extend(recorded_live_sessions(root))
+
+        def open_and_seen_off(session: LiveSession) -> bool:
+            observation = observations.get(session.request.id)
+            return (
+                session.phase == "open" and observation is not None and observation.provider is not None
+                and observation.provider.state == "off"
+            )
+
+        return tuple(dict.fromkeys(
+            session.request.id for session in live
+            if (target is None or session.request.target == target) and not open_and_seen_off(session)
+        ))
 
     def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
         if self._runpod is None:

@@ -9,16 +9,22 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from feedbax.jobs import JobService
+    from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 StopDisposition = Literal["defer", "checkpoint", "force", "interrupt"]
 
 
 class StudioJobLifecycle:
-    """Quiesce jobs using the installed runtime before native service shutdown."""
+    """Quiesce jobs using the installed runtime before native service shutdown.
 
-    def __init__(self, hosted: JobService, release: Path) -> None:
+    A deferred stop also waits for ``remote``'s live sessions, which a restart could cut while they are approved,
+    opened or closed.
+    """
+
+    def __init__(self, hosted: JobService, release: Path, remote: RemoteRunsOwner | None = None) -> None:
         self._hosted = hosted
         self._release = release
+        self._remote = remote
         self._lock = asyncio.Lock()
         self._closing = False
 
@@ -36,6 +42,12 @@ class StudioJobLifecycle:
 
     async def _stop_runtime(self, disposition: StopDisposition, timeout_seconds: float) -> dict:
         deadline = time.monotonic() + timeout_seconds
+        if disposition == "defer" and self._remote is not None:
+            if sessions := await asyncio.to_thread(self._remote.live_sessions):
+                return {
+                    "status": "deferred", "disposition": disposition,
+                    "jobs": self.snapshot() | {"hosted": [], "remote": [str(session) for session in sessions]},
+                }
         while True:
             host = await asyncio.to_thread(self._hosted.retire_runtime, str(self._release), disposition)
             if host["status"] == "deferred":

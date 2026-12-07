@@ -323,3 +323,7 @@ class RemoteRunsClient:
 
     def stop_collection(self) -> None:
         """The owner collects in the app's backend."""
+
+    def live_sessions(self) -> tuple[UUID, ...]:
+        """The owner answers whether Studio is idle in the app's backend."""
+        return ()

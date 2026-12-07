@@ -1,10 +1,9 @@
-"""Stage the source and uv toolchains shipped with a Studio release."""
+"""Stage the RunPod source shipped with a Studio release and check its uv toolchains against their pins."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -28,13 +27,15 @@ newer with driver 580 or newer, whatever CUDA the image carries. JAX on CUDA sup
 One measured opening took 221 s; a pod is allowed 600 s from creation to answering SSH."""
 
 
-def stage_runpod_venue(source: Path, destination: Path, revision: str, uv_linux: Path) -> None:
-    destination.mkdir()
-    toolchain = destination / "uv"
-    shutil.copyfile(uv_linux, toolchain)
-    with toolchain.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != UV_SHA256:
-            raise ValueError(f"RunPod requires the qualified Linux x86-64 uv {UV_VERSION} binary.")
+def _require_uv(binary: Path, digest: str, platform: str) -> None:
+    with binary.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError(f"{platform} requires the qualified uv {UV_VERSION} binary.")
+
+
+def stage_runpod_venue(source: Path, destination: Path, revision: str) -> None:
+    """Snapshot `source` at `revision` into `destination` beside its staged uv, and describe the RunPod environment."""
+    _require_uv(destination / "uv", UV_SHA256, "RunPod (Linux x86-64)")
     with TemporaryDirectory(prefix=".runpod-source-", dir=destination.parent) as directory:
         snapshot = seal_repo_snapshot(
             "feedbax", source, snapshot_parent=directory, exclude_gitlinks=("vendor/window-shell",),
@@ -54,16 +55,12 @@ def stage_runpod_venue(source: Path, destination: Path, revision: str, uv_linux:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("destination", type=Path)
+    parser.add_argument("destination", type=Path, help="the release's runpod folder, holding its staged uv")
     parser.add_argument("revision")
-    parser.add_argument("uv_linux", type=Path)
-    parser.add_argument("uv_macos", type=Path)
+    parser.add_argument("uv_macos", type=Path, help="the macOS uv staged unsigned beside the runpod folder")
     arguments = parser.parse_args()
-    stage_runpod_venue(arguments.source, arguments.destination, arguments.revision, arguments.uv_linux)
-    with arguments.uv_macos.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != UV_MACOS_SHA256:
-            raise ValueError(f"Studio requires the qualified macOS arm64 uv {UV_VERSION} binary.")
-    shutil.copy(arguments.uv_macos, arguments.destination.parent / "uv").chmod(0o755)
+    stage_runpod_venue(arguments.source, arguments.destination, arguments.revision)
+    _require_uv(arguments.uv_macos, UV_MACOS_SHA256, "Studio (macOS arm64)")
 
 
 if __name__ == "__main__":
