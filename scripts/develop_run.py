@@ -25,6 +25,8 @@ import sys
 import time
 from typing import Protocol
 
+from ruamel.yaml import YAML
+
 from scripts.full_suite import (
     GROUPS,
     NO_TESTS_COLLECTED,
@@ -41,7 +43,7 @@ from scripts.full_suite import (
 
 PLUGIN_DIR = Path(__file__).resolve().parent / "develop_run_plugin"
 PLUGIN = "develop_run_failures"
-WALK_LIMIT = 100
+WALK_LIMIT = 30
 MERGE_SUBJECT = re.compile(r"^Merge (\S+): ")
 PYTEST_FINISHED = {0, 1, NO_TESTS_COLLECTED}
 
@@ -132,15 +134,16 @@ class MandibleLedger:
 Prepare = Callable[[Path], Path]
 
 
-def uv_environment(checkout: Path) -> Path:
-    """Sync the checkout's own locked environment and return its interpreter."""
+def declared_environment(checkout: Path) -> Path:
+    """Run the checkout's own `.worktree.yaml` setup, which installs what a worktree of that commit has, and
+    return the interpreter of its environment."""
+    setup = YAML(typ="safe").load((checkout / ".worktree.yaml").read_text(encoding="utf-8"))["setup"]
     env = {key: value for key, value in os.environ.items() if key not in {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT"}}
     result = subprocess.run(
-        ["uv", "sync", "--locked", "--dev", "--all-extras", "--quiet"],
-        cwd=checkout, env=env, capture_output=True, text=True, check=False, timeout=600,
+        ["bash", "-c", setup], cwd=checkout, env=env, capture_output=True, text=True, check=False, timeout=900,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"uv sync failed in {checkout}: {result.stderr.strip()}")
+        raise RuntimeError(f"setup failed in {checkout}: {(result.stderr or result.stdout).strip()[-2000:]}")
     return checkout / ".venv" / "bin" / "python"
 
 
@@ -196,7 +199,7 @@ class Checkout:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             _git(self.repo, "clone", "--quiet", "--shared", "--no-checkout", str(self.repo), str(self.path))
         _git(self.path, "checkout", "--quiet", "--detach", "--force", sha)
-        _git(self.path, "clean", "-ffdxq", "--exclude=/.venv")
+        _git(self.path, "clean", "-ffdq")
         return self.prepare(self.path)
 
     def pytest(self, python: Path, group: Group, roots: Sequence[str], wanted: Iterable[str] | None) -> tuple[int, set[str]]:
@@ -315,7 +318,7 @@ def develop_run(
     branch: str = "develop",
     state_dir: Path | None = None,
     memo_dir: Path | None = None,
-    prepare: Prepare = uv_environment,
+    prepare: Prepare = declared_environment,
 ) -> RunRecord:
     """Test the head of `branch` in `repo` whole, and on failure attribute, file and message as the module says.
 
