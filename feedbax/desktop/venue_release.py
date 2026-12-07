@@ -58,9 +58,10 @@ def main() -> None:
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path, help="the release's runpod folder, holding its staged uv")
     parser.add_argument("revision")
+    parser.add_argument("uv_macos", type=Path, help="the macOS uv staged unsigned beside the runpod folder")
     arguments = parser.parse_args()
     stage_runpod_venue(arguments.source, arguments.destination, arguments.revision)
-    _require_uv(arguments.destination.parent / "uv", UV_MACOS_SHA256, "Studio (macOS arm64)")
+    _require_uv(arguments.uv_macos, UV_MACOS_SHA256, "Studio (macOS arm64)")
 
 
 if __name__ == "__main__":

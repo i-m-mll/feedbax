@@ -597,7 +597,7 @@ def build_installer(build: Build) -> None:
 
 
 def build_uv(build: Build) -> None:
-    """Stage the uv binaries; the venue build checks them against their pins."""
+    """Stage the uv binaries; the venue build checks them, or the macOS one before signing, against their pins."""
     runpod = build.contents / "Resources" / "runpod"
     runpod.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(build.toolchain.runpod_uv, runpod / "uv")
@@ -607,7 +607,7 @@ def build_uv(build: Build) -> None:
 def build_venue(build: Build) -> None:
     run(
         build.contents / PYTHON, "-I", "-B", "-m", "feedbax.desktop.venue_release",
-        ROOT, build.contents / "Resources" / "runpod", build.target.revision,
+        ROOT, build.contents / "Resources" / "runpod", build.target.revision, build.toolchain.studio_uv,
     )
 
 

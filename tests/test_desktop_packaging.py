@@ -335,7 +335,7 @@ class FakeToolchain:
                 return str(Path(python).parents[1] / "lib" / "python3.12" / "site-packages")
             case (python, "-I", "-B", "-m", "compileall", *_) if python.endswith("python3.12"):
                 pass
-            case (python, "-I", "-B", "-m", "feedbax.desktop.venue_release", _, runpod, revision):
+            case (python, "-I", "-B", "-m", "feedbax.desktop.venue_release", _, runpod, revision, _):
                 (Path(runpod) / "source").mkdir()
                 (Path(runpod) / "source" / "commit").write_text(revision)
                 (Path(runpod) / "environment.json").write_text(revision)
