@@ -24,6 +24,7 @@ from feedbax.contracts._request_codec import (
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.identity import Identified, content_digest
 from feedbax.contracts.canonical_json import (
+    CanonicalJsonError,
     _dump_canonical_json_v2,
     canonical_json_v2_bytes,
     validate_canonical_json_v2,
@@ -331,11 +332,21 @@ def encode_request(
         raise ValueError(f"Unknown request spec model: {type(spec).__name__}")
     kind, descriptor = match
     keyed: dict[tuple[str, ...], tuple[type[RequestSpec], str, str]] = {}
+    refused = False
+
+    def key(path: tuple[str, ...], value: Identified) -> None:
+        nonlocal refused
+        try:
+            keyed[path] = type(spec), ".".join(path), content_digest(value)
+        except CanonicalJsonError:
+            # The codec refuses the same value below, with the error and path a request without a memo gets.
+            refused = True
+
     if document_memo is not None:
         if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
-            keyed["trial_documents",] = type(spec), "trial_documents", content_digest(spec.trial_documents)
+            key(("trial_documents",), spec.trial_documents)
         for name, value in params_from.items():
-            keyed["params", name] = type(spec), f"params.{name}", content_digest(value)
+            key(("params", name), value)
     if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
         canonical_trial = spec.trial_documents.without_task_labels()
         if canonical_trial is not spec.trial_documents:
@@ -394,6 +405,7 @@ def encode_request(
         train_task = None
     preimage = _request_preimage(kind, projection, inputs, descriptor.storage_schema)
     validate_canonical_json_v2(preimage)
+    assert not refused, "the request codec accepted a value that content_digest refuses"
     del preimage["spec"]
     identity_fields = _dump_canonical_json_v2(preimage)
     members = {}
