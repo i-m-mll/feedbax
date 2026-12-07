@@ -53,7 +53,9 @@ def host(inline_host):
     return inline_host
 
 
-def test_saved_addressed_condition_restores_document_train_model(host, tmp_path, authored):  # noqa: F811
+def test_saved_model_differences_evaluate_the_document_train_model(host, tmp_path, authored):  # noqa: F811
+    """An addressed condition and an added curl field each evaluate the one Train's checkpoint; a learned or
+    retired raw edit is refused before any job starts."""
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)
     folders = ProjectFolderService(
@@ -63,18 +65,48 @@ def test_saved_addressed_condition_restores_document_train_model(host, tmp_path,
     )
     project = "addressed-condition"
     raw = document_project(authored, evaluation=True)
-    raw["steps"]["condition"] = deepcopy(raw["steps"]["baseline"])
+    steps = raw["steps"]
+    steps["condition"] = deepcopy(steps["baseline"])
     _model_controller(raw)["wires"]["read"]["attachments"] = {
         "retain": _scale_attachment(0.8),
         "remove": _scale_attachment(0.5),
     }
+
+    def step(variation):
+        result = deepcopy(steps["baseline"])
+        result["base"]["inline"]["params"]["variation"] = variation
+        return result
+
+    steps["curl"] = step([])
+    read_changed_model(
+        raw, "curl", _curl_addition(), base=steps["train"]["base"]["inline"]["trial_documents"]["model"]["document"],
+        components=registry.components,
+    )
+    steps["learned"] = step({"kernel": {
+        "path": "graph.subgraphs.wrapper.subgraphs.controller.nodes.cell.params.input_kernel",
+        "op": "add", "value": [[0.0]],
+    }})
+    steps["retired"] = step({"mass": {"path": "nodes.plant.params.mass", "op": "replace", "value": 2.0}})
     _save_project(folders, project, Project.model_validate(raw))
+    snapshot = folders.read_plan(project, revision=None)
+    problems = {item.step: item for item in snapshot.plan.diagnostics}
+    assert set(problems) == {"learned", "retired"}, problems
+    assert problems["learned"].path == "/params/variation/kernel/path"
+    assert problems["learned"].code == "authored_graph_variation"
+    assert problems["retired"].path == "/params/variation/mass"
+    view = read_settled_project_plan(snapshot, jobs)
+    rows = {row.key.step: row for row in view.status_rows()}
+    assert rows["learned"].status == rows["retired"].status == "cannot_run"
+    refused = jobs.admit_plan(folders, snapshot, run_keys=(rows["learned"].key,), token=token("learned"))
+    assert refused.items[0].disposition == "rejected"
+    assert not host.jobs(project=snapshot.project_id)
     authored_documents = folders.read(project).project.documents
-    original = folders.read_plan(project, revision=None)
+    original = snapshot
     previous = {run.key: run.request_id for run in original.plan.runs}
     train = RunKey("default", "train", "default")
     baseline = RunKey("default", "baseline", "default")
     condition = RunKey("default", "condition", "default")
+    curl = RunKey("default", "curl", "default")
     assert previous[baseline] == previous[condition]
 
     owner = _attachment_owner("read")
@@ -106,7 +138,7 @@ def test_saved_addressed_condition_restores_document_train_model(host, tmp_path,
     assert {key for key in current if current[key] != previous[key]} == {condition}
 
     jobs_by_run = {}
-    for key in (train, baseline, condition):
+    for key in (train, baseline, condition, curl):
         (admitted,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(key.step)).items
         assert admitted.disposition == "admitted", admitted
         jobs_by_run[key] = admitted.job_id
@@ -118,7 +150,7 @@ def test_saved_addressed_condition_restores_document_train_model(host, tmp_path,
         )
         assert terminal["state"] == "succeeded", terminal.get("outcome")
         completions[run] = terminal
-    for run in (baseline, condition):
+    for run in (baseline, condition, curl):
         (edge,) = completions[run]["edges"]
         assert edge["binding"]["terminal"]["receipt"] == completions[train]["outcome"]["store_success"]
     published = PublishedTrainingCheckpoint.model_validate(completions[train]["checkpoint"])
@@ -154,6 +186,43 @@ def test_saved_addressed_condition_restores_document_train_model(host, tmp_path,
         )
         carry = "/v1/model/carry/wrapper/controller/carry/carry"
         np.testing.assert_array_equal(control.data(carry), treated.data(carry))
+
+    assert "curl" not in slot.graph.nodes
+    documents = decode_request(
+        plan.plan.requests[current[train]], plan.plan.documents.__getitem__,
+    ).spec.trial_documents
+    with pytest.raises(CannotRun, match="preserves retained learned values"):
+        edits = {name: OverridePatch.model_validate(edit) for name, edit in
+                 steps["learned"]["base"]["inline"]["params"]["variation"].items()}
+        resolve_evaluation_variant(slot.graph, documents.task_source, edits, components=registry.components)
+    results = {}
+    for run in (baseline, curl):
+        result = jobs.read_evaluation_result(store=plan.store_path, job_id=jobs_by_run[run])
+        binding = read_resolved_evaluation(ImmutableArtifactBlobProvider(plan.store_path), result._manifest())
+        assert binding is not None
+        assert binding.seed == 731 and binding.trial_policy == "paired"
+        (member,) = binding.members
+        assert member.model_tree == slot.tree.descriptor.sha256 and member.coordinate == 2
+        with result.open_states() as states:
+            assert member.trials == tuple(states.data("trial"))
+            results[run] = (
+                member, states.data("/v1/model/state/plant/effector~1position")[0, 0],
+                states.data("/v1/model/state/plant/effector~1velocity")[0, 0],
+                states.data("/v1/model/state/wrapper/controller/cell/hidden")[0, 0],
+            )
+    control, position, velocity, hidden = results[baseline]
+    varied, varied_position, varied_velocity, varied_hidden = results[curl]
+    assert control.task == varied.task and control.model != varied.model
+    np.testing.assert_array_equal(hidden, varied_hidden)
+    np.testing.assert_array_equal(position[:, :2], varied_position[:, :2])
+    np.testing.assert_array_equal(velocity[:, :2], varied_velocity[:, :2])
+    assert np.max(np.abs(velocity[:, 1])) > 0
+    curl_acceleration = 2.0 * velocity[:, 1, ::-1] * np.array([-1.0, 1.0])
+    np.testing.assert_allclose(
+        varied_velocity[:, 2] - velocity[:, 2], curl_acceleration * slot.graph.nodes["plant"].params["dt"],
+        rtol=2e-4, atol=1e-7,
+    )
+    assert np.max(np.abs(position - varied_position)) > 1e-4
 
 
 def _owner_field(owner, field):
@@ -395,108 +464,6 @@ def _curl_addition():
             )
         ),
     ]
-
-
-def test_saved_curl_addition_binds_resolved_inputs_and_refuses_learned_edit(host, tmp_path, authored):  # noqa: F811
-    registry = new_application_registry_bundle()
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=registry.components, functions=registry.expression_functions,
-    )
-    jobs = JobService(host, registry)
-    raw = document_project(authored, evaluation=True)
-    steps = raw["steps"]
-    task = raw["documents"]["task"]["payload"]
-    task["validation_trials"] = dict(list(task["validation_trials"].items())[:1])
-
-    def step(variation):
-        result = deepcopy(steps["baseline"])
-        result["base"]["inline"]["params"]["variation"] = variation
-        return result
-
-    steps["curl"] = step([])
-    read_changed_model(
-        raw, "curl", _curl_addition(), base=steps["train"]["base"]["inline"]["trial_documents"]["model"]["document"],
-        components=registry.components,
-    )
-    steps["learned"] = step({"kernel": {
-        "path": "graph.subgraphs.wrapper.subgraphs.controller.nodes.cell.params.input_kernel",
-        "op": "add", "value": [[0.0]],
-    }})
-    steps["retired"] = step({"mass": {"path": "nodes.plant.params.mass", "op": "replace", "value": 2.0}})
-    project = "curl-field"
-    _save_project(folders, project, Project.model_validate(raw))
-    snapshot = folders.read_plan(project, revision=None)
-    problems = {item.step: item for item in snapshot.plan.diagnostics}
-    assert set(problems) == {"learned", "retired"}, problems
-    assert problems["learned"].path == "/params/variation/kernel/path"
-    assert problems["learned"].code == "authored_graph_variation"
-    assert problems["retired"].path == "/params/variation/mass"
-    view = read_settled_project_plan(snapshot, jobs)
-    rows = {row.key.step: row for row in view.status_rows()}
-    assert rows["learned"].status == rows["retired"].status == "cannot_run"
-    refused = jobs.admit_plan(folders, snapshot, run_keys=(rows["learned"].key,), token=token("learned"))
-    assert refused.items[0].disposition == "rejected"
-    assert not host.jobs(project=snapshot.project_id)
-
-    keys = {step: RunKey("default", step, "default") for step in ("train", "baseline", "curl")}
-    (train,) = jobs.admit_plan(folders, snapshot, run_keys=(keys["train"],), token=token("train")).items
-    evaluations = jobs.admit_plan(
-        folders, snapshot, run_keys=(keys["baseline"], keys["curl"]), token=token("evaluate"),
-    ).items
-    assert train.disposition == "admitted"
-    assert all(item.disposition == "admitted" for item in evaluations)
-
-    def settled(job_id):
-        row = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
-        assert row["state"] == "succeeded", row["outcome"]
-        return row
-
-    trained = settled(train.job_id)
-    published = PublishedTrainingCheckpoint.model_validate(trained["checkpoint"])
-    slot = read_method_checkpoint(
-        published.checkpoint_root, published.pointer, components=registry.components,
-        model_store=ImmutableArtifactBlobProvider(snapshot.store_path),
-    ).model
-    assert slot is not None and "curl" not in slot.graph.nodes
-    documents = decode_request(
-        snapshot.plan.requests[next(run.request_id for run in snapshot.plan.runs if run.key == keys["train"])],
-        snapshot.plan.documents.__getitem__,
-    ).spec.trial_documents
-    with pytest.raises(CannotRun, match="preserves retained learned values"):
-        edits = {name: OverridePatch.model_validate(edit) for name, edit in
-                 steps["learned"]["base"]["inline"]["params"]["variation"].items()}
-        resolve_evaluation_variant(slot.graph, documents.task_source, edits, components=registry.components)
-    results = {}
-    for step, item in zip(("baseline", "curl"), evaluations, strict=True):
-        (edge,) = settled(item.job_id)["edges"]
-        assert edge["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
-        result = jobs.read_evaluation_result(store=snapshot.store_path, job_id=item.job_id)
-        manifest = result._manifest()
-        binding = read_resolved_evaluation(ImmutableArtifactBlobProvider(snapshot.store_path), manifest)
-        assert binding is not None
-        assert binding.seed == 731 and binding.trial_policy == "paired"
-        (member,) = binding.members
-        assert member.model_tree == slot.tree.descriptor.sha256 and member.coordinate == 2
-        with result.open_states() as states:
-            assert member.trials == tuple(states.data("trial"))
-            results[step] = (
-                member, states.data("/v1/model/state/plant/effector~1position")[0, 0],
-                states.data("/v1/model/state/plant/effector~1velocity")[0, 0],
-                states.data("/v1/model/state/wrapper/controller/cell/hidden")[0, 0],
-            )
-    baseline, position, velocity, hidden = results["baseline"]
-    curl, varied_position, varied_velocity, varied_hidden = results["curl"]
-    assert baseline.task == curl.task and baseline.model != curl.model
-    np.testing.assert_array_equal(hidden, varied_hidden)
-    np.testing.assert_array_equal(position[:, :2], varied_position[:, :2])
-    np.testing.assert_array_equal(velocity[:, :2], varied_velocity[:, :2])
-    assert np.max(np.abs(velocity[:, 1])) > 0
-    curl_acceleration = 2.0 * velocity[:, 1, ::-1] * np.array([-1.0, 1.0])
-    np.testing.assert_allclose(
-        varied_velocity[:, 2] - velocity[:, 2], curl_acceleration * slot.graph.nodes["plant"].params["dt"],
-        rtol=2e-4, atol=1e-7,
-    )
-    assert np.max(np.abs(position - varied_position)) > 1e-4
 
 
 def test_native_subject_refuses_before_backend_realization():

@@ -8,7 +8,6 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import optax
-import pytest
 
 from feedbax.compiler import GraphDocument, compile_graph
 from feedbax.component_registry import ComponentRegistry
@@ -169,9 +168,13 @@ def _resume(root, kind):
         assert jnp.any(grads.nodes["vf"].linears[0].weight != 0)
 
 
-@pytest.mark.parametrize("kind", ["graph", "cde"])
-def test_nonlinear_checkpoint_resumes_training_in_fresh_process(tmp_path, kind):
-    eqx.tree_serialise_leaves(tmp_path / "continuation.eqx", _interrupted_training(kind))
+_KINDS = ("graph", "cde")
+
+
+def test_nonlinear_checkpoints_resume_training_in_fresh_process(tmp_path):
+    for kind in _KINDS:
+        (tmp_path / kind).mkdir()
+        eqx.tree_serialise_leaves(tmp_path / kind / "continuation.eqx", _interrupted_training(kind))
     process = subprocess.run(
         [
             sys.executable,
@@ -181,11 +184,11 @@ from pathlib import Path
 import sys
 from scripts.full_suite import configure_native_threads
 configure_native_threads()
-from tests.test_activation_checkpoint_continuation import _resume
-_resume(Path(sys.argv[1]), sys.argv[2])
+from tests.test_activation_checkpoint_continuation import _KINDS, _resume
+for kind in _KINDS:
+    _resume(Path(sys.argv[1]) / kind, kind)
 """,
             str(tmp_path),
-            kind,
         ],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,

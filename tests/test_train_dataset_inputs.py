@@ -129,11 +129,19 @@ def _trained_arm(review, job) -> str:
 _ARMS = {"a-low": "low", "a-high": "high"}
 
 
-def test_each_train_run_waits_for_and_trains_with_its_own_calibration(inline_host, budget_bundle, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    inline_host.policy(compute=1, light=1)
+def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earlier_host(
+    budget_bundle, tmp_path, monkeypatch,
+):
+    """An earlier Host makes the low calibration; a new Host trains both arms, making the high calibration first."""
     folders, review = _saved_budgets(budget_bundle, tmp_path)
-    jobs = _run_budgets(inline_host, folders, review)
+    with inline_host_at(tmp_path / "earlier") as earlier:
+        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(earlier.root))
+        made = _run_budgets(earlier, folders, review, "calibration-low")
+        assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
+    with inline_host_at(tmp_path / "later") as host:
+        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+        host.policy(compute=1, light=1)
+        jobs = _run_budgets(host, folders, review, "campaign")
     assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
     store = ImmutableArtifactBlobProvider(review.store_path)
     view = SuccessView(store)
@@ -144,8 +152,10 @@ def test_each_train_run_waits_for_and_trains_with_its_own_calibration(inline_hos
         receipt = view.read_success(ContentObjectRef.model_validate(job["outcome"]["store_success"])).receipt
         (bound,) = receipt.inputs["budget"]
         producer = view.read_receipt(bound.selection.receipt)
-        assert producer.attempt in {edge["job_id"] for edge in job["edges"]}
-        read[_trained_arm(review, job)] = (
+        arm = _trained_arm(review, job)
+        if arm == "a-high":
+            assert producer.attempt in {edge["job_id"] for edge in job["edges"]}
+        read[arm] = (
             read_final_train_metrics(store, receipt, job["request"])("budget"),
             next(element.key.run.step for element in review.plan.elements.values()
                  if element.request_id == producer.request.id),
@@ -153,15 +163,6 @@ def test_each_train_run_waits_for_and_trains_with_its_own_calibration(inline_hos
     assert {arm: step for arm, (_, step) in read.items()} == {arm: f"calibration-{name}" for arm, name in _ARMS.items()}
     for arm, (budget, _) in read.items():
         assert abs(budget - CALIBRATIONS[_ARMS[arm]]) < 1e-6 * CALIBRATIONS[_ARMS[arm]], (arm, budget)
-
-
-def test_a_new_host_trains_with_a_calibration_an_earlier_host_made(budget_bundle, tmp_path, monkeypatch):
-    folders, review = _saved_budgets(budget_bundle, tmp_path)
-    for name, steps in (("earlier", ["calibration-low", "calibration-high"]), ("later", ["campaign"])):
-        with inline_host_at(tmp_path / name) as host:
-            monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-            jobs = _run_budgets(host, folders, review, *steps)
-            assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
 
 
 @pytest.mark.round("A Host must start a new worker process that loads the edited plugin source of a calibration.")
