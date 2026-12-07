@@ -273,7 +273,7 @@ All performance numbers below are targets unless linked to an existing measureme
 | Capability refusal | Forward-only dynamics cannot enter a method requiring simulator reverse mode; missing model assets and incompatible descriptors fail before updates. Supported existing mechanics fixtures retain their qualified behavior |
 | Real product | M2 portions of the real-backend walkthrough pass: train without sweep, stop/resume, evaluate two conditions, edit a parameter, see the precise stale reason, rerun only affected work, compare previous output, and evaluate an upstream subset |
 
-Run appropriate Pants-selected tests for changed Python dependencies and use the shared acceptance walkthrough instead of building a second integration harness. Keep tests for surviving behavior, rewrite their entry points when replaced, retire tests only with deleted behavior/interfaces, and record those dispositions with each change.
+Run the tests that exercise the changed behaviour and use the shared acceptance walkthrough instead of building a second integration harness. Keep tests for surviving behavior, rewrite their entry points when replaced, retire tests only with deleted behavior/interfaces, and record those dispositions with each change.
 
 ### Performance and resource evidence
 
