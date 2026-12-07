@@ -1,31 +1,39 @@
 """The develop run: both test groups, whole, on the head of develop, and the merge that broke each failure.
 
-One call of `develop_run` tests one commit, the branch's head when it is called. A head whose tree already has
-a green memo is skipped. Otherwise both groups run whole in a clone of the repository that belongs to the run, so
-no merge moves the tree under it. When tests fail, each is rerun alone, first on the head (a test that then passes
+It follows merges to develop as a job of `scripts.post_merge`: the post-merge entry `trigger` records the merge
+and starts `serve` at low CPU priority, and `serve` runs one develop run at a time, at develop's head, starting
+another when a merge landed during it. Its state, lock, log and single checkout are under `STATE`; the deploy
+does not wait for it.
+
+One call of `develop_run` tests one commit, its run's commit. A commit whose tree already has a green memo is
+skipped. Otherwise both groups run whole in the job's private checkout, so no merge moves the tree under it. When tests fail, each is rerun alone, first on the head (a test that then passes
 is reported as not reproduced), then on the first parent of each first-parent commit back to the last green one;
 the commit whose first parent passes introduced the failure. Each such commit gets one urgent issue, linked to
 the issues its merge request delivered, and its sessions get a message.
 
-Run it as `python -m scripts.develop_run` from any checkout of the repository; see `main`.
+Run it as `python -m scripts.develop_run trigger|serve` from the repository; see `main`.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
 from typing import Protocol
 
 from ruamel.yaml import YAML
+
+from scripts import post_merge
+from scripts.post_merge import Job, Run
 
 from scripts.full_suite import (
     GROUPS,
@@ -46,6 +54,11 @@ PLUGIN = "develop_run_failures"
 WALK_LIMIT = 30
 MERGE_SUBJECT = re.compile(r"^Merge (\S+): ")
 PYTEST_FINISHED = {0, 1, NO_TESTS_COLLECTED}
+STATE = Path.home() / ".cache" / "feedbax-develop-run"
+SERVE = ("/usr/bin/nice", "/bin/zsh", "-c", "exec uv run --offline python -m scripts.develop_run serve")
+"""`serve` from the root checkout, niced so a concurrent deploy slows less. zsh reads the host's shell
+environment, which admits each pytest run the develop run starts."""
+JOB = Job("Develop run", STATE, SERVE)
 
 
 @dataclass(frozen=True, order=True)
@@ -185,21 +198,16 @@ def green_trees(memo_dir: Path) -> set[str]:
 
 @dataclass
 class Checkout:
-    """The run's own clone of `repo`. It shares the repository's objects, so any of its commits checks out
-    without a fetch."""
+    """The job's private checkout, which `Run.checkout` keeps; it reaches every commit of develop."""
 
-    repo: Path
+    run: Run
     path: Path
     prepare: Prepare
     log: Path
 
     def at(self, sha: str) -> Path:
         """Check out `sha` with its own environment, and return that environment's interpreter."""
-        if not (self.path / ".git").exists():
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            _git(self.repo, "clone", "--quiet", "--shared", "--no-checkout", str(self.repo), str(self.path))
-        _git(self.path, "checkout", "--quiet", "--detach", "--force", sha)
-        _git(self.path, "clean", "-ffdq")
+        replace(self.run, commit=sha).checkout(self.path)
         return self.prepare(self.path)
 
     def pytest(self, python: Path, group: Group, roots: Sequence[str], wanted: Iterable[str] | None) -> tuple[int, set[str]]:
@@ -312,28 +320,26 @@ def _report_culprit(culprit: Culprit, head: Commit, ledger: Ledger, filed_dir: P
 
 
 def develop_run(
-    repo: Path,
+    run: Run,
     *,
     ledger: Ledger,
-    branch: str = "develop",
-    state_dir: Path | None = None,
     memo_dir: Path | None = None,
     prepare: Prepare = declared_environment,
 ) -> RunRecord:
-    """Test the head of `branch` in `repo` whole, and on failure attribute, file and message as the module says.
+    """Test `run`'s commit whole, and on failure attribute, file and message as the module says.
 
-    State (the clone, logs, run records, the issues filed per merge) lives in `state_dir`, by default beside the
-    repository's other test caches; green memos are full_suite's.
+    State (the checkout, logs, run records, the issues filed per merge) lives in the job's state directory;
+    green memos are full_suite's.
     """
     started = time.perf_counter()
-    cache = shared_cache_root(repo)
-    state_dir = state_dir or cache / "develop_run"
-    memo_dir = memo_dir or Path(os.environ.get("FEEDBAX_FULL_SUITE_MEMO_DIR", str(cache / "full_suite_memo")))
-    head_sha = _git(repo, "rev-parse", "--verify", f"{branch}^{{commit}}").strip()
+    repo, state_dir, head_sha = run.root, run.job.state, run.commit
+    memo_dir = memo_dir or Path(
+        os.environ.get("FEEDBAX_FULL_SUITE_MEMO_DIR", str(shared_cache_root(repo) / "full_suite_memo"))
+    )
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = state_dir / "runs" / f"{stamp}-{head_sha[:9]}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    checkout = Checkout(repo, state_dir / "checkout", prepare, run_dir / "pytest.log")
+    checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log")
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
 
     python = checkout.at(head_sha)
@@ -403,23 +409,36 @@ def _attribute(
         )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """`python -m scripts.develop_run [--repo PATH] [--branch develop] [--project feedbax]`.
+def serve(
+    job: Job, root: Path, ledger: Ledger, *, memo_dir: Path | None = None, prepare: Prepare = declared_environment,
+) -> post_merge.Busy | post_merge.Unrequested | post_merge.Done | post_merge.Failed:
+    """Run the develop run as `job` at develop's head in `root`, unless a run of it is already going."""
+    return post_merge.serve(job, root, lambda run: _report(develop_run(run, ledger=ledger, memo_dir=memo_dir, prepare=prepare)))
 
-    Exit status: 0 when the head is green or already had a green memo, 1 when tests fail.
+
+def _report(record: RunRecord) -> None:
+    print(json.dumps(asdict(record), indent=2), flush=True)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`python -m scripts.develop_run trigger|serve [--project feedbax]`, from the repository.
+
+    `trigger` is the post-merge entry: on the root checkout at develop it records the merge and starts `serve`.
+    `serve` runs the develop run, printing its record; it exits 2 when pytest would not be admitted, 1 when the
+    run itself failed (filed in the ledger), and 0 otherwise, red tests included, which it files itself.
     """
     parser = argparse.ArgumentParser(description="Run both test groups whole on the head of develop and attribute failures.")
-    parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--branch", default="develop")
+    parser.add_argument("command", choices=("trigger", "serve"))
     parser.add_argument("--project", default="feedbax", help="The repository's Mandible project.")
     args = parser.parse_args(argv)
+    if args.command == "trigger":
+        post_merge.trigger(JOB, Path.cwd())
+        return 0
     if "admit_pytest" not in os.environ.get("PYTEST_PLUGINS", "") and "ADMIT_LEASE" not in os.environ:
-        print("develop run: pytest is not admitted; run it from a shell that loads shell-env, or under `admit run`", file=sys.stderr)
+        print(f"develop run: pytest is not admitted; start it as {shlex.join(SERVE)}", file=sys.stderr)
         return 2
-    repo = Path(_git(args.repo, "rev-parse", "--show-toplevel").strip())
-    record = develop_run(repo, ledger=MandibleLedger(args.project), branch=args.branch)
-    print(json.dumps(asdict(record), indent=2))
-    return 1 if record.outcome == "red" else 0
+    result = serve(JOB, post_merge.repository(Path.cwd()), MandibleLedger(args.project))
+    return 1 if isinstance(result, post_merge.Failed) else 0
 
 
 if __name__ == "__main__":
