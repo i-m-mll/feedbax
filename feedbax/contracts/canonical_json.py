@@ -260,6 +260,24 @@ def refuse_unspellable_text(value: object, *, path: str = "") -> None:
             refuse_unspellable_text(item, path=f"{path}/{index}")
 
 
+def refuse_non_string_keys(value: object, *, path: str = "") -> None:
+    """Raise canonical JSON's error at the first non-string key in ``value``, which its spelling would merge with a
+    string key (the key ``1`` and ``"1"``); text is not inspected."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if type(key) is not str:
+                raise CanonicalJsonError(
+                    CanonicalJsonErrorCode.NON_STRING_KEY, path=path, detail="object keys must be strings",
+                    value_type=type(key).__name__,
+                )
+            if isinstance(item, (dict, list, tuple)):
+                refuse_non_string_keys(item, path=f"{path}/{_json_pointer_token(key)}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            if isinstance(item, (dict, list, tuple)):
+                refuse_non_string_keys(item, path=f"{path}/{index}")
+
+
 def _json_pointer_token(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 

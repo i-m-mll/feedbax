@@ -21,7 +21,7 @@ from pydantic import BaseModel, JsonValue
 from pydantic_core import PydanticSerializationError, to_json
 
 from feedbax._recent import Recent
-from feedbax.contracts.canonical_json import refuse_unspellable_text
+from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
 
 type Identified = object
 """A compiler value: a model, a tuple, list or mapping of compiler values, or a scalar."""
@@ -233,11 +233,11 @@ _READS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(2048)
 def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> ModelT:
     """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read.
 
-    A payload is known by its JSON spelling. One that has a spelling only through a non-string key, which JSON would
-    merge with a string key, is refused when its spelling is first read; a later payload spelled the same is the value
-    already read.
+    A payload is known by its JSON spelling. Every read refuses a non-string key, which that spelling would merge with
+    a string key; text that cannot be spelled fails in the spelling, and a payload not read before is walked for it.
     """
     _require_frozen(model)
+    refuse_non_string_keys(payload)
     try:
         spelled = to_json(payload, inf_nan_mode="constants")
     except PydanticSerializationError:

@@ -1,4 +1,5 @@
-"""Content keys stay the same while identity lookups are dropped, and a payload read again is not walked again."""
+"""Content keys stay the same while identity lookups are dropped; a payload read again is not walked for its text,
+and a non-string key is refused on every read."""
 
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -40,3 +41,18 @@ def test_a_payload_read_again_is_not_walked_for_its_text_and_unspellable_text_is
     for unspellable in ({"names": {"a": "\ud800"}}, {"names": {1: "b"}}):
         with pytest.raises(CanonicalJsonError):
             read_payload(_Read, unspellable)
+
+
+def test_a_non_string_key_is_refused_whether_or_not_its_spelling_was_read():
+    """Caught: a payload with the key ``1`` is read as the value already read for the key ``"1"``."""
+
+    class _Read(BaseModel):
+        model_config = ConfigDict(frozen=True)
+
+        names: dict[str, str]
+
+    with pytest.raises(CanonicalJsonError):
+        read_payload(_Read, {"names": {1: "x"}})
+    read_payload(_Read, {"names": {"1": "x"}})
+    with pytest.raises(CanonicalJsonError):
+        read_payload(_Read, {"names": {1: "x"}})
