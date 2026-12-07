@@ -569,6 +569,12 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
 
     monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with _held_steps(monkeypatch) as release, _studio(tmp_path, SMALL) as (client, _, revision):
+        # An Evaluate whose subject is a Train reads the Train's metrics into its own share.
+        subject = {"step": "train-0", "checkpoint": [{"every": 1, "from": 1}]}
+        edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": "evaluate-0"},
+                                          "patches": [{"op": "replace", "path": "/inputs/subject", "value": subject}]})
+        assert edited.status_code == 200, edited.text
+        revision = edited.json()["revision"]
         checked = Event()
         project = client.get(_URL).json()["project_id"]
         with client.app.state.project_folders.step_events.subscribed([project], checked.set) as events:

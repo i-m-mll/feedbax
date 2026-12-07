@@ -169,9 +169,11 @@ def create_app(
                     await task
             if remote is not None:
                 await asyncio.to_thread(remote.stop_collection)
+            # A check may be waiting on the Host: closing the client ends the wait, and the check ends without a word.
+            app.state.project_plan.stop()
+            app.state.job_service.host.close()
             await asyncio.to_thread(app.state.project_plan.close)
             await asyncio.to_thread(app.state.project_folders.close)
-            app.state.job_service.host.close()
             await asyncio.to_thread(app.state.job_activity.close)
 
     app = FastAPI(
