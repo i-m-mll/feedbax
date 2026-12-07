@@ -15,6 +15,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from enum import Enum
 from pathlib import Path
 from typing import TypeAlias
@@ -430,7 +431,7 @@ def open_directory_chain(
 
 
 class _HeldDirectory:
-    """One directory of the process's held chains: its descriptor and the identity it was opened with."""
+    """One directory of an operation's held chains: its descriptor and the identity it was opened with."""
 
     __slots__ = ("key", "path", "name", "descriptor", "opened", "parent", "children", "users", "used")
 
@@ -461,27 +462,21 @@ class _HeldDirectory:
 
 
 class _HeldDirectories:
-    """The directories this process has used most recently, held open up to a limit.
+    """The directories one operation has used most recently, held open up to a limit until it ends.
 
     A chain is reused only after every held directory in it is proved to be still named by its
     path, by the same no-follow descriptor-relative stat a fresh open checks; any other directory
     is opened as `open_directory_chain` opens it. Past the limit the least recently used
-    directories are closed; a directory is never closed while in use.
+    directories are closed; a directory is never closed while in use. Once closed, the pool holds
+    nothing: each chain it opens is closed when its use ends.
     """
 
     def __init__(self, *, limit: int) -> None:
         self._limit = limit
-        self._reset()
-
-    def _reset(self) -> None:
         self._lock = threading.Lock()
         self._held: dict[tuple[str, ...], _HeldDirectory] = {}
         self._clock = 0
-
-    def after_fork_in_child(self) -> None:
-        held = list(self._held.values())
-        self._reset()
-        close_descriptors((entry.descriptor for entry in held), raise_errors=False)
+        self._closed = False
 
     def acquire(
         self, directory: Path, *, create: bool, error_factory: ErrorFactory, context: str,
@@ -502,30 +497,43 @@ class _HeldDirectories:
                             key, name, parent, create=create, error_factory=error_factory,
                             context=context, create_mode=create_mode,
                         )
+                    held.users += 1
                     chain.append(held)
                     parent = held
             except OSError as exc:
+                self._release(chain)
                 error = _chain_error(exc, error_factory=error_factory, context=context)
                 if error is exc:
                     raise
                 raise error from exc
-            for held in chain:
-                held.users += 1
+            except Exception:
+                self._release(chain)
+                raise
         return chain
 
     def release(self, chain: list[_HeldDirectory]) -> None:
         with self._lock:
-            self._clock += 1
-            for held in chain:
-                held.users -= 1
-                held.used = self._clock
-                if held.users == 0 and self._held.get(held.key) is not held:
-                    os.close(held.descriptor)
-            while len(self._held) > self._limit:
-                idle = [held for held in self._held.values() if held.users == 0]
-                if not idle:
-                    break
-                self._forget(min(idle, key=lambda held: held.used))
+            self._release(chain)
+
+    def close(self) -> None:
+        """Hold nothing from now on; a directory in use is closed when its use ends."""
+        with self._lock:
+            self._closed = True
+            for held in [held for held in self._held.values() if held.parent is None]:
+                self._forget(held)
+
+    def _release(self, chain: list[_HeldDirectory]) -> None:
+        self._clock += 1
+        for held in chain:
+            held.users -= 1
+            held.used = self._clock
+            if held.users == 0 and self._held.get(held.key) is not held:
+                os.close(held.descriptor)
+        while len(self._held) > self._limit:
+            idle = [held for held in self._held.values() if held.users == 0]
+            if not idle:
+                break
+            self._forget(min(idle, key=lambda held: held.used))
 
     def _open(
         self, key: tuple[str, ...], name: str, parent: _HeldDirectory | None, *, create: bool,
@@ -545,9 +553,10 @@ class _HeldDirectories:
                 error_factory=error_factory, context=context, create_mode=create_mode,
             )
         held = _HeldDirectory(key, path, name, descriptor, opened, parent)
-        self._held[key] = held
-        if parent is not None:
-            parent.children.add(held)
+        if not self._closed:
+            self._held[key] = held
+            if parent is not None:
+                parent.children.add(held)
         return held
 
     def _forget(self, held: _HeldDirectory) -> None:
@@ -562,8 +571,34 @@ class _HeldDirectories:
             os.close(held.descriptor)
 
 
-_HELD_DIRECTORIES = _HeldDirectories(limit=64)
-os.register_at_fork(after_in_child=_HELD_DIRECTORIES.after_fork_in_child)
+_operation: ContextVar[_HeldDirectories | None] = ContextVar("feedbax_directory_operation", default=None)
+
+
+@contextmanager
+def directory_operation() -> Iterator[None]:
+    """Hold the directory chains `directory_chain` opens for this block, and close them when it ends.
+
+    Mark one operation with it: a Studio request, a Host request or delivery, a command. Calls in
+    this context, and in threads that copy it, share the operation's descriptors; an operation
+    begun inside another is part of it.
+    """
+    if _operation.get() is not None:
+        yield
+        return
+    pool = _HeldDirectories(limit=64)
+    token = _operation.set(pool)
+    try:
+        yield
+    finally:
+        _operation.reset(token)
+        pool.close()
+
+
+def end_directory_operation() -> None:
+    """Close the current operation's held directories before its block ends, such as when a response starts."""
+    pool = _operation.get()
+    if pool is not None:
+        pool.close()
 
 
 @contextmanager
@@ -577,22 +612,34 @@ def directory_chain(
 ) -> Iterator[list[DirectoryRecord]]:
     """Yield the open chain of every component of an absolute path, reached without following links.
 
-    The descriptors belong to the process and stay open between uses; each use first proves the
-    held chain still names the path. Threads share them, so a caller uses them only as the
-    directory of descriptor-relative calls: it never closes one or reads a directory stream
-    through one. The stat of each record is the one its directory was opened with.
+    Within a `directory_operation` the descriptors stay open between uses until the operation
+    ends, and each use first proves the held chain still names the path; outside one the chain is
+    closed when the block ends. Threads share them, so a caller uses them only as the directory of
+    descriptor-relative calls: it never closes one or reads a directory stream through one. The
+    stat of each record is the one its directory was opened with.
     """
+    pool = _operation.get()
+    if pool is None:
+        records = open_directory_chain(
+            directory, create=create, error_factory=error_factory, context=context,
+            create_mode=create_mode,
+        )
+        try:
+            yield records
+        finally:
+            close_directory_chain(records)
+        return
     absolute_directory = _absolute_directory(
         directory, create=create, error_factory=error_factory, context=context,
     )
-    chain = _HELD_DIRECTORIES.acquire(
+    chain = pool.acquire(
         absolute_directory, create=create, error_factory=error_factory, context=context,
         create_mode=create_mode,
     )
     try:
         yield [(held.path, held.descriptor, held.opened) for held in chain]
     finally:
-        _HELD_DIRECTORIES.release(chain)
+        pool.release(chain)
 
 
 def recheck_directory_chain(

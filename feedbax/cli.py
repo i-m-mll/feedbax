@@ -113,8 +113,14 @@ def _normalize_exit(result: object) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Route one ``feedbax`` invocation to the command that implements it."""
-    args = list(sys.argv[1:] if argv is None else argv)
+    """Route one ``feedbax`` invocation to the command that implements it, as one directory operation."""
+    from feedbax._secure_fs import directory_operation
+
+    with directory_operation():
+        return _route(list(sys.argv[1:] if argv is None else argv))
+
+
+def _route(args: list[str]) -> int:
     if not args:
         print(usage(), file=sys.stderr)
         return EXIT_USAGE

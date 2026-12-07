@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
 from feedbax.host.operation_runtime import run_operation
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
@@ -410,6 +411,7 @@ def _compute_products(
     return products
 
 
+@directory_operation()
 def main(_argv: list[str]) -> int:
     current = current_delivery()
     attempt = current.job_id
