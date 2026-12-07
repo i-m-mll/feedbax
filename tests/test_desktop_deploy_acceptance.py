@@ -38,9 +38,13 @@ ROOT = Path(__file__).resolve().parents[1]
 CHANGED = {
     "python": "feedbax/desktop/__init__.py",
     "web": "web/src/App.tsx",
+    "launcher": "desktop/src-tauri/src/main.rs",
     "no-op": "docs/deploy-acceptance.md",
 }
-COMMENT = {"python": "# deploy acceptance {}\n", "web": "// deploy acceptance {}\n", "no-op": "deploy acceptance {}\n"}
+COMMENT = {
+    "python": "# deploy acceptance {}\n", "web": "// deploy acceptance {}\n", "launcher": "// deploy acceptance {}\n",
+    "no-op": "deploy acceptance {}\n",
+}
 CREDENTIAL = "runpod"
 
 
@@ -195,7 +199,7 @@ def fixture(monkeypatch):
 
 @pytest.mark.distribution(
     "The deploy of a fixture installs this branch over develop's release, then deploys Python-only and web-only "
-    "merges in under a minute each and a merge that changes no component without building, keeps the Keychain "
+    "merges in under a minute each, a launcher change with a warm Cargo target and a merge that changes no component without building, keeps the Keychain "
     "item readable, installs the second of two merges 10 s apart, and waits for a recorded open remote session."
 )
 def test_deploys_follow_develop_on_a_fixture(fixture):
@@ -220,6 +224,9 @@ def test_deploys_follow_develop_on_a_fixture(fixture):
     web = fixture.deploy_change("web")
     assert web["built"] == ["studio", "feedbax", "venue", "release"]
     assert web["trigger_to_ready_seconds"] < 60  # real clock: a web-only merge deploys within a minute
+
+    launcher = fixture.deploy_change("launcher")
+    assert launcher["built"] == ["launcher", "feedbax", "venue", "release"]
 
     installed = fixture.installed_commit()
     nothing = fixture.deploy_change("no-op")
