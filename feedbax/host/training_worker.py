@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
 
 if TYPE_CHECKING:
@@ -181,6 +182,7 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
     return result
 
 
+@directory_operation()
 def main(argv: Sequence[str]) -> int:
     """Run one accepted delivery. The launcher owns the terminal event."""
     delivery = current_delivery()

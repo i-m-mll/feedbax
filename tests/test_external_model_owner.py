@@ -27,7 +27,7 @@ from tests.test_canonical_evaluate_admission import _save_project
 from tests.support.host import job_row, token, wait_until, worker_environment
 
 
-@pytest.mark.round("A worker process must discover a plugin component on its own path and train with it.")
+@pytest.mark.real_process("A worker process must discover a plugin component on its own path and train with it.")
 def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(host, tmp_path, monkeypatch):
     installed_site = install_discovery_fixture(tmp_path / "installed")
     monkeypatch.syspath_prepend(str(installed_site))

@@ -15,7 +15,7 @@ from feedbax.orchestration import runpod, runpod_session_provider
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
 from feedbax.orchestration.runpod_session_provider import (
-    RunPodAcquisition, RunPodResources, _BOOT_COMMAND, _BOOT_KEY, _fresh_boot_host_key,
+    RunPodAcquisition, RunPodResources, SshIdentity, _BOOT_COMMAND, _BOOT_KEY, _fresh_boot_host_key,
 )
 from feedbax.orchestration.session import (
     KeepOpen, ProviderResource, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
@@ -44,7 +44,8 @@ def _launch(resources: RunPodResources, *, environment: str = "e" * 64) -> Sessi
 def _provider(tmp_path: Path, handle, cutoff: FakeRunPodCutoff | None) -> RunPodAcquisition:
     return RunPodAcquisition(
         tmp_path / "acquisition records", runpod.SubprocessRunPodTransport(http_transport=httpx.MockTransport(handle)),
-        api_key="fixture-api-key", ssh_key_path=tmp_path / "operator-key", running_cutoff=cutoff,
+        api_key="fixture-api-key", identity=SshIdentity(tmp_path / "operator-key", "ssh-ed25519 AAAA"),
+        running_cutoff=cutoff,
     )
 
 
@@ -113,12 +114,19 @@ def test_machine_status_reports_runpods_pod_billing_once_off_and_never_treats_pr
 
 def test_runpod_boot_installs_pinned_key_and_arms_guard_before_start(tmp_path):
     private, public = _fresh_boot_host_key()
+    identity = SshIdentity.ensure(tmp_path / "control")
+    login = tmp_path / "root" / ".ssh"
     start = tmp_path / "start"
-    start.write_text('#!/bin/bash\ntest -z "${RUNPOD_API_KEY:-}${LD_LIBRARY_PATH:-}" && printf "start\\n"\n')
+    start.write_text(
+        '#!/bin/bash\ntest -z "${RUNPOD_API_KEY:-}${LD_LIBRARY_PATH:-}" && test "$PUBLIC_KEY" = "$CLIENT"'
+        ' && printf "start\\n"\n'
+    )
     start.chmod(0o700)
-    command = ["/bin/bash", "-c", _BOOT_COMMAND, "feedbax-host-key", public, str(tmp_path), str(start)]
+    command = ["/bin/bash", "-c", _BOOT_COMMAND, "feedbax-host-key", public, str(tmp_path),
+               identity.public_key, str(login), str(start)]
     environment = {
-        **os.environ, _BOOT_KEY: private, "RUNPOD_API_KEY": "fixture-pod-token", "LD_LIBRARY_PATH": "/image/cuda",
+        **{key: value for key, value in os.environ.items() if key != "PUBLIC_KEY"}, _BOOT_KEY: private,
+        "RUNPOD_API_KEY": "fixture-pod-token", "LD_LIBRARY_PATH": "/image/cuda", "CLIENT": identity.public_key,
     }
     unarmed = subprocess.run(
         [*command, "/usr/bin/false"], env=environment, timeout=HANG_SECONDS, capture_output=True, text=True,
@@ -133,6 +141,13 @@ def test_runpod_boot_installs_pinned_key_and_arms_guard_before_start(tmp_path):
     assert armed.stdout.splitlines() == ["armed", "start"]
     assert armed.stderr.splitlines() == ["RunPod venue cutoff guard armed.", "RunPod pinned SSH host key installed."]
     assert (tmp_path / "ssh_host_ed25519_key.pub").read_text() == public + "\n"
+    assert (login / "authorized_keys").read_text().splitlines() == [identity.public_key]
+    assert (login / "authorized_keys").stat().st_mode & 0o077 == 0
+    derived = subprocess.run(["ssh-keygen", "-y", "-f", str(identity.private_key)], capture_output=True,
+                             text=True, check=True, timeout=HANG_SECONDS).stdout.split()[:2]
+    assert " ".join(derived) == identity.public_key
+    assert identity.private_key.stat().st_mode & 0o077 == 0
+    assert SshIdentity.ensure(tmp_path / "control") == identity
 
 
 @pytest.mark.parametrize("path, commit", [

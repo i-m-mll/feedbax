@@ -81,7 +81,7 @@ def authored():
 
 
 @pytest.fixture
-def prepared_trials(monkeypatch):
+def prepared_trials(monkeypatch, first_compile):
     calls = []
 
     @wraps(resolve_trial_execution)
@@ -293,7 +293,7 @@ def test_variant_model_field_edit_asks_before_reaching_inheriting_variants(tmp_p
     assert folders.read("variant").revision == revision
 
 
-def test_document_learning_rate_sweep_projects_only_after_expansion(authored, prepared_trials):
+def test_document_learning_rate_sweep_projects_only_after_expansion(authored, prepared_trials, first_compile):
     raw = document_project(authored)
     raw["steps"]["train"]["sweep"] = {"axes": {"rate": {
         "path": "settings.optimizer.learning_rate.value",
@@ -324,6 +324,7 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
     np.testing.assert_allclose(rates, [0.0001, 0.001, 0.01])
 
     raw["steps"]["train"]["base"]["inline"]["training_config"]["learning_rate"] = 0.004
+    first_compile()
     before = len(prepared_trials)
     refused = compile_project(Project.model_validate(raw), memo=memo)
     assert not refused.runs

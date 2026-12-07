@@ -86,7 +86,7 @@ test('an operation added on the canvas is drawn at once where it was put and sta
   expect(await place()).toBe(drawn);
 });
 
-test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const home = studio.home;
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed', home, 'managed-analyze'));
   const path = '/api/projects/' + project;

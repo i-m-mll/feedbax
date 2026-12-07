@@ -156,8 +156,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     endpoint = Endpoint.create(studio_socket.getsockname()[1])
     remote_runs = load_remote_runs(paths, release)
     app = create_studio_app(desktop_release=release.contents, remote_runs=remote_runs, rules=rules)
-    if remote_runs is not None:
-        register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
+    register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     transport = DesktopTransport(app, endpoint)
     class Server(uvicorn.Server):
         def capture_signals(self):
@@ -198,7 +197,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
 
     backends = Backends(
         paths, release, report_exit,
-        remote_runs=paths.control / "service.sock" if remote_runs is not None else None,
+        remote_runs=paths.control / "service.sock",
     )
     transport.register_ticket_route(
         lambda: server.should_exit,

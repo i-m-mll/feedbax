@@ -77,7 +77,7 @@ test('moves Analysis cards and draws wires by dragging', { tag: '@slow' }, async
 
 // Catches an Analyze step open while the Evaluate it reads finishes that keeps refusing a wire from the Evaluate's input
 // because its runs are not done.
-test('an open Analyze step takes its Evaluate\'s data once it is Done, with no edit or reload', { tag: '@round' }, async ({ page, request, studio }) => {
+test('an open Analyze step takes its Evaluate\'s data once it is Done, with no edit or reload', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed', studio.home, 'analysis-choices',
   ));

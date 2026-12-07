@@ -94,7 +94,6 @@ def test_cache():
         ("success", "2", "default", 0),
         ("interrupt", "0", "default", 2),
         ("success", "0", "exact", 0),
-        ("success", "0", "disabled", 0),
     ],
 )
 def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode):
@@ -124,8 +123,6 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
     if override == "exact":
         expected = tmp_path / "explicit"
         env["FEEDBAX_HOST_JAX_CACHE_DIR"] = str(expected)
-    elif override == "disabled":
-        env["FEEDBAX_DISABLE_JAX_COMPILATION_CACHE"] = "1"
     command = [
         sys.executable,
         "-c",
@@ -159,9 +156,6 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
             assert set(observed) == {"controller", "gw0", "gw1"}
             # A controller that hands every test to workers runs no JAX, so it leaves the caller's cache alone.
             assert observed.pop("controller")["cache"] == env["CACHE_CALLER_DIR"]
-        if override == "disabled":
-            assert {record["cache"] for record in observed.values()} == {env["CACHE_CALLER_DIR"]}
-            continue
         assert {record["cache"] for record in observed.values()} == {str(expected)}
         names = {path.name for path in expected.iterdir()}
         assert all(name.endswith("-cache") for name in names), names

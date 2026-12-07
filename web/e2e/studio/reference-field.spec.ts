@@ -96,7 +96,7 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
-test('Evaluate edits that remove runs ask first and keep the other results', { tag: '@round' }, async ({ page, studio }) => {
+test('Evaluate edits that remove runs ask first and keep the other results', { tag: '@jobs' }, async ({ page, studio }) => {
   // The Evaluate `trials` reads a Task of its own with fewer trials than its subject's, so the trials it offers are its own.
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed-own-trials', studio.home, 'reference-removal'));
   await page.addInitScript(() => window.localStorage.setItem('feedbax.settings', JSON.stringify({ removalThreshold: 0 })));

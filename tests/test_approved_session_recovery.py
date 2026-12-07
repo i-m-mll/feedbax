@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import redirect_stdout
 from copy import deepcopy
 from dataclasses import asdict
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 import signal
 import subprocess
 import sys
@@ -40,7 +43,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import _OPENING_STALLED as OPENING_STALLED
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.git_fixtures import run_fixture_git
-from tests.support.runpod_session import FakeRunPod, runpod_resources
+from tests.support.runpod_session import FakeRunPod, MemoryCredentials, runpod_resources
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
 from tests.test_canonical_evaluate_admission import _save_project
@@ -326,8 +329,8 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     fake = FakeRunPod(resources)
 
     def provider_response(request):
-        if request.url.host == "api.runpod.io":
-            assert request.headers["Authorization"] == "Bearer fixture-key"
+        if request.url.host == "api.runpod.io" and request.headers["Authorization"] != "Bearer fixture-key":
+            return httpx.Response(401, json={"title": "Unauthorized", "status": 401, "detail": "invalid key"})
         return fake.handle(request)
 
     monkeypatch.setattr(
@@ -351,11 +354,9 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
             "runpod_uv": "Resources/runpod/uv", "runpod_source": "Resources/runpod/source",
         },
     }, "fixture")
-    assert installed_remote.load_remote_runs(paths, release) is None
-    credentials = tmp_path / "account.toml"
-    credentials.write_text('apikey = "fixture-key"\n')
-    identity = tmp_path / "ssh-identity"
-    identity.touch()
+    unconfigured = installed_remote.load_remote_runs(paths, release, credentials=MemoryCredentials())
+    assert [option.profile.id for option in ProjectRemoteRuns(unconfigured).catalog(("train",)).targets] == ["local"]
+    credentials = MemoryCredentials("fixture-key")
     profile = SessionTargetProfile(
         kind="session", id=PROFILE, label="RunPod test", driver="runpod",
         resources=resources.model_dump(mode="json") | {"datacenter": "US-TEST-1"},
@@ -363,8 +364,7 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     )
     write_private_json(paths.control / "runpod.json", {
         "schema_id": "feedbax.desktop.runpod.v1", "profiles": [profile.model_dump(mode="json")],
-        "authorization_seconds": 120, "runpod_config": str(credentials),
-        "ssh_identity": str(identity),
+        "authorization_seconds": 120, "ssh_identity": "/owner/ssh/identity-of-an-earlier-file",
     })
     return folders, paths, release, fake, credentials
 
@@ -375,9 +375,10 @@ def test_installed_runpod_composes_the_real_read_only_quote(installed_runpod):
     reviewed = folders.read_plan(PROJECT, revision=None)
     other_release = Release(release.contents, release.document | {"source_commit": "0" * 40}, "other")
     with pytest.raises(ValueError, match="must match the installed Studio source commit"):
-        installed_remote.load_remote_runs(paths, other_release)
-    remote = installed_remote.load_remote_runs(paths, release)
-    assert remote is not None
+        installed_remote.load_remote_runs(paths, other_release, credentials=credentials)
+    remote = installed_remote.load_remote_runs(paths, release, credentials=credentials)
+    wait_until(lambda: remote.state().runpod.account)
+    fake.requests.clear()
     with TestClient(create_app(projects_dir=folders.root, remote_runs=remote)) as client:
         quote = client.post(f"{API}/quote", json={
             "revision": reviewed.revision, "target": PROFILE, "run_keys": [asdict(key) for key in RUNS],
@@ -396,16 +397,87 @@ def test_installed_runpod_composes_the_real_read_only_quote(installed_runpod):
         assert refused.status_code == 409
         assert all(method == "GET" for method, _ in fake.requests)
         assert not fake.pods and not fake.secrets
-    credentials.unlink()
-    unavailable = installed_remote.load_remote_runs(paths, release)
-    assert unavailable is not None
+    requests = len(fake.requests)
+    unavailable = installed_remote.load_remote_runs(paths, release, credentials=MemoryCredentials())
     configured = next(choice for choice in ProjectRemoteRuns(unavailable).catalog(("train",)).targets if choice.profile.id == PROFILE)
-    assert configured.availability.state != "ready"
-    assert len(fake.requests) == 2
+    assert configured.availability.state == "no_account"
+    assert len(fake.requests) == requests
+
+
+def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_restart(
+    installed_runpod, monkeypatch,
+):
+    from fastapi import FastAPI
+
+    from feedbax.__main__ import main as feedbax_main
+    from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
+    from tests.support.desktop_service import desktop_service
+
+    folders, fixture_paths, release, fake, _ = installed_runpod
+    keychain = MemoryCredentials()
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
+        paths = AppPaths.resolve(instance_root=Path(short))
+        paths.control.mkdir(mode=0o700, parents=True)
+        shutil.copy2(fixture_paths.control / "runpod.json", paths.control / "runpod.json")
+        owner = installed_remote.load_remote_runs(paths, release, credentials=keychain)
+        service = FastAPI()
+        register_remote_runs_control(service, owner, lambda: None)
+
+        def cli(*args: str, key: str = "") -> tuple[int, str]:
+            monkeypatch.setattr("sys.stdin", io.StringIO(key))
+            with redirect_stdout(io.StringIO()) as out:
+                code = feedbax_main(["runpod", *args, "--home", short])
+            return code, out.getvalue()
+
+        with desktop_service(service, paths.control / "service.sock"), TestClient(create_app(
+            projects_dir=folders.root, remote_runs=RemoteRunsClient(paths.control / "service.sock"),
+        )) as page:
+
+            def shown(state: str):
+                snapshot = page.get("/api/jobs").json()
+                targets = page.get("/api/orchestration/targets", params={"kind": "train"}).json()["targets"]
+                machine = next(target for target in targets if target["profile"]["id"] == PROFILE)
+                return snapshot["runpod"] if snapshot["runpod"]["state"] == state else None, machine["availability"]
+
+            assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
+            assert shown("none")[1] == {"state": "no_account", "driver": "runpod"}
+
+            assert cli("connect", "--yes", key="fixture-key\n") == (
+                0, "Account  owner@example.com\nBalance  US$42.18\nConnected\n",
+            )
+            assert keychain.secret == "fixture-key"
+            assert wait_until(lambda: shown("connected")[0])["account"] == {
+                "email": "owner@example.com", "balance_microusd": 42_180_000,
+            }
+            assert shown("connected")[1] == {"state": "ready"}
+
+            assert page.post("/api/runpod-account/disconnect").json() == {}
+            assert keychain.secret is None
+            assert cli("status") == (0, "Not connected\n")
+            assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
+
+            checked = page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json()
+            assert checked["account"]["email"] == "owner@example.com"
+            assert keychain.secret is None
+            assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {}
+            assert keychain.secret == "fixture-key"
+            assert cli("status") == (0, "Connected\nAccount  owner@example.com\nBalance  US$42.18\n")
+
+            fake.refused.add("/v2/billing/balance")
+            assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json() == {
+                "problem": "refused", "route": "balance",
+            }
+            assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "other-key"}).json() == {
+                "problem": "rejected",
+            }
+            assert page.post("/api/runpod-account/connect", json={"candidate": checked["candidate"]}).json() == {
+                "problem": {"problem": "expired"},
+            }
+            assert keychain.secret == "fixture-key"
 
 
 def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod, monkeypatch):
-    folders, paths, release, fake, _ = installed_runpod
+    folders, paths, release, fake, credentials = installed_runpod
     reviewed = folders.read_plan(PROJECT, revision=None)
     handle = fake.handle
     expected = "RunPod HTTP 400: The container entrypoint exceeds the allowed length for [redacted]."
@@ -424,8 +496,7 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
     monkeypatch.setattr(installed_remote, "DesktopApproval", lambda key_path, launcher: DesktopApproval(
         key_path, launcher, native_proof=lambda _launcher, challenge, _reason: challenge,
     ))
-    remote = installed_remote.load_remote_runs(paths, release)
-    assert remote is not None
+    remote = installed_remote.load_remote_runs(paths, release, credentials=credentials)
     with TestClient(create_app(projects_dir=folders.root, remote_runs=remote)) as client:
         quote = client.post(f"{API}/quote", json={
             "revision": reviewed.revision, "target": PROFILE, "run_keys": [asdict(TRAIN)],
@@ -451,7 +522,7 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
         assert not fake.pods and not fake.secrets
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A controller process is killed after approval, and its restart delivers the selection to a"
     " venue Host with real workers."
 )
@@ -530,7 +601,7 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
     assert restarted.inventory() == (foreign,)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A controller process is killed after it acquires a machine, and its restart closes that machine when opening fails."
 )
 def test_recovered_opening_failure_closes_the_original_machine(tmp_path, monkeypatch, private_host):

@@ -29,6 +29,7 @@ from feedbax.contracts.jobs import (
     StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobStopItem,
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
+    RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod,
 )
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
@@ -48,6 +49,7 @@ from feedbax.orchestration.venue_history import VenueHistory
 from feedbax.project_environment import running_environment
 from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, SettledProjectPlan
 from feedbax.web.services.project_plan import ProjectPlanRead, run_refusals, run_selection
+from feedbax.web.services.runpod_connection import RunPodConnection
 
 
 log = logging.getLogger("uvicorn.error")
@@ -147,6 +149,18 @@ class RemoteRunsOwner(Protocol):
         """Change how machine spending is approved, with the owner's Touch ID."""
         ...
 
+    def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
+        """Read the RunPod account a connect method reaches, and hold its key unkept as a candidate."""
+        ...
+
+    def connect_runpod_account(self, candidate: UUID) -> RunPodAccountOutcome:
+        """Keep a checked candidate's key and compose its venue."""
+        ...
+
+    def disconnect_runpod_account(self) -> RunPodAccountOutcome:
+        """Forget the RunPod key and drop its venue."""
+        ...
+
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
     ) -> StudioJobEventHistory: ...
@@ -195,7 +209,7 @@ def remote_snapshot(
     return local.model_copy(update={
         "jobs": list(jobs.values()), "sessions": machines, "remote_version": state.version,
         "machine_catalog_version": state.catalog_version, "venue_cursors": list(state.cursors),
-        "spending": state.spending,
+        "spending": state.spending, "runpod": state.runpod,
     })
 
 
@@ -284,6 +298,28 @@ class _VenueObservation:
 
 
 @dataclass(frozen=True)
+class _Composition:
+    """The venues the owner runs on now, and what it derives from them; replaced whole when an account changes."""
+
+    registry: TargetRegistry
+    venues: dict[str, StudioVenue]
+    openings: dict[str, ApprovedSessionRuns]
+    history: dict[str, VenueHistory]
+
+    @classmethod
+    def of(cls, profiles: tuple[SessionTargetProfile, ...], venues: Iterable[StudioVenue]) -> _Composition:
+        venues = tuple(venues)
+        if any(venue.authorization_seconds <= 0 for venue in venues):
+            raise ValueError("Machine approval requires a positive lifetime.")
+        indexed = {venue.driver.provider.target: venue for venue in venues}
+        return cls(
+            TargetRegistry(profiles, (venue.driver.provider for venue in venues)), indexed,
+            {target: ApprovedSessionRuns(venue.driver, venue.jobs) for target, venue in indexed.items()},
+            {target: VenueHistory(venue.driver) for target, venue in indexed.items()},
+        )
+
+
+@dataclass(frozen=True)
 class _ProviderOutage:
     request: SessionRequest
     reason: str
@@ -296,22 +332,19 @@ class StudioRemoteRuns:
     def __init__(
         self, profiles: Iterable[SessionTargetProfile], venues: Iterable[StudioVenue],
         *, attest: Callable[[StudioMachineQuote, SessionRequest], SessionAuthorization],
-        spending: SpendingApproval | None = None,
+        spending: SpendingApproval | None = None, runpod: RunPodConnection | None = None,
         refresh_seconds: float = 0.75, provider_retry_seconds: float = 5,
     ) -> None:
         """``spending`` shows and changes how ``attest`` approves spending; without it, the window cannot change it.
 
+        ``runpod`` connects the RunPod account and adds its venue to ``venues`` while it is connected.
         ``refresh_seconds`` paces opening and observation; ``provider_retry_seconds`` paces outage probes.
         """
-        venues = tuple(venues)
-        if any(venue.authorization_seconds <= 0 for venue in venues):
-            raise ValueError("Machine approval requires a positive lifetime.")
-        profiles = tuple(profiles)
-        self.registry = TargetRegistry(profiles, (venue.driver.provider for venue in venues))
-        self._labels = {profile.id: profile.label for profile in profiles}
-        self._venues = {venue.driver.provider.target: venue for venue in venues}
-        self._openings = {target: ApprovedSessionRuns(venue.driver, venue.jobs) for target, venue in self._venues.items()}
-        self._history = {target: VenueHistory(venue.driver) for target, venue in self._venues.items()}
+        self._profiles = tuple(profiles)
+        self._fixed_venues = tuple(venues)
+        self._composed = _Composition.of(self._profiles, self._fixed_venues)
+        self._labels = {profile.id: profile.label for profile in self._profiles}
+        self._runpod = runpod
         self._attest = attest
         self._spending = spending
         self.refresh_seconds = refresh_seconds
@@ -332,6 +365,79 @@ class StudioRemoteRuns:
         self._local_host = None
         self._known_mirrors: set[str] = set()
         self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=2, thread_name_prefix="venue-collection")
+        if runpod is not None:
+            runpod.bind(self._compose_account, self._account_changed)
+            runpod.start()
+
+    @property
+    def registry(self) -> TargetRegistry:
+        return self._composed.registry
+
+    @property
+    def _venues(self) -> dict[str, StudioVenue]:
+        return self._composed.venues
+
+    @property
+    def _openings(self) -> dict[str, ApprovedSessionRuns]:
+        return self._composed.openings
+
+    @property
+    def _history(self) -> dict[str, VenueHistory]:
+        return self._composed.history
+
+    def _compose_account(self, venues: tuple[StudioVenue, ...]) -> None:
+        assert self._runpod is not None and all(venue.driver.provider.target == self._runpod.target for venue in venues)
+        composed = _Composition.of(self._profiles, (*self._fixed_venues, *venues))
+        target = self._runpod.target
+        with self._lock:
+            self._composed = composed
+            self._reconciled_openings.discard(target)
+            self._unreachable.pop(target, None)
+            if target not in composed.venues:
+                self._observations = {
+                    session: observation for session, observation in self._observations.items()
+                    if observation.record.launch.request.target != target
+                }
+            self._catalog_version += 1
+            self._version += 1
+
+    def _account_changed(self) -> None:
+        with self._lock:
+            self._catalog_version += 1
+            self._version += 1
+
+    def _account_in_use(self) -> bool:
+        """Whether a machine of the RunPod venue is opening, open or not yet seen off."""
+        assert self._runpod is not None
+        target = self._runpod.target
+        with self._lock:
+            observations = tuple(self._observations.values())
+            openings = self._visible_openings
+            pending = tuple(self._quotes.values())
+        if any(entry.request.target == target for entry in openings):
+            return True
+        if any(item.request.target == target and item.authorization is not None for item in pending):
+            return True
+        return any(
+            observation.record.launch.request.target == target and observation.record.phase != "closed"
+            and not (observation.provider is not None and observation.provider.state == "off")
+            for observation in observations
+        )
+
+    def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
+        if self._runpod is None:
+            raise JobConflict("Studio cannot connect a RunPod account here.")
+        return self._runpod.check(method)
+
+    def connect_runpod_account(self, candidate: UUID) -> RunPodAccountOutcome:
+        if self._runpod is None:
+            raise JobConflict("Studio cannot connect a RunPod account here.")
+        return self._runpod.connect(candidate)
+
+    def disconnect_runpod_account(self) -> RunPodAccountOutcome:
+        if self._runpod is None:
+            raise JobConflict("Studio cannot connect a RunPod account here.")
+        return self._runpod.disconnect(self._account_in_use)
 
     def _provider_response(self, request: SessionRequest, error: ProviderUnreachable | None = None) -> None:
         with self._lock:
@@ -598,7 +704,8 @@ class StudioRemoteRuns:
         """Advance the durable Jobs observations even with no Studio window open."""
         self._local_host = local_jobs.host
         visible_openings = []
-        for target, venue in self._venues.items():
+        composed = self._composed
+        for target, venue in composed.venues.items():
             if target not in self._reconciled_openings:
                 try:
                     venue.driver.reconcile_unconfirmed_creates()
@@ -606,7 +713,7 @@ class StudioRemoteRuns:
                     log.debug("Could not reconcile earlier %s acquisitions: %s", target, error)
                 else:
                     self._reconciled_openings.add(target)
-            openings = self._openings[target]
+            openings = composed.openings[target]
             records = {entry.launch.request.id: entry for entry in venue.driver.records()}
             visible_openings.extend(openings.visibility(records))
             for record in records.values():
@@ -685,11 +792,17 @@ class StudioRemoteRuns:
             stalled = set(self._opening_errors)
             refused = {target: outage.reason for target, outage in self._unreachable.items()}
             catalog_version = self._catalog_version
+            composed = self._composed
+        runpod = self._runpod.state() if self._runpod is not None else None
+        accountless = (self._runpod.target,) if self._runpod is not None and runpod and runpod.state == "none" else ()
         document = RemoteRunsState(
             version=version, catalog_version=catalog_version,
-            catalog=self.registry.catalog(session_submission=True, unreachable=refused),
+            catalog=composed.registry.catalog(
+                session_submission=True, unreachable=refused,
+                accountless=accountless,
+            ),
             machines=[], queued=[], openings=[], cursors=list(self._venue_cursors()), held=self._mirror_pending(),
-            spending=self._spending.spending() if self._spending is not None else None,
+            spending=self._spending.spending() if self._spending is not None else None, runpod=runpod,
         )
         observed_ids = {entry.record.launch.request.id for entry in observations}
         opening_failures = {
@@ -776,8 +889,9 @@ class StudioRemoteRuns:
 
     def _venue_cursors(self) -> tuple[StudioVenueCursor, ...]:
         result = []
-        for target, venue in self._venues.items():
-            cursors = self._history[target].cursors()
+        composed = self._composed
+        for target, venue in composed.venues.items():
+            cursors = composed.history[target].cursors()
             for record in venue.driver.records():
                 session_id = record.launch.request.id
                 if record.launch.request.target == target and record.launch.request.profile in self._labels and session_id in cursors:
@@ -788,11 +902,12 @@ class StudioRemoteRuns:
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
     ) -> StudioJobEventHistory:
-        for target, history in self._history.items():
+        composed = self._composed
+        for target, history in composed.history.items():
             observed = history.observation(stream.session_id)
             if observed is None:
                 continue
-            record = self._venues[target].driver.record(stream.session_id)
+            record = composed.venues[target].driver.record(stream.session_id)
             if record.launch.request.target != target or record.launch.request.profile not in self._labels:
                 continue
             cursor, events = history.events(
@@ -888,10 +1003,11 @@ class StudioRemoteRuns:
             pending.authorization is not None or pending.quote.expires_at_ms > time_ns() // 1_000_000
         ):
             return "held"
-        for target, venue in self._venues.items():
+        composed = self._composed
+        for target, venue in composed.venues.items():
             record = venue.driver.find_record(session_id)
             if record is None:
-                match self._openings[target].opening(session_id):
+                match composed.openings[target].opening(session_id):
                     case "staged":
                         return "held"
                     case "failed":
@@ -919,6 +1035,9 @@ class StudioRemoteRuns:
             return SpendSettled(
                 estimated_cost_microusd(start, end, launch.ends_at_ms, launch.hourly_microusd), "estimated",
             )
+        if self._runpod is not None and self._runpod.target not in composed.venues:
+            # The machine may be on the account's venue, which cannot be read until the account is connected.
+            return "held"
         return "unused"
 
 
@@ -1124,3 +1243,12 @@ class ProjectRemoteRuns:
 
     def change_spending(self, change: StudioSpendingChange) -> None:
         self.owner.change_spending(change)
+
+    def check_runpod_account(self, method: RunPodConnectMethod) -> RunPodAccountCandidate | RunPodAccountProblem:
+        return self.owner.check_runpod_account(method)
+
+    def connect_runpod_account(self, candidate: UUID) -> RunPodAccountOutcome:
+        return self.owner.connect_runpod_account(candidate)
+
+    def disconnect_runpod_account(self) -> RunPodAccountOutcome:
+        return self.owner.disconnect_runpod_account()

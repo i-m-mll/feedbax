@@ -1,6 +1,6 @@
 """Resolve named profiles against the registered session providers."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from uuid import UUID
 
 from feedbax.contracts.execution_target import (
@@ -9,6 +9,7 @@ from feedbax.contracts.execution_target import (
     LOCAL_TARGET_ID,
     SESSION_RUN_KINDS,
     ExecutionTargets,
+    NoAccountTarget,
     OffTarget,
     ReadyTarget,
     SessionTargetProfile,
@@ -48,8 +49,9 @@ class TargetRegistry:
 
     def catalog(
         self, *, kinds: Iterable[TargetRunKind] = (), session_submission: bool,
-        unreachable: Mapping[str, str] | None = None,
+        unreachable: Mapping[str, str] | None = None, accountless: Collection[str] = (),
     ) -> ExecutionTargets:
+        """``accountless`` names the drivers whose account is not connected; their profiles point to it."""
         kinds = tuple(kinds)
         options = [TargetOption(
             profile=LOCAL_PROFILE, run_kinds=LOCAL_RUN_KINDS, availability=ReadyTarget(state="ready"),
@@ -61,7 +63,9 @@ class TargetRegistry:
             if reason is None and not session_submission:
                 reason = "Remote Run is not configured."
             failure = (unreachable or {}).get(profile.driver)
-            if reason is not None:
+            if profile.driver in accountless and profile.driver not in self._providers:
+                availability = NoAccountTarget(state="no_account", driver=profile.driver)
+            elif reason is not None:
                 availability = OffTarget(state="off", reason=reason)
             elif failure is not None:
                 availability = UnreachableTarget(state="unreachable", reason=failure)

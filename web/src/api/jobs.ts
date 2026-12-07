@@ -174,6 +174,30 @@ export async function changeStudioMachineSpending(change: StudioSpendingEveryRun
   await requestResponse(path, { method: 'PUT', body });
 }
 
+/** Reads the RunPod account a pasted API key belongs to; the service holds the key unkept as a candidate. */
+export async function checkRunPodAccount(key: string) {
+  const path = '/api/runpod-account/check';
+  try {
+    // The key is not echoed into an error: the body is checked by the service, not by `sentBody`.
+    const reply = await requestJson(path, { method: 'POST', body: JSON.stringify({ method: 'api_key', key }) });
+    return typeof reply === 'object' && reply !== null && 'candidate' in reply
+      ? parseContract('RunPodAccountCandidate', reply)
+      : parseContract('RunPodAccountProblem', reply);
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+export function connectRunPodAccount(candidate: string) {
+  return readContract('/api/runpod-account/connect', 'RunPodAccountOutcome', undefined, {
+    contract: 'RunPodAccountConnect', body: { candidate },
+  });
+}
+
+export function disconnectRunPodAccount() {
+  return readContract('/api/runpod-account/disconnect', 'RunPodAccountOutcome', { method: 'POST' });
+}
+
 export async function fetchStudioJobHistory(
   projectId: string,
   after: number,

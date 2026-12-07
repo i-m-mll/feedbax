@@ -103,7 +103,7 @@ def test_a_submitter_of_another_feedbax_is_refused_before_a_host_is_started(tmp_
     assert not root.exists()
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "`feedbax run` from an interpreter that is deleted after it exits must start a Host and a warm worker that outlive"
     " it, and each run must compute and record the project's current editable source."
 )

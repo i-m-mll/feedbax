@@ -932,6 +932,13 @@ pub fn cli(args: &[String]) -> Result<()> {
     };
     let answer = match (action.as_str(), rest.as_slice()) {
         ("attest-machine", []) => return crate::authentication::attest_machine(),
+        ("credential", operation) => {
+            let identifier = NSBundle::mainBundle()
+                .bundleIdentifier()
+                .ok_or("Studio must launch from its installed app bundle")?
+                .to_string();
+            return crate::credential::credential(identifier, operation);
+        }
         ("register", []) => {
             let paths = release.paths()?;
             let _lock = mutation_lock(&paths, descriptor)?;

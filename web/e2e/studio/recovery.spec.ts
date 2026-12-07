@@ -73,7 +73,7 @@ test('a page loaded without the service shows its regions loading and the reason
 
 // Catches a window that says the service is unreachable while it is still replaying its event history.
 // A busy Service answers the history and opens the event stream late; both are held here.
-sharedTest('a window replaying its event history shows no unreachable alert', { tag: '@round' }, async ({ page, studio, request }) => {
+sharedTest('a window replaying its event history shows no unreachable alert', { tag: '@jobs' }, async ({ page, studio, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'), studio.origin);
   const project = snapshot.project_id;
   const admission = await request.post(studio.origin + projectPath + '/train-runs', { data: {
@@ -209,7 +209,7 @@ sharedTest('a mounted Model render failure reports to the service and retries on
   expect(failedReports()).toBe(1);
 });
 
-test('reopens the same live run and restores loss after backend and host restart', { tag: '@round' }, async ({
+test('reopens the same live run and restores loss after backend and host restart', { tag: '@jobs' }, async ({
   browser, page, request, studio,
 }) => {
   const batches = 6000;

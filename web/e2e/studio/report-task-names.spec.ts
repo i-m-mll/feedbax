@@ -2,7 +2,7 @@ import { expect, jobTimeout, test } from './fixtures/studio';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { activate, openView, palette } from './fixtures/studioKeyboard';
 
-test('reruns a Report when the Task signal it prints is renamed', { tag: '@round' }, async ({ page, request, studio }) => {
+test('reruns a Report when the Task signal it prints is renamed', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.report_task_names', 'seed', studio.home, 'report-task-names',
   ));

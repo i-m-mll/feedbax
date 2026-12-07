@@ -108,7 +108,7 @@ def test_green_memo_lookup_fails_closed_on_lockfile_drift(tmp_path: Path) -> Non
         memo_allowed=True,
     )
 
-    full_suite.write_green_memo(tmp_path, old, ["pytest", "tests"])
+    full_suite.write_green_memo(tmp_path, old, [["pytest", "tests"]])
 
     assert full_suite.has_green_memo(tmp_path, old)
     assert not full_suite.has_green_memo(tmp_path, new)
@@ -201,7 +201,7 @@ def test_nonempty_pytest_addopts_disables_green_memo(monkeypatch, tmp_path: Path
     assert not full_suite.has_green_memo(memo_dir, fingerprint)
 
 
-def test_profiles_select_slow_and_optional_categories(tmp_path: Path) -> None:
+def test_profiles_and_affected_groups_select_their_categories(tmp_path: Path) -> None:
     """Exercise pytest's actual default/CLI marker precedence on a tiny corpus."""
     full_suite = load_full_suite_module()
     repo_root = Path(__file__).resolve().parents[1]
@@ -220,29 +220,35 @@ def test_profiles_select_slow_and_optional_categories(tmp_path: Path) -> None:
     (tests / "test_categories.py").write_text("""import pytest
 
 def test_core(): pass
-@pytest.mark.slow
-def test_slow(): pass
+@pytest.mark.real_process("A process starts.")
+def test_real_process(): pass
+@pytest.mark.distribution("A wheel is built.")
+def test_distribution(): pass
 @pytest.mark.optional_mjx
 def test_mjx(): pass
 @pytest.mark.optional_mjx
-@pytest.mark.slow
-def test_mjx_slow(): pass
+@pytest.mark.real_process("A process starts.")
+def test_mjx_real_process(): pass
 """)
-    core = {"test_core", "test_slow"}
-    mjx = {"test_mjx", "test_mjx_slow"}
+    core = {"test_core", "test_real_process", "test_distribution"}
+    mjx = {"test_mjx", "test_mjx_real_process"}
     cases = {
-        None: {"test_core"},
-        "core": core,
-        "mjx": core | mjx,
-        "all": core | mjx,
+        (None, None, False): {"test_core"},
+        ("core", None, False): core,
+        ("mjx", None, False): core | mjx,
+        ("all", None, False): core | mjx,
+        ("core", "in-process", False): {"test_core", "test_distribution"},
+        ("all", "real-process", False): {"test_real_process", "test_mjx_real_process"},
+        ("core", "in-process", True): {"test_core"},
+        ("core", "real-process", True): {"test_real_process"},
     }
     collection = ["--collect-only", "-q", "-p", "xdist.plugin"]
-    for profile, expected in cases.items():
+    for (profile, group, affected), expected in cases.items():
         command = (
             [sys.executable, "-m", "pytest", "tests", "-n", "0", *collection]
             if profile is None
             else full_suite.pytest_command(
-                collection, suite_profile=profile, runner_args=["-n", "0"]
+                collection, suite_profile=profile, runner_args=["-n", "0"], group=group, affected=affected
             )
         )
         result = subprocess.run(
@@ -260,7 +266,7 @@ def test_mjx_slow(): pass
             for line in result.stdout.splitlines()
             if line.startswith("tests/test_categories.py::")
         }
-        assert selected == expected, profile
+        assert selected == expected, (profile, group, affected)
 
 
 def test_tracked_change_disables_memo_recording(monkeypatch, tmp_path: Path) -> None:
@@ -353,13 +359,14 @@ def test_main_removes_sealed_temporary_tree_after_pytest_exit(
         assert observed_root != caller_root
         assert (observed_root / full_suite.TEMP_ROOT_MARKER).is_file()
         sealed_snapshot = observed_root / "sealed repo snapshot"
-        sealed_snapshot.mkdir()
-        sealed_file = sealed_snapshot / "large-fixture.bin"
-        sealed_file.write_bytes(b"fixture")
-        sealed_file.chmod(0o444)
-        os.link(caller_sentinel, sealed_snapshot / "hardlinked-cache-entry")
-        (sealed_snapshot / "external-link").symlink_to(external_directory, target_is_directory=True)
-        sealed_snapshot.chmod(0o555)
+        if not sealed_snapshot.exists():
+            sealed_snapshot.mkdir()
+            sealed_file = sealed_snapshot / "large-fixture.bin"
+            sealed_file.write_bytes(b"fixture")
+            sealed_file.chmod(0o444)
+            os.link(caller_sentinel, sealed_snapshot / "hardlinked-cache-entry")
+            (sealed_snapshot / "external-link").symlink_to(external_directory, target_is_directory=True)
+            sealed_snapshot.chmod(0o555)
         return subprocess.CompletedProcess(command, returncode)
 
     monkeypatch.setattr(full_suite.subprocess, "run", run_pytest)
@@ -462,39 +469,49 @@ def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> N
 
 REPORT_WORKERS = """def pytest_cmdline_main(config):
     print("WORKERS", len(config.option.tx or []))
+    print("COST", config.hook.pytest_admit_cost(config=config))
     return 0
 """
+REAL_PROCESS = "[{'mem_per_worker': '4.5GiB', 'min': 1}]"
 
 
 @pytest.mark.parametrize(
-    ("selection", "workers"),
+    ("selection", "workers", "cost"),
     [
-        (lambda files: [], 3),
-        (lambda files: ["tests"], 3),
-        (lambda files: [files[0]], 0),
-        (lambda files: [f"{files[0]}::test_x", files[1]], 0),
-        (lambda files: files[:3], 3),
-        (lambda files: ["--collect-only"], 0),
-        (lambda files: ["--collect-only", "tests"], 0),
+        (lambda files: [], 6, "[]"),
+        (lambda files: ["tests"], 6, "[]"),
+        (lambda files: [files[0]], 0, "[]"),
+        (lambda files: [f"{files[0]}::test_x", files[1]], 0, "[]"),
+        (lambda files: files[:3], 6, "[]"),
+        (lambda files: ["--collect-only"], 0, "[]"),
+        (lambda files: ["--collect-only", "tests"], 0, "[]"),
+        (lambda files: ["-m", "real_process"], 4, REAL_PROCESS),
+        (lambda files: ["-m", "(not optional_mjx and not distribution) and real_process"], 4, REAL_PROCESS),
+        (lambda files: ["-m", "real_process", files[0]], 0, REAL_PROCESS),
+        (lambda files: ["-m", "not real_process"], 6, "[]"),
+        (lambda files: ["-m", "optional_mjx or not optional_mjx"], 6, "[]"),
     ],
-    ids=["suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory"],
+    ids=[
+        "suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory",
+        "real-process", "real-process-group", "real-process-one-file", "in-process", "both",
+    ],
 )
-def test_session_worker_count_follows_what_it_runs(tmp_path, selection, workers) -> None:
+def test_session_worker_count_and_booking_follow_what_it_runs(tmp_path, selection, workers, cost) -> None:
     root = Path(__file__).resolve().parents[1]
     files = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))]
     (tmp_path / "report_workers.py").write_text(REPORT_WORKERS, encoding="utf-8")
-    # The conftest's own answer: a plugin the shell names in PYTEST_PLUGINS may wrap the hook.
+    # The conftest's own answers: a plugin the shell names in PYTEST_PLUGINS may wrap the hooks.
     environment = {name: value for name, value in os.environ.items() if name != "PYTEST_PLUGINS"}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "report_workers", *selection(files)],
         cwd=root,
-        env={**environment, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "3"},
+        env={**environment, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "6"},
         capture_output=True,
         text=True,
         timeout=HANG_SECONDS,
         check=False,
     )
-    assert f"WORKERS {workers}\n" in result.stdout, result.stdout + result.stderr
+    assert f"WORKERS {workers}\nCOST {cost}\n" in result.stdout, result.stdout + result.stderr
 
 
 def test_worker_and_thread_budgets_are_part_of_memo_identity(monkeypatch, tmp_path) -> None:

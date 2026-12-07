@@ -178,7 +178,7 @@ def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch
     assert {row["result"]["validity"]["state"] for row in plan["window_map"]["evaluations"]} == {"current"}
 
 
-@pytest.mark.round("A request that creates a project's plan memo waits 0.5 s for a second one to create another.")
+@pytest.mark.real_process("A request that creates a project's plan memo waits 0.5 s for a second one to create another.")
 def test_a_windows_two_plan_requests_share_one_compile_without_an_early_read(tmp_path, monkeypatch):
     """Caught: a project opened after the backend started is compiled twice at once, and its map takes twice as long."""
     folder = tmp_path / "saved"

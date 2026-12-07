@@ -12,6 +12,7 @@ import numpy as np
 from pydantic import BaseModel
 from pydantic_core import to_json
 
+from feedbax._recent import Recent
 from feedbax.compiler.graph import (
     ExecutableGraph,
     GraphCompilationError,
@@ -341,11 +342,17 @@ def pair_trial_source(
     return TrialPair(interface, compiled, lowered, prototypes, bindings, (*links, *problems, *graph_problems, *limits), task, driven_defaults)
 
 
+PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
+"""The Models and Tasks paired in this process, so a replan or a later compile pays only for the pairs it changes."""
+
+
 class TrialPairs:
-    """The Models and Tasks one compile has paired. Each caller receives its own copy of what it could change."""
+    """One compile's pairing of Models and Tasks. Each caller receives its own copy of what it could change.
+
+    A pair is kept in `PAIRS` for every compile; the constants a compile evaluates are kept for that compile.
+    """
 
     def __init__(self) -> None:
-        self._pairs: dict[tuple, TrialPair | tuple[Problem, ...]] = {}
         self._constants: dict[tuple, np.ndarray | None] = {}
 
     def pair(
@@ -377,10 +384,11 @@ class TrialPairs:
         key = (
             components, functions, *map(_content, (model, task, graph_override)),
             to_json((input_bindings or {}, task_labels)), nominal, keyed_root_ports, input_driver,
+            jax.config.jax_enable_x64,
         )
-        if (kept := self._pairs.get(key)) is None:
+        if (kept := PAIRS.get(key)) is None:
             pair = paired()
-            self._pairs[key] = _separate(pair)
+            PAIRS.put(key, _separate(pair))
             return pair
         return _separate(kept)
 

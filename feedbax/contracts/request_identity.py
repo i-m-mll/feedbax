@@ -125,12 +125,11 @@ class _InlineTrialDocuments:
 
 
 class RequestDocumentMemo:
-    """Reuse verified documents and pinned defaults under one codec authority."""
+    """Reuse verified documents under one codec authority."""
 
     def __init__(self) -> None:
         self._entries: dict[tuple[type[RequestSpec], str], _FactoredDocument] = {}
         self._inline_trial: tuple[TrialDocuments, _InlineTrialDocuments] | None = None
-        self._pins = PinnedFields(_identity_contract()["fields"])
 
     def fork(self) -> RequestDocumentMemo:
         work = RequestDocumentMemo()
@@ -155,6 +154,12 @@ class RequestDocumentMemo:
 def _identity_contract() -> dict[str, Any]:
     data = files("feedbax.contracts").joinpath("request_identity_contract.json").read_bytes()
     return strict_json_loads(data)
+
+
+@cache
+def _pins() -> PinnedFields:
+    """The identity contract's pinned fields, with the absent projections every encode in the process verifies."""
+    return PinnedFields(_identity_contract()["fields"])
 
 
 def identity_contract() -> dict[str, Any]:
@@ -215,7 +220,7 @@ def _member_labels(member: InputMember) -> dict[str, Any]:
 def _request_preimage(
     kind: RequestKind, spec: dict[str, Any], inputs: RequestInputs, storage_schema: str,
 ) -> dict[str, Any]:
-    pins = PinnedFields(_identity_contract()["fields"])
+    pins = _pins()
     references = {
         role: [
             {
@@ -282,7 +287,7 @@ def decode_python_task_selection(selection: bytes) -> PythonTaskSelection:
 
 def canonical_python_task_selection(selection: PythonTaskSelection) -> PythonTaskSelection:
     """The selection as a Train request carries it, after the request codec's round trip."""
-    projection = encode(selection, PythonTaskSelection, PinnedFields(_identity_contract()["fields"]))
+    projection = encode(selection, PythonTaskSelection, _pins())
     return decode_python_task_selection(_dump_canonical_json_v2(projection))
 
 
@@ -311,11 +316,7 @@ def encode_request(
         if canonical_trial is not spec.trial_documents:
             spec = spec.model_copy(update={"trial_documents": canonical_trial})
     inputs = _validated_inputs(inputs)
-    pins = (
-        document_memo._pins
-        if document_memo is not None
-        else PinnedFields(_identity_contract()["fields"])
-    )
+    pins = _pins()
     reused = {}
     if document_memo is not None:
         reused = {

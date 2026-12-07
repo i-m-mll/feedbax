@@ -32,6 +32,7 @@ class NativeLoopbackRunPod(FakeRunPod):
         self.controller_attached = True
         self.scoped_requests: list[tuple[str, str, int, int]] = []
         self.boot_armed = scratch / "startup-ran"
+        self.login_ssh = scratch / "image-root" / ".ssh"
         self.refuse_delete_once = False
 
     @property
@@ -61,15 +62,16 @@ class NativeLoopbackRunPod(FakeRunPod):
 import os
 from pathlib import Path
 assert "RUNPOD_API_KEY" not in os.environ
+assert os.environ["PUBLIC_KEY"]
 assert Path({str(self.venue / 'cutoff-proof.json')!r}).is_file()
 Path({str(self.boot_armed)!r}).touch()
 """)
         start.chmod(0o700)
-        assert argv[5:7] == ["/etc/ssh", "/start.sh"]
-        argv[5:7] = [str(ssh_directory), str(start)]
+        assert argv[5] == "/etc/ssh" and argv[7:9] == ["/root/.ssh", "/start.sh"]
+        argv[5], argv[7], argv[8] = str(ssh_directory), str(self.login_ssh), str(start)
         result = subprocess.run(
             argv, timeout=HANG_SECONDS, capture_output=True, check=False,
-            env=os.environ | {"RUNPOD_API_KEY": POD_KEY, "RUNPOD_POD_ID": self.pod_id,
+            env={key: value for key, value in os.environ.items() if key != "PUBLIC_KEY"} | {"RUNPOD_API_KEY": POD_KEY, "RUNPOD_POD_ID": self.pod_id,
                               "FEEDBAX_BOOT_SSH_KEY": self.secret_value},
         )
         assert result.returncode == 0, result.stderr.decode()

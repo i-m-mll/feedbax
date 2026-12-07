@@ -36,7 +36,7 @@ function submitted(page: Page, path: string) {
     response.request().method() === 'POST' && new URL(response.url()).pathname === path);
 }
 
-test('standalone Activity opens an existing run and hydrates its retained history', { tag: '@round' }, async ({ page, request }) => {
+test('standalone Activity opens an existing run and hydrates its retained history', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const admission = await request.post(`${projectPath}/train-runs`, { data: {
     token: 'background-activity', revision: snapshot.revision,
@@ -60,7 +60,7 @@ test('standalone Activity opens an existing run and hydrates its retained histor
     .jobs.some(({ job_id, seen }) => job_id === attempt.job_id && seen)).toBe(true);
 });
 
-test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const created = await request.post('/api/projects', { data: { name: 'canonical-successor' } });
   expect(created.status()).toBe(201);
   let { snapshot } = await created.json() as StudioProjectDocument;
@@ -203,7 +203,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@rou
   console.info('Mounted canonical Train', JSON.stringify({ ...evidence, refused_revision: edited!.revision }));
 });
 
-test('Saved Train compares authenticated receipts after a partial run and stopped edit', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('Saved Train compares authenticated receipts after a partial run and stopped edit', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const created = await request.post('/api/projects', { data: { name: 'canonical-resume' } });
   expect(created.status()).toBe(201);
@@ -372,7 +372,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
   console.info('Mounted saved Train history', JSON.stringify(evidence));
 });
 
-test('Mounted field sweep continues exactly two Train rows with state', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('Mounted field sweep continues exactly two Train rows with state', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   let { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const id = snapshot.project_id;

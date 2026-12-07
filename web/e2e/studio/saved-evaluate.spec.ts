@@ -53,7 +53,7 @@ async function chooseStep(page: Page, step: string) {
   await tab(page, 'Runs').click();
 }
 
-test('authors Evaluate conditions from one authenticated Train checkpoint', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('authors Evaluate conditions from one authenticated Train checkpoint', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.evaluate_authoring', 'seed', studio.home, 'authored-evaluate-conditions',
   ));
@@ -364,7 +364,7 @@ async function runSavedEvaluation(page: Page, request: APIRequestContext, info: 
   return { revision, projectPath, replayPath, completed, single, finiteRow, fromCheckpoint, analysis };
 }
 
-test('authors selected saved Evaluate Model and Task inputs and repairs a refused edit', { tag: '@round' }, async ({ page, request }) => {
+test('authors selected saved Evaluate Model and Task inputs and repairs a refused edit', { tag: '@jobs' }, async ({ page, request }) => {
   const files = await pythonSeeds('web.e2e.studio.fixtures.evaluate_authoring', 'files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const path = `${projectPath}/train-runs`;
@@ -512,7 +512,7 @@ test('authors selected saved Evaluate Model and Task inputs and repairs a refuse
   });
 });
 
-test('authors checkpoint rules and replays covered updates from Results', { tag: '@round' }, async ({ page, request }, info) => {
+test('authors checkpoint rules and replays covered updates from Results', { tag: '@jobs' }, async ({ page, request }, info) => {
   const files = await pythonSeeds(fixture, 'series-files');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const runsPath = projectPath + '/train-runs';
@@ -837,7 +837,7 @@ test('a checkpoint edit left for another run while the plan is read saves on its
   expect(after.right.request_id).toBe(before.right.request_id);
 });
 
-test('authors and replays Evaluate from the selected stopped Train checkpoint', { tag: '@round' }, async ({ page, request }, info) => {
+test('authors and replays Evaluate from the selected stopped Train checkpoint', { tag: '@jobs' }, async ({ page, request }, info) => {
   const files = await pythonSeeds(fixture, 'walkthrough-files', '1200');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const runsPath = projectPath + '/train-runs';
@@ -912,7 +912,7 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   });
 });
 
-test('saved document Evaluate replays authenticated trials and checkpoints in the Scene', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('saved document Evaluate replays authenticated trials and checkpoints in the Scene', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const { revision, projectPath, replayPath, completed, single, finiteRow, fromCheckpoint, analysis } =
     (await runSavedEvaluation(page, request, info, studio.home))!;
   const drawn = (key: StudioSavedEvaluationRow['key']) => drawnRunLabel(completed.window_map!, key);

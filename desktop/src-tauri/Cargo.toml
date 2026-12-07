@@ -32,6 +32,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKWe
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSDate", "NSError", "NSString", "NSNotification", "NSOperation", "NSRunLoop", "NSTimer", "block2"] }
 objc2-local-authentication = { version = "=0.3.2", default-features = false, features = ["std", "LAContext", "block2"] }
 objc2-service-management = "0.3.2"
+security-framework = "=3.7.0"
 objc2-user-notifications = { version = "=0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [profile.release]

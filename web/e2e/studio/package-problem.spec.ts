@@ -3,7 +3,7 @@ import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain'
 
 // Catches the package's sentence printed under the field again, a field without the mark, the package listed once per
 // run that needs it, and a mark that does not reveal the package's Problem.
-test('a Method from an unavailable package carries a mark that reveals the package\'s one Problem', { tag: '@round' }, async ({ page, request }) => {
+test('a Method from an unavailable package carries a mark that reveals the package\'s one Problem', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('package-method-files'));
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   const problems = page.getByRole('dialog', { name: 'Problems', exact: true });

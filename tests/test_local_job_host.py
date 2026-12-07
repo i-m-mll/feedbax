@@ -2,7 +2,7 @@
 
 A test's Host is the product's `Host` in this process (`local_host`), so its workers
 are real processes and restarting it is ending this Host object and serving its root with a new one. The tests
-marked `round` are about a Host process itself.
+marked `real_process` are about a Host process itself.
 """
 
 import asyncio
@@ -649,7 +649,7 @@ def test_authenticated_completion_reports_definitive_dependency_errors(
     assert not (tmp_path / "consumed.jsonl").exists()
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A real Train worker's completion is bound to its attempt across two Host restarts and a "
     "Studio resume."
 )
@@ -1077,7 +1077,7 @@ def test_resumed_consumer_inherits_its_pinned_completion(local_host, tmp_path, c
     assert json.loads((tmp_path / "consumed.jsonl").read_text()) == {"bindings": [pinned]}
 
 
-@pytest.mark.round("A Host process sent SIGTERM exits at once, ending a worker still importing and a client's long poll.")
+@pytest.mark.real_process("A Host process sent SIGTERM exits at once, ending a worker still importing and a client's long poll.")
 def test_sigterm_ends_the_host_without_waiting_for_a_warm_or_a_long_poll(tmp_path, private_hosts):
     (tmp_path / "slow_import.py").write_text(HELD_UNTIL_STOPPED + "def main(*args, **kwargs):\n    return 0\n")
     client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
@@ -1295,7 +1295,7 @@ def test_an_ownerless_host_stays_while_it_has_jobs_then_exits_and_its_successor_
         assert job_row(successor, queued.id, "succeeded")
 
 
-@pytest.mark.round("A client whose first Host process exits finding the root held starts a second that answers.")
+@pytest.mark.real_process("A client whose first Host process exits finding the root held starts a second that answers.")
 def test_a_client_starts_a_host_after_one_that_held_the_root_exits_unanswered(private_hosts, monkeypatch):
     """As when a client arrives while an idle Host is exiting: its first start finds the root held."""
     import fcntl

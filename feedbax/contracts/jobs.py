@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, FiniteFloat, JsonValue, SecretStr, model_validator
 
 from feedbax.contracts.artifact_custody import StoreTransferProgress
 from feedbax.contracts.base import StrictModel
@@ -758,6 +758,72 @@ class StudioSpendingGrant(StudioSpendingBudget):
 StudioSpending = Annotated[StudioSpendingEveryRun | StudioSpendingGrant, Field(discriminator="mode")]
 
 
+RunPodRoute = Literal["account", "balance"]
+"""A RunPod route the connection check reads: ``GET /v2/account`` and ``GET /v2/billing/balance``."""
+
+
+class RunPodAccountFacts(StrictModel):
+    """The RunPod account a key belongs to, as RunPod reported it."""
+
+    email: str | None
+    balance_microusd: int
+
+
+class RunPodAccountProblem(StrictModel):
+    """Why a RunPod account could not be checked, connected or disconnected.
+
+    ``rejected``: RunPod does not accept the key. ``refused``: the key lacks the permission ``route`` needs.
+    ``unreachable``: RunPod did not answer. ``unexpected``: RunPod answered in a form Studio does not read.
+    ``expired``: the checked key is no longer held; check it again. ``keychain``: the Keychain refused.
+    ``machines_open``: a machine on the account is not yet off.
+    """
+
+    problem: Literal["rejected", "refused", "unreachable", "unexpected", "expired", "keychain", "machines_open"]
+    route: RunPodRoute | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class RunPodAccountNone(StrictModel):
+    state: Literal["none"]
+    problem: RunPodAccountProblem | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why Studio could not read a stored account."""
+
+
+class RunPodAccountConnected(StrictModel):
+    state: Literal["connected"]
+    account: RunPodAccountFacts | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The account as RunPod reported it in this session; absent until Studio has checked it."""
+    problem: RunPodAccountProblem | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Why this session's check of the stored key failed."""
+
+
+RunPodAccount = Annotated[RunPodAccountNone | RunPodAccountConnected, Field(discriminator="state")]
+
+
+class RunPodKeyMethod(StrictModel):
+    """Connect with an API key the person created in RunPod's console and pasted."""
+
+    method: Literal["api_key"]
+    key: SecretStr = Field(min_length=1, max_length=1024)
+
+
+RunPodConnectMethod = RunPodKeyMethod
+
+
+class RunPodAccountCandidate(StrictModel):
+    """A checked key the service holds until it is connected or expires."""
+
+    candidate: UUID
+    account: RunPodAccountFacts
+
+
+class RunPodAccountConnect(StrictModel):
+    candidate: UUID
+
+
+class RunPodAccountOutcome(StrictModel):
+    problem: RunPodAccountProblem | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class JobOutcome(StrictModel):
     outcome: Literal["succeeded", "stopped", "failed", "interrupted", "blocked", "not_chosen"]
     error: JobError | None = None
@@ -899,6 +965,8 @@ class RemoteRunsState(StrictModel):
     held: list[RemoteHeldAttempt]
     spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
     """How machine spending is approved, where the owner can approve it."""
+    runpod: RunPodAccount | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The RunPod account, where the owner can connect one."""
 
 
 class RemoteQuoteRequest(StrictModel):
@@ -930,6 +998,7 @@ class StudioJobSnapshot(StrictModel):
     machine_catalog_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     venue_cursors: list[StudioVenueCursor] = Field(default_factory=list, exclude_if=lambda value: not value)
     spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
+    runpod: RunPodAccount | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StudioSubmissionItem(StrictModel):

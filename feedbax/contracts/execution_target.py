@@ -115,7 +115,16 @@ class UnreachableTarget(TargetModel):
     reason: str
 
 
-TargetAvailability = Annotated[ReadyTarget | OffTarget | UnreachableTarget, Field(discriminator="state")]
+class NoAccountTarget(TargetModel):
+    """The target's driver needs an account that is not connected; the account states the Problem."""
+
+    state: Literal["no_account"]
+    driver: str
+
+
+TargetAvailability = Annotated[
+    ReadyTarget | OffTarget | UnreachableTarget | NoAccountTarget, Field(discriminator="state"),
+]
 
 
 class TargetOption(TargetModel):

@@ -35,7 +35,7 @@ def _project() -> dict:
     return raw
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A real venue Host trains a delegated Train from a checkpoint and a dataset made by this Mac's Host."
 )
 def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bundle, tmp_path, monkeypatch):

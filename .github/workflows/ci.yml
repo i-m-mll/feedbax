@@ -106,7 +106,7 @@ jobs:
         run: uv sync --locked --extra web --extra mjx
 
       - name: Run Studio walkthrough against the backend
-        run: bun run test:studio:round
+        run: bun run test:studio:all
 
       - name: Type-check the frontend
         run: bun --bun tsc -b
