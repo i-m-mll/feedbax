@@ -591,7 +591,7 @@ def runpod_machines(target: str) -> Machines:
         raise SmokeFailed("Studio has no RunPod account. Connect one with `feedbax runpod connect`.")
     root = runpod_root(paths)
     acquisition = RunPodAcquisition(
-        root / "provider", SubprocessRunPodTransport(), api_key=api_key, ssh_key_path=studio_ssh_identity(paths),
+        root / "provider", SubprocessRunPodTransport(), api_key=api_key, identity=studio_ssh_identity(paths),
     )
     return Machines(root / "controller", acquisition.remove, acquisition.inventory)
 

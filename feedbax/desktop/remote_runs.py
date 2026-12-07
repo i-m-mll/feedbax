@@ -17,7 +17,7 @@ from feedbax.orchestration.runpod import SubprocessRunPodTransport
 from feedbax.orchestration.runpod_account import check_runpod_account
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, SshIdentity
 from feedbax.orchestration.session import SessionDriver, SessionError, SessionRequest
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from feedbax.web.services.runpod_connection import CredentialStore, RunPodConnection
@@ -31,8 +31,8 @@ def runpod_root(paths: AppPaths) -> Path:
     return private_directory(paths.state / "jobs" / "runpod")
 
 
-def studio_ssh_identity(paths: AppPaths) -> Path:
-    return paths.control / "ssh" / "id_ed25519"
+def studio_ssh_identity(paths: AppPaths) -> SshIdentity:
+    return SshIdentity.ensure(paths.control / "ssh")
 
 
 def runpod_credentials(release: Release) -> LauncherCredentials:
@@ -78,12 +78,9 @@ def _runpod_venue(
     paths: AppPaths, environment: RunPodEnvironment, release: Release, root: Path,
     transport: SubprocessRunPodTransport, approval: DesktopApproval, api_key: str,
 ) -> tuple[StudioVenue, ...]:
-    identity = studio_ssh_identity(paths)
-    if not identity.is_file():
-        return ()
     cutoff = NativeRunPodCutoff(environment.workspace, environment.bootstrap_python)
     acquisition = RunPodAcquisition(
-        root / "provider", transport, api_key=api_key, ssh_key_path=identity, running_cutoff=cutoff,
+        root / "provider", transport, api_key=api_key, identity=studio_ssh_identity(paths), running_cutoff=cutoff,
     )
     provider = RunPodSessionProvider(
         acquisition, environment, _sealed_source(environment, release),

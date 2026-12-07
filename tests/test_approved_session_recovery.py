@@ -27,7 +27,6 @@ from feedbax.contracts.jobs import RunPodMachine, StudioJobSubmission
 from feedbax.contracts.project import Project
 from feedbax.desktop.attestation import DesktopApproval
 from feedbax.desktop.machines import SettingsMachines, read_machines
-from feedbax._private_json import write_private_json
 from feedbax.desktop.release import AppPaths, Release
 from feedbax.desktop import remote_runs as installed_remote
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot
@@ -318,9 +317,6 @@ def _install_runpod_machine(paths: AppPaths) -> None:
     machine = RunPodMachine(label="RTX 4090", gpu=resources.gpu_id, hourly_microusd=resources.hourly_microusd,
                             maximum_microusd=90_000)
     assert SettingsMachines(paths.settings, runpod_platform()).add(machine) == RUNPOD_MACHINE
-    identity = installed_remote.studio_ssh_identity(paths)
-    identity.parent.mkdir(mode=0o700, exist_ok=True)
-    identity.touch()
 
 
 @pytest.fixture

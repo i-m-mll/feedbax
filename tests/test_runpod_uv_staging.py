@@ -15,7 +15,7 @@ from feedbax.orchestration import runpod_bootstrap
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, SshIdentity
 from feedbax.orchestration.session import SessionError
 from tests.support.hang import HANG_SECONDS
 from tests.support.runpod_session import runpod_platform
@@ -44,7 +44,7 @@ def test_provider_rejects_wrong_local_uv_before_opening(tmp_path):
     snapshot = SealedRepoSnapshot("test", tmp_path, tmp_path, environment.snapshot)
     acquisition = RunPodAcquisition(
         tmp_path / "acquisition", SubprocessRunPodTransport(),
-        api_key="fixture-api-key", ssh_key_path=tmp_path / "unused-key",
+        api_key="fixture-api-key", identity=SshIdentity(tmp_path / "unused-key", "ssh-ed25519 AAAA"),
     )
     with pytest.raises(SessionError, match="Local uv binary differs"):
         RunPodSessionProvider(acquisition, environment, snapshot, uv_binary=local_uv)
