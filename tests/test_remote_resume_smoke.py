@@ -24,7 +24,7 @@ from feedbax.web.app import create_app
 from feedbax.orchestration.session import ProviderResource
 from scripts.remote_resume_smoke import (
     DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Checkpoint, Holding, Installation, Machines, Smoke,
-    SmokeFailed, Studio, Timing, open_window, parameter_difference, preflight, read_checkpoints, resume_checks,
+    SmokeFailed, Studio, Timing, first_loss_difference, open_window, preflight, read_checkpoints, resume_checks,
     signals_tear_down, subject_project, write_project,
 )
 from tests.support.desktop_service import desktop_service
@@ -97,25 +97,21 @@ def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tm
             ), None))
     store = folder / "results"
     control = read_checkpoints(store, attempts["control"])
-    bound = Bounds().this_mac
-
-    def worst(name: str) -> float:
-        return max(check.value for check in resume_checks(
-            name, control, read_checkpoints(store, attempts[name]), at=CUT, interval=INTERVAL, bound=bound,
-        ))
-
-    measured = {name: worst(name) for name in ("exact", "optimizer-reset", "schedule-restart")}
-    zero = read_checkpoints(store, attempts["from-zero"])[INTERVAL]
-    relabelled = replace(zero, losses={update + CUT: loss for update, loss in zero.losses.items()})
-    measured["from-zero"] = max(
-        parameter_difference(zero.parameters, control[CUT + INTERVAL].parameters),
-        *(check.value for check in resume_checks(
-            "from-zero", control, {CUT + INTERVAL: relabelled}, at=CUT, interval=INTERVAL, bound=bound,
-        )),
-    )
-    print(measured)
-    assert measured["exact"] <= Bounds().baseline, measured
-    assert all(measured[name] > bound for name in ("optimizer-reset", "schedule-restart", "from-zero")), measured
+    resumed = {name: read_checkpoints(store, attempts[name]) for name in ("exact", "optimizer-reset", "schedule-restart")}
+    zero = read_checkpoints(store, attempts["from-zero"])
+    resumed["from-zero"] = {
+        update + CUT: replace(checkpoint, losses={step + CUT: loss for step, loss in checkpoint.losses.items()})
+        for update, checkpoint in zero.items()
+    }
+    first = {name: first_loss_difference(held, control, at=CUT) for name, held in resumed.items()}
+    later = {
+        name: max(check.value for check in resume_checks(name, control, resumed[name], at=CUT, interval=INTERVAL, bound=0))
+        for name in ("optimizer-reset", "schedule-restart")
+    }
+    print(first, later)
+    bounds = Bounds()
+    assert first["exact"] <= bounds.first_loss < first["from-zero"], first
+    assert all(value > bounds.same_gpu for value in later.values()), later
 
 
 REHEARSAL_UPDATES = 6000
@@ -196,7 +192,7 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
     from feedbax.contracts.execution_target import KeepOpen
     from feedbax.contracts.jobs import StudioMachineQuote, StudioSpendingBudget
     from feedbax.orchestration.session import SessionRequest
-    from scripts.remote_resume_smoke import Machines, Smoke, driver_holdings, held_updates
+    from scripts.remote_resume_smoke import Machines, Smoke, driver_holdings, driver_publications, held_updates
     from tests.support.session_venue import ENVIRONMENT
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -214,7 +210,10 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
         try:
             smoke = Smoke(
                 studio,
-                Machines(partial(driver_holdings, tmp_path / "controller"), provider.remove, provider.inventory),
+                Machines(
+                    partial(driver_holdings, tmp_path / "controller"), provider.remove, provider.inventory,
+                    partial(driver_publications, tmp_path / "controller"),
+                ),
                 projects, profile.id, subject, SUBJECT_STEP, INTERVAL, spend_limit_microusd=3 * CEILING_MICROUSD,
                 log=lines.append,
             )
@@ -227,6 +226,7 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
     assert all(check.verdict == "pass" for check in (report.baseline, *report.checks)), report.lines()
     assert max(held_updates(projects / "control" / "results", smoke.control.attempt)) == REHEARSAL_UPDATES
     assert len(smoke.sessions) == 3 and not provider.inventory()
+    assert len(smoke.cut.lost) == 2 and all(lost.seconds is not None and lost.lags for lost in smoke.cut.lost), smoke.cut.lost
     assert len(prompts) == 1, prompts
     spending = owner.state().spending
     assert spending.mode == "budget" and spending.held_microusd == 0 and 0 < spending.spent_microusd < 3 * CEILING_MICROUSD
@@ -277,7 +277,7 @@ class Sim(Studio):
 
     def __init__(
         self, *, failures: dict[str, list[int]] | None = None, spent: int = 0, stalled=(), lagging=(), perturbed=(),
-        closes_at: dict[str, int] | None = None,
+        closes_at: dict[str, int] | None = None, observed_after: float = 0.0,
     ):
         super().__init__(open_window=None, poll_seconds=0.001, deadline_seconds=10)
         self.failures = {project: list(charges) for project, charges in (failures or {}).items()}
@@ -286,9 +286,12 @@ class Sim(Studio):
         self.mode = "budget"
         self.stalled, self.lagging, self.perturbed = set(stalled), set(lagging), set(perturbed)
         self.closes_at = closes_at or {}
+        self.observed_after = observed_after
+        """Seconds between a machine publishing a checkpoint and Studio seeing it."""
         self.listed: dict[UUID, dict] = {}
         self.trains: dict[str, dict] = {}
         self.kept: dict[str, list[int]] = {}
+        self.published: dict[str, dict[int, float]] = {}
         self.venues: dict[UUID, ProviderResource] = {}
         self.live: set[UUID] = set()
         self.continues: dict[str, str | None] = {}
@@ -338,6 +341,7 @@ class Sim(Studio):
                     continue
                 progress = job["progress"]["completed_updates"] + INTERVAL
                 job["progress"] = {"completed_updates": progress, "total_updates": TOTAL}
+                self.published.setdefault(job["job_id"], {})[progress] = time.time() - self.observed_after
                 self.kept[job["job_id"]].append(progress - INTERVAL if job["job_id"] in self.lagging else progress)
                 if progress == TOTAL:
                     job["status"] = "succeeded"
@@ -391,8 +395,12 @@ class Sim(Studio):
         with self.lock:
             return tuple(self.venues[session] for session in self.live)
 
+    def publications(self, session, attempt):
+        with self.lock:
+            return dict(self.published.get(attempt, {}))
+
     def machines(self) -> Machines:
-        return Machines(self.holdings, self.remove, self.inventory, retry_seconds=0)
+        return Machines(self.holdings, self.remove, self.inventory, self.publications, retry_seconds=0)
 
     def held(self, store, attempt):
         return tuple(self.kept.get(attempt, ()))
@@ -469,6 +477,17 @@ def test_a_sync_lag_failure_leaves_later_comparisons_judged(tmp_path):
     assert "not judged" not in verdicts and verdicts.count("FAIL") == 1, report.lines()
 
 
+def test_sync_lag_and_lost_training_count_from_the_machines_publication(tmp_path):
+    sim = Sim(observed_after=100)
+    smoke = _smoke(sim, tmp_path, sync_bound_seconds=1000)
+    report = smoke.run()
+    assert report.code == 0, report.lines()
+    assert len(smoke.cut.lost) == 2
+    for lost in smoke.cut.lost:
+        assert lost.seconds is not None and lost.seconds >= 100 and lost.updates == 0
+        assert lost.lags and all(lag >= 100 for lag in lost.lags.values())
+
+
 def test_teardown_reaches_the_provider_past_failed_queued_and_opening_sessions(tmp_path):
     sim = Sim()
     failed, queued, opening = uuid4(), uuid4(), uuid4()
@@ -499,11 +518,11 @@ def test_deletion_retries_until_the_inventory_confirms_it():
             raise SessionError("RunPod resource deletion returned HTTP 500.")
         present.clear()
 
-    Machines(dict, flaky, lambda: tuple(present), retry_seconds=0).delete(resource)
+    Machines(dict, flaky, lambda: tuple(present), lambda *_: {}, retry_seconds=0).delete(resource)
     assert len(calls) == 3 and not present
     present.append(resource)
     with pytest.raises(SmokeFailed):
-        Machines(dict, lambda _resource: None, lambda: tuple(present), retry_seconds=0).delete(resource)
+        Machines(dict, lambda _resource: None, lambda: tuple(present), lambda *_: {}, retry_seconds=0).delete(resource)
 
 
 def test_sigterm_stops_the_smoke_and_runs_teardown(tmp_path):
@@ -522,7 +541,7 @@ def test_sigterm_stops_the_smoke_and_runs_teardown(tmp_path):
     assert len(sim.venues) == 2 and not sim.live
 
 
-@pytest.mark.parametrize("fault", [None, "installed", "running", "window", "every_run", "unclosed", "owned"])
+@pytest.mark.parametrize("fault", [None, "closing", "installed", "running", "window", "every_run", "unclosed", "stuck", "owned"])
 def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(tmp_path, fault):
     sim = Sim()
     earlier = uuid4()
@@ -534,6 +553,19 @@ def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(t
         opening = uuid4()
         sim.listed[opening] = {"id": str(opening), "state": "opening", "closes_at_ms": 1}
         sim.venues[opening] = ProviderResource(id="pod-opening", intent=_intent(opening), kind="venue")
+    if fault in ("closing", "stuck"):
+        closing = uuid4()
+        sim.listed[closing] = {"id": str(closing), "state": "closing", "closes_at_ms": 1}
+        sim.venues[closing] = ProviderResource(id="pod-closing", intent=_intent(closing), kind="venue")
+        if fault == "closing":
+            listing = sim.sessions
+
+            def settling(project):
+                listed = listing(project)
+                sim.listed[closing]["state"] = "off"
+                return listed
+
+            sim.sessions = settling
     if fault == "owned":
         stray = uuid4()
         sim.venues[stray] = ProviderResource(id="pod-stray", intent=_intent(stray), kind="venue")
@@ -543,8 +575,8 @@ def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(t
         serving_commit=lambda: "0000000" if fault == "running" else "abc1234def",
         window_open=lambda: fault != "window",
     )
-    run = partial(preflight, sim, "control", sim.machines(), installation, commit="abc1234")
-    if fault is None:
+    run = partial(preflight, sim, "control", sim.machines(), installation, commit="abc1234", settle_seconds=0.05)
+    if fault in (None, "closing"):
         run()
         assert earlier in dict(sim.closes)
     else:
