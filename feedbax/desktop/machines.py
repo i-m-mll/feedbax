@@ -26,7 +26,10 @@ type MachineId = Annotated[str, Field(pattern=r"^runpod-[a-z0-9][a-z0-9-]{0,63}$
 
 def machine_profile(machine_id: str, machine: RunPodMachine, platform: RunPodPlatform) -> SessionTargetProfile:
     """The session target ``machine`` is on ``platform``, with its full RunPod resources."""
-    resources = RunPodResources(**dict(platform), gpu_id=machine.gpu, hourly_microusd=machine.hourly_microusd)
+    resources = RunPodResources(
+        **dict(platform), gpu_id=machine.gpu, hourly_microusd=machine.hourly_microusd,
+        compute_slots=machine.compute_slots,
+    )
     return SessionTargetProfile(
         kind="session", id=machine_id, label=machine.label, driver=RUNPOD_TARGET,
         resources=resources.model_dump(mode="json"), lifecycle=KeepOpen(),

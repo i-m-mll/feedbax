@@ -666,7 +666,8 @@
     "stock": "Stock",
     "hourlyCeiling": "Hourly ceiling",
     "machineName": "Name",
-    "openingCeiling": "Ceiling per opening"
+    "openingCeiling": "Ceiling per opening",
+    "runsAtOnce": "Runs at once"
   },
   "help": {
     "accept": "Keeps the selected results despite code changes since they were made, with a reason you give.",
@@ -1139,7 +1140,8 @@
     "stock": "How many machines of this GPU type RunPod has free now.",
     "hourlyCeiling": "The most an hour of the machine may cost; a quote above it is refused.",
     "machineName": "The machine's name in Studio.",
-    "openingCeiling": "The most the machine may spend each time it is opened."
+    "openingCeiling": "The most the machine may spend each time it is opened.",
+    "runsAtOnce": "How many runs the machine works on at the same time."
   },
   "unit": {
     "second": "s",

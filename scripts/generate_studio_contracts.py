@@ -194,6 +194,7 @@ from feedbax.contracts.studio_api import (
 from feedbax.contracts.base import ParentRef
 from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptance, ValidityAction
 from feedbax.contracts.jobs import (
+    GPU_COMPUTE_SLOTS,
     JobError,
     JobOutcome,
     JobProgress,
@@ -1725,6 +1726,7 @@ def generate() -> str:
         f"export const analysisDocumentSchemaId = {json.dumps(ANALYSIS_SCHEMA)};\n"
         f"export const figureDocumentSchemaId = {json.dumps(STORED_FIGURE_DOCUMENT_SCHEMA_ID)};\n"
         f"export const loadedModelDocumentSchemaId = {json.dumps(LOADED_MODEL_SCHEMA_ID)};\n\n"
+        f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task().model_dump(mode='json', by_alias=True), indent=2)};\n\n"
         f"{REFINEMENT_HELPERS}\n"
