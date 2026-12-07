@@ -15,7 +15,7 @@ const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: t
 
 // Catches a table inspector edit that is drawn but not stored, a table card that formats numbers itself, a Report block
 // added without its input binding or left bound after it is removed, and a Report whose table is not the product's.
-test('tabulates an Analyze output and places the table in a Report', { tag: '@round' }, async ({ page, request, studio }) => {
+test('tabulates an Analyze output and places the table in a Report', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.report_table', 'seed', studio.home, 'report-table'));
   const path = '/api/projects/' + project;
   const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });

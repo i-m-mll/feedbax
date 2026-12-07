@@ -175,7 +175,7 @@ test('a family built by hand in a Set no step uses, then used in trials', { tag:
 // Catches an intervention added under an entry's scope that is stored on the Model or missing from Alters or Changes,
 // a step that reads the Set but is not marked Out of date by it, a storage question that is not asked, and a Selected
 // Readers answer that changes the Set or the other step instead of repointing only this one to a based Set.
-test('a Model edit under a Set entry is stored on the entry, or with Selected Readers on a based Set', { tag: '@round' }, async ({ page, request }, info) => {
+test('a Model edit under a Set entry is stored on the entry, or with Selected Readers on a based Set', { tag: '@jobs' }, async ({ page, request }, info) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await setViewSteps());
   const kicks = slot(page, 'primary').getByRole('table', { name: 'Set Kicks', exact: true });
   const alters = entryRow(kicks, 'pulse').getByRole('list', { name: 'Alters Command pulse', exact: true });

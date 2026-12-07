@@ -26,7 +26,7 @@ from tests.support import minimal_worker
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_desktop_project_open import _desktop_clients, _ticket_result
 from tests.support.host import (
-    FRESH_WORKERS_ENV, HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
+    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
 )
 from tests.support.hang import HANG_SECONDS
 
@@ -41,7 +41,7 @@ def _project(root: Path, *, batches: int) -> None:
         file.write_bytes(content)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "Real Trains run under Studio's background Activity: one finishes with a verified receipt and is reported once as"
     " succeeded, and the others are stopped at a checkpoint and by force."
 )
@@ -210,7 +210,7 @@ def test_background_observation_does_not_start_an_idle_host(tmp_path, monkeypatc
         assert not HostClient(root, interpreter=None).address.exists()
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "After a Host restart a real Train worker is imported ahead of use and the next Train runs "
     "in it."
 )
@@ -266,7 +266,6 @@ def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeyp
 def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
     tmp_path, monkeypatch, request, desktop_owned,
 ):
-    monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
     host = request.getfixturevalue("local_host")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
@@ -308,7 +307,7 @@ def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
         assert workers() - original == {replacement}, "The pool keeps a worker beside the one that served the Train."
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "An owned Host exits under a running real Train, and the Train resumes from its checkpoint "
     "on a new Host."
 )

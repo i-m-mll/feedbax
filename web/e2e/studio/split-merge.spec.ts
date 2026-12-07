@@ -14,7 +14,7 @@ async function fromMenu(target: Locator, command: string) {
   await target.page().getByRole('menuitem', { name: command, exact: true }).click();
 }
 
-test('splits an Analyze card into three and merges it back, recomputing nothing', { tag: '@round' }, async ({ page, request, studio }) => {
+test('splits an Analyze card into three and merges it back, recomputing nothing', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const home = studio.home;
   const module = 'web.e2e.studio.fixtures.split_merge';
   const project = JSON.parse(await runProjectFixture(module, 'seed', home, 'split-merge'));

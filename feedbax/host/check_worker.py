@@ -2,12 +2,14 @@
 
 from collections.abc import Callable
 
+from feedbax._secure_fs import directory_operation
 from feedbax.host.delivery import current_delivery
 from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckDelivery, ValidityCheckEvidence
 from feedbax.host.io import append
 from feedbax.validity.recording import assert_execution_unchanged
 
 
+@directory_operation()
 def main(argv: list[str]) -> int:
     current = current_delivery()
     delivery = ValidityCheckDelivery.model_validate_json(current.input.read_bytes())

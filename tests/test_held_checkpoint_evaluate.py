@@ -68,7 +68,7 @@ def _project() -> Project:
     return Project.model_validate(definition | {"steps": steps})
 
 
-@pytest.mark.round("A collected Train's held checkpoint is evaluated on another Host and stays current after Resume.")
+@pytest.mark.real_process("A collected Train's held checkpoint is evaluated on another Host and stays current after Resume.")
 def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -185,7 +185,7 @@ def settled_state(service, project, plan, run):
     return service.read(project, revision=plan.revision).evaluations[run.key].result.validity.state
 
 
-@pytest.mark.round("A collected Train's held checkpoint is the model an Analyze reads on another Host.")
+@pytest.mark.real_process("A collected Train's held checkpoint is the model an Analyze reads on another Host.")
 def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
     from feedbax.application.composition import load_application
     from feedbax.contracts.artifact_custody import ContentObjectRef
@@ -313,7 +313,7 @@ def _authorization(request, *, expires_at_ms):
     return SessionAuthorization(**fields, evidence=evidence(fields, ISSUER_KEY))
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "An Evaluate here reads a checkpoint of a Train still running on a machine, and stays current after the Train "
     "succeeds there, or is lost and resumed here."
 )
@@ -419,7 +419,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
         assert validity("lost") == "current"
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "While a Train resumed on a second machine runs, an Evaluate here of an update before the loss reads the lost "
     "attempt's checkpoint, and the lost attempt's entry, collected late, does not displace its continuation."
 )

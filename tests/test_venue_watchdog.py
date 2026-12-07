@@ -92,7 +92,7 @@ def stop_host(client: HostClient, ping) -> None:
         wait_until(lambda: not client.address.exists())
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "The watchdog restarts a killed venue Host and, at a real cutoff some seconds later, retries"
     " termination until it is confirmed."
 )

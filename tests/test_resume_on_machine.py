@@ -53,7 +53,7 @@ def _metrics(provider, receipt):
     return {path: np.concatenate([segment[path] for segment in segments]) for path in segments[0]}
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A Train lost with its machine resumes on a second machine from the checkpoint held here, and comes home."
 )
 def test_a_lost_train_resumes_on_a_second_machine(host, tmp_path, monkeypatch):

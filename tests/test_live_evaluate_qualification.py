@@ -93,7 +93,7 @@ def series_definition(updates):
     return Project.model_validate(raw)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A Train worker process must stop at a checkpoint on its stop file, keep its live Evaluate's prefix across a"
     " Host restart, and resume while that Evaluate is cancelled on its own."
 )
@@ -207,7 +207,7 @@ def timing_definition(scenario, batch_size, trial_count):
     return Project.model_validate(raw), task
 
 
-@pytest.mark.round("A real Train worker process must time its live Evaluate points against a control Train.")
+@pytest.mark.real_process("A real Train worker process must time its live Evaluate points against a control Train.")
 @pytest.mark.skipif(not os.environ.get("FEEDBAX_LIVE_TIMING"), reason="scoped local CPU measurement")
 @pytest.mark.parametrize("scenario,batch_size,trial_count", [
     ("simple-reaches", 1, 1),

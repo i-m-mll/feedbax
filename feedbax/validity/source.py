@@ -21,7 +21,7 @@ import sys
 
 from packaging.utils import canonicalize_name
 
-from feedbax._real_path import real_path
+from feedbax._real_path import real_path, within
 from feedbax.contracts.code_validity import SourceDifference, SourcePath
 from feedbax.validity.occurrence import FileStamp, file_stamp
 
@@ -33,12 +33,20 @@ class SourceFile:
     modified_ns: int
 
 
+_files: dict[Path, tuple[FileStamp, SourceFile]] = {}
+_digests: dict[Path, tuple[FileStamp, str]] = {}
+
+
 class SourceCatalog:
-    """A filesystem view whose cached bytes are shared by capture and comparison."""
+    """A filesystem view over named roots.
+
+    Every catalog of the process shares one cache of file bytes and digests, keyed by file name and kept only while
+    the file's stamp is unchanged, so a catalog for another project reads no file that another has read.
+    """
 
     def __init__(self, roots: Mapping[str, Path]):
-        self._files: dict[Path, tuple[FileStamp, SourceFile]] = {}
-        self._digests: dict[Path, tuple[FileStamp, str]] = {}
+        self._files = _files
+        self._digests = _digests
         self.set_roots(roots)
 
     def set_roots(self, roots: Mapping[str, Path]) -> None:
@@ -46,19 +54,17 @@ class SourceCatalog:
             ((name, root.resolve()) for name, root in roots.items()),
             key=lambda item: -len(item[1].parts),
         ))
-        self._files.clear()
-        self._digests.clear()
 
     def locate(self, path: Path) -> SourcePath | None:
         named = Path(os_path.abspath(path))
         target = real_path(named)
-        if not any(target.is_relative_to(root) for root in self.roots.values()):
+        if not any(within(target, root) for root in self.roots.values()):
             return None
         for name, root in self.roots.items():
-            if named != root and named.is_relative_to(root):
+            if named != root and within(named, root):
                 return SourcePath(scope=name, path=named.relative_to(root).as_posix())
         for name, root in self.roots.items():
-            if target != root and target.is_relative_to(root):
+            if target != root and within(target, root):
                 return SourcePath(scope=name, path=target.relative_to(root).as_posix())
         return None
 
@@ -66,7 +72,7 @@ class SourceCatalog:
         if (named := self._named(source)) is None:
             return None
         path = real_path(named)
-        return path if any(path.is_relative_to(item) for item in self.roots.values()) else None
+        return path if any(within(path, item) for item in self.roots.values()) else None
 
     def _named(self, source: SourcePath) -> Path | None:
         root = self.roots.get(source.scope)
@@ -101,11 +107,11 @@ class SourceCatalog:
             return None
         if not stat.S_ISREG(metadata.st_mode):
             return None
+        if self.resolve(source) is None:
+            return None
         stamp = file_stamp(metadata)
         if (cached := self._files.get(named)) is not None and cached[0] == stamp:
             return cached[1]
-        if self.resolve(source) is None:
-            return None
         data = named.read_bytes()
         file = SourceFile(data, sha256(data).hexdigest(), metadata.st_mtime_ns)
         self._files[named] = stamp, file
@@ -219,15 +225,24 @@ def admission_source_catalog(project_root: Path, owners: Mapping[str, str]) -> S
     return _admission_catalog(tuple(_catalog_roots(project_root, owners).items()))
 
 
-@lru_cache(maxsize=512)
 def module_imports(data: bytes, package: str, entered: frozenset[str]) -> frozenset[str]:
     """Imports in a module's namespace and the bodies entered by the delivery."""
-    pending: list[tuple[ast.AST, str]] = [(node, "") for node in _parse(data).body]
-    imports = set()
+    imports: set[str] = set()
+    for required, names in _scoped_imports(data, package):
+        if required <= entered:
+            imports.update(names)
+    return frozenset(imports)
+
+
+@lru_cache(maxsize=1024)
+def _scoped_imports(data: bytes, package: str) -> tuple[tuple[frozenset[str], frozenset[str]], ...]:
+    """Each group of a module's imports with the functions that must all be entered to reach it."""
+    pending: list[tuple[ast.AST, str, frozenset[str]]] = [(node, "", frozenset()) for node in _parse(data).body]
+    groups: dict[frozenset[str], set[str]] = defaultdict(set)
     while pending:
-        node, scope = pending.pop()
+        node, scope, required = pending.pop()
         if isinstance(node, ast.Import):
-            imports.update(alias.name for alias in node.names)
+            groups[required].update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             name = node.module or ""
             if node.level:
@@ -235,17 +250,18 @@ def module_imports(data: bytes, package: str, entered: frozenset[str]) -> frozen
                     name = resolve_name("." * node.level + name, package)
                 except ImportError:
                     continue
-            imports.add(name)
-            imports.update(f"{name}.{alias.name}" for alias in node.names if alias.name != "*")
+            groups[required].add(name)
+            groups[required].update(f"{name}.{alias.name}" for alias in node.names if alias.name != "*")
         elif isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
-            pending.extend((child, scope) for child in node.orelse)
-        elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend((child, scope, required) for child in node.orelse)
+        elif isinstance(node, ast.ClassDef):
+            pending.extend((child, f"{scope}{node.name}.", required) for child in node.body)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             name = f"{scope}{node.name}"
-            if isinstance(node, ast.ClassDef) or name in entered:
-                pending.extend((child, name + ".") for child in node.body)
+            pending.extend((child, name + ".", required | {name}) for child in node.body)
         else:
-            pending.extend((child, scope) for child in ast.iter_child_nodes(node))
-    return frozenset(imports)
+            pending.extend((child, scope, required) for child in ast.iter_child_nodes(node))
+    return tuple((required, frozenset(names)) for required, names in groups.items())
 
 
 @lru_cache(maxsize=512)

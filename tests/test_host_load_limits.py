@@ -23,7 +23,7 @@ from feedbax.persistence.effective_success import store_request
 from tests.support.hang import HANG_SECONDS
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A client keeps waiting, with no time limit of its own, while a Host holds its lock for 8 s before it listens."
 )
 def test_client_waits_for_a_host_that_holds_the_lock_before_it_listens(private_hosts):
@@ -48,7 +48,7 @@ def test_client_waits_for_a_host_that_holds_the_lock_before_it_listens(private_h
     assert reply["pid"] == os.getpid()
 
 
-@pytest.mark.round("A Host process that cannot open its store exits at start, and its client's wait ends with it.")
+@pytest.mark.real_process("A Host process that cannot open its store exits at start, and its client's wait ends with it.")
 def test_client_fails_as_soon_as_its_host_exits_at_start(private_hosts, monkeypatch):
     from feedbax.host import client as client_module
 
@@ -73,7 +73,7 @@ def test_client_fails_as_soon_as_its_host_exits_at_start(private_hosts, monkeypa
     assert error.code == "unavailable" and "host.log" in str(error)
 
 
-@pytest.mark.round("A Host process admits light jobs with edges without importing JAX.")
+@pytest.mark.real_process("A Host process admits light jobs with edges without importing JAX.")
 def test_host_admits_a_light_job_with_edges_without_importing_jax(tmp_path, monkeypatch, private_hosts):
     monkeypatch.setenv("PYTHONPROFILEIMPORTTIME", "1")
     blobs = ImmutableArtifactBlobProvider(tmp_path / "products")

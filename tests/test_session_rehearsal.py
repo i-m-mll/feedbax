@@ -252,7 +252,7 @@ def test_remote_stop_accepts_before_contacting_the_venue(local_host, tmp_path, m
             provider.remove(resource)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A controller process exits after delegating to a venue Host of its own, whose real Train "
     "and Evaluate are collected exactly."
 )
@@ -475,7 +475,7 @@ TrainingLoop.run_block = execute
             provider.remove(resource)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "The venue's Host is killed, and the watchdog closes the venue at a real cost ceiling some seconds later."
 )
 def test_watchdog_closes_venue_at_cost_ceiling_after_host_dies(tmp_path):

@@ -19,3 +19,9 @@ def real_path(path: str | os.PathLike[str]) -> Path:
 @lru_cache(maxsize=16384)
 def _real(name: str) -> Path:
     return Path(name).resolve()
+
+
+def within(path: Path, root: Path) -> bool:
+    """`path.is_relative_to(root)` for absolute, normalized paths, without building `path`'s parents."""
+    named, prefix = str(path), str(root)
+    return named == prefix or named.startswith(prefix if prefix.endswith(os.sep) else prefix + os.sep)

@@ -169,7 +169,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         assert fresh_read() == before
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "The Host dies inside the terminal Store commit of a real Train, and the next Host "
     "republishes it over the committed receipt, or fails it when the committed state is "
     "damaged."

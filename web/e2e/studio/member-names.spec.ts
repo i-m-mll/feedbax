@@ -27,7 +27,7 @@ async function runStep(page: Page, step: string, runsPath: string) {
   return item.job_id!;
 }
 
-test('a member reads the same in the map, Inspector, picker, Problems and Activity', { tag: '@round' }, async ({ page, request }) => {
+test('a member reads the same in the map, Inspector, picker, Problems and Activity', { tag: '@jobs' }, async ({ page, request }) => {
   const files = await labelledHistory();
   const [model, task, , train] = files;
   if (model?.kind !== 'document' || task?.kind !== 'document' || train?.kind !== 'step') throw new Error('The seed is not the history project');
@@ -95,7 +95,7 @@ test('a member reads the same in the map, Inspector, picker, Problems and Activi
 
 // Catches a signal rename that leaves the Model input it fed unfed, an Outline that does not say what feeds it, and an
 // Inputs card that keeps the old name or lists the renamed signal again as an unused port.
-test('renaming a Task signal updates its readers and keeps the Train request', { tag: '@round' }, async ({ page, request }) => {
+test('renaming a Task signal updates its readers and keeps the Train request', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await signalReaders());
   async function requestId() {
     const saved = await request.get(projectPath);

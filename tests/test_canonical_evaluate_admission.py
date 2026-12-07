@@ -140,7 +140,7 @@ def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
     assert {key.step for key in weighted if weighted[key] != warm[key]} == {"baseline"}
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "An Evaluate must wait for its Train on a real Host, read that Train's checkpoint, and keep its admission"
     " across a restart of that Host."
 )

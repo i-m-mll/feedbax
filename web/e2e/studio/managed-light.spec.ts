@@ -494,13 +494,13 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await test.step('Widen the Evaluate subset and continue the exact Train rows', () => verifyWalkthroughSuccessors(walkthrough, evaluateStep));
 }
 
-test('runs and reopens saved figures and Report from a selected Evaluate row', { tag: '@round' }, ({ page, request, studio }, info) =>
+test('runs and reopens saved figures and Report from a selected Evaluate row', { tag: '@jobs' }, ({ page, request, studio }, info) =>
   savedLightGate({ page, request, home: studio.home }, info));
 
-isolatedTest('walks one saved project through paired results, variants, widened Evaluate and chained Train', { tag: '@round' }, ({ page, request, studio }, info) =>
+isolatedTest('walks one saved project through paired results, variants, widened Evaluate and chained Train', { tag: '@jobs' }, ({ page, request, studio }, info) =>
   savedLightGate({ page, request, home: studio.home }, info, studio));
 
-test('authors a paired Analyze and shared successors from the primary variant', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('authors a paired Analyze and shared successors from the primary variant', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const home = studio.home;
   const project = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.managed_light', 'seed-variants', home, 'managed-light-variants',

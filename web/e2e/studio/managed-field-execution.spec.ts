@@ -8,7 +8,7 @@ import { written } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-test('saves and runs managed optimizer and attachment sweeps', { tag: '@round' }, async ({ page, request, studio }, info) => {
+test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' }, async ({ page, request, studio }, info) => {
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, []);
   const id = snapshot.project_id;
   const url = '/?project=' + encodeURIComponent(id);

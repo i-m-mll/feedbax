@@ -547,7 +547,7 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
         assert not fake.pods and not fake.secrets
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A controller process is killed after approval, and its restart delivers the selection to a"
     " venue Host with real workers."
 )
@@ -626,7 +626,7 @@ def test_controller_restart_delivers_approved_selection_on_the_same_machine(tmp_
     assert restarted.inventory() == (foreign,)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A controller process is killed after it acquires a machine, and its restart closes that machine when opening fails."
 )
 def test_recovered_opening_failure_closes_the_original_machine(tmp_path, monkeypatch, private_host):

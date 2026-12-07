@@ -108,7 +108,7 @@ const axisPoint = (plot: Locator, fraction: number) => plot.evaluate((node, frac
 // Catches a figure that ignores the clock's time or its picked trial, a pin that freezes the trial the figure and the
 // Scene share, a figure whose press does not move the clock, a click on a trace that picks no trial, a legend or hover
 // label listing every trial over the plot, and a playhead drawn over a figure that declares no time panel.
-test('with the Scene pinned on an Evaluate and its Analyze selected, scrubbing moves both and the trial is marked', { tag: '@round' }, async ({ page, request, studio }) => {
+test('with the Scene pinned on an Evaluate and its Analyze selected, scrubbing moves both and the trial is marked', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const { trials } = await speedFigure(page, request, studio.home, 'figure-clock');
   await mapStep(page, 'baseline').click();
   await tab(page, 'Runs').click();
@@ -216,7 +216,7 @@ test('the playhead of Speed by trial over 64 trials holds 60 Hz in playback @res
 
 // Catches a window reopened on the Figures view that draws no figure and offers no trial clock until a figure is
 // pressed, since the selection that chose the figure is not kept across a reopen.
-test('a window reopened on the Figures view draws its figure on the clock without a press', { tag: '@round' }, async ({ page, request, studio }) => {
+test('a window reopened on the Figures view draws its figure on the clock without a press', { tag: '@jobs' }, async ({ page, request, studio }) => {
   await speedFigure(page, request, studio.home, 'figure-reopen');
   await showFigure(page);
   await expect(trialPicker(page)).toHaveText('trial 1 of 64');
@@ -235,7 +235,7 @@ const timeAxis = (plot: Locator) => plot.evaluate((node) => {
 
 // Catches a Time or Steps choice that the figure ignores or asks the Service for again, a playhead left in seconds over
 // an axis read in steps, and a choice the window forgets on reopening.
-test('Steps relabels the figure time axis from the Step with no request, and the window keeps it', { tag: '@round' }, async ({ page, request, studio }) => {
+test('Steps relabels the figure time axis from the Step with no request, and the window keeps it', { tag: '@jobs' }, async ({ page, request, studio }) => {
   await speedFigure(page, request, studio.home, 'figure-steps');
   const plot = await showFigure(page);
   await scrubber(page).press('End');

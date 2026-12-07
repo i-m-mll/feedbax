@@ -3,13 +3,12 @@
 `host` is one Host per pytest process, shared by the tests that use it one after another. Its inputs are
 fixed: it is started with the environment captured at session start, each test's keys are namespaced
 (`run_job`, `token`), every job still live when a test ends is stopped, and the policy read at session start
-is restored. A test that finds a different Host answering, or none, fails and the Host is replaced.
-`FEEDBAX_TEST_PRIVATE_HOSTS=1` gives every test its own Host through the same fixture. Every Host a test starts,
+is restored. A test that finds a different Host answering, or none, fails and the Host is replaced. Every Host a test starts,
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
-The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
-`round` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
-test that is not marked `round` at the call. Starts by a child process of the test are not seen here; `make test-record` fails a fast-tier test that spawned a Host or a
+In-process tests start no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
+`real_process` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
+test that is not marked `real_process` at the call. Starts by a child process of the test are not seen here; `make test-record` fails an in-process test that spawned a Host or a
 Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left. The default
 Host root (`FEEDBAX_HOST_ROOT`) is a file for the whole session, so nothing reads or writes `~/.feedbax/host`.
@@ -21,7 +20,7 @@ process whose workers are real processes; it starts no Host process.
 A job that holds its slot until released or stopped is `held_until_released` or `HELD_UNTIL_STOPPED`.
 
 Loaded as a plugin by `tests/conftest.py`, which also brings the follower-thread check, the session-end
-sweep of leaked processes and the `round` marker's rule.
+sweep of leaked processes and the `real_process` marker's rule.
 """
 
 from collections.abc import Callable, Iterator, Mapping
@@ -51,10 +50,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-PRIVATE_HOSTS_ENV = "FEEDBAX_TEST_PRIVATE_HOSTS"
-FRESH_WORKERS_ENV = "FEEDBAX_HOST_FRESH_WORKERS"
 FOLLOWER_THREAD = "studio-job-activity"
-HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
+HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts"})
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
 
@@ -93,13 +90,13 @@ def _answering(root: Path) -> int | None:
 
 
 _NOT_ROUND = (
-    "{nodeid} starts a Host and is not marked `round`. The fast tier starts no Host process: run it in process,"
-    " or mark it `round` with one sentence saying what must really happen."
+    "{nodeid} starts a Host and is not marked `real_process`. In-process tests start no Host process: run it in process,"
+    " or mark it `real_process` with one sentence saying what must really happen."
 )
 
 
 def _require_round(item: pytest.Item | None) -> None:
-    if item is None or item.get_closest_marker("round") is None:
+    if item is None or item.get_closest_marker("real_process") is None:
         pytest.fail(_NOT_ROUND.format(nodeid=item.nodeid if item is not None else "A fixture outside any test"))
 
 
@@ -201,7 +198,7 @@ def restart(host: HostClient) -> None:
 
 
 def wait_until(read: Callable[[], T]) -> T:
-    """Return the first truthy value of `read`, evaluating it again whenever the current test's Host changes.
+    """Return the first truthy value of `read`, evaluating it again whenever the current test's Host records a change.
 
     Between evaluations it long-polls the Host's events, so it waits at most `_LISTEN_SECONDS` for a change
     the Host does not record (a file a worker writes); without a Host it evaluates every `_STEP_SECONDS`.
@@ -220,15 +217,15 @@ def wait_until(read: Callable[[], T]) -> T:
             raise AssertionError(
                 f"The expected state did not arrive within {HANG_SECONDS} s. {_live_jobs(listening)}"
             )
-        began = time.monotonic()
         if listening is not None and cursor is not None:
             try:
                 cursor = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)["head"]
+                continue
             except HostError as error:
                 if error.code != "disconnected":
                     raise
                 cursor = None
-        time.sleep(max(0.0, _STEP_SECONDS - (time.monotonic() - began)))
+        time.sleep(_STEP_SECONDS)
 
 
 async def wait_until_async(read: Callable[[], T]) -> T:
@@ -399,19 +396,10 @@ def _shared_host(tmp_path_factory, _host_environment) -> Iterator[_Served]:
 
 
 @pytest.fixture
-def host(request, tmp_path, _host_environment) -> Iterator[HostClient]:
-    """The pytest process's shared Host, or with `FEEDBAX_TEST_PRIVATE_HOSTS=1` one Host per test."""
+def host(request) -> Iterator[HostClient]:
+    """The pytest process's shared Host."""
     _require_round(request.node)
-    namespace = f"t{next(_tests)}-"
-    if os.environ.get(PRIVATE_HOSTS_ENV) != "1":
-        yield from _serve(request.getfixturevalue("_shared_host"), namespace)
-        return
-    private = _Served(tmp_path, _host_environment, itertools.count())
-    private.start()
-    try:
-        yield from _serve(private, namespace)
-    finally:
-        private.stop()
+    yield from _serve(request.getfixturevalue("_shared_host"), f"t{next(_tests)}-")
 
 
 def _serve(served: _Served, namespace: str) -> Iterator[HostClient]:
@@ -502,13 +490,6 @@ def private_host(private_hosts) -> Iterator[HostClient]:
     client.ping()
     with _following(client.root, ""):
         yield client
-
-
-@pytest.fixture
-def reusing_host(monkeypatch, request) -> HostClient:
-    """A `private_host` whose workers serve deliveries one after another in every run of `make test-round`."""
-    monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
-    return request.getfixturevalue("private_host")
 
 
 @pytest.fixture(autouse=True)
@@ -670,14 +651,15 @@ def _reached(item: pytest.Item) -> Iterator:
 
 def _refusal(item: pytest.Item) -> str | None:
     """Why `item`'s marks refuse it, if they do."""
-    if item.get_closest_marker("round") is None and takes_host(item):
+    if item.get_closest_marker("real_process") is None and takes_host(item):
         return (
-            f"{item.nodeid} takes a Host fixture and is not marked `round`. The fast tier starts no Host"
-            " process: run it in process, or mark it `round` with one sentence saying what must really happen."
+            f"{item.nodeid} takes a Host fixture and is not marked `real_process`. In-process tests start no Host"
+            " process: run it in process, or mark it `real_process` with one sentence saying what must really happen."
         )
-    for mark in item.iter_markers("round"):
-        if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
-            return f"{item.nodeid}: `round` takes one sentence saying what must really happen."
+    for name in ("real_process", "distribution"):
+        for mark in item.iter_markers(name):
+            if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
+                return f"{item.nodeid}: `{name}` takes one sentence saying what must really happen."
     return None
 
 

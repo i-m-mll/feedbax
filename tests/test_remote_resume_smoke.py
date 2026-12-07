@@ -66,7 +66,7 @@ def _discrimination_project(updates: int) -> Project:
     return Project.model_validate(raw)
 
 
-@pytest.mark.round("Five real Trains on This Mac show that the smoke's bounds reject resumes that lose training state.")
+@pytest.mark.real_process("Five real Trains on This Mac show that the smoke's bounds reject resumes that lose training state.")
 def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     folder = tmp_path / "projects" / "discrimination"
@@ -176,7 +176,7 @@ def test_quote_reaches_studio_as_a_window_and_opens_nothing(tmp_path, capsys):
     assert not provider.inventory() and not prompts
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "The smoke script runs its whole procedure through Studio's HTTP API against three loopback machines: one "
     "deleted mid-Train, one that resumes and is deleted mid-Train, and This Mac finishing the Train. One Touch ID "
     "grants a budget that opens all three; a quote past what is left of it asks for Touch ID again."

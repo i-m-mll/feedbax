@@ -65,7 +65,7 @@ async function holdCampaign(request: APIRequestContext) {
 
 // Catches a view that fails to render a Set entry family, a lowered Set member, a trial family, an Objective family, a
 // based Model or a Loaded Model, a Problems count that differs from the Service's, and a member key or generated id shown as a name.
-test('every view of every step of a hold-campaign project renders, with only Service names', { tag: '@round' }, async ({ page, request, memberLabels }) => {
+test('every view of every step of a hold-campaign project renders, with only Service names', { tag: '@jobs' }, async ({ page, request, memberLabels }) => {
   const { snapshot, projectPath } = await holdCampaign(request);
   const plan = await request.get(`${projectPath}/train-runs`, { params: { revision: snapshot.revision, window_map: 'true' } });
   expect(plan.ok(), await plan.text()).toBe(true);
@@ -101,7 +101,7 @@ test('every view of every step of a hold-campaign project renders, with only Ser
 });
 
 // Catches a Set entry's row that opens an empty Inspector, or that loses its selection.
-test('a Set entry row is selected with no Inspector of its own, as with nothing selected', { tag: '@round' }, async ({ page, request }) => {
+test('a Set entry row is selected with no Inspector of its own, as with nothing selected', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot } = await holdCampaign(request);
   const { pulse, kick } = setLabels(snapshot);
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
@@ -117,7 +117,7 @@ test('a Set entry row is selected with no Inspector of its own, as with nothing 
 });
 
 // Catches an Evaluate of a Loaded Model, which sweeps no subject, drawn without its Trials field or saving a choice elsewhere.
-test('a Loaded Model Evaluate chooses its trials', { tag: '@round' }, async ({ page, request }) => {
+test('a Loaded Model Evaluate chooses its trials', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await holdCampaign(request);
   const { conditions: offered } = await stepTrials(request, projectPath, snapshot.revision, { variant: 'default', step: 'loaded-check' });
   expect(offered.length, 'The Loaded Model Evaluate plans trials').toBeGreaterThan(1);

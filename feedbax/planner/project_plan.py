@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
+from feedbax._recent import Recent
 from feedbax.application.composition import application_python_tasks, load_application
 from feedbax.application.stored_regions import StoredRegionRegistries
 from feedbax.checkpoint_coordinates import MAX_CHECKPOINT_COORDINATE
@@ -1790,6 +1791,13 @@ class _TrainPreparation:
     lowered: LoweredModelDocument
     evaluation_states: tuple[RetainedStateField, ...]
     evaluation_task: TrialSource = field(compare=False, repr=False)
+
+
+TRAIN_PREPARATIONS: Recent[tuple, _TrainPreparation | tuple[Problem, ...]] = Recent(64)
+"""Each Model, Task and Objective prepared for training in this process, with the registries and JAX mode it used.
+
+A Python Task's code runs again in each compile.
+"""
 
 
 @dataclass(frozen=True)
@@ -3710,8 +3718,19 @@ class _Compiler:
         identity = verify_objective, input_driver, to_json(
             documents.model_dump(exclude_unset=True, round_trip=True), inf_nan_mode="constants",
         )
-        if (prepared := self.trial_preparations.get(identity)) is None:
-            prepared = self.trial_preparations[identity] = self._prepare_train_trial(documents, verify_objective, input_driver)
+        if (prepared := self.trial_preparations.get(identity)) is not None:
+            return prepared
+        import jax
+
+        shared = None if isinstance(documents.task_source, PythonTaskSelection) else (
+            self.components or _builtin_model_registry(), self.functions or _builtin_expression_registry(),
+            self.python_tasks, jax.config.jax_enable_x64, *identity,
+        )
+        if shared is None or (prepared := TRAIN_PREPARATIONS.get(shared)) is None:
+            prepared = self._prepare_train_trial(documents, verify_objective, input_driver)
+            if shared is not None:
+                TRAIN_PREPARATIONS.put(shared, prepared)
+        self.trial_preparations[identity] = prepared
         return prepared
 
     def _prepare_train_trial(

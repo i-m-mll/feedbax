@@ -29,7 +29,7 @@ async function wire(page: Page, source: string, target: string) {
   await page.mouse.up();
 }
 
-test('binds lists of selections to an Evaluate subject and an Analyze dataset role', { tag: '@round' }, async ({ page, request, studio }) => {
+test('binds lists of selections to an Evaluate subject and an Analyze dataset role', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.list_inputs', 'seed', studio.home, 'lists'));
   const path = '/api/projects/' + project;
   const runPath = path + '/train-runs';

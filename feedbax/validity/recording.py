@@ -19,7 +19,7 @@ from types import ModuleType
 
 from packaging.utils import canonicalize_name
 
-from feedbax._real_path import real_path
+from feedbax._real_path import real_path, within
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import (
@@ -110,7 +110,7 @@ class WorkerRecorder:
         self._delivery_started_ns = boot_ns
         self._source_witnesses: dict[SourcePath, int] = {}
         self.installation = InstalledInventory()
-        self.installed = self.installation.versions(fresh=True)
+        self.installed = self.installation.versions()
         self.feedbax = resolve_feedbax_provenance()
         self.entered = entered
         self.host = SourceRoster(4, "Feedbax host product source")
@@ -165,7 +165,7 @@ class WorkerRecorder:
             if self._numerical_depth == 0:
                 self.host.enable()
 
-    def _source_paths(self) -> dict[SourcePath, tuple[set[str], set[str]]]:
+    def _loaded_files(self) -> set[str]:
         self.catalog = source_catalog(self.project)
         if self._source_roots != self.catalog.roots:
             self._source_roots = self.catalog.roots.copy()
@@ -175,8 +175,11 @@ class WorkerRecorder:
             and isinstance(name := vars(module).get("__file__"), str)
         }
         filenames.update(name for name, entered in self.entered.names.items() if "<module>" in entered)
+        return filenames
+
+    def _source_paths(self) -> dict[SourcePath, tuple[set[str], set[str]]]:
         result: dict[SourcePath, tuple[set[str], set[str]]] = {}
-        for name in filenames:
+        for name in self._loaded_files():
             source = self._source_path(name)
             if source is None:
                 continue
@@ -192,7 +195,7 @@ class WorkerRecorder:
             named = Path(filename)
             source = self.catalog.locate(named)
             if source is not None and source.scope == "project" and any(
-                real_path(named).is_relative_to(root) for root in self._interpreter_roots
+                within(real_path(named), root) for root in self._interpreter_roots
             ):
                 source = None
             self._source_names[filename] = source
@@ -243,8 +246,8 @@ class WorkerRecorder:
     def observe_new_sources(self) -> bool:
         """Capture newly loaded files and report changes after their witness."""
         changed = False
-        for path in self._source_paths():
-            if path not in self.loaded:
+        for name in self._loaded_files():
+            if (path := self._source_path(name)) is not None and path not in self.loaded:
                 self._current_source(path)
                 changed |= path in self._indeterminate
         return changed
@@ -288,7 +291,7 @@ class WorkerRecorder:
 
     @contextmanager
     def delivery(self, job: str, store_root: Path, scratch: Path) -> Iterator[None]:
-        environment = self._current_environment(fresh=True)
+        environment = self._current_environment()
         store = ImmutableArtifactBlobProvider(store_root)
         excluded = (store_root.resolve(), scratch.resolve(), *self._interpreter_roots)
         with self._scope(_Attempt(job, store, environment, datetime.now(UTC), excluded)):
@@ -334,14 +337,14 @@ class WorkerRecorder:
         if path.suffix in {".py", ".pyc", ".pyo"}:
             return
         named = Path(os.path.abspath(path))
-        if any(named.is_relative_to(root) for root in attempt.excluded):
+        if any(within(named, root) for root in attempt.excluded):
             return
         try:
             source = self.catalog.locate(named)
             if source is None:
                 return
             target = self.catalog.resolve(source)
-            if target is None or any(target.is_relative_to(root) for root in attempt.excluded):
+            if target is None or any(within(target, root) for root in attempt.excluded):
                 return
         except (OSError, RuntimeError, ValueError):
             return
@@ -515,9 +518,9 @@ class WorkerRecorder:
             if not stable:
                 attempt.indeterminate_files.add(path)
 
-    def _current_environment(self, *, fresh: bool = False) -> EnvironmentSnapshot:
+    def _current_environment(self) -> EnvironmentSnapshot:
         assert self.project is not None
-        installed = self.installation.versions(fresh=fresh)
+        installed = self.installation.versions()
         if installed != self.installed:
             changed = [
                 f"{name} ({self.installed.get(name, 'absent')} to {installed.get(name, 'absent')})"
@@ -538,7 +541,7 @@ class WorkerRecorder:
         assert attempt is not None and self.project is not None
         self._audit.reading = True
         try:
-            self._source_paths()
+            self._loaded_files()
             used = self._used_sources(attempt, self._registry_bindings(attempt))
             self._verify_file_reads(attempt)
             self._verify_environment(attempt)

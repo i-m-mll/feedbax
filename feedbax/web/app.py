@@ -11,7 +11,9 @@ from pathlib import Path
 from threading import Event, Thread
 
 from fastapi import FastAPI
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from feedbax._secure_fs import directory_operation, end_directory_operation
 from feedbax.contracts.studio_api import StudioErrorReport
 from feedbax.examples import load_shipped_examples
 from feedbax.host import HostClient, jax_cache
@@ -57,6 +59,27 @@ async def _maintain_remote_runs(advance: Callable[[], None], failure: str, inter
         except Exception:
             service_log.exception(failure)
         await asyncio.sleep(interval)
+
+
+class _DirectoryOperation:
+    """Make each HTTP request one directory operation, which ends when its response starts: a streamed body
+    holds no directory between its reads."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def started(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                end_directory_operation()
+            await send(message)
+
+        with directory_operation():
+            await self.app(scope, receive, started)
 
 
 def create_app(
@@ -153,6 +176,7 @@ def create_app(
         description="API for Feedbax model construction and training",
         lifespan=_lifespan,
     )
+    app.add_middleware(_DirectoryOperation)
     app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
     app.state.launcher = launcher
     app.state.rules = rules

@@ -187,7 +187,7 @@ class TestRenderModelHtml:
 class TestPerformance:
     """Tests for performance requirements."""
 
-    @pytest.mark.round("Rendering a model of 20 entries to HTML takes under 2 s of real time.")
+    @pytest.mark.real_process("Rendering a model of 20 entries to HTML takes under 2 s of real time.")
     def test_render_typical_model_under_2_seconds(self):
         """Test that rendering completes in reasonable time."""
         import time
