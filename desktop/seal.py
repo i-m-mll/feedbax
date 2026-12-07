@@ -68,6 +68,9 @@ _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
 deeper root of another component."""
 _SEALED_RELEASE_ROOTS = ("Resources/release.json", "_CodeSignature")
 """Release roots written by sealing itself, after the component table is."""
+SEAL_GUARD = 180
+"""Signing or verifying the whole bundle, which reads every file; measured 6.8 s idle, 22 s at load 88, over 45 s at
+load 130."""
 _MACH_O_MAGIC = {
     bytes.fromhex(value) for value in ("cffaedfe", "feedfacf", "cafebabe", "cafebabf")
 }
@@ -473,7 +476,7 @@ def seal(
         "notarization": "not-requested",
     }
     (contents / MANIFEST).write_bytes(json_bytes(manifest))
-    command("codesign", "--force", "--sign", identity, "--timestamp=none", app)
+    command("codesign", "--force", "--sign", identity, "--timestamp=none", app, timeout=SEAL_GUARD)
 
 
 def _verify_components(contents: Path, manifest: Mapping[str, Any], files: Iterable[str]) -> None:
@@ -522,7 +525,7 @@ def verify(app: Path) -> dict[str, Any]:
     if sha256(contents / manifest["resources"]["dependencies"]) != manifest["dependency_manifest_sha256"]:
         raise ValueError("installed dependency manifest does not match its declared identity")
     helper = _verify_background_layout(contents, manifest)
-    command("codesign", "--verify", "--deep", "--strict", app)
+    command("codesign", "--verify", "--deep", "--strict", app, timeout=SEAL_GUARD)
     # Code-signing verification alone does not account for mode or extra files.
     inventory = _inventory(contents, sealed=True)
     payload = {path: value for path, value in inventory.items() if not _unsealed(path)}
