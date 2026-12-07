@@ -316,5 +316,5 @@ def test_installing_a_fixture_release_over_another(releases):
         _no_journal()
         _report(
             "killed serve", seconds=round(installed.seconds, 1), kills=len(watch.acted),
-            error=installed.stderr.strip().splitlines()[-1][:400],
+            error=next(line for line in installed.stderr.splitlines() if "failed to install" in line)[:600],
         )
