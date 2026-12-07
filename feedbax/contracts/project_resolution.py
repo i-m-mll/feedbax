@@ -15,7 +15,7 @@ from pydantic_core import to_json, to_jsonable_python
 from feedbax._recent import Recent
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
-from feedbax.contracts.identity import content_digest
+from feedbax.contracts.identity import content_digest, read_payload
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -1487,7 +1487,9 @@ class _Resolver:
             try:
                 selected = documents.select(reference, path, _INPUT_NAMES[value.kind])
                 document = self.project.documents[reference.document]
-                input_documents[role] = RootDocument(schema=document.schema_id, label=document.label, payload=selected)
+                input_documents[role] = read_payload(
+                    RootDocument, {"schema": document.schema_id, "label": document.label, "payload": selected},
+                )
             except _Problem as error:
                 if not partial_figures:
                     raise

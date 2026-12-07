@@ -9,6 +9,7 @@ from typing import Annotated, Generic, Literal, TypeVar, get_args
 
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
+from feedbax.contracts.identity import derived_once
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDescriptor, Name
@@ -371,6 +372,7 @@ _FIGURE_LAYER_MODELS = {
 class StoredFigureDocument(_FigureFields[StoredMembers[StoredFigurePanel], StoredMembers[StoredFigureLayer]]):
     """An authored figure whose panel and layer keys define identity and rendering order."""
 
+    @derived_once
     def lower(self) -> FigureDocument:
         return project_member(
             self, FigureDocument,

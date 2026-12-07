@@ -115,7 +115,7 @@ class ComponentParamContract:
     @property
     def default_params(self) -> dict[str, Any]:
         values = {
-            name: model_field.get_default(call_default_factory=True)
+            name: model_field.default if model_field.default_factory is None else model_field.default_factory()  # type: ignore[call-arg]
             for name, model_field in self.model.model_fields.items()
             if not model_field.is_required()
         }
