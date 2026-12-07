@@ -138,7 +138,7 @@ def test_optional_profile_flags_select_expected_markers(
     monkeypatch.setattr(full_suite, "distribution_version", lambda name: None)
 
     args, passthrough = full_suite.parse_args([flag, "-q"])
-    command = full_suite.pytest_command(passthrough, suite_profile=args.suite_profile)
+    command = full_suite.pytest_command(passthrough, suite_profile=args.suite_profile, distribution=True)
 
     assert args.suite_profile == profile
     assert command[-3:] == ["-m", expression, "-q"]
@@ -240,21 +240,21 @@ def test_mjx_real_process(): pass
     mjx = {"test_mjx", "test_mjx_real_process"}
     cases = {
         (None, None, False): {"test_core"},
-        ("core", None, False): core,
-        ("mjx", None, False): core | mjx,
-        ("all", None, False): core | mjx,
-        ("core", "in-process", False): {"test_core", "test_distribution"},
-        ("all", "real-process", False): {"test_real_process", "test_mjx_real_process"},
-        ("core", "in-process", True): {"test_core"},
-        ("core", "real-process", True): {"test_real_process"},
+        ("core", None, True): core,
+        ("mjx", None, True): core | mjx,
+        ("all", None, True): core | mjx,
+        ("core", "in-process", True): {"test_core", "test_distribution"},
+        ("all", "real-process", True): {"test_real_process", "test_mjx_real_process"},
+        ("core", "in-process", False): {"test_core"},
+        ("core", "real-process", False): {"test_real_process"},
     }
     collection = ["--collect-only", "-q", "-p", "xdist.plugin"]
-    for (profile, group, affected), expected in cases.items():
+    for (profile, group, distribution), expected in cases.items():
         command = (
             [sys.executable, "-m", "pytest", "tests", "-n", "0", *collection]
             if profile is None
             else full_suite.pytest_command(
-                collection, suite_profile=profile, runner_args=["-n", "0"], group=group, affected=affected
+                collection, suite_profile=profile, runner_args=["-n", "0"], group=group, distribution=distribution
             )
         )
         result = subprocess.run(
@@ -272,7 +272,7 @@ def test_mjx_real_process(): pass
             for line in result.stdout.splitlines()
             if line.startswith("tests/test_categories.py::")
         }
-        assert selected == expected, (profile, group, affected)
+        assert selected == expected, (profile, group, distribution)
 
 
 def test_tracked_change_disables_memo_recording(monkeypatch, tmp_path: Path) -> None:
