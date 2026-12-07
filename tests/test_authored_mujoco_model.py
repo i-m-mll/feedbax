@@ -105,8 +105,9 @@ def test_saved_planar_inertials_and_joint_frames_change_native_dynamics():
             assert not np.allclose(actual[0], reference_acceleration)
     assert descriptor.dimension == 2
 
-    disconnected = graph()
-    disconnected.nodes["wrist"].params["parent_frame"] = "a.distal"
+    payload = graph().model_dump(mode="json")
+    payload["nodes"]["wrist"]["params"]["parent_frame"] = "a.distal"
+    disconnected = AcausalGraphSpec.model_validate(payload)
     with pytest.raises(ValueError, match="Branching"):
         compile_planar_model(disconnected)
 
@@ -151,8 +152,9 @@ def test_saved_spatial_asset_and_overlay_bindings(tmp_path):
         },
     })
     first = compile_spatial_model(graph, provider)
-    graph.mujoco_asset.sites["insertion"].position = (0.1, 0, 0.35)
-    restored = AcausalGraphSpec.model_validate_json(graph.model_dump_json())
+    payload = graph.model_dump(mode="json")
+    payload["mujoco_asset"]["sites"]["insertion"]["position"] = [0.1, 0, 0.35]
+    restored = AcausalGraphSpec.model_validate(payload)
     edited = compile_spatial_model(restored, provider)
 
     assert edited.dimension == 3
@@ -172,11 +174,11 @@ def test_saved_spatial_asset_and_overlay_bindings(tmp_path):
     with pytest.raises(ValueError, match="needs an artifact provider"):
         compile_spatial_model(restored, None)
 
-    restored.mujoco_asset.asset = PortableContentObjectRef.from_ref(provider.store_object(
+    payload["mujoco_asset"]["asset"] = PortableContentObjectRef.from_ref(provider.store_object(
         b'<mujoco><include file="ambient.xml"/></mujoco>'
-    ))
+    )).model_dump(mode="json")
     with pytest.raises(ValueError, match="external resource"):
-        compile_spatial_model(restored, provider)
+        compile_spatial_model(AcausalGraphSpec.model_validate(payload), provider)
 
 
 def test_saved_planar_damping_modes_are_passive_and_use_physics_substeps():
