@@ -15,8 +15,9 @@ from tempfile import TemporaryDirectory
 import signal
 import subprocess
 import sys
+import threading
 from time import perf_counter_ns
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -745,3 +746,40 @@ def test_recovered_opening_failure_closes_the_original_machine(tmp_path, monkeyp
 
 if __name__ == "__main__":
     _first_controller(Path(sys.argv[1]), sys.argv[2])
+
+
+def test_a_machine_that_is_still_opening_does_not_hold_up_the_next(tmp_path, monkeypatch):
+    """Mistake: openings advance one after another, so a machine waiting for its pod leaves the next one unacquired."""
+    provider = LocalVenueProvider(tmp_path / "venues")
+    driver = SessionDriver(tmp_path / "controller", provider, verify_authorization=lambda _: None)
+    profile = SessionTargetProfile(
+        kind="session", id=PROFILE, label="Recovery machine", driver=provider.target,
+        resources={"compute": 1}, lifecycle=KeepOpen(), maximum_microusd=90_000,
+    )
+    remote = StudioRemoteRuns(
+        (profile,), (StudioVenue(driver, ENVIRONMENT, lambda *_: None, 90, lambda _: StudioVenueQuote(provider.rate)),),
+        attest=lambda *_: None,
+    )
+    (openings,) = remote._openings.values()
+    first, second = uuid4(), uuid4()
+    second_acquired, first_released = threading.Event(), threading.Event()
+    first_saw_second: list[bool] = []
+    calls: list[UUID] = []
+
+    def resume(_folders, session_id, **_kwargs):
+        calls.append(session_id)
+        if session_id == second:
+            second_acquired.set()
+            return
+        first_saw_second.append(second_acquired.wait(HANG_SECONDS))
+        first_released.wait(HANG_SECONDS)
+
+    monkeypatch.setattr(openings, "pending", lambda: (first, second))
+    monkeypatch.setattr(openings, "resume", resume)
+    try:
+        remote.advance_openings(None)
+        assert wait_until(lambda: first_saw_second) == [True]
+        remote.advance_openings(None)
+        assert calls.count(first) == 1, "an opening already advancing is not started again"
+    finally:
+        first_released.set()

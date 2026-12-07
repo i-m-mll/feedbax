@@ -9,7 +9,7 @@ from time import monotonic, sleep
 
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.desktop.release import AppPaths
-from feedbax.orchestration.session import ProviderUnreachable, SessionDriver, SessionOpeningFailed
+from feedbax.orchestration.session import ProviderBill, ProviderUnreachable, SessionDriver, SessionOpeningFailed
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.web.app import create_app
@@ -52,7 +52,7 @@ class RehearsalVenue(LocalVenueProvider):
         observation = super().machine_observation(resource)
         meter = self.root.parent / "meter"
         if meter.exists() and observation.state == "on":
-            return observation.model_copy(update={"billed_microusd": int(meter.read_text())})
+            return observation.model_copy(update={"bill": ProviderBill(microusd=int(meter.read_text()), billed_ms=1_000)})
         return observation
 
 

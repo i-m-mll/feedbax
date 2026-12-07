@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from typing import Protocol
 
@@ -159,11 +160,12 @@ def _install(
         raise ValueError(f"Expected uv {settings['uv_version']!r}")
     project_dir = repo / settings["directory"]
     command = [uv, "sync", "--locked", "--no-default-groups", "--python", sys.executable, *settings["sync_options"]]
+    deadline = time.monotonic() + settings["timeout"]
     subprocess.run(command, cwd=project_dir, env=env, stdout=sys.stderr, check=True, timeout=settings["timeout"])
     python = root / "venv" / "bin" / "python"
     probe = subprocess.check_output(
         [str(python), "-I", "-B", "-c", _PROBE, settings["feedbax"], settings["backend"]],
-        cwd=project_dir, env=env, timeout=30,
+        cwd=project_dir, env=env, timeout=min(120, max(0, deadline - time.monotonic())),
     )
     if project is not None:
         probe = json.dumps(read_json(probe, ref="RunPod environment probe") | {"project": project}).encode()
