@@ -1,4 +1,5 @@
 import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/components/activity/studioVocabulary";
+import type { RegionPending } from "@/components/activity/StudioRegion";
 import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
   ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange,
@@ -123,6 +124,8 @@ export interface PlanStepView {
   readonly refusal?: string;
   /** A step being added: drawn from the gesture until the plan that has it is read, and taking no gestures. */
   readonly adding?: boolean;
+  /** A step of the shown revision not compiled yet, drawn from an `earlier` revision or from its `first` drawing. */
+  readonly pending?: RegionPending;
 }
 
 // Presentation input for the regions. IDs, values, status and edges are supplied

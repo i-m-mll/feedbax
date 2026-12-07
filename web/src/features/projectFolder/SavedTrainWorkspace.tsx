@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { stepAddressId } from './planSteps';
 import { resultsRead, type ShownPlan } from './shownPlan';
 import { useStore } from 'zustand';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -348,8 +349,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const variantApplies = shown ? primaryVariant : true;
   const plan = useMemo(() => {
     const read = projectWindowPlan(plans.project, plans.names, plans.drawn, variant, validity.checking);
-    return withMethodLabels(plans.current ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
-  }, [plans.project, plans.names, plans.drawn, plans.current, saved, variant, validity.checking, authoringCatalog]);
+    const drawn = withMethodLabels(plans.whole ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
+    return variant === null || !plans.pendingSteps.size ? drawn : { ...drawn, steps: drawn.steps.map((step) => {
+      const pending = plans.pendingSteps.get(stepAddressId(variant, step.id));
+      return pending ? { ...step, pending } : step;
+    }) };
+  }, [plans.project, plans.names, plans.drawn, plans.whole, plans.pendingSteps, saved, variant, validity.checking, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -715,7 +720,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }) : undefined;
   const mapInputs = authoredMap?.steps.find(({ step_id, variant: id }) => step_id === step?.id && id === variant)?.inputs;
   /** Whether the first plan that holds the step is still to come, until which its fields show what its author wrote. */
-  const stepUnplanned = !!step && plans.waiting && !planHolds(shown, step.id);
+  const stepUnplanned = !!step && (plans.waiting && !planHolds(shown, step.id) || !!step.pending);
   const authoredEditors = useStepEditors(editor, stepUnplanned && step?.kind === 'evaluate' ? step.id : undefined);
   /** Whether the read that says which fields the step has is still to come: the catalog's, or else the first of its plan. */
   const catalogUnread = !!step && !stepInputs && !catalogError;
@@ -1777,12 +1782,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   plannedRunOf.current = (id) => shown?.window_map?.rows.find(({ key }) => key.step === id && key.variant === variant)?.key;
   const { whenCurrent } = plans;
   const plannedRun = useCallback((id: string) =>
-    new Promise<StudioSavedTrainKey | undefined>((resolve) => whenCurrent(() => resolve(plannedRunOf.current!(id)))), [whenCurrent]);
+    new Promise<StudioSavedTrainKey | undefined>((resolve) => whenCurrent(() => resolve(plannedRunOf.current!(id)), id)), [whenCurrent]);
+  /** The step the Inspector's gestures act on. */
+  const gestureStep = useRef(step?.id);
+  gestureStep.current = step?.id;
   /** `name`'s gesture, made now and run once the shown revision's plan is drawn, against that plan. */
   function onCurrentPlan<K extends keyof InspectorGestures>(name: K) {
     return (...args: Parameters<InspectorGestures[K]>) => plans.whenCurrent(() => {
       void (latestGestures.current[name] as (...gesture: Parameters<InspectorGestures[K]>) => unknown)(...args);
-    });
+    }, gestureStep.current);
   }
 
   function chooseReportFigure(revision: string, figure: ReportViewSource) {
@@ -2410,7 +2418,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               padded: true,
               picker: pickDocument('training', trainingDocument, scope),
               body: authoring ? withProblem(<StudioTrainAuthoringForm {...authoring} run={namedRun}
-                runPending={!plans.current} plannedRun={plannedRun} trainingDocument chosen={scope ? [...scope.lit] : undefined}
+                runPending={!plans.current || !!step?.pending} plannedRun={plannedRun} trainingDocument chosen={scope ? [...scope.lit] : undefined}
                 fieldRows={scope ? undefined : detailInputs.fieldRows} fieldAxes={scope ? undefined : detailInputs.fieldAxes} />)
                 : null,
             };
@@ -2468,7 +2476,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             });
             const revealedException = exceptionReveal?.revision === saved.revision && exceptionReveal.step === step.id
               ? exceptionReveal.id : undefined;
-            const ownFieldProps = authoring && { ...authoring, run: namedRun, runPending: !plans.current, plannedRun,
+            const ownFieldProps = authoring && { ...authoring, run: namedRun, runPending: !plans.current || !!step?.pending, plannedRun,
               fieldRows: detailInputs.fieldRows, fieldAxes: detailInputs.fieldAxes };
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
               omitted={trialsEditor?.rule.kind === 'sample' ? [trialCount] : undefined} />;

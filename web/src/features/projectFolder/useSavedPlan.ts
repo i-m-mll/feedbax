@@ -2,13 +2,27 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
 import { useFollowingQuery } from '@/hooks/useFollowingQuery';
-import type { Project, StudioPlanStructure, StudioSavedTrainRuns } from '@/generated/studioContracts';
+import type { RegionPending } from '@/components/activity/StudioRegion';
+import type {
+  Project, StudioPlanStepAddress, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
+} from '@/generated/studioContracts';
 import type { ProjectEditController } from './projectEditController';
 import { useLastSeen } from './lastSeen';
 import type { VariantNames } from './memberLabels';
+import { stepAddressId, withPendingShares, withStepCompiled } from './planSteps';
 import { planWithKeptResults, planWithLastSeen, type ShownPlan } from './shownPlan';
 
 const planKey = (project: string, revision: string) => ['saved-train-runs', project, revision] as const;
+const structureKey = (project: string, revision: string) => ['saved-plan-structure', project, revision] as const;
+/** How many revisions' compiled steps are kept for a structure reply still to arrive: the shown one and the next. */
+const keptRevisions = 2;
+const noSteps: readonly StudioPlanStepAddress[] = [];
+const nonePending: ReadonlyMap<string, RegionPending> = new Map();
+
+interface Drawing {
+  readonly plan: ShownPlan | undefined;
+  readonly pending: ReadonlyMap<string, RegionPending>;
+}
 
 /** Whether `names` has every variant and step `structure` draws; another version may have expanded the project otherwise. */
 function namesAll(names: VariantNames, { window_map: { variants, steps } }: StudioPlanStructure) {
@@ -17,6 +31,11 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
 
 /**
  * The plan of a project window, read as two replies: the structure, then the full reply with every result.
+ *
+ * The structure reply holds the steps compiled when it was read and names the others `pending`. Each of those arrives
+ * as a `plan_step` event and is merged into the same reply, so a step's runs appear when it compiles. Until then the
+ * drawing takes the step from what the window drew before, else from the record below; a step neither holds is drawn
+ * from its files by the caller.
  *
  * What is shown reads `shown`, with `project`, the project it was compiled from, and `names`, the labels that
  * revision's variants give its members. While a newer revision is planned all three stay as they were, and they switch
@@ -28,7 +47,8 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
  * awaited, each of its unread runs that makes the requests recorded for it has its recorded status as `seen`. Nothing
  * but those drawings reads `drawn`.
  *
- * What a gesture does waits for the shown revision's structure: `whenCurrent` runs it once that is drawn. `read()`
+ * What a gesture does waits for the shown revision's structure: `whenCurrent` runs it once that is drawn, and once the
+ * step it acts on has compiled. `read()`
  * gives the full reply of the latest saved revision once it has been read.
  */
 export interface SavedPlan {
@@ -36,8 +56,15 @@ export interface SavedPlan {
   readonly drawn: ShownPlan | undefined;
   readonly project: Project;
   readonly names: VariantNames;
-  /** Whether `shown` is the plan of the shown revision, with or without its results. */
+  /** Whether `shown` is the plan of the shown revision, with or without its results, though some steps may be pending. */
   readonly current: boolean;
+  /** Whether `shown` is the plan of the shown revision with every step compiled. */
+  readonly whole: boolean;
+  /**
+   * The steps of the shown revision not compiled yet, by `stepAddressId`, each with how the drawing marks it: `earlier`
+   * while it draws the step from an earlier revision, else `first`. Empty until the revision's structure is read.
+   */
+  readonly pendingSteps: ReadonlyMap<string, RegionPending>;
   /** Whether `shown` is the shown revision's full reply. */
   readonly complete: boolean;
   /** Whether the full reply of any revision is held, so commands that need results can apply. */
@@ -50,10 +77,11 @@ export interface SavedPlan {
   readonly resultsError: Error | null;
   read(): Promise<StudioSavedTrainRuns>;
   /**
-   * Runs `gesture` now if the shown plan is current, else after the render that draws the current plan, in the order
-   * made. A gesture runs then against the state of that render, so it reads it through refs, not its closure.
+   * Runs `gesture` now if the shown plan is current and `step`, when given, has compiled in it, else after the render
+   * that draws them, in the order made. A gesture runs then against the state of that render, so it reads it through
+   * refs, not its closure.
    */
-  whenCurrent(gesture: () => void): void;
+  whenCurrent(gesture: () => void, step?: string): void;
   /** Runs `change` now unless gestures wait for the plan, else after them, so they act on what they were made on. */
   inTurn(change: () => void): void;
   refetch(): Promise<unknown>;
@@ -69,33 +97,68 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     gcTime: 0,
   }, String(planVersion));
   const { project_id: projectId, revision, project, variant_names: names } = saved;
+  /** Each kept revision's compiled steps, as they arrived; a reply read after some of them is merged with them. */
+  const compiled = useRef(new Map<string, StudioPlanStepCompiled[]>());
   const structure = useQuery({
-    queryKey: ['saved-plan-structure', projectId, revision],
-    queryFn: ({ signal }) => fetchPlanStructure(projectId, revision, signal),
+    queryKey: structureKey(projectId, revision),
+    queryFn: async ({ signal }) => {
+      const reply = await fetchPlanStructure(projectId, revision, signal);
+      return (compiled.current.get(revision) ?? []).reduce(withStepCompiled, reply);
+    },
     staleTime: Infinity,
     gcTime: 0,
   });
+  useEffect(() => editor.subscribePlanSteps({
+    step: (event) => {
+      const log = compiled.current;
+      const { revision: of } = event.structure;
+      const events = log.get(of);
+      if (events) events.push(event);
+      else log.set(of, [event]);
+      while (log.size > keptRevisions) log.delete(log.keys().next().value!);
+      queries.setQueryData<StudioPlanStructure>(structureKey(projectId, of), (held) => held && withStepCompiled(held, event));
+    },
+    connected: () => {
+      const key = structureKey(projectId, editor.getSnapshot().saved.revision);
+      if (queries.getQueryData<StudioPlanStructure>(key)?.pending?.length) void queries.refetchQueries({ queryKey: key, exact: true });
+    },
+  }), [editor, queries, projectId]);
   const full = query.error ? undefined : query.data;
   const planned = structure.data;
   const complete = full?.revision === revision;
+  const pending = complete ? noSteps : planned?.pending ?? noSteps;
   const now = useMemo(() => complete ? full : planned && planWithKeptResults(planned, full), [complete, full, planned]);
   const latest = useRef<{ shown: ShownPlan; project: Project; names: VariantNames }>(undefined);
   if (now) latest.current = { shown: now, project, names };
   const error = now || structure.isPending ? null : query.error;
   const earlier = now || error ? undefined : latest.current;
   const pair = useMemo(() => earlier ?? { project, names, shown: now }, [earlier, project, names, now]);
-  const recorded = useLastSeen(projectId, planned, complete ? full : undefined);
+  const recorded = useLastSeen(projectId, planned?.pending?.length ? undefined : planned, complete ? full : undefined);
   const opened = useRef(false);
   if (full) opened.current = true;
   const lastSeen = opened.current ? undefined : recorded;
   const { shown } = pair;
   const awaited = !query.error;
-  const pictured = useMemo(() => {
-    if (!lastSeen) return shown;
-    const { structure: seen } = lastSeen;
-    const plan = shown ?? (!error && seen.revision === revision && namesAll(names, seen) ? seen : undefined);
-    return plan && awaited ? planWithLastSeen(plan, lastSeen) : plan;
-  }, [shown, lastSeen, error, revision, names, awaited]);
+  const before = useRef<Drawing>({ plan: undefined, pending: nonePending });
+  const drawing = useMemo((): Drawing => {
+    const seen = lastSeen?.structure;
+    const record = seen && !error && seen.revision === revision && namesAll(names, seen) ? seen : undefined;
+    const earlier = before.current;
+    const marked = (plan: ShownPlan | undefined) => plan && lastSeen && awaited ? planWithLastSeen(plan, lastSeen) : plan;
+    if (!now) {
+      if (!shown) return { plan: marked(record), pending: nonePending };
+      return earlier.pending.size && earlier.plan?.revision === shown.revision ? earlier : { plan: marked(shown), pending: nonePending };
+    }
+    if (!pending.length) return { plan: marked(now), pending: nonePending };
+    const { plan, from } = withPendingShares(now, pending, [earlier.plan, record]);
+    const kind = (id: string): RegionPending =>
+      from.get(id) === 0 && earlier.plan?.revision !== revision ? 'earlier' : 'first';
+    return {
+      plan: marked(plan),
+      pending: new Map(pending.map(({ variant, step_id }) => stepAddressId(variant, step_id)).map((id) => [id, kind(id)])),
+    };
+  }, [now, shown, pending, lastSeen, error, revision, names, awaited]);
+  before.current = drawing;
   const readCurrent = useCallback(() => {
     const { project_id: project, revision } = editor.getSnapshot().saved;
     return queries.fetchQuery({
@@ -105,22 +168,22 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     });
   }, [editor, queries]);
   const current = !!now;
-  const held = useRef<(() => void)[]>([]);
-  const isCurrent = useRef(current);
-  isCurrent.current = current;
-  const whenCurrent = useCallback((gesture: () => void) => {
-    if (isCurrent.current && !held.current.length) gesture();
-    else held.current.push(gesture);
+  const held = useRef<{ gesture: () => void; step?: string }[]>([]);
+  const pendingIds = useMemo(() => new Set(pending.map(({ step_id }) => step_id)), [pending]);
+  const ready = useRef<(step?: string) => boolean>(undefined);
+  ready.current = (step) => current && (step === undefined || !pendingIds.has(step));
+  const whenCurrent = useCallback((gesture: () => void, step?: string) => {
+    if (ready.current!(step) && !held.current.length) gesture();
+    else held.current.push({ gesture, step });
   }, []);
   const inTurn = useCallback((change: () => void) => {
-    if (held.current.length) held.current.push(change);
+    if (held.current.length) held.current.push({ gesture: change });
     else change();
   }, []);
   useEffect(() => {
-    if (!current) return;
-    const gestures = held.current;
-    held.current = [];
-    gestures.forEach((gesture) => gesture());
+    const waiting = held.current.findIndex(({ step }) => !ready.current!(step));
+    const due = held.current.splice(0, waiting < 0 ? held.current.length : waiting);
+    due.forEach(({ gesture }) => gesture());
   });
   const { refetch: refetchFull } = query;
   const { refetch: refetchStructure, isError: unplanned } = structure;
@@ -128,7 +191,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: pictured, current, complete, opened: !!full, error, resultsError: now ? query.error : null, read: readCurrent, whenCurrent, inTurn, refetch,
+    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, opened: !!full, error, resultsError: now ? query.error : null, read: readCurrent, whenCurrent, inTurn, refetch,
     waiting: !current && !error,
   };
 }

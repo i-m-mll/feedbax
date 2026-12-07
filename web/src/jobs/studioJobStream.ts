@@ -2,9 +2,11 @@ import {
   StudioEventResetSchema,
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
+  StudioPlanStepCompiledSchema,
   StudioProjectPlanChangedSchema,
   StudioProjectRevisionSchema,
   type StudioJobEvent,
+  type StudioPlanStepCompiled,
   type StudioProjectPlanChanged,
   type StudioProjectRevision,
 } from '@/generated/studioContracts';
@@ -37,6 +39,7 @@ type Broadcast =
   | { type: 'event'; event: StudioJobEvent; cursor: number }
   | { type: 'machines-changed' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
+  | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
   | { type: 'folder-revision'; revision: StudioProjectRevision }
   | { type: 'seen'; jobId: string };
 
@@ -205,6 +208,9 @@ class JobStreamHub {
       case 'project-plan-changed':
         this.toFolders(message, message.change.project_id);
         break;
+      case 'plan-step':
+        this.toFolders(message, message.compiled.project_id);
+        break;
       case 'folder-revision':
         this.toFolders({ type: 'folder-revision', revision: message.revision }, message.revision.project_id);
         break;
@@ -336,6 +342,9 @@ class JobStreamHub {
     }));
     stream.addEventListener('project_plan_changed', read((data) => {
       this.publish({ type: 'project-plan-changed', change: StudioProjectPlanChangedSchema.parse(data) });
+    }));
+    stream.addEventListener('plan_step', read((data) => {
+      this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data) });
     }));
     stream.addEventListener('machines_changed', () => {
       if (this.source === stream) this.publish({ type: 'machines-changed' });
