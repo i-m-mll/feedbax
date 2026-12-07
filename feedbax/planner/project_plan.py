@@ -1270,7 +1270,8 @@ class _ModelSource:
     evaluation_problem: ProjectDiagnostic | None = None
     evaluation_graph: GraphSpec | None = None
     evaluation_states: tuple[RetainedStateField, ...] = ()
-    evaluation_task: TrialSource | None = field(default=None, compare=False, repr=False)
+    evaluation_trial: _TrialInputs | None = field(default=None, compare=False, repr=False)
+    """What the Task the Model is evaluated with is prepared from; `_Compiler.evaluation_task` derives it."""
     trained: _TrainedSource | None = None
     unpaired: bool = False
     """The Train's Model, Task and Objective do not pair, so nothing evaluates what it would train."""
@@ -1794,7 +1795,17 @@ def _map_problem[T](
 
 
 @dataclass(frozen=True)
+class _TrialInputs:
+    """The arguments of `_Compiler.prepare_train_trial`."""
+
+    documents: TrialDocuments
+    verify_objective: bool
+    input_driver: InputDriver | None
+
+
+@dataclass(frozen=True)
 class _TrainPreparation:
+    trial: _TrialInputs = field(compare=False, repr=False)
     checkpoint_problem: RunProblem | None
     evaluation: GraphSpec | ProjectDiagnostic
     graph: GraphSpec
@@ -2249,7 +2260,7 @@ def _encode_row(
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_states=prepared.evaluation_states if isinstance(prepared, _TrainPreparation) else (),
-                evaluation_task=prepared.evaluation_task if isinstance(prepared, _TrainPreparation) else None,
+                evaluation_trial=prepared.trial if isinstance(prepared, _TrainPreparation) else None,
                 unpaired=isinstance(prepared, tuple),
                 stored_task=(read_payload(StoredTaskDocument, payload["task"]) if documents.task is not None else None),
             )
@@ -2315,7 +2326,7 @@ def _encode_row(
                         model_source,
                         evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                         evaluation_states=prepared.evaluation_states,
-                        evaluation_task=prepared.evaluation_task,
+                        evaluation_trial=prepared.trial,
                         evaluation_problem=replace(evaluation, document=model_source.document)
                         if isinstance(evaluation, ProjectDiagnostic) else None,
                     )
@@ -2528,10 +2539,11 @@ class ProjectPlanMemo:
         self._started = 0
         self._published = 0
 
-    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork]:
+    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork | None]:
+        """A ticket for a compile, and the work published under ``authority`` if any."""
         with self._lock:
             self._started += 1
-            return self._started, self._work if self._authority == authority else _PlanWork()
+            return self._started, self._work if self._authority == authority else None
 
     def _publish(self, ticket: int, authority: tuple[object, ...], work: _PlanWork) -> None:
         with self._lock:
@@ -3522,7 +3534,7 @@ class _Compiler:
                 None, documents.model, terminal.request_id,
                 evaluation_graph=evaluation if isinstance(evaluation, GraphSpec) else None,
                 evaluation_states=preparation.evaluation_states,
-                evaluation_task=preparation.evaluation_task,
+                evaluation_trial=preparation.trial,
                 evaluation_problem=evaluation if isinstance(evaluation, ProjectDiagnostic) else None,
             )
         source_models = (
@@ -3785,6 +3797,16 @@ class _Compiler:
         self.trial_preparations[identity] = prepared
         return prepared
 
+    def evaluation_task(self, source: _ModelSource) -> TrialSource | None:
+        """The Task ``source``'s Model is evaluated with, prepared again from its inputs unless this compile has."""
+        if (trial := source.evaluation_trial) is None:
+            return None
+        prepared = self.prepare_train_trial(
+            trial.documents, verify_objective=trial.verify_objective, input_driver=trial.input_driver,
+        )
+        assert isinstance(prepared, _TrainPreparation)
+        return prepared.evaluation_task
+
     def _prepare_train_trial(
         self, documents: TrialDocuments, verify_objective: bool, input_driver: InputDriver | None,
     ) -> _TrainPreparation | tuple[Problem, ...]:
@@ -3838,7 +3860,7 @@ class _Compiler:
                 model_address=address,
             )
         return _TrainPreparation(
-            checkpoint_problem, evaluation, graph, product.lowered, product.retained_state_fields,
+            _TrialInputs(documents, verify_objective, input_driver), checkpoint_problem, evaluation, graph, product.lowered, product.retained_state_fields,
             product.execution.task,
         )
 
@@ -4506,7 +4528,7 @@ class _Compiler:
                         ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
                         row=key.row, variant=key.variant, model_address=problem.model_address,
                     ) for problem in objective.problems(documents.model, pairing, functions))
-            compiled_task = paired_task if paired_task is not None else model_source.evaluation_task
+            compiled_task = paired_task if paired_task is not None else self.evaluation_task(model_source)
             variables = compiled_task.interface.variables if compiled_task is not None else ()
             if paired_task is not None:
                 conditions, signals = paired_task.condition_ids, paired_task.interface.signals
@@ -6574,12 +6596,15 @@ def open_compiler(
     project: Project, readers: BaseReaders, registries: CompilerRegistries, previous: _PlanWork | None, *,
     source_runs: Iterable[RunKey] = (), retain_definitions: bool = True,
 ) -> _Compiler:
-    """A compiler that reuses ``previous`` work whose external reads still read the same, and records its own reads in
-    its work."""
+    """A compiler that reuses ``previous`` work whose external reads still read the same, and records in its work its
+    own reads and those of the work it reuses. The compiler's ``previous`` is ``previous`` exactly when it reuses it."""
     readers = replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()})
     if previous is not None and not same_plan_inputs(readers, previous.external_reads):
         previous = None
     readers, external_reads = observing_plan_inputs(readers)
+    if previous is not None:
+        for kind, reads in previous.external_reads.items():
+            external_reads[kind].update(reads)
     compiler = _Compiler(
         project, readers, source_runs, previous or _PlanWork(), registries.components, registries.functions,
         operations=registries.operations, python_tasks=registries.python_tasks,

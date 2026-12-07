@@ -39,6 +39,9 @@ class CompiledSteps:
 
 type CompiledListener = Callable[[CompiledSteps], None]
 
+type WorkKeeper = Callable[[_PlanWork, bool], None]
+"""Told, on the session's thread, of the work after each top-level step, and whether every step is compiled."""
+
 
 class SessionClosed(RuntimeError):
     """The session was closed before it compiled what a request waits for."""
@@ -74,12 +77,14 @@ class CompileSession:
 
     def __init__(
         self, open: Callable[[], _Compiler], *, listener: CompiledListener | None = None, background: bool = True,
+        keep: WorkKeeper | None = None,
     ) -> None:
         self.number = next(_numbers)
         """Distinguishes this session from every other in the process."""
         self._open = open
         self._compiler: _Compiler | None = None
         self._listener = listener
+        self._keep = keep
         self._lock = RLock()
         """Held while the compiler runs: by the session's thread for a step, by a request reading a definition."""
         self._changed = Condition()
@@ -235,10 +240,12 @@ class CompileSession:
             plan = compiler.snapshot(self.definition)
             work = compiler.work.copy()
             diagnostics = _attribute(compiler.diagnostics[start:], steps)
-            if len(compiler.runs) == len(compiler.order()):
+            if complete := len(compiler.runs) == len(compiler.order()):
                 compiler.trial_preparations.clear()
         if self._listener is not None:
             self._listener(CompiledSteps(self.number, steps, plan, diagnostics))
+        if self._keep is not None:
+            self._keep(work, complete)
         with self._changed:
             self._state.latest = plan
             self._state.published.update(dict.fromkeys(steps))

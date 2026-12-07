@@ -80,8 +80,10 @@ from feedbax.contracts.project_io import (
     text_project_settings_edit,
 )
 from feedbax.planner.compile_session import CompiledSteps, CompileSession, StepAt
+from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
-    CompilerRegistries, ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, _PlanWork, compile_project,
+    CompilerRegistries, ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, _Compiler, _PlanWork,
+    compile_project,
     open_compiler, project_variants, same_plan_inputs,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
@@ -624,15 +626,18 @@ class SavedPlanMemo(ProjectPlanMemo):
 
     def __init__(
         self, listener: SettledStepsListener | None = None, started: WeakSet[CompileSession] | None = None,
+        kept: KeptProject | None = None,
     ) -> None:
         super().__init__()
+        self.kept = kept
+        """The project's work kept on disk, which a session starts from when this process has none."""
         self.lock = Lock()
         self.started: WeakSet[CompileSession] = WeakSet() if started is None else started
         """Every session the memo started that is still running or held, which closing the application closes."""
         self.listener = listener
         self.sessions: OrderedDict[tuple[object, ...], _SavedSession] = OrderedDict()
 
-    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork]:
+    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork | None]:
         ticket, work = super()._begin(authority)
         return ticket, self._latest_work(authority) or work
 
@@ -645,7 +650,7 @@ class SavedPlanMemo(ProjectPlanMemo):
 
     def session(
         self, stamp: tuple[object, ...], readers: BaseReaders,
-        start: Callable[[Callable[[], _PlanWork]], CompileSession], authority: tuple[object, ...],
+        start: Callable[[Callable[[], _PlanWork | None]], CompileSession], authority: tuple[object, ...],
     ) -> CompileSession:
         """The session for ``stamp`` while every input it read reads the same, else a new one, which starts from the
         work of the session before it or of the latest preview."""
@@ -663,7 +668,7 @@ class SavedPlanMemo(ProjectPlanMemo):
                 predecessor = None
             ticket, work = ProjectPlanMemo._begin(self, authority)
 
-            def previous() -> _PlanWork:
+            def previous() -> _PlanWork | None:
                 return (predecessor.session.work() if predecessor is not None else None) or work
 
             session = start(previous)
@@ -825,15 +830,26 @@ def _saved_session(
     )
     memo = memo if memo is not None else SavedPlanMemo()
     listener = memo.listener
+    kept = memo.kept
 
     def told(compiled: CompiledSteps) -> None:
         assert listener is not None
         listener(*settle.steps(compiled))
 
-    def start(previous: Callable[[], _PlanWork]) -> CompileSession:
+    def start(previous: Callable[[], _PlanWork | None]) -> CompileSession:
+        def open() -> _Compiler:
+            work = previous()
+            if kept is not None:
+                kept.bind(text.root)
+                if work is None:
+                    work = kept.read()
+            compiler = open_compiler(text.project, readers, registries, work)
+            if kept is not None and compiler.previous is not work:
+                kept.restart()
+            return compiler
+
         return CompileSession(
-            lambda: open_compiler(text.project, readers, registries, previous()),
-            listener=told if listener is not None else None,
+            open, listener=told if listener is not None else None, keep=kept.keep if kept is not None else None,
         )
 
     return settle, memo.session(stamp, readers, start, authority)
@@ -1315,8 +1331,11 @@ class ProjectFolder:
         synthesis_methods: SynthesisMethodRegistry | None = None,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
+        compile_cache: Path | None = None,
     ) -> None:
+        """``compile_cache`` is the folder where compile work is kept for a later process; without it none is."""
         self.root = root.resolve()
+        self._kept = KeptCompiles(compile_cache) if compile_cache is not None else None
         self.packages = packages
         self._local_folder = local_folder
         self.operations = operations
@@ -1334,7 +1353,10 @@ class ProjectFolder:
         self._step_listeners: list[SettledStepsListener] = []
         self._sessions: WeakSet[CompileSession] = WeakSet()
         self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
-            lambda _project_id: SavedPlanMemo(self._steps_compiled, self._sessions),
+            lambda project_id: SavedPlanMemo(
+                self._steps_compiled, self._sessions,
+                self._kept.project(project_id) if self._kept is not None else None,
+            ),
         )
         self._plan_memos_lock = Lock()
         self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
@@ -1357,6 +1379,8 @@ class ProjectFolder:
         this returns."""
         for session in list(self._sessions):
             session.close()
+        if self._kept is not None:
+            self._kept.flush()
 
     def plan_memo(self, project_id: str) -> SavedPlanMemo:
         """The project's one memo, whose lock makes requests that arrive together share a compile."""

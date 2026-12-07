@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from feedbax.home import HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE, home_directory
+from feedbax.home import (
+    COMPILE_CACHE_VARIABLE, HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE, home_directory,
+)
 
 RELEASE_SCHEMA = "feedbax.desktop.release.v1"
 SERVICE_PROTOCOL = 1
@@ -118,6 +120,7 @@ class AppPaths:
                 WEB_DATA_VARIABLE: str(self.web),
                 TRAJECTORIES_VARIABLE: str(self.state / "trajectories"),
                 HOST_ROOT_VARIABLE: str(self.host),
+                COMPILE_CACHE_VARIABLE: str(self.cache / "compiled"),
             },
             FEEDBAX_EXPERIMENTS_CONFIG_DIR=str(self.config),
             FEEDBAX_RUNS_DIR=str(self.workspace / "runs"),

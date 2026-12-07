@@ -81,12 +81,13 @@ class ProjectFolderService(ProjectFolder):
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
         opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
+        compile_cache: Path | None = None,
     ) -> None:
         super().__init__(
             root, operations=operations, components=components, functions=functions,
             python_tasks=python_tasks, figure_templates=figure_templates, training_methods=training_methods,
             synthesis_methods=synthesis_methods,
-            load_examples=load_examples, packages=packages,
+            load_examples=load_examples, packages=packages, compile_cache=compile_cache,
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
