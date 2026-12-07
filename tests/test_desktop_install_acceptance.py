@@ -3,7 +3,7 @@
 Both releases are fixture `accept`, built from HEAD with build numbers 1 and 2. `FEEDBAX_ACCEPTANCE_FIRST_RELEASE`
 names a release directory (archive and receipt) to install first instead, such as a build of the commit before a
 change to the installer, so that the test also retires a launcher from before the change. Builds are kept in
-`~/.cache/feedbax-acceptance` by commit and build number. Releases are signed with deploy's identity: launchd
+`~/.cache/feedbax-acceptance` by commit and build number, and reused while the app's inputs are unchanged. Releases are signed with deploy's identity: launchd
 refuses to start an ad-hoc signed background item registered again over an earlier one. Run with `-s` to see the
 measured times.
 """
@@ -61,13 +61,18 @@ def _git(*args: str) -> str:
 
 
 def _build(build_number: int) -> Release:
-    """Build fixture `accept` from HEAD, or reuse that build."""
+    """Build fixture `accept` from HEAD, or reuse a build of a commit with the same app inputs."""
     deploy = importlib.import_module("deploy")
     if _git("status", "--porcelain"):
         pytest.fail("the acceptance builds its releases from HEAD and needs a clean checkout")
+    for built in sorted((CACHE / "releases").glob(f"*-{build_number}")):
+        commit = built.name.rpartition("-")[0]
+        same = subprocess.run(
+            ["git", "diff", "--quiet", commit, "HEAD", "--", *deploy.APP_INPUTS], cwd=ROOT, timeout=30,
+        ).returncode == 0
+        if same and (built / "receipt.json").is_file():
+            return Release(built)
     release = Release(CACHE / "releases" / f"{_git('rev-parse', 'HEAD')}-{build_number}")
-    if (release.directory / "receipt.json").is_file():
-        return release
     if release.directory.exists():
         install._discard_stage(release.directory)
     inputs = deploy.Inputs.resolve(ROOT, CACHE / "inputs")
