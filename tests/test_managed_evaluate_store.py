@@ -35,6 +35,11 @@ from tests.support.store_damage import writable_store_object
 PROJECT = "evaluate-store"
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def _trained(host, tmp_path, monkeypatch):
     """A saved project whose Train has succeeded on `host`."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -330,7 +335,6 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         from feedbax.jobs import JobConflict
         from feedbax.persistence.store_damage import read_damage
 
-        restart(host)
         reopened = ImmutableArtifactBlobProvider(plan.store_path)
         assert read_damage(reopened, states.content.sha256) is not None
         requests = {runs["train"].request_id, runs["evaluate"].request_id}

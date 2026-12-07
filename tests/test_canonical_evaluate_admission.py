@@ -117,9 +117,10 @@ def test_managed_plan_resolves_task_owned_trial_ids():
     assert any(problem.step == "baseline" and problem.path == "payload.params.trial_set" for problem in plan.diagnostics)
 
 
-def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(host, tmp_path, monkeypatch):
+def test_saved_evaluate_scores_its_own_objective_on_the_train_checkpoint(inline_host, tmp_path, monkeypatch):
     from tests.test_document_train_pair import authored_documents, document_project
 
+    host = inline_host
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     registry = new_application_registry_bundle()
@@ -200,6 +201,10 @@ def test_stating_an_objective_is_a_new_request_of_the_evaluate_alone(tmp_path):
     assert {key.step for key in warm if warm[key] != before[key]} == {"baseline"}
 
 
+@pytest.mark.round(
+    "An Evaluate must wait for its Train on a real Host, read that Train's checkpoint, and keep its admission"
+    " across a restart of that Host."
+)
 def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -591,15 +596,12 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert "payload.params.seed" in stale.reason
 
 
-def test_saved_raw_state_refuses_undeclared_registered_owner(host, tmp_path, monkeypatch):
+def test_saved_raw_state_refuses_undeclared_registered_owner(tmp_path):
     from tests.test_document_train_pair import authored_documents, document_project
 
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
     project = "unsupported-owner"
-    registry = jobs.registries
+    registry = new_application_registry_bundle()
     definition = document_project(authored_documents())
     _save_project(folders, project, Project.model_validate(definition))
     reviewed = folders.read_plan(project, revision=None)

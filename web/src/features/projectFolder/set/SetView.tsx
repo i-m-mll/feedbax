@@ -66,7 +66,7 @@ export interface SetViewModel {
   /** Goes to a step's use of the Set from the Set's Steps. */
   readonly goToStep: (step: string) => void;
   /** Opens the Model view on a part an entry changes, scoped to that entry. */
-  readonly openChange?: (entry: string, change: StudioSetChange) => void;
+  readonly openChange?: (entry: string, change: ModelChange) => void;
   /** The Model values a trial of the step starts from, which an entry's variables can initialize; none off a trial step. */
   readonly resets?: readonly StudioTrialReset[];
 }
@@ -101,6 +101,9 @@ function expressionField(id: string, label: string, value: AuthoredExpressionVal
     reason: reason ?? undefined,
   };
 }
+
+/** A change of a part of the Model, which the Model view opens on; a change of training has no such part. */
+export type ModelChange = StudioSetChange & { readonly address: NonNullable<StudioSetChange['address']> };
 
 const changeLetters: Readonly<Record<StudioSetChange['mark'], ChangeLetter>> = { added: 'A', changed: 'M', removed: 'D' };
 
@@ -361,15 +364,17 @@ function AlterName({ change, measured = false }: { change: StudioSetChange; meas
   return <>
     <ChangeMark letter={changeLetters[change.mark]} tip={studioName(change.mark)} />
     <span className="truncate">{change.name}</span>
+    {change.value != null && <span className="shrink-0 text-shell-muted">{change.value}</span>}
     {change.between_runs && <span className="shrink-0 text-shell-muted"><StudioName id="betweenRuns" /></span>}
     {change.problem && (measured ? <span className="inline-flex size-[1.5em] shrink-0" /> : <FieldProblem reason={change.problem} />)}
   </>;
 }
 
 /** One change of an entry, which opens the Model view on the part it changes. */
-function AlterItem({ change, open }: { change: StudioSetChange; open?: (change: StudioSetChange) => void }) {
+function AlterItem({ change, open }: { change: StudioSetChange; open?: (change: ModelChange) => void }) {
+  const { address } = change;
   return <li className="flex min-w-0 items-center gap-1">
-    {open ? <Button variant="bare" size="content" className="flex min-w-0 items-center gap-1" onClick={() => open(change)}>
+    {open && address ? <Button variant="bare" size="content" className="flex min-w-0 items-center gap-1" onClick={() => open({ ...change, address })}>
       <AlterName change={change} />
     </Button> : <AlterName change={change} />}
   </li>;
@@ -390,12 +395,12 @@ function fittingItems(available: number, gap: number, widths: readonly number[],
  * Every change the entry makes to the Model, on one line: the changes that fit, and a count of the rest whose tip
  * lists them. The first change always shows, cut short where it alone does not fit.
  */
-function Alters({ entry, open }: { entry: StudioSetViewEntry; open?: (change: StudioSetChange) => void }) {
+function Alters({ entry, open }: { entry: StudioSetViewEntry; open?: (change: ModelChange) => void }) {
   const changes = entry.changes ?? [];
   const line = useRef<HTMLUListElement>(null);
   const ruler = useRef<HTMLDivElement>(null);
   const [fitting, setFitting] = useState(changes.length);
-  const signature = changes.map(({ name, mark, between_runs, problem }) => [name, mark, between_runs, problem].join('\u0000')).join('\u0001');
+  const signature = changes.map(({ name, value, mark, between_runs, problem }) => [name, value, mark, between_runs, problem].join('\u0000')).join('\u0001');
   useLayoutEffect(() => {
     const node = line.current;
     const measure = ruler.current;

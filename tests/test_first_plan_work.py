@@ -1,6 +1,8 @@
 """The work of compiling a project for the first time, and what its parts can share without changing a value."""
 
 from collections import Counter
+from importlib import metadata
+from pathlib import Path
 
 import jax
 import numpy as np
@@ -96,6 +98,27 @@ def test_a_compile_decodes_no_request(monkeypatch):
         plan = compile_project(project)
         assert not plan.diagnostics
         assert any(isinstance(run, PlannedRun) and run.kind == "evaluate" for run in plan.runs)
+
+
+def test_compiling_an_unchanged_project_again_resolves_no_path_and_scans_no_distribution(monkeypatch):
+    """Every Studio replan and every job compiles; each repeat of these reads the disk for nothing."""
+    project = populated_project(SMALL)
+    assert not compile_project(project).diagnostics
+    counts = Counter()
+    resolve, entry_points = Path.resolve, metadata.entry_points
+
+    def resolving(self, *args, **kwargs):
+        counts["resolved"] += 1
+        return resolve(self, *args, **kwargs)
+
+    def scanning(*args, **kwargs):
+        counts["scanned"] += 1
+        return entry_points(*args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolving)
+    monkeypatch.setattr(metadata, "entry_points", scanning)
+    assert not compile_project(project).diagnostics
+    assert not counts
 
 
 def _task(variable_type, value):

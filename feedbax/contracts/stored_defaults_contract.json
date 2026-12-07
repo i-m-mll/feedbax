@@ -1723,7 +1723,8 @@
     "member_label": null,
     "task_variables": {},
     "task_links": {},
-    "differences": {}
+    "differences": {},
+    "training": {}
   },
   "feedbax.contracts.stored_model.StoredCompositeComponent": {
     "substeps": 1,

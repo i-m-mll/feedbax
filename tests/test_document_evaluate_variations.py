@@ -48,6 +48,11 @@ from tests.test_model_document_plan import (
 )
 
 
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 def test_saved_addressed_condition_restores_document_train_model(host, tmp_path, authored):  # noqa: F811
     registry = new_application_registry_bundle()
     jobs = JobService(host, registry)

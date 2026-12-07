@@ -19,6 +19,12 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 _RESULT = semantic_key("model", "output", (), boundary_signal_port((), "outputs", "result").to_text())
 
 

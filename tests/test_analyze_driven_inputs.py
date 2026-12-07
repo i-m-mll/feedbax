@@ -56,7 +56,7 @@ def test_plan_refuses_a_driven_input_that_the_task_also_drives():
     )
     plan = compile_project(Project.model_validate(_project(task_drives=True)), operations=operations)
     (problem,) = [problem for problem in plan.diagnostics if problem.step == "analyze"]
-    assert "Driven rollout and the Task both drive Model input" in problem.detail
+    assert (problem.element, problem.path) == ("probe", "payload.operations.probe.inputs.task")
     plan = compile_project(Project.model_validate(_project(task_drives=False)), operations=operations)
     assert not plan.diagnostics, plan.diagnostics
 
@@ -65,7 +65,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     """Train and analyze ``raw`` through `feedbax run`; the Store and the Analyze job's receipt."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host = request.getfixturevalue("private_host")
+    host = request.getfixturevalue("inline_host")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"

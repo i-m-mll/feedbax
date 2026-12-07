@@ -1,5 +1,7 @@
 """Choose exact Train products by final metrics through saved Plan and Host."""
 
+import pytest
+
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.jobs import JobStatus
 from feedbax.contracts.project import Project
@@ -15,6 +17,11 @@ from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_update_series import definition
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path, monkeypatch):

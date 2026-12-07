@@ -7,12 +7,9 @@ import json
 import os
 import secrets
 import shutil
-import signal
 import socket
 import sqlite3
-import subprocess
 import sys
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,10 +19,9 @@ from feedbax.contracts.execution_target import HostRuntime
 from feedbax.host import jax_cache, live_evaluate
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.persistence.completion import CompletionFileError
-from feedbax.host.io import JAX_CACHE_ENV, OWNER_ENV, TOKEN_ENV, encode, private_directory, socket_path, write_json
-from feedbax.host.launcher import command
+from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, write_json
+from feedbax.host.executor import Executor, ProcessExecutor
 from feedbax.host.platform import FileChanges, ProcessExit, local_filesystem
-from feedbax.host.process import verify
 from feedbax.host.protocol import (
     HANG_SECONDS, LIGHT_ENTRYPOINT, LIVE_STATES, MAX_RPC_BYTES, VERSION, HostError, JsonObject,
     SessionCloseClaim, SessionStatus,
@@ -51,7 +47,7 @@ _SESSION_READS = {
 
 @dataclass(slots=True)
 class Worker:
-    process: subprocess.Popen
+    pid: int
     token: str
     control: socket.socket
     profile_key: str
@@ -81,7 +77,12 @@ def _runtime_inventory() -> HostRuntime:
 
 class Host:
     def __init__(
-        self, root: Path, *, required_expiry_ms: int | None = None, idle_exit_seconds: float = IDLE_EXIT_SECONDS,
+        self,
+        root: Path,
+        *,
+        required_expiry_ms: int | None = None,
+        idle_exit_seconds: float = IDLE_EXIT_SECONDS,
+        executor: Executor | None = None,
     ):
         self.root = private_directory(root)
         identity = os.stat(root)
@@ -107,6 +108,7 @@ class Host:
         self.deliveries = private_directory(root / "deliveries")
         self.worker_root = private_directory(root / "workers")
         self.cache = jax_cache.directory_for_host(root)
+        self.executor = executor if executor is not None else ProcessExecutor(self.cache)
         self.store = Store(root / "host.sqlite")
         self.stream_id: str | None = None
         if self.session is not None:
@@ -146,7 +148,6 @@ class Host:
         self.force_started: dict[str, float] = {}
         self.identity_errors: set[str] = set()
         self.publication_errors: dict[str, str] = {}
-        self.power: subprocess.Popen | None = None
         self.last_clock_delta = time.time() - time.monotonic()
         self.idle_exit_seconds = idle_exit_seconds
         self.last_used = time.monotonic()
@@ -199,39 +200,15 @@ class Host:
     def _spawn(self, key: str, profile: dict) -> Worker:
         token = secrets.token_hex(16)
         profile_dir = private_directory(self.worker_root / token)
-        profile_path = profile_dir / "profile.json"
-        write_json(profile_path, profile)
-        env = dict(os.environ, **profile["env"])
-        env.update(
-            {
-                TOKEN_ENV: token,
-                "PYTHONUNBUFFERED": "1",
-                JAX_CACHE_ENV: str(self.cache),
-            }
-        )
         ours, theirs = socket.socketpair()
         try:
-            with (profile_dir / "startup.log").open("ab") as startup:
-                process = subprocess.Popen(
-                    command(
-                        profile["interpreter"], "launcher", str(theirs.fileno()), str(profile_path)
-                    ),
-                    cwd=profile["cwd"],
-                    env=env,
-                    start_new_session=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=startup,
-                    stderr=startup,
-                    pass_fds=(theirs.fileno(),),
-                )
+            pid = self.executor.start(profile, profile_dir, token, theirs)
         except BaseException:
             ours.close()
             shutil.rmtree(profile_dir)
             raise
-        finally:
-            theirs.close()
-        worker = Worker(process, token, ours, key, profile_dir, profile["runtime_owner"])
-        self.workers[process.pid] = worker
+        worker = Worker(pid, token, ours, key, profile_dir, profile["runtime_owner"])
+        self.workers[pid] = worker
         self.loop.add_reader(ours.fileno(), self._worker_ready, worker)
         return worker
 
@@ -353,20 +330,20 @@ class Host:
                 self._close_control(worker)
                 now = time.monotonic()
                 if worker.retiring_since is None or now - worker.retiring_since >= TERM_GRACE:
-                    sent, _ = self._signal_group(
-                        worker.process.pid, worker.token, escalate=worker.retiring_since is not None,
+                    sent, _ = self.executor.signal(
+                        worker.pid, worker.token, escalate=worker.retiring_since is not None,
                     )
                     if sent and worker.retiring_since is None:
                         worker.retiring_since = now
             elif worker.job_id not in jobs:
-                self._signal_group(worker.process.pid, worker.token, escalate=True)
+                self.executor.signal(worker.pid, worker.token, escalate=True)
         groups = self.retiring_groups.get(runtime, {})
         for pid, token in tuple(groups.items()):
-            verdict, _ = verify(pid, token)
+            verdict, _ = self.executor.verify(pid, token)
             if verdict == "gone":
                 del groups[pid]
             elif verdict == "verified" and not jobs:
-                self._signal_group(pid, token, escalate=True)
+                self.executor.signal(pid, token, escalate=True)
         if jobs or remaining or groups:
             return {"status": "settling", "jobs": jobs}
         self.retiring_groups.pop(runtime, None)
@@ -429,10 +406,10 @@ class Host:
         self.wake.set()
 
     def _end_all_workers(self) -> None:
-        groups = {worker.process.pid: worker.token for worker in self.workers.values()}
+        groups = {worker.pid: worker.token for worker in self.workers.values()}
         groups.update((row["worker_pid"], row["worker_token"]) for row in self.store.active())
         for pid, token in groups.items():
-            self._signal_group(pid, token, escalate=True)
+            self.executor.signal(pid, token, escalate=True)
 
     @staticmethod
     def _runtime(data: dict) -> str | None:
@@ -556,7 +533,7 @@ class Host:
             self.store.db.execute(
                 """UPDATE jobs SET state='assigned', delivery=?, worker_pid=?, worker_token=?,
                    event_offset=0, stdout_offset=0, stderr_offset=0 WHERE id=?""",
-                (delivery, worker.process.pid, worker.token, row["id"]),
+                (delivery, worker.pid, worker.token, row["id"]),
             )
             if not worker.ready:
                 data = {"phase": "importing" if launch["warm_entrypoint"] else "starting"}
@@ -707,23 +684,12 @@ class Host:
         started = self.force_started.get(job_id)
         if started is not None and now - started < TERM_GRACE:
             return
-        sent, error = self._signal_group(row["worker_pid"], row["worker_token"], escalate=started is not None)
+        sent, error = self.executor.signal(row["worker_pid"], row["worker_token"], escalate=started is not None)
         if error is not None and job_id not in self.identity_errors:
             self.identity_errors.add(job_id)
             self.store.append(row, "log", {"stream": "host", "line": error})
         if sent:
             self.force_started[job_id] = now if started is None else started
-
-    @staticmethod
-    def _signal_group(pid: int, token: str, *, escalate: bool) -> tuple[bool, str | None]:
-        verdict, error = verify(pid, token)
-        if verdict != "verified":
-            return False, error
-        try:
-            os.killpg(pid, signal.SIGKILL if escalate else signal.SIGTERM)
-        except ProcessLookupError:
-            return False, None
-        return True, None
 
     def _lost_worker(self, row: sqlite3.Row, paths: dict[str, Path], *, recovering: bool) -> None:
         log = paths["event_log"]
@@ -782,9 +748,9 @@ class Host:
             self._tail_output(current, paths)
             self._deliver_stop(current, paths)
             worker = self.workers.get(row["worker_pid"])
-            if worker is not None and worker.process.poll() is None and not recovering:
+            if worker is not None and not self.executor.exited(worker.pid) and not recovering:
                 return
-            verdict, error = verify(row["worker_pid"], row["worker_token"])
+            verdict, error = self.executor.verify(row["worker_pid"], row["worker_token"])
             if recovering and not paths["event_log"].exists():
                 self._lost_worker(current, paths, recovering=True)
             elif verdict == "gone":
@@ -792,27 +758,6 @@ class Host:
             elif verdict == "unverifiable" and row["id"] not in self.identity_errors:
                 self.identity_errors.add(row["id"])
                 self.store.append(row, "log", {"stream": "host", "line": error})
-
-    def _power_assertion(self, active: bool) -> None:
-        if sys.platform != "darwin":
-            return
-        if active and (self.power is None or self.power.poll() is not None):
-            self.power = subprocess.Popen(
-                ["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())],
-                start_new_session=True,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        elif not active and self.power is not None:
-            if self.power.poll() is None:
-                self.power.terminate()
-                try:
-                    self.power.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    self.power.kill()
-                    self.power.wait(timeout=1)
-            self.power = None
 
     def _tick(self, *, recovering: bool = False) -> None:
         for stopped in self.store.db.execute(
@@ -825,9 +770,9 @@ class Host:
                 stop.parent.mkdir(parents=True, exist_ok=True)
                 write_json(stop, {"job_id": stopped["id"]})
         for pid, worker in tuple(self.workers.items()):
-            if worker.process.poll() is not None:
+            if self.executor.exited(pid):
                 self._close_control(worker)
-                if verify(pid, worker.token)[0] != "gone":
+                if self.executor.verify(pid, worker.token)[0] != "gone":
                     continue
                 self.workers.pop(pid)
                 if worker.served == 0:
@@ -877,7 +822,7 @@ class Host:
             key: value for key, value in self.force_started.items() if key in live_ids
         }
         self.identity_errors.intersection_update(live_ids)
-        self._power_assertion(bool(running))
+        self.executor.hold_awake(bool(running))
         delta = time.time() - time.monotonic()
         if delta - self.last_clock_delta > 2:
             with self.store.db:
@@ -1136,7 +1081,7 @@ class Host:
                 self.wake.set()
 
     async def run(self) -> None:
-        threading.Thread(target=jax_cache.evict, args=(self.cache,), name="jax-cache-evict", daemon=True).start()
+        jax_cache.evict_in_background(self.cache)
         self.address.unlink(missing_ok=True)
         self._watch_owner()
         server = await asyncio.start_unix_server(self._accept, str(self.address), limit=MAX_RPC_BYTES)
@@ -1154,20 +1099,23 @@ class Host:
                     for connection in tuple(self.connections):
                         connection.transport.abort()
         finally:
-            self.file_changes.close()
-            for worker in self.workers.values():
-                self._close_control(worker)
-                if worker.job_id is None:
-                    # An idle or still-importing pool worker holds no job; it would otherwise
-                    # outlive this Host until its import finished.
-                    self._signal_group(worker.process.pid, worker.token, escalate=True)
-            if self.owner_exit is not None:
-                self.loop.remove_reader(self.owner_exit.fileno())
-                self.owner_exit.close()
-            if self._abandonment() is not None:
-                # Nothing will recover the jobs of an abandoned Host.
-                self._end_all_workers()
-            self._power_assertion(False)
-            self.address.unlink(missing_ok=True)
-            self.store.db.close()
-            self.lock.close()
+            try:
+                self.file_changes.close()
+                for worker in self.workers.values():
+                    self._close_control(worker)
+                    if worker.job_id is None:
+                        # An idle or still-importing pool worker holds no job; it would otherwise
+                        # outlive this Host until its import finished.
+                        self.executor.signal(worker.pid, worker.token, escalate=True)
+                if self.owner_exit is not None:
+                    self.loop.remove_reader(self.owner_exit.fileno())
+                    self.owner_exit.close()
+                if self._abandonment() is not None:
+                    # Nothing will recover the jobs of an abandoned Host.
+                    self._end_all_workers()
+                self.executor.hold_awake(False)
+                self.address.unlink(missing_ok=True)
+            finally:
+                # A failed shutdown step must not leave the root held against the next Host.
+                self.store.db.close()
+                self.lock.close()

@@ -25,6 +25,11 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
 
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
 _SYNTHESIS = RunKey("default", "synthesize-controller", "default")
 _EVALUATE = RunKey("default", "controller-reaches", "default")
 _CONTROLLER = ModelAddress.from_authored_text("component.controller")

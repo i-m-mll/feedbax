@@ -5,12 +5,11 @@ from __future__ import annotations
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from functools import partial
-import os
 from collections.abc import Callable, Iterator, Sequence
 from hashlib import sha256
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+from feedbax.host.delivery import current_delivery
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord, ContentTreeRef
 from feedbax.contracts.base import ArtifactRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -819,17 +818,15 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
 
 
 def main(argv: Sequence[str]) -> int:
-    events = _Events(Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]))
+    delivery = current_delivery()
+    events = _Events(delivery.event_log)
     try:
         events.phase("binding")
         if argv:
             raise ValueError("Evaluate accepts the authored Host input document.")
-        job_id = os.environ["FEEDBAX_HOST_JOB_ID"]
-        stop = Path(os.environ["FEEDBAX_HOST_STOP_FILE"])
-        request = strict_model_validate_json(
-            BoundEvaluationJobInput,
-            Path(os.environ["FEEDBAX_HOST_INPUT"]).read_bytes()
-        )
+        job_id = delivery.job_id
+        stop = delivery.stop_file
+        request = strict_model_validate_json(BoundEvaluationJobInput, delivery.input.read_bytes())
         store = ImmutableArtifactBlobProvider(request.manifest_root)
         computation = EvaluationComputation()
         record_computation(computation.snapshot)

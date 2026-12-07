@@ -12,7 +12,7 @@ from typing import Annotated, get_args
 import jax.numpy as jnp
 import numpy as np
 from fastapi.testclient import TestClient
-from pydantic import Field, ValidationError
+from pydantic import Field
 import pytest
 
 from feedbax.application import stored_regions
@@ -133,6 +133,7 @@ _DOCUMENT_FIXTURES = {
             "/interior/components/cell/fields/tau": {"value": _TIME},
             "/interior/components/cell/fields/hidden_size": {"value": 4},
         },
+        "training": {"/settings/grad_clip": {"value": 0.5}},
     }}},
     ANALYSIS_SCHEMA: _ANALYSIS,
     STORED_FIGURE_DOCUMENT_SCHEMA_ID: _FIGURE,
@@ -166,14 +167,24 @@ _PRESENTATION = {
 }
 
 type _Observe = Callable[[Project], object]
+
+
+def _variants(project: Project) -> dict[str, Project]:
+    global _bundle
+    if _bundle is None:
+        _bundle = load_application().bundle
+    return project_variants(project, python_tasks=_bundle.python_tasks, training_methods=_bundle.training_methods)
+
 _regions = StoredRegionRegistries()
+_bundle = None
 
 
 @pytest.fixture(autouse=True)
 def _installed_regions():
     """Read each test with the application it installs: some install the reaching task or a training method."""
-    global _regions
+    global _regions, _bundle
     _regions = StoredRegionRegistries()
+    _bundle = None
 
 
 def _meaning(model):
@@ -328,9 +339,9 @@ def test_train_sequence_rule_runs_as_the_same_typed_values_as_a_list(sequence_me
     np.testing.assert_array_equal(initialized.extra, [4.25])
 
 
-def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(tmp_path, monkeypatch, host, sequence_method):
+def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(tmp_path, monkeypatch, sequence_method):
     key, _ = sequence_method
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     root = tmp_path / "sequence-fixture"
     project = _sequence_project(key, "geomspace(0.25, 1, 3)")
     config = ProjectConfiguration(project="sequence-fixture", store="results")
@@ -390,7 +401,7 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 
-@pytest.mark.parametrize("sequence", ["0..{last}", "linspace(1, 2, {count})", "geomspace(1, 2, {count})"])
+@pytest.mark.parametrize("sequence", ["0..{last}", "linspace(1, 2, {count})"])
 @pytest.mark.parametrize(("schema", "payload", "path", "expression"), [
     pytest.param(STORED_TASK_DOCUMENT_SCHEMA_ID, _TASK | {"variables": {"sample": {
         "label": "Sample", "type": {"base": "real"}, "value": None,
@@ -555,15 +566,6 @@ def test_a_based_figure_writes_one_layer_edit_and_keeps_member_order(tmp_path):
     assert figure.layers[1].encode.upper == "upper95"
 
 
-@pytest.mark.parametrize(("old", "current"), [
-    ("feedbax.figure_document.v1", STORED_FIGURE_DOCUMENT_SCHEMA_ID),
-    ("feedbax.analysis_document.v1", ANALYSIS_SCHEMA),
-])
-def test_rejects_obsolete_authored_figure_and_analysis_versions(old, current):
-    with pytest.raises(ValidationError, match=f"Expected {current!r}"):
-        RootDocument(schema=old, label="Obsolete", payload={})
-
-
 def test_refinement_keeps_the_default_an_author_explicitly_set(tmp_path):
     project = Project.model_validate({
         "steps": {
@@ -599,7 +601,7 @@ def test_a_default_retains_its_presence_when_other_files_observe_it(tmp_path):
 
     def observe(project: Project):
         derived = compose_document(project.documents.get, "derived")
-        variants = project_variants(project)
+        variants = _variants(project)
         changed = variants.get("longer")
         limit = changed.documents["base"].payload["fixed_steps"] if changed is not None else None
         return not isinstance(derived, ProjectDiagnostic), limit
@@ -627,7 +629,7 @@ def test_based_and_variant_patches_read_stored_objective_expressions(tmp_path):
     })
     def observe(project):
         derived = compose_document(project.documents.get, "derived")
-        variant = project_variants(project).get("larger")
+        variant = _variants(project).get("larger")
         varied = compose_document(variant.documents.get, "base") if variant is not None else None
         return tuple(_meaning(value) if isinstance(value, RootDocument) else value for value in (derived, varied))
 

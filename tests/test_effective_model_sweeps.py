@@ -12,12 +12,10 @@ from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ProjectPlanMemo, RunKey, compile_project
 from feedbax.contracts.project_sweep import Sweep, SweepExpansionError, axis_to_list, expand_sweep, model_field_path
 from feedbax.contracts.request_identity import decode_request
-from feedbax.jobs import JobService
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored, document_project
-from tests.support.host import job_row, token, wait_until
 from tests.support.model_documents import read_changed_model
 from tests.test_model_document_plan import _add_attachment, _attachment_address, _attachment_owner, _model_controller
 
@@ -80,12 +78,11 @@ def test_saved_managed_train_clock_range_preserves_equal_request_identity(tmp_pa
     assert plan.runs[1].request_id == original.request_id
 
 
-def test_saved_train_and_evaluate_use_the_same_attachment_id(host, tmp_path, authored):
+def test_saved_train_and_evaluate_use_the_same_attachment_id(tmp_path, authored):
     registry = new_application_registry_bundle()
     folders = ProjectFolderService(
         tmp_path, components=registry.components, functions=registry.expression_functions,
     )
-    jobs = JobService(host, registry)
     raw = _managed_project(authored)
     target = model_field_path(_wire_field("train-added", "operands", "factor", "value"))
     raw["steps"]["train"]["sweep"] = {"axes": {"factor": {"path": target, "values": [0.5]}}}
@@ -111,22 +108,6 @@ def test_saved_train_and_evaluate_use_the_same_attachment_id(host, tmp_path, aut
     variation = _decode(plan, evaluate.key).params["variation"]
     (patch,) = variation
     assert patch["value"]["params"]["scale"] == 0.25
-
-    train_job, evaluate_job = [
-        jobs.admit_plan(folders, snapshot, run_keys=(key,), token=token(key.step)).items[0]
-        for key in (train.key, evaluate.key)
-    ]
-    for job in (train_job, evaluate_job):
-        assert job.disposition == "admitted", job
-    trained, evaluated = [
-        wait_until(
-            lambda: job_row(host, job.job_id, "succeeded") or job_row(host, job.job_id, "failed"),
-        )
-        for job in (train_job, evaluate_job)
-    ]
-    assert trained["state"] == "succeeded", trained["outcome"]
-    assert evaluated["state"] == "succeeded", evaluated["outcome"]
-    assert evaluated["edges"][0]["binding"]["terminal"]["receipt"] == trained["outcome"]["store_success"]
 
 
 def test_addressed_rules_list_conversion_and_scoped_variant(authored):

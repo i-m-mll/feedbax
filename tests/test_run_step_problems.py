@@ -2,12 +2,19 @@
 
 import json
 
+import pytest
+
 from feedbax.cli import main
 from feedbax.contracts.project import Project
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_light_run import _saved_light_definition
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatch, capsys):

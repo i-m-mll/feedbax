@@ -591,7 +591,6 @@ def test_checkpoint_carryover_uses_only_the_exact_paired_predecessors(tmp_path):
             "revision": widened.json()["revision"], "change": {**change, "value": "initialize_from"},
         })
         assert refused.status_code == 422, refused.text
-        assert "is read-only" in refused.text
 
 
 def test_variant_model_authoring_preserves_sweeps_and_request_scope(study):

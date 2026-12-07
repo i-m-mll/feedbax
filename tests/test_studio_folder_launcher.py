@@ -109,19 +109,27 @@ def test_an_opened_folder_has_a_stable_or_separate_origin_and_is_listed_until_re
     assert folder.is_dir()
 
 
-def _backend(scope, tmp_path, app: str) -> tuple[BackendProcess, int]:
+_SERVES_ITS_PID = """
+import os, socket, sys
+listener = socket.socket(fileno=int(sys.argv[1]))
+while True:
+    connection, _ = listener.accept()
+    connection.recv(65536)
+    body = str(os.getpid()).encode()
+    connection.sendall(b"HTTP/1.0 200 OK\\r\\nContent-Length: %d\\r\\n\\r\\n%s" % (len(body), body))
+    connection.close()
+"""
+
+
+def _backend(scope, tmp_path, source: str) -> tuple[BackendProcess, int]:
+    """A backend that runs `source` with the listener's descriptor, as Studio's launcher runs its backend."""
     listener = scope.enter_context(socket.socket())
     listener.bind(("127.0.0.1", 0))
-    command = [
-        "-B", "-m", "feedbax.web.serve", "--owner", str(os.getpid()), "--app", app,
-        "--frontend-port", "3108", "--rules", "http://127.0.0.1:9",
-    ]
+    listener.listen()
     fd = listener.fileno()
 
     def spawn():
-        process = subprocess.Popen(
-            [sys.executable, *command, "--fd", str(fd)], pass_fds=(fd,), process_group=0,
-        )
+        process = subprocess.Popen([sys.executable, "-c", source, str(fd)], pass_fds=(fd,), process_group=0)
         (tmp_path / "backend.pid").write_text(f"{process.pid}\n")
         return process
 
@@ -140,7 +148,7 @@ def _serving_pid(port: int) -> int | None:
 
 def test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket(scope, tmp_path):
     """Caught: a crashed backend leaves the page at Service unreachable for good, while the launcher lives."""
-    backend, port = _backend(scope, tmp_path, "tests.support.pid_app:app")
+    backend, port = _backend(scope, tmp_path, _SERVES_ITS_PID)
     supervising = ThreadPoolExecutor(1)
     scope.callback(supervising.shutdown, wait=False)
     supervising.submit(backend.wait)
@@ -150,8 +158,9 @@ def test_a_backend_killed_by_a_signal_is_started_again_on_the_same_socket(scope,
     restarted = wait_until(lambda: _serving_pid(port) not in {None, killed} and _serving_pid(port))
     assert (tmp_path / "backend.pid").read_text().strip() == str(restarted)
 
+
 def test_a_backend_that_exits_by_itself_ends_the_launcher_with_its_code(scope, tmp_path):
     """Caught: a backend that cannot start is restarted forever, or leaves a frontend serving nothing."""
-    backend, _ = _backend(scope, tmp_path, "tests.support.missing_app:app")
+    backend, _ = _backend(scope, tmp_path, "raise SystemExit(1)")
     with ThreadPoolExecutor(1) as supervising:
         assert supervising.submit(backend.wait).result(timeout=HANG_SECONDS) == 1

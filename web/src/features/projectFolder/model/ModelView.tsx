@@ -1842,16 +1842,18 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
 
   const outlineTrees = useRef(new Map<OutlineGroup, TreeHandle>());
   const problemCount = (address: ModelAddress) => modelProblems.filter((item) => holds(address, item.address)).length;
-  const entryChanges = useMemo(() => (entry?.projected?.changes ?? []).map((change): OutlineChange => {
+  const entryChanges = useMemo(() => (entry?.projected?.changes ?? []).flatMap((change): OutlineChange[] => {
+    // A change of training has no part of the Model to stand beside.
+    if (!change.address) return [];
     const { element } = change.address;
     const address = element.kind === 'field' ? at(change.address, element.parent) : change.address;
     const parts = [...change.attachment ? [studioName(change.attachment as StudioNameId)] : [], change.name,
       ...change.field?.length ? [change.field.join('.')] : []];
-    return { address, name: parts.join(' · '), trailing: <span className="flex shrink-0 items-center gap-1">
+    return [{ address, name: parts.join(' · '), trailing: <span className="flex shrink-0 items-center gap-1">
       {change.between_runs && <span className="text-shell-muted"><StudioName id="betweenRuns" /></span>}
       {change.problem && <FieldProblem reason={change.problem} />}
       <ChangeMark letter={entryLetters[change.mark]} tip={studioName(change.mark)} />
-    </span> };
+    </span> }];
   }), [entry?.projected]);
   const outline = drawnModel && model && modelOutline({
     changes: entryChanges,

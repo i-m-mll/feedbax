@@ -7,6 +7,7 @@ import jax
 import numpy as np
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
+import pytest
 
 from feedbax.analysis.operation_inputs import SampledTask
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
@@ -30,6 +31,11 @@ from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_linearize import _port
 from tests.test_managed_dynamics_operations import _dynamics_project
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 class _ProbeParameters(BaseModel):

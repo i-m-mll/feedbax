@@ -18,6 +18,13 @@ for (const name of allowed) {
   if (value !== undefined) env[name] = value;
 }
 
+// Each run serves the gallery suite on a port of its own, so that concurrent runs do not collide.
+if (env.FEEDBAX_E2E_PORT === undefined) {
+  const probe = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+  env.FEEDBAX_E2E_PORT = String(probe.port);
+  probe.stop(true);
+}
+
 // The browser suite runs only on a tree that passes the static checks.
 const check = Bun.spawn([process.execPath, 'run', 'check'], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' });
 if (await check.exited !== 0) process.exit(1);

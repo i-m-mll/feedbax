@@ -18,9 +18,9 @@ from feedbax.jobs import ActivityPage, ActivitySnapshot, JobService
 from feedbax.web.app import create_app
 from feedbax.web.services.job_activity import JobActivity
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import HELD_UNTIL_STOPPED, private_host as host_fixture, run_job, wait_until
+import pytest
 
-host = host_fixture
+from tests.support.host import HELD_UNTIL_STOPPED, run_job, wait_until
 
 
 def test_advancing_a_studio_write_catches_up_when_the_follower_applies_a_shorter_page():
@@ -61,8 +61,8 @@ def _studio_job(name: str, project: str, source: str):
     return replace(run_job(name, source, project=project, request=f"train:{name}"), data=data)
 
 
-def test_job_reads_do_not_wait_on_a_busy_host(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_job_reads_do_not_wait_on_a_busy_host(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     project = "busy"
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
@@ -107,8 +107,8 @@ def _admit(client, token: str, *jobs) -> None:
     client.admit(token, [AdmissionItem(job.id, job) for job in jobs], record={})
 
 
-def test_activity_times_follow_the_host_job_lifecycle(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_activity_times_follow_the_host_job_lifecycle(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     job = _studio_job("timed", "timeline", HELD_UNTIL_STOPPED)
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
@@ -120,7 +120,7 @@ def test_activity_times_follow_the_host_job_lifecycle(host, tmp_path, monkeypatc
         def row():
             return next(iter(read()["jobs"]), None)
 
-        _admit(host, "timed", job)
+        _admit(local_host, "timed", job)
         live = wait_until(row)
         assert live["ended_at_ms"] is None
         cursor = read()["cursor"]
@@ -132,7 +132,7 @@ def test_activity_times_follow_the_host_job_lifecycle(host, tmp_path, monkeypatc
             return shown if shown is not None and shown["status"] == "stopped" else None
 
         terminal = wait_until(finished)
-        events = host.events(projects=(job.project,))["events"]
+        events = local_host.events(projects=(job.project,))["events"]
         started, ended = (
             int(next(event["time"] for event in events if event["kind"] == kind) * 1000)
             for kind in ("queued", "terminal")
@@ -144,8 +144,8 @@ def test_activity_times_follow_the_host_job_lifecycle(host, tmp_path, monkeypatc
         assert (activity.submitted_at_ms, activity.ended_at_ms) == (started, ended)
 
 
-def test_an_unreadable_record_is_listed_only_for_its_own_project(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_an_unreadable_record_is_listed_only_for_its_own_project(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     sleep = HELD_UNTIL_STOPPED
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
@@ -182,8 +182,8 @@ def test_an_unreadable_record_is_listed_only_for_its_own_project(host, tmp_path,
         assert {job["job_id"] for job in read("b")["jobs"]} == {"first", "second"}
 
 
-def test_the_follower_recovers_from_one_unexpected_error(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_the_follower_recovers_from_one_unexpected_error(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
         assert studio.get("/api/jobs").status_code == 200
@@ -212,8 +212,8 @@ def test_the_follower_recovers_from_one_unexpected_error(host, tmp_path, monkeyp
         assert wait_until(recovered)
 
 
-def test_reads_recover_as_soon_as_a_quiet_host_answers_again(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+def test_reads_recover_as_soon_as_a_quiet_host_answers_again(local_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(local_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
         service = studio.app.state.job_service
@@ -251,12 +251,13 @@ def test_reads_recover_as_soon_as_a_quiet_host_answers_again(host, tmp_path, mon
             ended.set()
 
 
-def test_shutdown_ends_the_follower_before_the_host_can_be_restarted(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+@pytest.mark.round("Studio's follower ends when Studio shuts down, before its real Host process is ended.")
+def test_shutdown_ends_the_follower_before_the_host_can_be_restarted(private_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
     with TestClient(create_app(projects_dir=tmp_path / "projects")) as studio:
         assert studio.get("/api/jobs").status_code == 200
         follower = next(thread for thread in threading.enumerate() if thread.name == "studio-job-activity")
     assert not follower.is_alive()
-    os.kill(host.ping()["pid"], signal.SIGTERM)
-    wait_until(lambda: not host.address.exists())
+    os.kill(private_host.ping()["pid"], signal.SIGTERM)
+    wait_until(lambda: not private_host.address.exists())

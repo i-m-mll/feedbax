@@ -17,6 +17,7 @@ from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSp
 from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
+from feedbax.host.delivery import Delivery, Pinned, delivering
 from feedbax.host.light_jobs import LightDelivery
 from feedbax.host.light_worker import main
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -250,7 +251,7 @@ def test_same_condition_models_stack_on_labels_and_share_equal_coordinates():
         stack_dataset_members([(SweepInputMember("one", {"condition": SweepCoordinate("x")}), inputs[0][1])])
 
 
-def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path, monkeypatch):
+def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
     """Plan may not know a size, so only the worker can tell a reader which rows differ."""
     store = ImmutableArtifactBlobProvider(tmp_path / "store")
     members, origins = [], {}
@@ -277,13 +278,13 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path, monkeyp
     payload.write_text(delivery.model_dump_json())
     bindings.write_text(json.dumps({"bindings": [], "origins": origins}))
     log.touch()
-    for name, value in {
-        "JOB_ID": "test-attempt", "EVENT_LOG": str(log), "INPUT": str(payload), "COMPLETION_BINDINGS": str(bindings),
-        "COMPLETION_BINDINGS_SHA256": sha256(bindings.read_bytes()).hexdigest(),
-    }.items():
-        monkeypatch.setenv(f"FEEDBAX_HOST_{name}", value)
+    host_delivery = Delivery(
+        "test-attempt", payload, log, tmp_path / "stop", tmp_path, tmp_path / "stdout", tmp_path / "stderr",
+        completion_bindings=Pinned(bindings, sha256(bindings.read_bytes()).hexdigest()),
+    )
 
-    assert main([]) == 1
+    with delivering(host_delivery):
+        assert main([]) == 1
     error = json.loads(log.read_text())["data"]["error"]
     assert error["code"] == "omitted_dataset_field"
     assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))

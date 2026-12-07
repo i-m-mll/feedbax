@@ -1,9 +1,6 @@
 """The archived stab10 topology can train and publish native semantic weights."""
 
 import json
-import os
-import subprocess
-import sys
 from operator import attrgetter
 from pathlib import Path
 
@@ -32,7 +29,6 @@ from feedbax.persistence.array_container import decode_array_container
 from feedbax.runtime.raw_state import bind_raw_state
 from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
-from tests.support.hang import HANG_SECONDS
 
 
 def _leaf(kind, **fields):
@@ -300,12 +296,8 @@ def test_a_float32_checkpoint_restores_into_a_64_bit_pairing(tmp_path):
 
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 def test_authored_stab10_uses_process_precision(precision):
-    env = {**os.environ, "JAX_ENABLE_X64": str(int(precision == "float64")), "JAX_PLATFORMS": "cpu"}
-    result = subprocess.run(
-        [sys.executable, "-m", "tests.test_l2_stab10", precision],
-        env=env, capture_output=True, text=True, timeout=HANG_SECONDS,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    with jax.enable_x64(precision == "float64"):
+        _check_authored_precision(precision)
 
 
 def _check_authored_precision(precision):
@@ -330,7 +322,3 @@ def _check_authored_precision(precision):
         }
         assert dtypes == {precision}, (label, dtypes)
     assert np.isfinite(trial.objective.loss)
-
-
-if __name__ == "__main__":
-    _check_authored_precision(sys.argv[1])

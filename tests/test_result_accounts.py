@@ -4,13 +4,13 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from feedbax import result_accounts
+from feedbax import _secure_fs, result_accounts
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
@@ -36,26 +36,27 @@ from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 
-_OBSERVED: list[Counter[str]] = []
 
-
-def _observe_open(event: str, args: tuple) -> None:
-    if _OBSERVED and event == "open" and isinstance(args[0], str):
-        _OBSERVED[-1][Path(args[0]).name] += 1
-
-
-sys.addaudithook(_observe_open)
-
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 @contextmanager
 def opened_objects(store: ImmutableArtifactBlobProvider):
-    """Count every open of a file under the Store's objects, whichever code opens it."""
+    """Count the Store's opens of its objects; the threads of an `inline_host` stand for the Host's process."""
     opens: Counter[str] = Counter()
-    _OBSERVED.append(opens)
+    original = _secure_fs.open_existing_path
+
+    def counted(path, **options):
+        if not threading.current_thread().name.startswith("inline-"):
+            opens[Path(path).name] += 1
+        return original(path, **options)
+
+    _secure_fs.open_existing_path = counted
     try:
         yield opens
     finally:
-        _OBSERVED.remove(opens)
+        _secure_fs.open_existing_path = original
         names = {path.name for path in (store.root / "artifacts" / "sha256").rglob("*") if path.is_file()}
         for name in opens.keys() - names:
             del opens[name]

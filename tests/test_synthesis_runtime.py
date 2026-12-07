@@ -2,8 +2,6 @@
 
 from base64 import b64decode
 from dataclasses import asdict, replace
-from pathlib import Path
-import sys
 
 import jax
 import numpy as np
@@ -28,7 +26,6 @@ from feedbax.contracts.training import lower_stored_trial_documents
 from feedbax.examples import load_shipped_projects
 from feedbax.host.synthesis import PreparedSynthesis, synthesize_model
 from feedbax.host import light_jobs, light_worker
-from feedbax.host.client import HostClient
 from feedbax.host.train_validity import recheck_train
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import decode_array_container
@@ -44,8 +41,14 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.app import create_app
 from tests.support.host import job_row, token, wait_until
+from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.test_canonical_evaluate_admission import _save_project
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def synthesis_project():
@@ -280,7 +283,7 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
         assert client.post(export_url, json=body | {"completed_updates": 2}).status_code == 422
 
 
-def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, private_hosts, tmp_path):
+def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, tmp_path):
     registry = load_application().bundle
     folders = ProjectFolderService(tmp_path / "projects")
     project = "reused-synthesis"
@@ -297,11 +300,11 @@ def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, p
         ))
         assert job["state"] == "succeeded", job["outcome"]
 
-    empty = HostClient(private_hosts / "empty", interpreter=Path(sys.executable))
-    assert not empty.jobs()
-    items = JobService(empty, registry).admit_plan(
-        folders, plan, run_keys=(synthesize, evaluate), token=token("reuse"), reuse_completed=True,
-    ).items
+    with inline_host_at(tmp_path / "empty") as empty:
+        assert not empty.jobs()
+        items = JobService(empty, registry).admit_plan(
+            folders, plan, run_keys=(synthesize, evaluate), token=token("reuse"), reuse_completed=True,
+        ).items
     assert [item.disposition for item in items] == ["reused", "reused"], items
 
 

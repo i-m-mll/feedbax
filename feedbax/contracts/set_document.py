@@ -1,4 +1,5 @@
-"""Set documents: named lists of entries, each a difference of the Model a step reads, used across runs or in trials."""
+"""Set documents: named lists of entries, each a difference of the Model a step reads, of a Train step's training,
+or both, used across runs or (Model differences only) in trials."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from feedbax.contracts.project_sweep import (
 )
 from feedbax.contracts.stored_members import StoredMembers
 from feedbax.contracts.task_document import StoredTaskAdditions
+from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS
 
 SET_DOCUMENT_SCHEMA_ID = "feedbax.set_document.v2"
 MODEL_SLOT = "payload.trial_documents.model"
@@ -32,15 +34,30 @@ MODEL_SLOT = "payload.trial_documents.model"
 class SetEntry(StoredTaskAdditions, StoredNamedFamilyMember):
     label: NonemptyText
     differences: EditDifferences = Field(default_factory=dict)
+    """Differences of the Model the step reads."""
+    training: EditDifferences = Field(default_factory=dict)
+    """Differences of a Train step's method, settings and run controls, as pointers into a training document."""
 
     @model_validator(mode="after")
     def _disjoint(self) -> SetEntry:
         check_disjoint(self.differences)
+        check_disjoint(self.training)
+        for path in self.training:
+            if json_pointer_parts(path)[0] not in TRAINING_DOCUMENT_KEYS:
+                raise ValueError(f"{path} is not a Train step's method, settings or run controls")
         return self
 
 
 class SetDocument(StrictModel):
     entries: StoredMembers[SetEntry]
+
+    @property
+    def changes_training(self) -> bool:
+        """Some entry changes a Train step's training, which applies only across runs of a Train step."""
+        return any(entry.training for entry in self.entries.values())
+
+
+TRAINING_SET_PROBLEM = "Entries that change training apply only across the runs of a Train step."
 
 
 class SetMisfit(ValueError):
@@ -91,19 +108,35 @@ def check_fit(document: SetDocument, payload: Payload) -> None:
             raise SetMisfit(key, error.path, str(error)) from error
 
 
+def _write(difference: SetDocumentValue | RemoveDocumentValue, present: bool) -> SetValue | RemoveValue:
+    if isinstance(difference, SetDocumentValue):
+        return SetValue(value=difference.value, op="replace" if present else "add")
+    return RemoveValue(op="remove")
+
+
 def axis_from_set(
-    document: SetDocument, model: str, payload: Payload, where: AxisCondition | None = None,
+    document: SetDocument, model: str, payload: Payload, where: AxisCondition | None = None, *,
+    training: Payload | None = None,
 ) -> NamedAxis:
-    """The inline axis of patches into ``model``'s payload that applies each entry's differences to ``payload``."""
+    """The inline axis that applies each entry's differences to ``payload``, the Model document ``model``, and its
+    training differences to ``training``, the payload of the Train step that reads the Set.
+
+    Raises ValueError when an entry changes training and no Train step reads the Set.
+    """
+    if document.changes_training and training is None:
+        raise ValueError(TRAINING_SET_PROBLEM)
     values = {}
     for member in expand_members(document.entries, unique_labels=True):
         key, entry = member.key, member.value
         patches = {
-            _target(model, path): (
-                SetValue(value=difference.value, op="replace" if _present(payload, path) else "add")
-                if isinstance(difference, SetDocumentValue) else RemoveValue(op="remove")
-            )
+            _target(model, path): _write(difference, _present(payload, path))
             for path, difference in entry.differences.items()
+        } | {
+            # A setting is replaced over the method's declared defaults, which the plan exposes for it.
+            ".".join(json_pointer_parts(path)): _write(
+                difference, json_pointer_parts(path)[0] == "settings" or _present(training, path),
+            )
+            for path, difference in entry.training.items() if training is not None
         }
         value = AxisValue(
             label=entry.label, patches=patches, task_variables=entry.task_variables, task_links=entry.task_links,
@@ -114,23 +147,32 @@ def axis_from_set(
     return NamedAxis(values=values) if where is None else NamedAxis(values=values, where=where)
 
 
-def set_from_axis(axis: NamedAxis, model: str) -> SetDocument:
-    """The Set document holding an inline axis's patches into ``model``'s payload as differences."""
+def set_from_axis(axis: NamedAxis, model: str, *, train: bool = False) -> SetDocument:
+    """The Set document holding an inline axis's patches into ``model``'s payload as differences, and, on a Train
+    step, its patches of the method, settings and run controls as training differences."""
     entries = {}
     values = ((key, value) for key, value in axis.values.items() if value is not None)
     for number, (key, value) in enumerate(values, 1):
         if value.value is not None:
             raise ValueError(f"value {key!r} carries a coordinate value a set entry cannot hold")
-        differences: EditDifferences = {
-            entry_pointer(model, target): (
+        differences: EditDifferences = {}
+        training: EditDifferences = {}
+        for target, write in value.patches.items():
+            if write is None:
+                continue
+            difference = (
                 SetDocumentValue(value=write.value) if isinstance(write, SetValue) else RemoveDocumentValue(op="remove")
             )
-            for target, write in value.patches.items() if write is not None
-        }
+            parts = tuple(target.split("."))
+            if train and parts[0] in TRAINING_DOCUMENT_KEYS:
+                training[pointer(parts)] = difference
+            else:
+                differences[entry_pointer(model, target)] = difference
         coordinate = SweepCoordinate(key, value.label, number=number, explicit_null="value" in value.model_fields_set)
         _, label = sweep_value_labels(coordinate)
         entries[key] = SetEntry(
-            label=label, differences=differences, task_variables=value.task_variables, task_links=value.task_links,
+            label=label, differences=differences, training=training,
+            task_variables=value.task_variables, task_links=value.task_links,
         )
     return SetDocument(entries=entries)
 
@@ -159,8 +201,10 @@ class SetProblem(SweepExpansionError):
 
 def resolve_set_axes(
     sweep: Sweep | None, read_document: Callable[[str], Document | None], model: tuple[str, Payload] | None,
+    training: Payload | None = None,
 ) -> dict[str, NamedAxis]:
-    """Each set axis of ``sweep`` as its inline axis against the step's Model document ``model``.
+    """Each set axis of ``sweep`` as its inline axis against the step's Model document ``model`` and, on a Train
+    step, its payload ``training``.
 
     Raises SweepExpansionError on the axis whose set is missing, does not fit, or has no Model to apply to.
     """
@@ -178,7 +222,7 @@ def resolve_set_axes(
             check_fit(document, model[1])
             authored = read_document(axis.set)
             assert authored is not None
-            resolved[name] = axis_from_set(document, *model, axis.where).model_copy(
+            resolved[name] = axis_from_set(document, *model, axis.where, training=training).model_copy(
                 update={"optional": axis.optional, "label": axis.label or authored.label},
             )
         except SetProblem:
@@ -235,6 +279,15 @@ def step_model(project: Project, step: str) -> tuple[str, Payload] | None:
             return document_subject_model(resolved, project.documents.get)
         step = subject.step
     return None
+
+
+def step_training(project: Project, step: str) -> Payload | None:
+    """The resolved payload of a Train step, which its Sets' training differences apply to; None for another step."""
+    if project.steps[step].kind != "train":
+        return None
+    template = compose_step(project, step)
+    resolved = template if isinstance(template, ProjectDiagnostic) else template.resolve()
+    return None if isinstance(resolved, ProjectDiagnostic) else resolved.payload
 
 
 def model_slot(

@@ -2,7 +2,7 @@
 
 from base64 import b64decode, b64encode
 from copy import deepcopy
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import asdict, replace
 from datetime import timedelta
 from hashlib import sha256
@@ -44,13 +44,19 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
-from tests.support.finite_train import install_finite_gate
-from tests.support.host import admit, held_until_released, job_row, run_job, token, wait_until
+from tests.support.finite_train import install_inline_finite_gate
+from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
+from tests.support.inline_host import InlineHost
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_project_analyze_plan import _operations
 from tests.test_project_history_replay import _replay_body
 from tests.test_project_report_plan import _report_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 _TRIALS = ["0", "1"]
 
@@ -199,12 +205,11 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
         published = SuccessView(store).read_attempt(regenerated["result"]["job_id"])
         assert published is not None
-        monkeypatch.setenv("FEEDBAX_HOST_JOB_ID", "report-quick-replay")
         replay = _check_light(ValidityCheckDelivery(
             project_root=tmp_path / project, store_root=store.root,
             request_id=published.receipt.request.id, receipt=published.ref,
             checks=("environment",), conditions=CheckConditions(code=(), environment=()),
-        ))
+        ), "report-quick-replay")
         assert replay.environment.outcome == "equal", replay
 
         # Supply an authentic old dataset header after the usual receipt check.
@@ -407,7 +412,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
 
     settled = save()
     host.policy(compute=1)
-    install_finite_gate(jobs, tmp_path, stop_at=3, resume_at=4)
+    install_inline_finite_gate(monkeypatch, tmp_path, stop_at=3, resume_at=4)
     (producer,) = jobs.admit_plan(folders, settled, run_keys=(train,), token=token("producer")).items
     assert producer.disposition == "admitted"
     wait_until(lambda: (tmp_path / "before-stop").exists())
@@ -441,7 +446,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     assert not new_edge.settled
 
 
-def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tmp_path, monkeypatch):
+def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -543,9 +548,9 @@ def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tm
     shutil.copytree(projects / "reaching", copy, ignore=shutil.ignore_patterns("results"))
     moved = copy / "results"
     shared.rename(moved)
-    host_b = private_hosts / "reader"
+    host_b = tmp_path / "reader"
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
-    with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client:
+    with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client, ExitStack() as served:
         plan_response = client.get(path, params={"revision": revision, "window_map": True})
         assert plan_response.status_code == 200, plan_response.text
         window = plan_response.json()["window_map"]
@@ -553,6 +558,7 @@ def test_run_on_a_report_starts_the_confirmed_chain_once(host, private_hosts, tm
             "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
         }
         assert not host_b.exists()
+        served.callback(InlineHost(host_b).stop)
         response = client.post(path, json={**body, "revision": revision, "token": token("shared-store")})
         assert response.status_code == 202, response.text
         assert [item["disposition"] for item in response.json()["items"]] == ["reused"] * 6
@@ -659,7 +665,7 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
     second_ref = plan_ref_key(second.project_id, str(store.resolve()))
 
     release = tmp_path / "release-gate"
-    gate = run_job("gate", held_until_released(release))
+    gate = inline_job("gate", held_until_released(release))
     admit(host, token("shared-store-gate"), gate)
     wait_until(lambda: job_row(host, gate.id, "running"))
     jobs = [gate.id]
@@ -726,9 +732,9 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
         service = client.app.state.job_service
         with monkeypatch.context() as patch:
             # Hold the actual saved Train admission open, then fail its exact Host attempt on cue.
-            crash = held_until_released(release) + "raise SystemExit(1)"
+            crash = held_until_released(release) + "raise RuntimeError('The Train fails on cue.')"
             patch.setattr(service, "_training_worker", replace(
-                service._training_worker, argv=(sys.executable, "-c", crash), warm_entrypoint=None,
+                service._training_worker, argv=(sys.executable, crash), warm_entrypoint=INLINE_SOURCE,
             ))
             (train,) = run("train-alone", "train")
             assert train["disposition"] == "admitted"
@@ -945,7 +951,7 @@ def test_saved_run_can_be_admitted_while_a_receipt_check_is_live(host, tmp_path,
 
         monkeypatch.setattr(ProjectValidity, "inspect", changed_environment)
         release = tmp_path / "release-light"
-        gate = run_job("light-gate", held_until_released(release), project=project_id, slot="light")
+        gate = inline_job("light-gate", held_until_released(release), project=project_id, slot="light")
         admit(host, token("light-gate"), gate)
         try:
             wait_until(lambda: job_row(host, gate.id, "running"))
@@ -1309,7 +1315,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         assert edited["result"]["status"] == "applied", edited
         revision = expect(client.get(path))["revision"]
         release = tmp_path / "release"
-        gate = run_job("gate", held_until_released(release), project=project_id)
+        gate = inline_job("gate", held_until_released(release), project=project_id)
         admit(host, token("gate"), gate)
         wait_until(lambda: job_row(host, gate.id, "running"))
         try:

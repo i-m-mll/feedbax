@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import feedbax
+from feedbax._real_path import real_path
 from feedbax._distribution_provenance import (
     PROVENANCE_FILENAME,
     SCHEMA_VERSION,
@@ -66,7 +67,7 @@ def _feedbax_package_root() -> Path:
     source = getattr(feedbax, "__file__", None)
     if source is None:
         raise FeedbaxRevisionError("the imported Feedbax module has no source path")
-    return Path(source).resolve().parent
+    return real_path(source).parent
 
 
 _CHECKOUT_REVISION_CACHE: dict[Path, str | None] = {}

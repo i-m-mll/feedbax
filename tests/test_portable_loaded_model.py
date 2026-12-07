@@ -30,6 +30,12 @@ from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.test_canonical_evaluate_admission import _save_project
 from tests import test_model_archive
 
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
 archive_bundle = test_model_archive.native_archive
 
 

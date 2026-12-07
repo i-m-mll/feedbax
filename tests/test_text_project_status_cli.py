@@ -3,6 +3,7 @@
 import json
 
 from fastapi.testclient import TestClient
+import pytest
 
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
@@ -26,6 +27,11 @@ from tests.support.host import job_row, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.test_portable_loaded_model import _check_plan, _expect, _load, _loaded, _seed, archive_bundle as archive_bundle
 from tests.test_text_project_plan_cli import _edit, _files, _write_walkthrough
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def _status_table(output):

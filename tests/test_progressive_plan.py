@@ -40,17 +40,24 @@ class _Gate:
 
     def __init__(self) -> None:
         self.reached, self.opened = Event(), Event()
+        self.held: list[Thread] = []
 
     def wait(self) -> None:
+        self.held.append(current_thread())
         self.reached.set()
         assert self.opened.wait(HANG_SECONDS)
 
 
 @pytest.fixture
 def gate():
+    """A gate, opened when the test ends; a read ahead that it held is then waited for, so that it ends in its test."""
     gate = _Gate()
     yield gate
     gate.opened.set()
+    for thread in gate.held:
+        if thread.name == "plan-read-ahead":
+            thread.join(HANG_SECONDS)
+            assert not thread.is_alive()
 
 
 def _hold(monkeypatch, gate: _Gate, owner, name: str) -> None:
@@ -278,6 +285,15 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
     assert not definitions.keys() & {"JobStatus", "JobReceipt", "ReceiptValidity"}
 
 
+@pytest.fixture
+def default_collector():
+    process = gc.get_threshold()
+    gc.set_threshold(700, *process[1:])
+    yield
+    gc.set_threshold(*process)
+
+
+@pytest.mark.usefixtures("default_collector")
 def test_the_collector_returns_to_its_usual_setting_after_overlapping_first_reads():
     usual = gc.get_threshold()
     early, page = collect_less_often(), collect_less_often()
@@ -289,3 +305,13 @@ def test_the_collector_returns_to_its_usual_setting_after_overlapping_first_read
     with suppress(OSError):
         page.__exit__(OSError, failed, None)
     assert gc.get_threshold() == usual
+
+
+def test_a_first_read_never_makes_the_collector_run_more_often():
+    rare = gc.get_threshold()
+    gc.set_threshold(1_000_000, *rare[1:])
+    try:
+        with collect_less_often():
+            assert gc.get_threshold()[0] == 1_000_000
+    finally:
+        gc.set_threshold(*rare)

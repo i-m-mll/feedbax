@@ -2312,16 +2312,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               show: setShown.choose,
               goToUse: (use) => setWindowState((current) => showProjectWindowView(current, use.use === 'across_runs' ? 'runs' : 'task', slot)),
               goToStep: (id) => selection.select(selectStep(latestState.current, id)),
-              openChange: stored && ((entry, change) => {
+              openChange: stored && ((entry, { address }) => {
                 chooseSetEntry(setOnStep.set, entry);
                 const beside = slot === 'primary' ? 'secondary' : 'primary';
-                const { element } = change.address;
+                const { element } = address;
                 setWindowState((current) => ({
                   ...showProjectWindowView(current, 'model', beside),
-                  modelPaths: { ...current.modelPaths, [beside]: { document: stored.id, path: [...change.address.composites] } },
+                  modelPaths: { ...current.modelPaths, [beside]: { document: stored.id, path: [...address.composites] } },
                 }));
                 selectElement(elements, {
-                  document: stored.id, address: element.kind === 'field' ? at(change.address, element.parent) : change.address,
+                  document: stored.id, address: element.kind === 'field' ? at(address, element.parent) : address,
                 });
               }),
               resets: trialStep ? trial.view?.resets : undefined,

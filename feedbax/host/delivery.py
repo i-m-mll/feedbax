@@ -1,0 +1,101 @@
+"""The delivery a Host gave the job that is running.
+
+A job reads its delivery with `current_delivery()`. A process that runs one delivery at a time holds it in its
+environment (`Delivery.environment`), which is all a job given only an argv receives. A thread given a delivery
+holds it in its context (`delivering`), so deliveries run in threads of one process do not see each other's.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import os
+from pathlib import Path
+
+
+@dataclass(frozen=True, slots=True)
+class Pinned:
+    """A file the Host wrote for the delivery, with the digest it had when the Host assigned the job."""
+
+    path: Path
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    job_id: str
+    input: Path
+    event_log: Path
+    stop_file: Path
+    scratch: Path
+    stdout: Path
+    stderr: Path
+    completion_bindings: Pinned | None = None
+    live_evaluate: Pinned | None = None
+
+    @classmethod
+    def of(cls, message: dict) -> "Delivery":
+        """The delivery of a Host's message to its worker."""
+        paths = message["paths"]
+
+        def pinned(name: str) -> Pinned | None:
+            return Pinned(Path(paths[name]), message[f"{name}_sha256"]) if name in paths else None
+
+        return cls(
+            job_id=message["job_id"], input=Path(paths["input"]), event_log=Path(paths["event_log"]),
+            stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), stdout=Path(paths["stdout"]),
+            stderr=Path(paths["stderr"]), completion_bindings=pinned("completion_bindings"),
+            live_evaluate=pinned("live_evaluate"),
+        )
+
+    @classmethod
+    def from_environment(cls) -> "Delivery":
+        environ = os.environ
+
+        def pinned(name: str) -> Pinned | None:
+            path = environ.get(f"FEEDBAX_HOST_{name}")
+            return None if path is None else Pinned(Path(path), environ[f"FEEDBAX_HOST_{name}_SHA256"])
+
+        return cls(
+            job_id=environ["FEEDBAX_HOST_JOB_ID"], input=Path(environ["FEEDBAX_HOST_INPUT"]),
+            event_log=Path(environ["FEEDBAX_HOST_EVENT_LOG"]), stop_file=Path(environ["FEEDBAX_HOST_STOP_FILE"]),
+            scratch=Path(environ["FEEDBAX_HOST_SCRATCH"]), stdout=Path(environ["FEEDBAX_HOST_STDOUT"]),
+            stderr=Path(environ["FEEDBAX_HOST_STDERR"]), completion_bindings=pinned("COMPLETION_BINDINGS"),
+            live_evaluate=pinned("LIVE_EVALUATE"),
+        )
+
+    def environment(self) -> dict[str, str]:
+        environment = {
+            "FEEDBAX_HOST_JOB_ID": self.job_id,
+            "FEEDBAX_HOST_INPUT": str(self.input),
+            "FEEDBAX_HOST_EVENT_LOG": str(self.event_log),
+            "FEEDBAX_HOST_STOP_FILE": str(self.stop_file),
+            "FEEDBAX_HOST_SCRATCH": str(self.scratch),
+            "FEEDBAX_HOST_STDOUT": str(self.stdout),
+            "FEEDBAX_HOST_STDERR": str(self.stderr),
+        }
+        for name, pinned in (("COMPLETION_BINDINGS", self.completion_bindings), ("LIVE_EVALUATE", self.live_evaluate)):
+            if pinned is not None:
+                environment[f"FEEDBAX_HOST_{name}"] = str(pinned.path)
+                environment[f"FEEDBAX_HOST_{name}_SHA256"] = pinned.sha256
+        return environment
+
+
+_current: ContextVar[Delivery] = ContextVar("feedbax_host_delivery")
+
+
+def current_delivery() -> Delivery:
+    """The delivery of this thread's context, or else of this process's environment."""
+    try:
+        return _current.get()
+    except LookupError:
+        return Delivery.from_environment()
+
+
+@contextmanager
+def delivering(delivery: Delivery) -> Iterator[Delivery]:
+    token = _current.set(delivery)
+    try:
+        yield delivery
+    finally:
+        _current.reset(token)

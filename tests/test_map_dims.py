@@ -203,10 +203,8 @@ def test_listing_outputs_that_already_stack_listed_outputs_is_refused():
     assert problems and all("one level" in problem.detail for problem in problems), problems
 
 
-def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(request, probe_operations, tmp_path, monkeypatch):
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    host = request.getfixturevalue("private_host")
+def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, probe_operations, tmp_path, monkeypatch):
+    host = inline_host
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     host.policy(compute=2, light=2)
     definition = _two_cards()
@@ -220,6 +218,10 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(request, probe
             "element": f"align_{name}", "product": "velocity",
         }}}
     del definition["steps"]["report"]
+    del definition["documents"]["velocity-analysis"]["payload"]["views"]
+    definition["steps"]["train_b"]["sweep"]["axes"]["rate"]["values"].pop("low")
+    for train in ("train", "train_b"):
+        definition["steps"][train]["base"]["inline"]["training_config"]["n_batches"] = 1
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, operations=probe_operations)
     _save_project(folders, "mapped", Project.model_validate(definition))

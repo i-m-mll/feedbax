@@ -1,15 +1,13 @@
 # The Python version must be checked before imports that another version may fail.
 # Native pool budgets must be set before importing JAX or NumPy.
 # ruff: noqa: E402
-import sys
-
-# Agent shells export PYTHONDONTWRITEBYTECODE, which would make every worker of every run
-# recompile and re-rewrite all of Feedbax and the tests at collection.
-sys.dont_write_bytecode = False
-
 from scripts.bundled_python import require_bundled_python
 
 require_bundled_python()
+
+from tests.support.audit_hooks import record_audit_hooks
+
+record_audit_hooks()
 
 from collections.abc import Iterator
 import os
@@ -20,7 +18,6 @@ from scripts.full_suite import auto_worker_count, configure_native_threads
 
 configure_native_threads()
 
-import jax
 import pytest
 
 import feedbax
@@ -144,5 +141,7 @@ def subprocess_dirty_tolerance():
 @pytest.fixture
 def enable_jax_x64() -> Iterator[None]:
     """Enable JAX x64 within one test's scope."""
+    import jax
+
     with jax.enable_x64(True):
         yield

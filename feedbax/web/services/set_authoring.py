@@ -19,7 +19,7 @@ from feedbax.contracts.project_sweep import (
 )
 from feedbax.contracts.set_document import (
     SET_DOCUMENT_SCHEMA_ID, SetMisfit, SetEntry, axis_from_set, check_fit, entry_pointer,
-    read_set, resolve_set_axes, set_from_axis, sets_offered, step_model,
+    read_set, resolve_set_axes, set_from_axis, sets_offered, step_model, step_training,
 )
 from feedbax.contracts.studio_project import (
     AuthoredFileAddress, CreateNamedDocument, RemoveProjectValue, StudioProjectFilePatch,
@@ -191,7 +191,7 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
                 names = {command.axis}
             affected = sweep.model_copy(update={"axes": {name: axis for name, axis in sweep.axes.items() if name in names}})
             try:
-                resolve_set_axes(affected, preview.documents.get, step_model(preview, step))
+                resolve_set_axes(affected, preview.documents.get, step_model(preview, step), step_training(preview, step))
             except SweepExpansionError as error:
                 diagnoses.append(_sweep_problem(error, step=step))
     return StudioSetEdit(
@@ -481,9 +481,11 @@ def _save_set(project: Project, command: SaveSet) -> StoredEdit:
     if model is None:
         raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} reads no Model document of its own.")
     try:
-        document = set_from_axis(axis, model[0])
+        document = set_from_axis(axis, model[0], train=project.steps[command.step].kind == "train")
     except ValueError as error:
-        raise ProjectFolderInvalid(f"Only Model differences are saved as a set: {diagnostic_detail(error)}") from error
+        raise ProjectFolderInvalid(
+            f"Only changes of the Model or of a Train step's training are saved as a Set: {diagnostic_detail(error)}",
+        ) from error
     name = new_document_name(project.documents, SET_DOCUMENT_SCHEMA_ID)
     created = CreateNamedDocument(kind="document", id=name.id, document=RootDocument(
         schema=SET_DOCUMENT_SCHEMA_ID, label=name.label, payload=document.model_dump(mode="json", exclude_unset=True),
@@ -508,7 +510,7 @@ def _inline_set(project: Project, command: InlineSet) -> tuple[StoredEdit, list[
         document = read_set(project.documents.get, axis.set)
         if not document.entries:
             raise ValueError(f"{member_name(project.documents, axis.set)} has no entries to inline.")
-        inline = axis_from_set(document, *model, axis.where)
+        inline = axis_from_set(document, *model, axis.where, training=step_training(project, command.step))
         inline.optional = axis.optional
     except ValueError as error:
         raise ProjectFolderInvalid(diagnostic_detail(error)) from error
@@ -562,7 +564,7 @@ def _refuse_between_runs(project: Project, step: str, name: str, components) -> 
     labels = entries_between_runs(project, step, name, components)
     if labels:
         raise ProjectFolderInvalid(
-            f"{', '.join(labels)} change{'s' if len(labels) == 1 else ''} the Model between runs, so "
+            f"{', '.join(labels)} change{'s' if len(labels) == 1 else ''} the Model or training between runs, so "
             f"{member_name(project.documents, name)} cannot be used in trials.",
         )
 

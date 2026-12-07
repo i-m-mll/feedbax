@@ -6,6 +6,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import application_python_tasks
@@ -35,6 +36,11 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored_documents, document_project
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
 
 
 def _curl_bank():
