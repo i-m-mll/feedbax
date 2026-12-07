@@ -2,10 +2,14 @@ import {
   StudioEventResetSchema,
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
+  StudioPlanCheckFailedSchema,
+  StudioPlanStepCheckedSchema,
   StudioPlanStepCompiledSchema,
   StudioProjectPlanChangedSchema,
   StudioProjectRevisionSchema,
   type StudioJobEvent,
+  type StudioPlanCheckFailed,
+  type StudioPlanStepChecked,
   type StudioPlanStepCompiled,
   type StudioProjectPlanChanged,
   type StudioProjectRevision,
@@ -40,6 +44,8 @@ type Broadcast =
   | { type: 'machines-changed' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
   | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
+  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
   | { type: 'folder-revision'; revision: StudioProjectRevision }
   | { type: 'seen'; jobId: string };
 
@@ -211,6 +217,12 @@ class JobStreamHub {
       case 'plan-step':
         this.toFolders(message, message.compiled.project_id);
         break;
+      case 'plan-step-checked':
+        this.toFolders(message, message.checked.project_id);
+        break;
+      case 'plan-check-failed':
+        this.toFolders(message, message.failed.project_id);
+        break;
       case 'folder-revision':
         this.toFolders({ type: 'folder-revision', revision: message.revision }, message.revision.project_id);
         break;
@@ -345,6 +357,12 @@ class JobStreamHub {
     }));
     stream.addEventListener('plan_step', read((data) => {
       this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data) });
+    }));
+    stream.addEventListener('plan_step_checked', read((data) => {
+      this.publish({ type: 'plan-step-checked', checked: StudioPlanStepCheckedSchema.parse(data) });
+    }));
+    stream.addEventListener('plan_check_failed', read((data) => {
+      this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data) });
     }));
     stream.addEventListener('machines_changed', () => {
       if (this.source === stream) this.publish({ type: 'machines-changed' });

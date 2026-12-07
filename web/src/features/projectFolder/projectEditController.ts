@@ -17,6 +17,8 @@ import type {
   StudioMemberCommandResult,
   StudioMemberName,
   StudioMemberNameRequest,
+  StudioPlanCheckFailed,
+  StudioPlanStepChecked,
   StudioPlanStepCompiled,
   ProjectValueEdit,
   StudioProjectCreateFiles,
@@ -416,6 +418,8 @@ function isAcknowledgedAddition(
 
 export interface PlanStepListener {
   step(event: StudioPlanStepCompiled): void;
+  checked(event: StudioPlanStepChecked): void;
+  failed(event: StudioPlanCheckFailed): void;
   connected(): void;
 }
 
@@ -835,7 +839,17 @@ export class ProjectEditController {
     for (const listener of this.planStepListeners) listener.step(event);
   }
 
-  /** Listens to the steps the Service compiles, and to each new connection, across which events may have been missed. */
+  /** The Service checked the statuses of one step of a revision's plan. */
+  planStepChecked(event: StudioPlanStepChecked) {
+    for (const listener of this.planStepListeners) listener.checked(event);
+  }
+
+  /** The Service's check of some steps of a revision's plan failed. */
+  planCheckFailed(event: StudioPlanCheckFailed) {
+    for (const listener of this.planStepListeners) listener.failed(event);
+  }
+
+  /** Listens to the steps the Service compiles and checks, and to each new connection, across which events may have been missed. */
   subscribePlanSteps(listener: PlanStepListener) {
     this.planStepListeners.add(listener);
     return () => { this.planStepListeners.delete(listener); };

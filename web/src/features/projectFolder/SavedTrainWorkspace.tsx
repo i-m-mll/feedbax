@@ -3,7 +3,7 @@ import { stepAddressId } from './planSteps';
 import { resultsRead, type ShownPlan } from './shownPlan';
 import { useStore } from 'zustand';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { approveSavedRun, fetchExecutionTargets, fetchSavedTrainRuns, quoteSavedRun, runSavedTrain } from '@/api/jobs';
+import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
 import { isRefusal, isServiceFailure, isUnanswered, landsOnGesture } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
@@ -672,13 +672,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       evaluation_conditions != null && savedRunId(key) === savedRunId(row.key))
       ? attempt.job_id : undefined;
   const checkpointAttempt = stoppedAttempt(shownResult, shown);
-  const stoppedPlan = useFollowingQuery({
-    queryKey: ['saved-stopped-checkpoint', saved.project_id, saved.revision, checkpointAttempt],
-    queryFn: ({ signal }) => fetchSavedTrainRuns(saved.project_id, saved.revision, signal, checkpointAttempt),
+  const stoppedCheckpoint = useQuery({
+    queryKey: ['stopped-checkpoint', saved.project_id, saved.revision, checkpointAttempt],
+    queryFn: ({ signal }) => fetchStoppedCheckpoint(saved.project_id, saved.revision, checkpointAttempt!, signal),
     enabled: ready && checkpointAttempt !== undefined,
-    placeholderData: keepPreviousData,
-    gcTime: 0,
-  }, String(planVersion));
+  });
   useEffect(() => {
     if (!ready || !focusFirstModel || step?.id !== focusFirstModel) return;
     requestSlotFocus((count) => count + 1);
@@ -1256,7 +1254,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }
   }
 
-  const projectFailure = snapshot.error ?? stoppedPlan.error;
+  const projectFailure = snapshot.error ?? stoppedCheckpoint.error;
   const failureCause = commandError ?? (projectFailure && !isUnanswered(projectFailure) ? projectFailure : undefined);
   const failure = failureCause === undefined ? null : shownError(failureCause);
   const retryPlan = () => {
@@ -1276,7 +1274,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (snapshot.error && snapshot.pending) void editor.flush().catch((error) => commandFailed(error));
     actions.refresh();
     void plans.refetch();
-    if (checkpointAttempt) void stoppedPlan.refetch();
+    if (checkpointAttempt) void stoppedCheckpoint.refetch();
   }
   async function moveHistory(action: 'undo' | 'redo') {
     try {
@@ -1320,10 +1318,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   function evaluateModel(source: PipelineMapStepSource, projection: ShownPlan, stopped?: StoppedEvaluationSubject) {
     void perform(async () => {
-      const reviewed = stopped
-        ? await fetchSavedTrainRuns(saved.project_id, saved.revision, editor.signal, stopped.jobId)
-        : projection;
-      const id = await createEvaluation(editor, source, plan, reviewed, stopped);
+      const id = await createEvaluation(editor, source, plan, projection, stopped);
       commandScope.selectCreatedStep(id);
     }, refuseStep(source.stepId));
   }
@@ -1343,8 +1338,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
 
   const shownRow = shownResult.row;
-  const stoppedCoordinate = shownRow && stoppedPlan.data?.rows.find(({ key }) => savedRunId(key) === savedRunId(shownRow.key))
-    ?.attempts.find(({ job_id }) => job_id === checkpointAttempt)?.stopped_checkpoint;
+  const stoppedCoordinate = checkpointAttempt !== undefined ? stoppedCheckpoint.data?.at ?? undefined : undefined;
   const stoppedSubject = shownRow && checkpointAttempt && stoppedCoordinate
     ? { runId: savedRunId(shownRow.key), jobId: checkpointAttempt, at: stoppedCoordinate } : undefined;
   // A gesture on it is held until the shown revision's plan is read, and authors from that plan.

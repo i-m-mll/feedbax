@@ -152,8 +152,8 @@ def create_app(
                 "Could not refresh the machine activity.", remote.refresh_seconds,
             )),
         )
-        # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and a compile
-        # ends with the process.
+        # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and closing the
+        # compile sessions answers the compile it waits for.
         stopped = Event()
         Thread(
             target=app.state.project_plan.read_ahead, args=(opened, stopped), name="plan-read-ahead", daemon=True,
@@ -169,6 +169,8 @@ def create_app(
                     await task
             if remote is not None:
                 await asyncio.to_thread(remote.stop_collection)
+            await asyncio.to_thread(app.state.project_plan.close)
+            await asyncio.to_thread(app.state.project_folders.close)
             app.state.job_service.host.close()
             await asyncio.to_thread(app.state.job_activity.close)
 

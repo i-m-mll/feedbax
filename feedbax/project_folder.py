@@ -21,6 +21,7 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, TYPE_CHECKING
+from weakref import WeakSet
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
@@ -621,9 +622,13 @@ class SavedPlanMemo(ProjectPlanMemo):
     edit preview's.
     """
 
-    def __init__(self, listener: SettledStepsListener | None = None) -> None:
+    def __init__(
+        self, listener: SettledStepsListener | None = None, started: WeakSet[CompileSession] | None = None,
+    ) -> None:
         super().__init__()
         self.lock = Lock()
+        self.started: WeakSet[CompileSession] = WeakSet() if started is None else started
+        """Every session the memo started that is still running or held, which closing the application closes."""
         self.listener = listener
         self.sessions: OrderedDict[tuple[object, ...], _SavedSession] = OrderedDict()
 
@@ -662,6 +667,7 @@ class SavedPlanMemo(ProjectPlanMemo):
                 return (predecessor.session.work() if predecessor is not None else None) or work
 
             session = start(previous)
+            self.started.add(session)
             self.sessions.pop(stamp, None)
             self.sessions[stamp] = _SavedSession(session, authority, ticket)
             if len(self.sessions) > _SAVED_PLAN_CACHE_SIZE:
@@ -1326,7 +1332,10 @@ class ProjectFolder:
         )
         self._load_examples = load_examples
         self._step_listeners: list[SettledStepsListener] = []
-        self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(lambda _project_id: SavedPlanMemo(self._steps_compiled))
+        self._sessions: WeakSet[CompileSession] = WeakSet()
+        self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
+            lambda _project_id: SavedPlanMemo(self._steps_compiled, self._sessions),
+        )
         self._plan_memos_lock = Lock()
         self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
         self._names: OrderedDict[str, dict[str, StudioProjectMemberNames]] = OrderedDict()
@@ -1342,6 +1351,12 @@ class ProjectFolder:
     def _steps_compiled(self, settled: SettledProjectPlan, compiled: CompiledSteps) -> None:
         for listener in self._step_listeners:
             listener(settled, compiled)
+
+    def close(self) -> None:
+        """Close every compile session the service started: each stops between steps, and its thread has ended when
+        this returns."""
+        for session in list(self._sessions):
+            session.close()
 
     def plan_memo(self, project_id: str) -> SavedPlanMemo:
         """The project's one memo, whose lock makes requests that arrive together share a compile."""

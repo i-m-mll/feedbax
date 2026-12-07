@@ -37,6 +37,7 @@ from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
+from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, shared_rows
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
@@ -66,9 +67,7 @@ def _absent_host(tmp_path, monkeypatch):
 
 
 def _plan(client: TestClient, revision: str) -> dict:
-    response = client.get(f"{_URL}/train-runs", params={"revision": revision, "window_map": True})
-    assert response.status_code == 200, response.text
-    return response.json()["window_map"]
+    return whole_train_runs(client, client.get(_URL).json()["project_id"], revision)["window_map"]
 
 
 def _row(step: str) -> dict:
@@ -497,3 +496,90 @@ def test_train_rows_that_share_their_trial_documents_encode_them_once(first_comp
         _compile_cold(shared_rows(rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
     )
     assert tuple(encoded) == (1, 1)
+
+
+def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_it(tmp_path, monkeypatch):
+    """Caught: `train-runs` waits for the compile, or its reply and the steps checked after it do not add up to the
+    whole check that Run reads."""
+    from threading import Event
+
+    from feedbax.web.services.project_plan import ProjectPlanService
+    from tests.support.checked_runs import with_step_checked
+
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    with _held_steps(monkeypatch) as release, _studio(tmp_path, SMALL) as (client, _, revision):
+        checked = Event()
+        project = client.get(_URL).json()["project_id"]
+        with client.app.state.project_folders.step_events.subscribed([project], checked.set) as events:
+            with counting(compose_step) as counts:
+                reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+                assert reply.status_code == 200, reply.text
+                assert counts["compose_step"].calls == 0
+            runs = reply.json()
+            assert "step_checks" not in runs and len(runs["pending"]) == SMALL
+            release()
+            while runs.get("pending"):
+                assert checked.wait(60)
+                checked.clear()
+                for event in events():
+                    if event.__class__.__name__ == "StudioPlanStepChecked":
+                        runs = with_step_checked(runs, event.model_dump(mode="json", exclude_unset=True))
+        whole = whole_train_runs(client, project, revision)
+    del runs["step_checks"]
+    merged, expected = _unordered(runs), _unordered(whole)
+    for name in expected["window_map"]:
+        assert merged["window_map"][name] == expected["window_map"][name], name
+    assert merged == expected and runs["host_answered"] == whole["host_answered"]
+
+
+def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(tmp_path, monkeypatch):
+    """Caught: a step's statuses wait for, or read, the saved results of steps it does not show."""
+    from feedbax.result_accounts import ResultView
+    from feedbax.web.services.project_plan import read_settled_project_plan
+
+    steps = LARGE
+    with _studio(tmp_path, steps) as (client, store, revision):
+        jobs = client.app.state.job_service
+        settled = client.app.state.project_folders.read_plan(client.get(_URL).json()["project_id"], revision=revision)
+        upstream = {("default", "train-1"), ("default", "evaluate-1")}
+        shown = ("default", "velocity-analysis-1")
+        checked = read_settled_project_plan(settled, jobs, steps=upstream)
+        view = ResultView(store)
+        attempts = decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts
+        receipts = {ref.sha256 for ref in attempts.values()}
+        own = {
+            ref.sha256 for node in (*settled.plan.runs, *settled.plan.light_requests.values())
+            if _step_of(node.key) == shown
+            and (ref := view.authored_ref(node.request_id)) is not None
+        }
+        assert own and own < receipts
+        with _opened(store, monkeypatch) as opened:
+            read = read_settled_project_plan(settled, jobs, steps={shown}, checked=checked)
+    assert opened.keys() & receipts == own
+    statuses = {row.key: row.status for row in read.status_rows()}
+    assert {_step_of(key) for key in statuses} == {*upstream, shown}
+
+
+def _step_of(key) -> tuple[str, str]:
+    run = getattr(key, "run", key)
+    return run.variant, run.step
+
+
+def test_a_stopped_checkpoint_is_one_host_call_and_starts_no_check(tmp_path, monkeypatch):
+    """Caught: showing a stopped Train's checkpoint checks the whole project's statuses to read one number."""
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    checks = []
+    check = ProjectPlanService.check
+    monkeypatch.setattr(ProjectPlanService, "check", lambda *args, **kwargs: checks.append(args) or check(*args, **kwargs))
+    with _studio(tmp_path, SMALL) as (client, store, revision):
+        calls = []
+        host = client.app.state.job_service.host
+        monkeypatch.setattr(host, "stopped_checkpoint", lambda job_id, **scope: calls.append((job_id, scope)) or 3)
+        project = client.get(_URL).json()["project_id"]
+        with counting(compose_step) as counts:
+            reply = client.get(f"{_URL}/jobs/job-1/stopped-checkpoint", params={"revision": revision})
+    assert reply.status_code == 200 and reply.json() == {"at": 3}, reply.text
+    assert calls == [("job-1", {"project": project, "manifest_root": str(store)})]
+    assert counts["compose_step"].calls == 0 and not checks

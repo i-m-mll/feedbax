@@ -2,7 +2,8 @@
 
 One thread compiles a session's steps, one top-level step at a time under the session's lock. A request names the steps
 it needs and waits for them and the steps they read, and for no other; with nothing waiting, the thread compiles the
-remaining steps in the compiler's order until the session is cancelled. After each top-level step the thread publishes
+remaining steps in the compiler's order until the session is cancelled. Closing the session stops the thread between
+steps and waits for it to end. After each top-level step the thread publishes
 the plan compiled so far, and tells its listener which steps that step completed.
 """
 
@@ -39,6 +40,10 @@ class CompiledSteps:
 type CompiledListener = Callable[[CompiledSteps], None]
 
 
+class SessionClosed(RuntimeError):
+    """The session was closed before it compiled what a request waits for."""
+
+
 @dataclass(eq=False)
 class _Demand:
     steps: frozenset[StepAt] | None
@@ -54,6 +59,7 @@ class _State:
     published: dict[StepAt, None] = field(default_factory=dict)
     demands: list[_Demand] = field(default_factory=list)
     running: bool = False
+    closed: bool = False
     failure: BaseException | None = None
     observed: dict[str, dict[object, object]] | None = None
     work: _PlanWork | None = None
@@ -78,6 +84,7 @@ class CompileSession:
         """Held while the compiler runs: by the session's thread for a step, by a request reading a definition."""
         self._changed = Condition()
         self._state = _State(background)
+        self._thread: Thread | None = None
 
     @property
     def failed(self) -> bool:
@@ -121,6 +128,20 @@ class CompileSession:
         with self._changed:
             self._state.background = False
 
+    def close(self) -> None:
+        """Stop compiling once the step in progress is done, answer each waiting request with `SessionClosed`, and wait
+        for the session's thread to end."""
+        with self._changed:
+            state = self._state
+            state.background = False
+            state.closed = True
+            if state.failure is None:
+                state.failure = SessionClosed()
+            self._changed.notify_all()
+            thread = self._thread
+        if thread is not None:
+            thread.join()
+
     def observed(self) -> dict[str, dict[object, object]] | None:
         """Every external read the published steps made, as `observing_plan_inputs` records them; none before the
         documents are read."""
@@ -151,7 +172,8 @@ class CompileSession:
         """Start the thread if it is not running. Called holding ``_changed``."""
         if not self._state.running and self._state.failure is None:
             self._state.running = True
-            Thread(target=self._compile, name="compile-session", daemon=True).start()
+            self._thread = Thread(target=self._compile, name="compile-session", daemon=True)
+            self._thread.start()
 
     def _next(self) -> StepAt | None:
         """The first step a waiting request needs, else the next step in order if compiling in the background."""
@@ -170,6 +192,9 @@ class CompileSession:
             with collect_less_often():
                 while True:
                     with self._changed:
+                        if self._state.closed:
+                            self._state.running = False
+                            return
                         if self._state.prepared is None:
                             at = None
                         elif (at := self._next()) is None:

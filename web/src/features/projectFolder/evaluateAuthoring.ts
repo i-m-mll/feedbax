@@ -318,7 +318,7 @@ export async function createEvaluation(
   if (stopped && (
     members.length !== 1 || members[0].id !== stopped.runId ||
     !projection.rows.find(({ key }) => savedRunId(key) === stopped.runId)?.attempts?.some(
-      ({ job_id, stopped_checkpoint }) => job_id === stopped.jobId && stopped_checkpoint === stopped.at,
+      ({ job_id, status }) => job_id === stopped.jobId && status === 'stopped',
     )
   )) throw new ProjectEditConflictError();
   const kind = managedTrialKind(projection, members);

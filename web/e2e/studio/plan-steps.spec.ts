@@ -19,7 +19,8 @@ declare global {
 const inspectorOf = (page: Page) => page.getByRole('complementary', { name: 'Inspector', exact: true });
 
 // Catches: a step drawn only once every step has compiled; a compiled step's Inspector waiting for the others; other
-// steps losing what they showed, or Run acting before they compile; and cards that move as the other steps arrive.
+// steps losing what they showed, or Run acting before they compile; a compiled step's status waiting for the others; and
+// cards that move as the other steps arrive.
 test('a step compiled first is drawn and inspected while the others keep what they showed', async ({ page, studio }) => {
   test.setTimeout(300_000);
   const project: string = JSON.parse(await runProjectFixture(module, 'seed', studio.home, 'plan-steps'));
@@ -43,6 +44,8 @@ test('a step compiled first is drawn and inspected while the others keep what th
   await expect(mapCard(page, 'evaluate-0').locator('[data-status-seen="succeeded"]')).toHaveCount(marks);
   await expect(mapCard(page, 'evaluate-0')).toHaveAttribute('aria-busy', 'true');
   await expect(mapCard(page, 'train-0')).not.toHaveAttribute('aria-busy', 'true');
+  await expect(mapCard(page, 'train-0').locator('[data-status-mark]').first()).toBeVisible();
+  await expect(mapCard(page, 'train-0').locator('[data-status-seen]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Run', exact: true }).first()).toBeDisabled();
   await mapStep(page, 'train-0').click();
   await reveal(page, 'Inspector');

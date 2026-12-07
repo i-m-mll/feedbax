@@ -48,10 +48,17 @@ export function fetchPlanStructure(project: string, revision: string, signal?: A
   return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', { signal });
 }
 
-export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal, stoppedCheckpointJob?: string) {
-  const query = new URLSearchParams({ revision, window_map: 'true' });
-  if (stoppedCheckpointJob) query.set('stopped_checkpoint_job', stoppedCheckpointJob);
+/** A revision's statuses: each step checked so far, and the others pending, which arrive as `plan_step_checked` events. */
+export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision });
   return readContract(`${savedTrainRunsPath(project)}?${query}`, 'StudioSavedTrainRuns', { signal });
+}
+
+/** The update a stopped Train job's checkpoint holds, which an Evaluate can start from. */
+export function fetchStoppedCheckpoint(project: string, revision: string, job: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision });
+  const path = `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/stopped-checkpoint`;
+  return readContract(`${path}?${query}`, 'StudioStoppedCheckpoint', { signal });
 }
 
 export function fetchStepTrials(project: string, revision: string, variant: string, step: string, signal?: AbortSignal) {

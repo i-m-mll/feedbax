@@ -40,7 +40,10 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
+    StudioPlanCheckFailed,
+    StudioPlanStepChecked,
     StudioPlanStepCompiled,
+    StudioStoppedCheckpoint,
     StudioPlanStructure,
     StudioSavedTrainRuns,
     StudioSpendingChange,
@@ -70,6 +73,7 @@ from feedbax.jobs import JobConflict, JobNotFound, JobService, TrainsUnconfirmed
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
+from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import admit_run_selection
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 
@@ -100,21 +104,25 @@ def _host_error(exc: HostError) -> HTTPException:
 
 
 @router.get("/projects/{project_id}/train-runs", response_model_exclude_unset=True)
-def saved_train_runs(
-    project_id: ProjectName, revision: Sha256, request: Request, response: Response,
-    window_map: bool = False, stopped_checkpoint_job: str | None = None,
-) -> StudioSavedTrainRuns:
-    def read() -> StudioSavedTrainRuns:
-        service = request.app.state.project_plan
-        view = service.read(
-            project_id, revision=revision,
-            stopped_checkpoint_jobs=(stopped_checkpoint_job,) if stopped_checkpoint_job is not None else (),
-            maintain_validity=True,
-        )
-        return service.response(view, include_window_map=window_map)
-
+def saved_train_runs(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> StudioSavedTrainRuns:
+    """At once, each step's latest checked statuses and the others pending; starts a check whose steps arrive as
+    ``plan_step_checked`` events."""
     try:
-        return _project_response(response, read)
+        return _project_response(
+            response, lambda: request.app.state.project_plan.check(project_id, revision=revision),
+        )
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/jobs/{job_id}/stopped-checkpoint")
+def stopped_checkpoint(
+    project_id: ProjectName, job_id: str, revision: Sha256, request: Request, response: Response,
+) -> StudioStoppedCheckpoint:
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.stopped_checkpoint(
+            project_id, revision=revision, job_id=job_id,
+        ))
     except HostError as exc:
         raise _host_error(exc) from exc
 
@@ -651,7 +659,7 @@ async def job_events(
                 yield chunk
 
     async def events(
-        compiled_steps: Callable[[], list[StudioPlanStepCompiled]], stepped: asyncio.Event,
+        compiled_steps: Callable[[], list[PlanStepEvent]], stepped: asyncio.Event,
     ) -> AsyncIterator[str]:
         head = boundary
         page = initial_page
@@ -709,7 +717,7 @@ async def job_events(
 
             if replay_complete:
                 for compiled in compiled_steps():
-                    yield f"event: plan_step\ndata: {compiled.model_dump_json(exclude_unset=True)}\n\n"
+                    yield _plan_step_event(compiled)
             for folder in sorted(changed_plans):
                 change = StudioProjectPlanChanged(project_id=folder)
                 yield f"event: project_plan_changed\ndata: {change.model_dump_json()}\n\n"
@@ -732,7 +740,7 @@ async def job_events(
                     stepped.clear()
                     step = asyncio.ensure_future(stepped.wait())
                     for compiled in compiled_steps():
-                        yield f"event: plan_step\ndata: {compiled.model_dump_json(exclude_unset=True)}\n\n"
+                        yield _plan_step_event(compiled)
                 head, page = await poll
             except (HostError, FollowerStopped):
                 return
@@ -745,6 +753,17 @@ async def job_events(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+def _plan_step_event(event: PlanStepEvent) -> str:
+    match event:
+        case StudioPlanStepCompiled():
+            kind = "plan_step"
+        case StudioPlanStepChecked():
+            kind = "plan_step_checked"
+        case StudioPlanCheckFailed():
+            kind = "plan_check_failed"
+    return f"event: {kind}\ndata: {event.model_dump_json(exclude_unset=True)}\n\n"
 
 
 def _watermark_event(kind: str, cursor: int) -> str:
