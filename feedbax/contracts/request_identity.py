@@ -9,11 +9,13 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from functools import cache
 from importlib.resources import files
-from typing import Any
+from hashlib import sha256
+from typing import Any, cast
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 from pydantic_core import to_json
 
+from feedbax._recent import Recent
 from feedbax.contracts._request_codec import (
     PinnedFields,
     decode,
@@ -51,6 +53,7 @@ from feedbax.contracts.request_specs import (
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.task_document import PythonTaskSelection
+from feedbax.contracts.training import TrialDocuments
 
 _IDENTITY = "feedbax.identity.request.v2"
 _STORAGE_SCHEMA = "feedbax.request.v2"
@@ -452,7 +455,8 @@ def restore_encoded_spec(data: bytes, read_document: Callable[[str], bytes]) -> 
     """Return the spec that decoding a request gives, for bytes that Plan encoded.
 
     It differs from the spec that was encoded, for example in a Model's names. Stored bytes need `decode_request`, which
-    also checks that they encode the spec they give.
+    also checks that they encode the spec they give. Specs decoded with equal `trial_documents` share them, and equal
+    documents within them are one object.
     """
     return _restore_request(strict_json_loads(data), read_document)[1]
 
@@ -495,14 +499,63 @@ def _restore_request(
         if sha256_bytes(document) != digest:
             raise ValueError(f"Invalid request document bytes for {name}")
         spec_payload[name] = _read_object(document)
-    if descriptor.spec_type in (DocumentTrainingRequestSpec, SynthesisRequestSpec):
-        try:
-            for model in _trial_model_projections(spec_payload):
-                restore_model_display_names(model, keyed_root_ports=True)
-        except (AttributeError, KeyError, TypeError) as error:
-            raise ValueError("Invalid stored managed model projection") from error
+    if descriptor.spec_type not in (DocumentTrainingRequestSpec, SynthesisRequestSpec):
+        restored = decode(spec_payload, descriptor.spec_type, fields)
+        return kind, descriptor.spec_type.model_validate_json(json.dumps(restored)), inputs
+    trial_key = descriptor.spec_type, sha256(to_json(spec_payload.get("trial_documents"))).digest()
+    if (trial := _RESTORED_TRIALS.get(trial_key)) is not None:
+        restored = decode(spec_payload | {"trial_documents": None}, descriptor.spec_type, fields)
+        restored["trial_documents"] = trial.projection
+        spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
+        return kind, spec.model_copy(update={"trial_documents": trial.documents}), inputs
+    try:
+        for model in _trial_model_projections(spec_payload):
+            restore_model_display_names(model, keyed_root_ports=True)
+    except (AttributeError, KeyError, TypeError) as error:
+        raise ValueError("Invalid stored managed model projection") from error
     restored = decode(spec_payload, descriptor.spec_type, fields)
-    return kind, descriptor.spec_type.model_validate_json(json.dumps(restored)), inputs
+    spec = descriptor.spec_type.model_validate_json(json.dumps(restored))
+    assert isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec))
+    projection = restored["trial_documents"]
+    trial = _RestoredTrial(projection, _shared_trial_documents(spec.trial_documents, projection))
+    _RESTORED_TRIALS.put(trial_key, trial)
+    return kind, spec.model_copy(update={"trial_documents": trial.documents}), inputs
+
+
+@dataclass(frozen=True)
+class _RestoredTrial:
+    """A request's `trial_documents` as decoding restores it: the projection validated, and the documents."""
+
+    projection: Any
+    documents: TrialDocuments
+
+
+_RESTORED_TRIALS: Recent[tuple[type[RequestSpec], bytes], _RestoredTrial] = Recent(256)
+"""By spec type and the stored projection's bytes; requests that store equal `trial_documents` share one."""
+
+_TRIAL_MEMBERS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(1024)
+"""Documents of decoded `trial_documents`, by type and validated projection: equal documents are one object."""
+
+
+def _shared_trial_documents(documents: TrialDocuments, projection: dict[str, Any]) -> TrialDocuments:
+    """``documents`` with each Model, Task and Objective replaced by an equal one decoded before, if any."""
+
+    def shared[T: BaseModel](value: T, member: Any) -> T:
+        key = type(value), sha256(to_json(member)).digest()
+        if (found := _TRIAL_MEMBERS.get(key)) is None:
+            _TRIAL_MEMBERS.put(key, found := value)
+        return cast(T, found)
+
+    update: dict[str, Any] = {"model": shared(documents.model, projection["model"])}
+    if documents.task is not None:
+        update["task"] = shared(documents.task, projection["task"])
+    update["objective"] = shared(documents.objective, projection["objective"])
+    if (unplaced := documents.unplaced) is not None:
+        update["unplaced"] = unplaced.model_copy(update={
+            "model": shared(unplaced.model, projection["unplaced"]["model"]),
+            "task": shared(unplaced.task, projection["unplaced"]["task"]),
+        })
+    return documents.model_copy(update=update)
 
 
 def retained_request_inputs(
