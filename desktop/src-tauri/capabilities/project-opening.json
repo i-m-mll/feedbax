@@ -1,0 +1,6 @@
+{
+  "identifier": "project-opening",
+  "description": "Move a project window while it shows the bundled page.",
+  "windows": ["project-*"],
+  "permissions": ["core:window:allow-start-dragging"]
+}
