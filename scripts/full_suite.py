@@ -56,8 +56,8 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
     "uv.lock",
 )
 # A whole profile runs every group: a command-line `-m` overrides the deselection in `addopts`.
-# An affected run never runs `slow`, and runs the in-process and the real-process tests of what it
-# selected as two invocations.
+# An affected run never runs `slow`. Every run except a profiled one runs its in-process and its
+# real-process tests as two invocations, the second on at most `REAL_PROCESS_WORKERS`.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
     "mjx": "optional_mjx or not optional_mjx",
@@ -66,7 +66,7 @@ SUITE_MARKER_EXPRESSIONS = {
 
 
 Group = Literal["in-process", "real-process"]
-AFFECTED_GROUPS: tuple[Group, ...] = ("in-process", "real-process")
+GROUPS: tuple[Group, ...] = ("in-process", "real-process")
 NO_TESTS_COLLECTED = 5
 
 
@@ -405,7 +405,7 @@ def has_green_memo(memo_dir: Path, fingerprint: SuiteFingerprint) -> bool:
 def write_green_memo(
     memo_dir: Path,
     fingerprint: SuiteFingerprint,
-    command: Sequence[str],
+    commands: Sequence[Sequence[str]],
 ) -> Path:
     memo_dir.mkdir(parents=True, exist_ok=True)
     path = memo_file(memo_dir, fingerprint)
@@ -414,7 +414,7 @@ def write_green_memo(
         "status": "green",
         "recorded_at": datetime.now(UTC).isoformat(),
         "fingerprint": fingerprint.payload,
-        "command": list(command),
+        "commands": [list(command) for command in commands],
     }
     tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     tmp_path.replace(path)
@@ -442,13 +442,14 @@ def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo
     return xdist_args(str(min(REAL_PROCESS_WORKERS, auto_worker_count(paths))))
 
 
-def marker_expression(suite_profile: str, group: Group | None) -> str:
-    """The `-m` expression of a whole profile, or of one group of an affected run."""
-    profile = SUITE_MARKER_EXPRESSIONS[suite_profile]
-    if group is None:
-        return profile
-    real_process = "round" if group == "real-process" else "not round"
-    return f"({profile}) and not slow and {real_process}"
+def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
+    """The `-m` expression of a profile, or of one of its groups; an affected run leaves out `slow`."""
+    terms = [SUITE_MARKER_EXPRESSIONS[suite_profile]]
+    if affected:
+        terms.append("not slow")
+    if group is not None:
+        terms.append("round" if group == "real-process" else "not round")
+    return terms[0] if len(terms) == 1 else " and ".join([f"({terms[0]})", *terms[1:]])
 
 
 def pytest_command(
@@ -458,8 +459,9 @@ def pytest_command(
     runner_args: Sequence[str] | None = None,
     collection_roots: Sequence[str] = ("tests",),
     group: Group | None = None,
+    affected: bool = False,
 ) -> list[str]:
-    """The pytest command of a whole profile, or of one group of an affected run."""
+    """The pytest command of a profile, or of one of its groups; see `marker_expression`."""
     resolved_runner_args = xdist_args() if runner_args is None else runner_args
     return [
         sys.executable,
@@ -468,7 +470,7 @@ def pytest_command(
         *collection_roots,
         *resolved_runner_args,
         "-m",
-        marker_expression(suite_profile, group),
+        marker_expression(suite_profile, group, affected=affected),
         *pytest_args,
     ]
 
@@ -591,7 +593,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if selection is not None and args.profile_json:
         raise ValueError("--profile-json profiles a whole profile, not an affected run")
-    groups: tuple[Group | None, ...] = (None,) if selection is None else AFFECTED_GROUPS
+    # A profile describes one pytest session, so a profiled run is one invocation.
+    groups: tuple[Group | None, ...] = (None,) if args.profile_json else GROUPS
     commands = [
         pytest_command(
             passthrough,
@@ -599,6 +602,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             runner_args=group_runner_args(group, collection_roots, repo_root),
             collection_roots=collection_roots,
             group=group,
+            affected=selection is not None,
         )
         for group in groups
     ]
@@ -723,7 +727,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         and not args.profile_json
         and fingerprint.memo_allowed
     ):
-        path = write_green_memo(memo_dir, fingerprint, commands[0])
+        path = write_green_memo(memo_dir, fingerprint, commands)
         print(f"Recorded full-suite green memo: {path}")
     return returncode
 
