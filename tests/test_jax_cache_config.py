@@ -144,7 +144,8 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
         "--basetemp",
         str(tmp_path / "pytest-temp"),
     ]
-    invocations = 2 if outcome == "success" else 1
+    # A second invocation, which must hit the cache the first filled, is needed only once: by the xdist case.
+    invocations = 2 if workers == "2" else 1
     for invocation in range(invocations):
         for record in records.iterdir():
             record.unlink()
@@ -165,6 +166,6 @@ def test_shared_cache_lifecycle(tmp_path, outcome, workers, override, returncode
         names = {path.name for path in expected.iterdir()}
         assert all(name.endswith("-cache") for name in names), names
         assert names
-        if outcome == "success" and invocation == 1:
+        if invocation == 1:
             assert sum(record["misses"] for record in observed.values()) == 0, observed
             assert sum(record["hits"] for record in observed.values()) > 0, observed
