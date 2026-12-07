@@ -61,7 +61,7 @@ def root(tmp_path):
 
 
 def job(tmp_path: Path, ledger: Ledger, command: tuple[str, ...] = ("/usr/bin/true",)) -> post_merge.Job:
-    return post_merge.Job("Test job", tmp_path / "state", command, ledger)
+    return post_merge.Job("Test job", tmp_path / "state", command, ledger, tmp_path / "hooks.jsonl")
 
 
 def test_a_request_reaches_the_running_job_and_a_second_serve_runs_nothing(root, tmp_path):
@@ -92,6 +92,7 @@ def test_a_trigger_outside_the_root_on_develop_does_nothing(root, tmp_path):
     run_git(root, "worktree", "add", "-q", str(tmp_path / "worktree"), "-b", "worktree")
     run_git(tmp_path / "worktree", "checkout", "-q", "--detach")
     assert not post_merge.trigger(test_job, tmp_path / "worktree")
+    assert not post_merge.record(tmp_path / "worktree", test_job.hooks)
     assert not test_job.state.exists()
 
 
@@ -111,26 +112,27 @@ def test_a_job_that_raises_is_filed_under_its_title_and_the_next_run_proceeds(ro
     assert len(ledger.filed) == 1
 
 
-def test_a_merge_without_a_trigger_is_filed_once_after_its_grace(root, tmp_path):
+def test_more_moves_of_develop_than_hook_runs_is_filed_once(root, tmp_path):
     ledger = Ledger()
     test_job = job(tmp_path, ledger)
-    landed = time.time() - 3600
-    post_merge.serve(test_job, root, lambda run: None, now=lambda: landed)
-    triggered = merge(root, "triggered", landed)
-    unrecorded = merge(root, "unrecorded", landed + 60)
-    recent = merge(root, "recent", landed + 3500)
-    test_job.triggers.write_text(f'{{"commit": "{triggered}", "time": {landed}}}\n')
+    post_merge.serve(test_job, root, lambda run: None)
+    now = time.time() + 7200
+    base = run_git(root, "rev-parse", "HEAD")
+    merge(root, "recorded", now - 3600)
+    missing = merge(root, "missing", now - 1800)
+    merge(root, "recent", now - 10)
+    test_job.hooks.write_text(f'{{"time": {now - 3597}}}\n')
 
-    now = landed + 3600
     for _ in range(2):
         post_merge.serve(test_job, root, lambda run: None, now=lambda: now)
+    assert ledger.filed == [(
+        "Test job was not triggered by a merge to develop",
+        f"develop moved 2 times in {base[:9]}..{missing[:9]}, and the post-merge hook recorded 1 runs for them.",
+    )]
+    with test_job.hooks.open("a") as hooks:
+        hooks.write(f'{{"time": {now + 5}}}\n')
+    post_merge.serve(test_job, root, lambda run: None, now=lambda: now + post_merge.RECORD_GRACE_SECONDS)
     assert len(ledger.filed) == 1
-    title, body = ledger.filed[0]
-    assert title == "Test job was not triggered by a merge to develop"
-    assert unrecorded[:9] in body and triggered[:9] not in body and recent[:9] not in body
-
-    post_merge.serve(test_job, root, lambda run: None, now=lambda: now + post_merge.TRIGGER_GRACE_SECONDS)
-    assert len(ledger.filed) == 2 and recent[:9] in ledger.filed[1][1] and unrecorded[:9] not in ledger.filed[1][1]
 
 
 def test_the_private_checkout_is_at_the_run_commit_and_the_root_is_untouched(root, tmp_path):
@@ -200,7 +202,9 @@ class Ledger:
     def file(self, title, body):
         note("filed " + title)
 
-job = post_merge.Job("Test job", state, (sys.executable, str(Path(__file__)), str(state)), Ledger())
+job = post_merge.Job(
+    "Test job", state, (sys.executable, str(Path(__file__)), str(state)), Ledger(), state / "hooks.jsonl",
+)
 
 def work(run):
     note("start " + run.commit)
@@ -219,7 +223,9 @@ def test_a_second_trigger_starts_no_second_job_and_the_newest_commit_runs_next(r
     script = tmp_path / "job.py"
     script.write_text(JOB_SCRIPT.format(repository=str(REPOSITORY), hang=HANG_SECONDS))
     state = tmp_path / "state"
-    test_job = post_merge.Job("Test job", state, (sys.executable, str(script), str(state)), Ledger())
+    test_job = post_merge.Job(
+        "Test job", state, (sys.executable, str(script), str(state)), Ledger(), state / "hooks.jsonl",
+    )
     events = state / "events"
 
     first = merge(root, "first")
