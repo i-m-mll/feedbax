@@ -34,6 +34,10 @@ AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 DEFAULT_AUTO_WORKERS = 12
 # Each real-process test can start a Host and job workers of its own; twelve at once exhausted memory.
 REAL_PROCESS_WORKERS = 4
+# What `admit` books for each real-process worker. `pytest -m round -n 4` on develop, 6 December 2026, measured
+# each xdist worker's peak physical footprint with the Hosts and job workers it starts at 3.16 to 4.45 GiB (the
+# session's peak 11.84 GiB). admit.toml books the in-process tests' workers.
+REAL_PROCESS_WORKER_MEMORY = "4.5GiB"
 SERIAL_FILE_LIMIT = 2
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
@@ -434,12 +438,30 @@ def xdist_args(workers: str | None = None) -> list[str]:
     return ["-n", workers, "--dist=loadgroup"]
 
 
+def admitted() -> bool:
+    """Whether this host admits test work through `admit` (its shell environment sets `ADMIT=1`)."""
+    return os.environ.get("ADMIT") == "1"
+
+
 def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo_root: Path) -> list[str]:
-    """The xdist arguments of a group: the real-process tests run on at most `REAL_PROCESS_WORKERS`."""
+    """The xdist arguments of a group: the real-process tests run on at most `REAL_PROCESS_WORKERS`.
+
+    Under `admit` the real-process run's own lease sets that count (see `group_command`).
+    """
     if group != "real-process":
         return xdist_args()
+    if admitted():
+        return xdist_args("auto")
     paths = [repo_root / root for root in collection_roots]
     return xdist_args(str(min(REAL_PROCESS_WORKERS, auto_worker_count(paths))))
+
+
+def group_command(group: Group | None, command: list[str]) -> list[str]:
+    """`command`, which a host that admits work runs under a real-process lease when `group` is the real-process one."""
+    if group != "real-process" or not admitted():
+        return command
+    lease = ["--want", str(REAL_PROCESS_WORKERS), "--min", "1", "--mem", REAL_PROCESS_WORKER_MEMORY]
+    return ["admit", "run", *lease, "--", *command]
 
 
 def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
@@ -596,13 +618,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     # A profile describes one pytest session, so a profiled run is one invocation.
     groups: tuple[Group | None, ...] = (None,) if args.profile_json else GROUPS
     commands = [
-        pytest_command(
-            passthrough,
-            suite_profile=args.suite_profile,
-            runner_args=group_runner_args(group, collection_roots, repo_root),
-            collection_roots=collection_roots,
-            group=group,
-            affected=selection is not None,
+        group_command(
+            group,
+            pytest_command(
+                passthrough,
+                suite_profile=args.suite_profile,
+                runner_args=group_runner_args(group, collection_roots, repo_root),
+                collection_roots=collection_roots,
+                group=group,
+                affected=selection is not None,
+            ),
         )
         for group in groups
     ]
