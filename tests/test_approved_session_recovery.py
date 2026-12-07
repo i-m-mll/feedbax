@@ -212,9 +212,9 @@ def test_native_refusal_and_edit_during_approval_leave_no_admission(tmp_path, mo
         assert len(challenges) == 3
 
 
-def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatch, host):
+def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatch, local_host):
     """Mistake: delivery errors are only logged, so the runs read as being sent while nothing is admitted."""
-    folders, _ = _local_project(tmp_path, monkeypatch, host)
+    folders, _ = _local_project(tmp_path, monkeypatch, local_host)
     reviewed = folders.read_plan(PROJECT, revision=None)
     app, _ = _app(tmp_path, "recover", lambda _launcher, challenge, _reason: challenge)
     failures = iter(())
