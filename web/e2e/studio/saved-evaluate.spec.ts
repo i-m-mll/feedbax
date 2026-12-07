@@ -3,7 +3,9 @@ import { type APIRequestContext, type Page, type TestInfo } from '@playwright/te
 import type {
   StudioEvaluationObjectiveSeries, StudioJobSubmission, StudioProjectDocument, StudioProjectSnapshot, StudioSavedEvaluationRow,
   StudioSavedTrainRuns,
+  StudioStoppedCheckpoint,
 } from '../../src/generated/studioContracts';
+import { checkedTrainRuns } from './fixtures/checkedRuns';
 import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
 import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
@@ -837,17 +839,11 @@ test('a checkpoint edit left for another run while the plan is read saves on its
   expect(after.right.request_id).toBe(before.right.request_id);
 });
 
-test('authors and replays Evaluate from the selected stopped Train checkpoint', { tag: '@jobs' }, async ({ page, request }, info) => {
+test('authors and replays Evaluate from the selected stopped Train checkpoint', { tag: '@jobs' }, async ({ page, request, baseURL }, info) => {
   const files = await pythonSeeds(fixture, 'walkthrough-files', '1200');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const runsPath = projectPath + '/train-runs';
-  const projection = async (revision: string, stoppedJob?: string) => {
-    const response = await request.get(runsPath, { params: {
-      revision, window_map: 'true', ...(stoppedJob && { stopped_checkpoint_job: stoppedJob }),
-    } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
-  };
+  const projection = (revision: string) => checkedTrainRuns(baseURL!, projectPath, revision);
   await page.goto('/?project=' + snapshot.project_id);
   await chooseStep(page, 'train');
   const [producer] = await submit(page, runsPath, 'train');
@@ -864,14 +860,20 @@ test('authors and replays Evaluate from the selected stopped Train checkpoint', 
   expect(stopped.request().postDataJSON()).toEqual({ job_ids: [producer.job_id], mode: 'checkpoint' });
   const checkpoint = results.getByRole('region', { name: /Checkpoint at update [0-9]+/ });
   await expect(checkpoint).toBeVisible({ timeout: jobTimeout });
-  const [train] = (await projection(snapshot.revision, producer.job_id!)).rows;
+  const [train] = (await projection(snapshot.revision)).rows;
   const [attempt] = train.attempts;
   expect(attempt).toMatchObject({ job_id: producer.job_id, status: 'stopped', successful_receipt: null });
-  const at = attempt.stopped_checkpoint!;
+  const stoppedAt = await request.get(`${projectPath}/jobs/${producer.job_id}/stopped-checkpoint`, { params: { revision: snapshot.revision } });
+  expect(stoppedAt.ok(), await stoppedAt.text()).toBe(true);
+  const at = (await stoppedAt.json() as StudioStoppedCheckpoint).at!;
   expect(at).toBeGreaterThan(0);
   expect(at).toBeLessThan(1200);
   const label = `Checkpoint at update ${at}`;
   await expect(checkpoint.getByRole('heading')).toHaveText(label);
+  // A later status check of the same revision carries no stopped checkpoint; the subject is still offered after it.
+  await projection(snapshot.revision);
+  await expect(checkpoint.getByRole('heading')).toHaveText(label);
+  await expect(checkpoint.getByRole('button', { name: 'New Step', exact: true })).toBeEnabled();
 
   const creating = posted(page, projectPath + '/files');
   await checkpoint.getByRole('button', { name: 'New Step', exact: true }).click();

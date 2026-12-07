@@ -345,3 +345,96 @@ it('reads a reply again when the event connection opened while it was on its way
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-second'] });
   expect(fetchPlanStructure.mock.calls.length - reads).toBe(1);
 });
+
+/** Both steps of `twoSteps` compiled, each with its one run. */
+function bothSteps(revision: string): StudioPlanStructure {
+  const [first, second] = ['first', 'second'].map((step) => shareOf(revision, step, `request-${step}`).window_map);
+  return { revision, rows: [], window_map: {
+    variants: [{ id: 'base', label: 'Base' }], edges: [], problems: [],
+    steps: [...first.steps, ...second.steps], rows: [...first.rows, ...second.rows],
+    requests: [...first.requests ?? [], ...second.requests ?? []],
+  } };
+}
+
+/** `step`'s checked share of revision `revision`, whose one run has `status`. */
+function checkedOf(revision: string, step: string, status: Status): StudioSavedTrainRuns {
+  const share = fullOf(shareOf(revision, step, `request-${step}`), { r: status });
+  return { ...share, window_map: { ...share.window_map!, variants: [] } };
+}
+
+/** A reply of revision 1 holding each step of `checked` from its check, and naming the others pending. */
+function checkedReply(checked: Readonly<Record<string, [number, Status]>>): StudioSavedTrainRuns {
+  const steps = Object.entries(checked);
+  const shares = steps.map(([step, [, status]]) => checkedOf(hex(1), step, status));
+  return {
+    revision: hex(1), host_answered: true, rows: [],
+    window_map: { ...fullOf(bothSteps(hex(1)), {}).window_map!, ...Object.fromEntries(
+      (['steps', 'rows', 'edges', 'problems', 'requests', 'evaluations', 'analysis_elements'] as const)
+        .map((name) => [name, shares.flatMap((share) => share.window_map![name] ?? [])]),
+    ) },
+    pending: ['first', 'second'].filter((step) => !checked[step]).map((step_id) => ({ variant: 'base', step_id })),
+    step_checks: steps.map(([step_id, [check]]) => ({ variant: 'base', step_id, check })),
+  };
+}
+
+async function openChecked() {
+  const reply = held<StudioSavedTrainRuns>();
+  fetchPlanStructure.mockResolvedValue(bothSteps(hex(1)));
+  fetchSavedTrainRuns.mockReturnValue(reply.promise);
+  const opened = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames } };
+  const editor = new ProjectEditController(opened, { read: async () => opened } as unknown as ProjectEditTransport);
+  const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
+  await waitFor(() => expect(result.current.current).toBe(true));
+  return {
+    editor, plans: result, reply,
+    check: (step: string, check: number, status: Status) => act(() => editor.planStepChecked({
+      project_id: 'reach', revision: hex(1), step: { variant: 'base', step_id: step }, check, runs: checkedOf(hex(1), step, status),
+    })),
+    /** Each step's run as drawn: its checked status, or the status it was last seen with. */
+    statuses: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps
+      .map(({ id, runs: [run] }) => [id, run.state ? { state: run.state } : { seen: run.seen?.status }])),
+  };
+}
+
+// Catches: a step's remembered status replaced only when every step is checked, or one that looks checked before it is.
+it('replaces a step\'s last-seen status with its checked one when that step is checked', async () => {
+  localStorage.setItem(recordKey, JSON.stringify({ seen_at: seenAt, structure: bothSteps(hex(1)), runs: ['first', 'second']
+    .map((step) => ({ key: { variant: 'base', step, row: 'r' }, status: 'succeeded' })) } satisfies StudioLastSeen));
+  const { plans, reply, check, statuses } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [1, 'failed'] })));
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { seen: 'succeeded' } }));
+  expect(plans.current.complete).toBe(false);
+  check('second', 1, 'stale');
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'stale' } }));
+  expect(plans.current.complete).toBe(true);
+});
+
+// Catches: a step checked while an earlier reply is on the way lost when that reply arrives with the step pending.
+it('keeps a step checked by an event that arrived before a reply that lists it pending', async () => {
+  const { plans, reply, check, statuses } = await openChecked();
+  check('second', 7, 'succeeded');
+  act(() => reply.resolve(checkedReply({ first: [6, 'failed'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'succeeded' } });
+});
+
+// Catches: an older check's share, arriving late, replacing a newer one.
+it('ignores a step\'s share from a check older than the one it holds', async () => {
+  const { plans, reply, check, statuses } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [9, 'failed'], second: [9, 'succeeded'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  check('second', 8, 'running');
+  expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'succeeded' } });
+});
+
+// Catches: a restarted backend's checks, numbered from 1 again, ignored because the old process's numbers are higher.
+it('after the event connection reconnects, takes the new process\'s shares whatever their numbers', async () => {
+  const { editor, plans, reply, check, statuses } = await openChecked();
+  act(() => reply.resolve(checkedReply({ first: [9, 'failed'], second: [9, 'succeeded'] })));
+  await waitFor(() => expect(plans.current.complete).toBe(true));
+  fetchSavedTrainRuns.mockResolvedValue(checkedReply({ first: [1, 'failed'] }));
+  act(() => editor.connected());
+  await waitFor(() => expect(plans.current.complete).toBe(false));
+  check('second', 1, 'stale');
+  await waitFor(() => expect(statuses()).toEqual({ first: { state: 'failed' }, second: { state: 'stale' } }));
+});

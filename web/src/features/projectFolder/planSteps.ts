@@ -1,4 +1,7 @@
-import type { StudioPlanStepAddress, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainKey } from '@/generated/studioContracts';
+import type {
+  StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioProjectWindowMap,
+  StudioSavedTrainKey, StudioSavedTrainRuns,
+} from '@/generated/studioContracts';
 import type { ShownMap, ShownPlan } from './shownPlan';
 
 /** One value per step of a variant, the same for its address and for its runs' keys. */
@@ -78,4 +81,73 @@ export function withPendingShares(
     }
   });
   return { plan: from.size ? { ...plan, rows, window_map } : plan, from };
+}
+
+/** The check `runs` holds a step's share from, if any. */
+const heldCheck = (runs: StudioSavedTrainRuns, id: string) =>
+  runs.step_checks?.find((held) => addressId(held) === id)?.check;
+
+/**
+ * `runs` with the share of a step checked as `event` says in place of the step's own, unless `runs` holds the step from
+ * a check at least as late. A step is pending while `runs` holds no share of it. An event of another revision leaves
+ * `runs` as it is.
+ */
+export function withStepChecked(runs: StudioSavedTrainRuns, event: StudioPlanStepChecked): StudioSavedTrainRuns {
+  const id = addressId(event.step);
+  const held = heldCheck(runs, id);
+  if (event.revision !== runs.revision || held !== undefined && held >= event.check || !runs.window_map) return runs;
+  const mine = ({ variant, step }: { variant?: string | null; step?: string | null }) =>
+    variant != null && step != null && stepAddressId(variant, step) === id;
+  const others = <T extends { key: StudioSavedTrainKey }>(items: T[]) => items.filter(({ key }) => !mine(key));
+  const map = runs.window_map;
+  const kept: StudioProjectWindowMap = {
+    ...map,
+    steps: map.steps.filter(({ variant, step_id }) => !mine({ variant, step: step_id })),
+    rows: others(map.rows),
+    edges: map.edges.filter(({ to_key }) => !mine(to_key)),
+    problems: map.problems.filter((problem) => !mine(problem)),
+    requests: map.requests && others(map.requests),
+    evaluations: map.evaluations && others(map.evaluations),
+    analysis_elements: map.analysis_elements && others(map.analysis_elements),
+    analysis_figures: map.analysis_figures && others(map.analysis_figures),
+  };
+  const share = event.runs;
+  return {
+    ...runs,
+    host_answered: runs.host_answered && share.host_answered,
+    rows: [...others(runs.rows), ...share.rows],
+    window_map: share.window_map ? extended(kept, share.window_map) : kept,
+    pending: runs.pending?.filter((address) => addressId(address) !== id),
+    step_checks: [
+      ...runs.step_checks?.filter((address) => addressId(address) !== id) ?? [],
+      { variant: event.step.variant, step_id: event.step.step_id, check: event.check },
+    ],
+  };
+}
+
+/** `plan` with each step `runs` holds checked drawn from `runs`, with its statuses and results, in place of its own. */
+export function withCheckedSteps(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPlan {
+  const map = plan.window_map;
+  const checked = new Set(runs.step_checks?.map(addressId));
+  if (!map || !runs.window_map || !checked.size) return plan;
+  const mine = ({ variant, step }: { variant?: string | null; step?: string | null }) =>
+    variant != null && step != null && checked.has(stepAddressId(variant, step));
+  const others = <T extends { key: StudioSavedTrainKey }>(items: T[]) => items.filter(({ key }) => !mine(key));
+  const { variants: _variants, regroup_refused: _refused, ...shares } = runs.window_map;
+  const kept: ShownMap = {
+    ...map,
+    steps: map.steps.filter(({ variant, step_id }) => !mine({ variant, step: step_id })),
+    rows: others(map.rows),
+    edges: map.edges.filter(({ to_key }) => !mine(to_key)),
+    problems: map.problems.filter((problem) => !mine(problem)),
+    requests: map.requests && others(map.requests),
+    evaluations: map.evaluations && others(map.evaluations),
+    analysis_elements: map.analysis_elements && others(map.analysis_elements),
+    analysis_figures: map.analysis_figures && others(map.analysis_figures),
+  };
+  return {
+    revision: plan.revision,
+    rows: [...others(plan.rows), ...runs.rows],
+    window_map: extended(kept, shares as unknown as ShownMap),
+  };
 }

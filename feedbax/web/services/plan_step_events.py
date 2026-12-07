@@ -1,4 +1,4 @@
-"""The steps compiled in each project, queued for each event connection that subscribes to the project."""
+"""The steps compiled and checked in each project, queued for each event connection that subscribes to the project."""
 
 from __future__ import annotations
 
@@ -8,31 +8,33 @@ from contextlib import contextmanager
 from itertools import count
 from threading import Lock
 
-from feedbax.contracts.jobs import StudioPlanStepCompiled
+from feedbax.contracts.jobs import StudioPlanStepChecked, StudioPlanStepCompiled
+
+type PlanStepEvent = StudioPlanStepCompiled | StudioPlanStepChecked
 
 
 class PlanStepEvents:
-    """Each event connection's queue of the steps compiled in the folders it subscribes to."""
+    """Each event connection's queue of the steps compiled and checked in the folders it subscribes to."""
 
     def __init__(self) -> None:
         self._lock = Lock()
-        self._queues: dict[int, tuple[frozenset[str], deque[StudioPlanStepCompiled], Callable[[], None]]] = {}
+        self._queues: dict[int, tuple[frozenset[str], deque[PlanStepEvent], Callable[[], None]]] = {}
         self._numbers = count()
 
     @contextmanager
     def subscribed(
         self, folders: Iterable[str], wake: Callable[[], None] = lambda: None,
-    ) -> Iterator[Callable[[], list[StudioPlanStepCompiled]]]:
+    ) -> Iterator[Callable[[], list[PlanStepEvent]]]:
         """While entered, a function that takes the events queued since it was last called.
 
         ``wake`` is called, on the publishing thread, after each event is queued.
         """
-        queue: deque[StudioPlanStepCompiled] = deque()
+        queue: deque[PlanStepEvent] = deque()
         with self._lock:
             number = next(self._numbers)
             self._queues[number] = frozenset(folders), queue, wake
 
-        def drain() -> list[StudioPlanStepCompiled]:
+        def drain() -> list[PlanStepEvent]:
             with self._lock:
                 events = list(queue)
                 queue.clear()
@@ -44,7 +46,7 @@ class PlanStepEvents:
             with self._lock:
                 del self._queues[number]
 
-    def publish(self, event: StudioPlanStepCompiled) -> None:
+    def publish(self, event: PlanStepEvent) -> None:
         woken: list[Callable[[], None]] = []
         with self._lock:
             for folders, queue, wake in self._queues.values():

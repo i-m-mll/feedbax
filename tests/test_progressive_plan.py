@@ -4,6 +4,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import gc
+import json
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
 
@@ -25,6 +26,7 @@ from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.checked_runs import requested_train_runs
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
@@ -80,9 +82,13 @@ def _open_in_place(tmp_path: Path, folder: Path):
     )
 
 
-def _project_url(client: TestClient) -> str:
+def _project_id(client: TestClient) -> str:
     (location,) = client.app.state.project_folders._known_locations.values()
-    return f"/api/projects/{location.project_id}"
+    return location.project_id
+
+
+def _project_url(client: TestClient) -> str:
+    return f"/api/projects/{_project_id(client)}"
 
 
 def _answered(response):
@@ -175,7 +181,7 @@ def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch
         assert early.wait(HANG_SECONDS)
         revision = _answered(client.get(url))["revision"]
         _answered(client.get(f"{url}/plan-structure", params={"revision": revision}))
-        plan = _answered(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))
+        plan = requested_train_runs(client, _project_id(client), revision)
     assert compiled["plan"] == 1
     assert {digest: opened[digest] for digest in receipts} == dict.fromkeys(receipts, 1)
     assert {row["result"]["validity"]["state"] for row in plan["window_map"]["evaluations"]} == {"current"}
@@ -265,18 +271,19 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
     with TestClient(_open_in_place(tmp_path, folder)) as client:
         url = _project_url(client)
         revision = _answered(client.get(url))["revision"]
-        full = workers.submit(client.get, f"{url}/train-runs", params={"revision": revision, "window_map": True})
+        full = workers.submit(requested_train_runs, client, _project_id(client), revision)
+        assert gate.reached.wait(HANG_SECONDS)
+        client.app.state.project_folders.read_plan(_project_id(client), revision=revision)
         structure = _answered(workers.submit(
             client.get, f"{url}/plan-structure", params={"revision": revision},
         ).result(HANG_SECONDS / 2))
-        assert gate.reached.wait(HANG_SECONDS)
         assert not full.done()
         planned = structure["window_map"]
         assert len(planned["steps"]) == SMALL and planned["edges"] and planned["requests"]
         assert planned["analysis_elements"] and not planned["problems"]
         gate.opened.set()
-        plan = _answered(full.result(HANG_SECONDS))["window_map"]
-        assert planned["requests"] == plan["requests"]
+        plan = full.result(HANG_SECONDS)["window_map"]
+        assert sorted(map(json.dumps, planned["requests"])) == sorted(map(json.dumps, plan["requests"]))
 
     schema = StudioPlanStructure.model_json_schema()
     definitions = schema["$defs"]

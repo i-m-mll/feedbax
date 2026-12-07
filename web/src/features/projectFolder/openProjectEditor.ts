@@ -28,6 +28,7 @@ export function bindProjectEditor(initial: StudioProjectDocument, signal?: Abort
       connected: () => editor.connected(),
       planChanged: () => editor.planChanged(),
       planStep: (event) => editor.planStep(event),
+      planStepChecked: (event) => editor.planStepChecked(event),
     });
   } catch (error) {
     editor.dispose();

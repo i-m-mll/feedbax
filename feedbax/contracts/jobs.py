@@ -96,7 +96,6 @@ class StudioSavedTrainAttempt(StrictModel):
     successful_receipt: JobReceipt | None
     continues: str | None
     checkpoint_source: StudioTrainCheckpointSource | None
-    stopped_checkpoint: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class StudioSavedTrainKey(ModelProductKey):
@@ -695,12 +694,42 @@ class StudioLastSeen(StrictModel):
     runs: list[StudioSeenRun]
 
 
+class StudioStoppedCheckpoint(StrictModel):
+    """The update a stopped Train job's checkpoint holds, which an Evaluate can start from; none without one."""
+
+    at: int | None = Field(gt=0)
+
+
+class StudioPlanStepCheck(StudioPlanStepAddress):
+    check: int = Field(ge=1)
+    """The check this step's statuses came from. A later check has a higher number, within one backend process."""
+
+
 class StudioSavedTrainRuns(StrictModel):
+    """A revision's plan with the statuses and results of each step checked so far, and the others pending."""
+
     revision: str
     host_answered: bool
     rows: list[StudioSavedTrainRow]
     window_map: StudioProjectWindowMap | None = None
     review: list[StudioPlanReviewEntry] | None = None
+    pending: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Steps not checked yet. Each arrives as a `plan_step_checked` event, whose lists replace the step's."""
+    step_checks: list[StudioPlanStepCheck] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """For each checked step, the check its share came from. A share from a later check replaces it."""
+
+
+class StudioPlanStepChecked(StrictModel):
+    """One step's share of a revision's checked plan, sent on the event connection each time the step is checked.
+
+    Its runs hold the step's Train rows and the step's part of the window map, with statuses and results; no variants.
+    """
+
+    project_id: ProjectName
+    revision: str
+    step: StudioPlanStepAddress
+    check: int = Field(ge=1)
+    runs: StudioSavedTrainRuns
 
 
 class StudioSavedMachineQuoteRequest(StrictModel):
