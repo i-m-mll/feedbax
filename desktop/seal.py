@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import functools
 import hashlib
 import json
 import os
@@ -107,13 +108,21 @@ def _entries(root: Path) -> Iterator[tuple[str, Path]]:
         yield path.relative_to(root).as_posix(), path
 
 
+_DEPTH = max(len(pattern) for _, pattern in _ROOTS)
+
+
 def component_root(relative: str) -> tuple[str, str]:
     """Return the component that owns a path beneath `Contents`, and the root through which it owns it."""
-    parts = relative.split("/")
+    return _owner("/".join(relative.split("/", _DEPTH)[:_DEPTH]))
+
+
+@functools.cache
+def _owner(prefix: str) -> tuple[str, str]:
+    parts = prefix.split("/")
     for name, pattern in _ROOTS:
         if len(parts) >= len(pattern) and all(map(fnmatchcase, parts, pattern)):
             return name, "/".join(parts[:len(pattern)])
-    raise ValueError(f"no release component owns {relative}")
+    raise ValueError(f"no release component owns {prefix}")
 
 
 def component_roots(contents: Path, name: str) -> list[Path]:
