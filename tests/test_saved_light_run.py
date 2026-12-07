@@ -446,157 +446,6 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     assert not new_edge.settled
 
 
-def test_run_on_a_report_starts_the_confirmed_chain_once(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    projects = tmp_path / "projects"
-    folders = ProjectFolderService(projects)
-    definition = _saved_light_definition()
-    _save_project(folders, "reaching", Project.model_validate(definition))
-    path = "/api/projects/reaching/train-runs"
-
-    def key(step):
-        return {"variant": "default", "step": step, "row": "default"}
-
-    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
-        def plan(revision):
-            response = client.get(path, params={"revision": revision, "window_map": True})
-            assert response.status_code == 200, response.text
-            return response.json()["window_map"]
-
-        def assert_actions(window, items):
-            actions = {row["key"]["step"]: row["on_run"] for row in window["rows"]}
-            status_actions = {"not_run": "submit", "waiting": "submit", "stale": "submit", "succeeded": "settled"}
-            elements = {(element["key"]["step"], element["name"]): status_actions[request["status"]]
-                        for element in window["analysis_elements"] for request in element["requests"]}
-            expected = {}
-            for request in window["requests"]:
-                run = RunKey(**request["key"])
-                name = request.get("element")
-                key = run if name is None else ElementKey(run, name, request.get("member"))
-                action = actions[run.step] if name is None else elements[run.step, name]
-                expected[plan_attempt_key(key)] = {"submit": "admitted", "settled": "reused"}[action]
-            assert {item["run_key"]: item["disposition"] for item in items} == expected
-
-        revision = folders.open("reaching").snapshot.revision
-        cold = plan(revision)
-        assert {row["on_run"] for row in cold["rows"]} == {"submit"}
-        body = {"revision": revision, "token": token("run-report"), "run_keys": [key("report")]}
-        refused = client.post(path, json=body)
-        assert refused.status_code == 409, refused.text
-        assert refused.json()["detail"] == {"code": "trains_unconfirmed", "run_keys": [key("train")]}
-        assert not host.jobs(project=folders.open("reaching").snapshot.project_id)
-        assert not (projects / "reaching" / "results").exists()
-
-        submitted = client.post(path, json={**body, "start_trains": [key("train")]})
-        assert submitted.status_code == 202, submitted.text
-        items = submitted.json()["items"]
-        assert [item["disposition"] for item in items] == ["admitted"] * 6, items
-        assert_actions(cold, items)
-        request_ids = []
-        for item in items:
-            job_id = item["job_id"]
-            job = wait_until(lambda: job_row(host, job_id, "succeeded") or job_row(host, job_id, "failed"))
-            assert job["state"] == "succeeded", job["outcome"]
-            request_ids.append(job["request"])
-        assert [request.partition(":")[0] for request in request_ids] == [
-            "train", "evaluate", "analyze", "analyze", "render", "report",
-        ]
-        settled = plan(revision)
-        assert {entry["request_id"] for entry in settled["requests"]} == set(request_ids)
-        assert {(row["status"], row["on_run"]) for row in settled["rows"]} == {("succeeded", "settled")}
-
-        reused = client.post(path, json={**body, "token": token("report-current")})
-        assert reused.status_code == 202, reused.text
-        assert [item["disposition"] for item in reused.json()["items"]] == ["reused"] * 6
-        assert_actions(settled, reused.json()["items"])
-
-        definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2
-        _save_project(folders, "reaching", Project.model_validate(definition))
-        revision = folders.open("reaching").snapshot.revision
-        edited = plan(revision)
-        assert {row["key"]["step"]: row["on_run"] for row in edited["rows"]} == {
-            "train": "settled", "baseline": "settled", "analyze": "submit", "report": "submit",
-        }
-        changed = client.post(path, json={**body, "revision": revision, "token": token("report-edited")})
-        assert changed.status_code == 202, changed.text
-        items = changed.json()["items"]
-        assert [item["disposition"] for item in items] == ["reused"] * 3 + ["admitted"] * 3
-        assert_actions(edited, items)
-        for item in items[3:]:
-            job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
-            assert job["state"] == "succeeded", job["outcome"]
-
-    shared = projects / "reaching" / "results"
-    project_a = folders.open("reaching").snapshot.project_id
-    forbidden = (str(shared).encode(), project_a.encode())
-    store_id = ImmutableArtifactBlobProvider(shared).store_id.encode()
-    leaks = []
-    for file in shared.rglob("*"):
-        if file.is_file():
-            data = file.read_bytes()
-            disallowed = forbidden if file == shared / "store.json" else (*forbidden, store_id)
-            if any(value in data for value in disallowed):
-                leaks.append(file.relative_to(shared))
-    assert not leaks, leaks
-    for job in host.jobs(project=project_a):
-        if completion := (job.get("outcome") or {}).get("completion"):
-            assert all(value not in json.dumps(completion).encode() for value in forbidden), job["id"]
-
-    copy = tmp_path / "other-folders" / "reaching"
-    shutil.copytree(projects / "reaching", copy, ignore=shutil.ignore_patterns("results"))
-    moved = copy / "results"
-    shared.rename(moved)
-    host_b = tmp_path / "reader"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
-    with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client, ExitStack() as served:
-        plan_response = client.get(path, params={"revision": revision, "window_map": True})
-        assert plan_response.status_code == 200, plan_response.text
-        window = plan_response.json()["window_map"]
-        assert {row["key"]["step"]: row["status"] for row in window["rows"]} == {
-            "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
-        }
-        assert not host_b.exists()
-        served.callback(InlineHost(host_b).stop)
-        response = client.post(path, json={**body, "revision": revision, "token": token("shared-store")})
-        assert response.status_code == 202, response.text
-        assert [item["disposition"] for item in response.json()["items"]] == ["reused"] * 6
-        new_host = client.app.state.job_service.host
-        assert new_host.jobs() == []
-
-        definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
-        moved_folders = client.app.state.project_folders
-        _save_project(moved_folders, "reaching", Project.model_validate(definition))
-        new_revision = moved_folders.open("reaching").snapshot.revision
-        response = client.post(path, json={
-            "revision": new_revision, "token": token("evaluate-moved-store"), "run_keys": [key("baseline")],
-        })
-        assert response.status_code == 202, response.text
-        new_evaluate = next(item for item in response.json()["items"] if item["run_key"] == plan_attempt_key(
-            RunKey("default", "baseline", "default"),
-        ))
-        assert new_evaluate["disposition"] == "admitted"
-        evaluated = wait_until(lambda: (
-            job_row(new_host, new_evaluate["job_id"], "succeeded") or job_row(new_host, new_evaluate["job_id"], "failed")
-        ))
-        assert evaluated["state"] == "succeeded", evaluated["outcome"]
-        assert {job["request"].partition(":")[0] for job in new_host.jobs()} == {"evaluate"}
-        view = SuccessView(ImmutableArtifactBlobProvider(moved))
-        (bound,) = view.read_attempt(evaluated["id"]).receipt.inputs["subject"]
-        assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
-
-    original_train = next(job for job in host.jobs(project=project_a) if job["request"] == request_ids[0])
-    assert ImmutableArtifactBlobProvider(shared).store_id.encode() != store_id
-    with pytest.raises(HostError) as error:
-        host.checkpoint_for_export(
-            job_id=original_train["id"], project=project_a, manifest_root=str(shared),
-            update=original_train["progress"]["completed_updates"],
-        )
-    assert error.value.code == "checkpoint_unavailable"
-
-
-
 def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     folders = ProjectFolderService(tmp_path)
@@ -639,13 +488,24 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
             assert problems["broken-train"] in item["reason"]
         assert not host.jobs(project=snapshot.project_id)
 
-        mixed = run("broken-evaluate", "baseline")
-        assert mixed[:2] == broken
-        assert [item["run_key"] for item in mixed[2:]] == [
-            plan_attempt_key(RunKey(**key(step))) for step in ("train", "baseline")
-        ]
-        assert [item["disposition"] for item in mixed[2:]] == ["admitted", "admitted"]
-        assert {job["id"] for job in host.jobs(project=snapshot.project_id)} == {item["job_id"] for item in mixed[2:]}
+        host.policy(compute=1)
+        release = tmp_path / "release-gate"
+        gate = inline_job("gate", held_until_released(release))
+        admit(host, token("hold-compute"), gate)
+        wait_until(lambda: job_row(host, gate.id, "running"))
+        admitted = [gate.id]
+        try:
+            mixed = run("broken-evaluate", "baseline")
+            admitted += [item["job_id"] for item in mixed[2:] if item["job_id"]]
+            assert mixed[:2] == broken
+            assert [item["run_key"] for item in mixed[2:]] == [
+                plan_attempt_key(RunKey(**key(step))) for step in ("train", "baseline")
+            ]
+            assert [item["disposition"] for item in mixed[2:]] == ["admitted", "admitted"]
+            assert {job["id"] for job in host.jobs(project=snapshot.project_id)} == {item["job_id"] for item in mixed[2:]}
+        finally:
+            host.stop(admitted, "force")
+            release.touch()
 
 
 def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host, tmp_path, monkeypatch):
@@ -869,43 +729,6 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
         assert independent.disposition == "admitted"
 
 
-def test_cli_run_confirms_upstream_trains_and_only_repeats_named_targets(host, tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "reaching", Project.model_validate(_saved_light_definition()))
-    project = folders.read_plan("reaching", revision=None).project_id
-    invoke = ["run", str(tmp_path / "reaching"), "analyze", "--json"]
-    assert main(invoke) == 2
-    output = capsys.readouterr()
-    assert output.out == ""
-    (line,) = output.err.splitlines()
-    problem = json.loads(line)
-    assert problem["code"] == "trains_unconfirmed"
-    assert "train" in problem["detail"] and "--start-trains" in problem["detail"]
-    assert not host.jobs(project=project)
-    assert not (tmp_path / "reaching" / "results").exists()
-
-    assert main([*invoke, "--start-trains"]) == 0
-    output = capsys.readouterr()
-    assert not output.err
-    admitted = json.loads(output.out)["items"]
-    assert [item["disposition"] for item in admitted] == ["admitted"] * 5
-    for item in admitted:
-        job = wait_until(lambda: job_row(host, item["job_id"], "succeeded") or job_row(host, item["job_id"], "failed"))
-        assert job["state"] == "succeeded", job["outcome"]
-    assert main(invoke) == 0
-    output = capsys.readouterr()
-    assert not output.err
-    rerun = json.loads(output.out)["items"]
-    assert [item["disposition"] for item in rerun] == ["reused"] * 2 + ["admitted"] * 3
-    for old, new in zip(admitted[2:], rerun[2:], strict=True):
-        assert new["job_id"] != old["job_id"]
-        job = wait_until(lambda: job_row(host, new["job_id"], "succeeded") or job_row(host, new["job_id"], "failed"))
-        assert job["state"] == "succeeded", job["outcome"]
-
-
 def test_saved_run_can_be_admitted_while_a_receipt_check_is_live(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     host.policy(light=1)
@@ -1072,13 +895,17 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         assert expect(client.get(previous["products"]["summary"])) == descriptor
 
 
-def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host, tmp_path, monkeypatch, capsys):
+def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(
+    host, tmp_path, monkeypatch, capsys,
+):
+    """One Train → Evaluate → Analyze → Report chain, from confirmation through reuse, edits and a moved Store."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     project = "reaching"
+    folder = str(projects / project)
     definition = _saved_light_definition()
     model_key = definition["steps"]["train"]["base"]["inline"]["trial_documents"]["model"]["document"]
     definition["documents"][model_key]["payload"]["interior"]["components"]["plant"]["label"] = "Point mass"
@@ -1086,6 +913,10 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
     _save_project(folders, project, Project.model_validate(definition))
     project_id = folders.open(project).snapshot.project_id
     path = f"/api/projects/{project}"
+    runs = f"{path}/train-runs"
+
+    def key(step):
+        return {"variant": "default", "step": step, "row": "default"}
 
     def expect(response, code=200):
         assert response.status_code == code, response.text
@@ -1102,30 +933,65 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         }
         return jobs
 
-    with TestClient(create_app(projects_dir=projects)) as client:
+    def cli_json(*arguments, code=0):
+        assert main(["run", folder, *arguments, "--json"]) == code
+        output = capsys.readouterr()
+        if code:
+            assert output.out == ""
+            (line,) = output.err.splitlines()
+            return json.loads(line)
+        assert not output.err
+        return json.loads(output.out)["items"]
+
+    with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
         def revision():
             return expect(client.get(path)).json()["revision"]
 
-        def run(rev, name, *steps):
-            return expect(client.post(f"{path}/train-runs", json={
-                "revision": rev, "token": token(name),
-                "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
-            }), 202).json()["items"]
+        def window(rev):
+            return expect(client.get(runs, params={"revision": rev, "window_map": True})).json()["window_map"]
 
         def projection(rev):
-            window = expect(client.get(f"{path}/train-runs", params={
-                "revision": rev, "window_map": True,
-            })).json()["window_map"]
-            elements = {element["name"]: request for element in window["analysis_elements"]
+            current = window(rev)
+            elements = {element["name"]: request for element in current["analysis_elements"]
                         for request in element["requests"]}
-            (report,) = (row for row in window["rows"] if row["key"]["step"] == "report")
+            (report,) = (row for row in current["rows"] if row["key"]["step"] == "report")
             return elements, report
 
+        def assert_actions(current, items):
+            actions = {row["key"]["step"]: row["on_run"] for row in current["rows"]}
+            status_actions = {"not_run": "submit", "waiting": "submit", "stale": "submit", "succeeded": "settled"}
+            elements = {(element["key"]["step"], element["name"]): status_actions[request["status"]]
+                        for element in current["analysis_elements"] for request in element["requests"]}
+            expected = {}
+            for request in current["requests"]:
+                run = RunKey(**request["key"])
+                name = request.get("element")
+                element = run if name is None else ElementKey(run, name, request.get("member"))
+                action = actions[run.step] if name is None else elements[run.step, name]
+                expected[plan_attempt_key(element)] = {"submit": "admitted", "settled": "reused"}[action]
+            assert {item["run_key"]: item["disposition"] for item in items} == expected
+
         rev = revision()
-        started = run(rev, "walkthrough", "train", "baseline", "analyze", "report")
+        cold = window(rev)
+        assert {row["on_run"] for row in cold["rows"]} == {"submit"}
+        body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
+        refused = expect(client.post(runs, json=body), 409)
+        assert refused.json()["detail"] == {"code": "trains_unconfirmed", "run_keys": [key("train")]}
+        problem = cli_json("analyze", code=2)
+        assert problem["code"] == "trains_unconfirmed"
+        assert "train" in problem["detail"] and "--start-trains" in problem["detail"]
+        assert not host.jobs(project=project_id)
+        assert not (projects / project / "results").exists()
+
+        started = cli_json("report", "--start-trains")
         assert [item["disposition"] for item in started] == ["admitted"] * 6, started
+        assert_actions(cold, started)
         jobs = terminal(6)
         by_id = {job["id"]: job for job in jobs}
+        request_ids = [by_id[item["job_id"]]["request"] for item in started]
+        assert [request.partition(":")[0] for request in request_ids] == [
+            "train", "evaluate", "analyze", "analyze", "render", "report",
+        ]
         by_kind = {job["request"].partition(":")[0]: job for job in jobs}
         light = [job for job in jobs if job["slot"] == "light"]
         assert len(light) == 4
@@ -1134,9 +1000,7 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         assert {job["kind"] for job in activity["jobs"]} == {
             "train", "evaluate", "analyze", "render", "report",
         }
-        catalog = expect(client.post(f"{path}/authoring/analyze", json={
-            "revision": rev, "key": {"variant": "default", "step": "analyze", "row": "default"},
-        })).json()
+        catalog = expect(client.post(f"{path}/authoring/analyze", json={"revision": rev, "key": key("analyze")})).json()
         assert catalog["states"] is not None
         assert {"source": {"input": "states"}} in catalog["sources"]["align"]["states"]
         velocity = "/v1/model/state/plant/effector~1velocity"
@@ -1154,6 +1018,9 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
             assert bound.selection.receipt == ContentObjectRef.model_validate(by_id[edge["job_id"]]["outcome"]["store_success"])
             assert edge["satisfied"]
 
+        settled = window(rev)
+        assert {entry["request_id"] for entry in settled["requests"]} == set(request_ids)
+        assert {(row["status"], row["on_run"]) for row in settled["rows"]} == {("succeeded", "settled")}
         elements, report = projection(rev)
         assert all(element["status"] == "succeeded" for element in elements.values())
         assert report["status"] == "succeeded"
@@ -1179,15 +1046,19 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         assert "connect-src 'self';" in policy
         expect(client.get(report_url.replace("report.html", "not-published.json")), 404)
 
-        assert main(["run", str(projects / project)]) == 0
-        unchanged = capsys.readouterr().out
-        assert unchanged.count(" reused ") == 6
+        reused = expect(client.post(runs, json={**body, "token": token("report-current")}), 202).json()["items"]
+        assert [item["disposition"] for item in reused] == ["reused"] * 6
+        assert_actions(settled, reused)
         assert {job["id"] for job in host.jobs(project=project_id)} == set(by_id)
         assert projection(rev) == (elements, report)
 
         definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
         _save_project(folders, project, Project.model_validate(definition))
         edited = revision()
+        edited_window = window(edited)
+        assert {row["key"]["step"]: row["on_run"] for row in edited_window["rows"]} == {
+            "train": "settled", "baseline": "settled", "analyze": "submit", "report": "submit",
+        }
         stale, stale_report = projection(edited)
         stable_align, old_align = stale["align"]["result"], elements["align"]["result"]
         assert stable_align | {"products": old_align["products"]} == old_align
@@ -1207,11 +1078,13 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         previous_url = stale["profile"]["previous"]["products"]["figure"]
         assert stale["profile"]["previous"]["job_id"] == figure["job_id"]
         assert expect(client.get(previous_url)).content == figure_response.content
-        assert main(["status", str(projects / project)]) == 0
+        assert main(["status", folder]) == 0
         assert "bounds_scale" in capsys.readouterr().out
 
-        rerun = run(edited, "scoped-rerun", "report")
+        rerun = expect(client.post(runs, json={**body, "revision": edited, "token": token("report-edited")}), 202)
+        rerun = rerun.json()["items"]
         assert [item["disposition"] for item in rerun] == ["reused"] * 3 + ["admitted"] * 3, rerun
+        assert_actions(edited_window, rerun)
         rerun_jobs = {job["id"]: job for job in terminal(9)}
         assert rerun_jobs[by_kind["evaluate"]["id"]] == by_kind["evaluate"]
         current, current_report = projection(edited)
@@ -1230,19 +1103,25 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
             assert historic.headers["Content-Security-Policy"] == policy
             assert expect(client.get(previous_report_url.replace("report.html", "plotly.min.js"))).content == script.content
 
+        named = cli_json("analyze")
+        assert [item["disposition"] for item in named] == ["reused"] * 2 + ["admitted"] * 3, named
+        assert {item["job_id"] for item in named[2:]}.isdisjoint(rerun_jobs)
+        rerun_jobs = {job["id"]: job for job in terminal(12)}
+
+        step_subject = definition["steps"]["baseline"]["inputs"]["subject"]
         definition["steps"]["baseline"]["inputs"]["subject"] = {"run": by_kind["train"]["request"]}
         _save_project(folders, project, Project.model_validate(definition))
-        assert main(["run", str(projects / project)]) == 0
+        assert main(["run", folder]) == 0
         assert capsys.readouterr().out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
 
-        assert main(["run", str(projects / project), "train"]) == 0
+        assert main(["run", folder, "train"]) == 0
         assert " admitted " in capsys.readouterr().out
-        (new_train,) = [job for job in terminal(10) if job["id"] not in rerun_jobs]
+        (new_train,) = [job for job in terminal(13) if job["id"] not in rerun_jobs]
         assert new_train["request"] == by_kind["train"]["request"]
-        assert main(["run", str(projects / project), "baseline"]) == 0
+        assert main(["run", folder, "baseline"]) == 0
         (new_evaluate,) = [
-            job for job in terminal(11)
+            job for job in terminal(14)
             if job["request"] == by_kind["evaluate"]["request"] and job["id"] not in rerun_jobs
         ]
         assert not new_evaluate["edges"]
@@ -1250,7 +1129,71 @@ def test_saved_light_chain_reuses_exact_receipts_and_retains_a_stale_figure(host
         retained = SuccessView(ImmutableArtifactBlobProvider(root)).read_receipt(ref)
         subject = retained.inputs["subject"][0].evaluation_subject
         assert subject.terminal_receipt.model_dump(mode="json") == new_train["outcome"]["store_success"]
+        definition["steps"]["baseline"]["inputs"]["subject"] = step_subject
+        _save_project(folders, project, Project.model_validate(definition))
 
+    store_id = ImmutableArtifactBlobProvider(root).store_id.encode()
+    forbidden = (str(root).encode(), project_id.encode())
+    leaks = []
+    for file in root.rglob("*"):
+        if file.is_file():
+            data = file.read_bytes()
+            disallowed = forbidden if file == root / "store.json" else (*forbidden, store_id)
+            if any(value in data for value in disallowed):
+                leaks.append(file.relative_to(root))
+    assert not leaks, leaks
+    for job in host.jobs(project=project_id):
+        if completion := (job.get("outcome") or {}).get("completion"):
+            assert all(value not in json.dumps(completion).encode() for value in forbidden), job["id"]
+
+    copy = tmp_path / "other-folders" / project
+    shutil.copytree(projects / project, copy, ignore=shutil.ignore_patterns("results"))
+    moved = copy / "results"
+    root.rename(moved)
+    host_b = tmp_path / "reader"
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_b))
+    with TestClient(create_app(projects_dir=copy.parent, automatic_run="off")) as client, ExitStack() as served:
+        moved_revision = expect(client.get(path)).json()["revision"]
+        plan_response = expect(client.get(runs, params={"revision": moved_revision, "window_map": True}))
+        assert {row["key"]["step"]: row["status"] for row in plan_response.json()["window_map"]["rows"]} == {
+            "train": "succeeded", "baseline": "succeeded", "analyze": "succeeded", "report": "succeeded",
+        }
+        assert not host_b.exists()
+        served.callback(InlineHost(host_b).stop)
+        response = expect(client.post(runs, json={
+            **body, "revision": moved_revision, "token": token("shared-store"),
+        }), 202)
+        assert [item["disposition"] for item in response.json()["items"]] == ["reused"] * 6
+        new_host = client.app.state.job_service.host
+        assert new_host.jobs() == []
+
+        definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
+        moved_folders = client.app.state.project_folders
+        _save_project(moved_folders, project, Project.model_validate(definition))
+        response = expect(client.post(runs, json={
+            "revision": expect(client.get(path)).json()["revision"], "token": token("evaluate-moved-store"),
+            "run_keys": [key("baseline")],
+        }), 202)
+        new_evaluate = next(item for item in response.json()["items"] if item["run_key"] == plan_attempt_key(
+            RunKey("default", "baseline", "default"),
+        ))
+        assert new_evaluate["disposition"] == "admitted"
+        evaluated = wait_until(lambda: (
+            job_row(new_host, new_evaluate["job_id"], "succeeded") or job_row(new_host, new_evaluate["job_id"], "failed")
+        ))
+        assert evaluated["state"] == "succeeded", evaluated["outcome"]
+        assert {job["request"].partition(":")[0] for job in new_host.jobs()} == {"evaluate"}
+        view = SuccessView(ImmutableArtifactBlobProvider(moved))
+        (bound,) = view.read_attempt(evaluated["id"]).receipt.inputs["subject"]
+        assert bound.evaluation_subject.terminal_receipt == view.authored_ref(request_ids[0])
+
+    assert ImmutableArtifactBlobProvider(root).store_id.encode() != store_id
+    with pytest.raises(HostError) as error:
+        host.checkpoint_for_export(
+            job_id=by_kind["train"]["id"], project=project_id, manifest_root=str(root),
+            update=by_kind["train"]["progress"]["completed_updates"],
+        )
+    assert error.value.code == "checkpoint_unavailable"
 
 
 def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tmp_path, monkeypatch):

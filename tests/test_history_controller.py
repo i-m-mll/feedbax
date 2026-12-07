@@ -163,20 +163,18 @@ def _synthesized_commands(documents, method, settings, registry, tmp_path):
 
 
 def test_history_gains_reproduce_the_linear_controller_and_read_no_later_measurement(registry, tmp_path):
-    """The History Controller's commands from an observer solution are the Linear Controller's; entries written
-    where a step's gain reads later measurements change nothing, and entries where it reads its own step do."""
+    """The History Controller's commands from an observer solution, with large entries written where a step's gain
+    reads later measurements, are the Linear Controller's; entries where it reads its own step change them."""
     linear, history = _documents(registry.components)
     with jax.enable_x64(True):
         expected = _synthesized_commands(linear, "feedbax.lqg", {}, registry, tmp_path)
-        causal = _synthesized_commands(history, _HISTORY_METHOD, {}, registry, tmp_path)
         acausal = _synthesized_commands(history, _HISTORY_METHOD, {"future": 50.0}, registry, tmp_path)
         current = _synthesized_commands(history, _HISTORY_METHOD, {"present": 1.0}, registry, tmp_path)
-    assert causal.shape == expected.shape == (3, _STEPS, 2)
+    assert acausal.shape == expected.shape == (3, _STEPS, 2)
     scale = np.max(np.abs(expected))
     assert scale > 1
-    np.testing.assert_allclose(causal, expected, rtol=1e-9, atol=1e-9 * scale)
-    np.testing.assert_allclose(acausal, causal, rtol=1e-12, atol=1e-12 * scale)
-    assert np.max(np.abs(current - causal)) > 1e-3 * scale
+    np.testing.assert_allclose(acausal, expected, rtol=1e-9, atol=1e-9 * scale)
+    assert np.max(np.abs(current - expected)) > 1e-3 * scale
 
 
 def test_a_model_with_a_history_controller_has_a_parsimonious_file(registry, tmp_path):

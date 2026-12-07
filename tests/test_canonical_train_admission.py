@@ -633,8 +633,9 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert _checkpoint(control).state_sha256 == resumed_checkpoint.state_sha256
 
 
-@pytest.mark.parametrize("state_policy", ["preserve", "reset"])
-def test_saved_stateful_train_fork(host, tmp_path, monkeypatch, state_policy):
+def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
+    """Two forks of one Train, one preserving its state, schedule and seed and one resetting them, and a fork whose
+    optimizer cannot take the preserved state."""
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     registries = load_application().bundle
     jobs = JobService(host, registries)
@@ -650,25 +651,28 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch, state_policy):
         "label": "Train",
         "kind": "train", "base": {"inline": source_payload},
     })
-    preserve = state_policy == "preserve"
-    child = deepcopy(source_payload)
-    child["seed"] = 19
-    child["training_config"]["n_batches"] = 3
-    child["checkpoint_initialization"] = {
-        "mode": "continue_from", "source_completed_updates": 4, "state": state_policy,
-        "schedule": "restart" if preserve else "continue",
-        "rng": "carry" if preserve else "reset",
-    }
-    child["settings"]["optimizer"]["learning_rate"]["value"] = 0.0005
-    if not preserve:
-        child["settings"]["optimizer"]["type"] = "adamw"
-        child["trial_documents"]["model"]["interior"]["components"]["cell"]["fields"]["trainable"] = False
-    snapshot = _saved_step(folders, snapshot, "child", {
-        "label": "Train",
-        "kind": "train", "base": {"inline": child},
-        "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
-    })
-    incompatible = deepcopy(child)
+    forks = {}
+    for state_policy in ("preserve", "reset"):
+        preserve = state_policy == "preserve"
+        child = deepcopy(source_payload)
+        child["seed"] = 19
+        child["training_config"]["n_batches"] = 3
+        child["checkpoint_initialization"] = {
+            "mode": "continue_from", "source_completed_updates": 4, "state": state_policy,
+            "schedule": "restart" if preserve else "continue",
+            "rng": "carry" if preserve else "reset",
+        }
+        child["settings"]["optimizer"]["learning_rate"]["value"] = 0.0005
+        if not preserve:
+            child["settings"]["optimizer"]["type"] = "adamw"
+            child["trial_documents"]["model"]["interior"]["components"]["cell"]["fields"]["trainable"] = False
+        forks[state_policy] = child
+        snapshot = _saved_step(folders, snapshot, state_policy, {
+            "label": "Train",
+            "kind": "train", "base": {"inline": child},
+            "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
+        })
+    incompatible = deepcopy(forks["preserve"])
     incompatible["checkpoint_initialization"]["state"] = "preserve"
     incompatible["settings"]["optimizer"]["type"] = "sgd"
     snapshot = _saved_step(folders, snapshot, "incompatible", {
@@ -677,9 +681,10 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch, state_policy):
         "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
     })
     reviewed = folders.read_plan(snapshot.project_id, revision=snapshot.revision)
-    keys = tuple(RunKey("default", name, "default") for name in ("prefix", "child", "incompatible"))
+    names = ("prefix", "preserve", "reset", "incompatible")
+    keys = tuple(RunKey("default", name, "default") for name in names)
     submitted = jobs.admit_plan(folders, reviewed, run_keys=keys, token=token("stateful"))
-    _, child_attempt, incompatible_attempt = (item.job_id for item in submitted.items)
+    attempts = dict(zip(names, (item.job_id for item in submitted.items), strict=True))
 
     def settled(job_id):
         def read():
@@ -688,19 +693,21 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch, state_policy):
 
         return wait_until(read)
 
-    finished = settled(child_attempt)
-    assert finished["state"] == "succeeded", finished["outcome"]
-    checkpoint = _checkpoint(finished)
-    assert checkpoint.clock.segment_start == 4
-    assert checkpoint.clock.completed_updates == 7
-    assert checkpoint.clock.schedule_origin == (4 if preserve else 0)
-    assert checkpoint.clock.seed == (12 if preserve else 19)
-    store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
-    (bound,) = store.read_attempt(child_attempt).receipt.inputs["checkpoint"]
-    projection = ContinuationEncoding.model_validate(bound.descriptor)
-    assert (projection.state is not None) == preserve
-    assert projection.seed == (12 if preserve else None)
+    for state_policy in ("preserve", "reset"):
+        preserve = state_policy == "preserve"
+        finished = settled(attempts[state_policy])
+        assert finished["state"] == "succeeded", finished["outcome"]
+        checkpoint = _checkpoint(finished)
+        assert checkpoint.clock.segment_start == 4
+        assert checkpoint.clock.completed_updates == 7
+        assert checkpoint.clock.schedule_origin == (4 if preserve else 0)
+        assert checkpoint.clock.seed == (12 if preserve else 19)
+        store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))
+        (bound,) = store.read_attempt(attempts[state_policy]).receipt.inputs["checkpoint"]
+        projection = ContinuationEncoding.model_validate(bound.descriptor)
+        assert (projection.state is not None) == preserve
+        assert projection.seed == (12 if preserve else None)
 
-    incompatible_result = settled(incompatible_attempt)
+    incompatible_result = settled(attempts["incompatible"])
     assert incompatible_result["state"] == "failed", incompatible_result["outcome"]
     assert "checkpoint" in incompatible_result["outcome"]["error"]["message"].lower()

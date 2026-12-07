@@ -1,15 +1,17 @@
 """Exercise native project tickets through the private and browser transports."""
 
 from base64 import b64encode
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
-import sys
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
 
+from feedbax.cli import main
 from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.project import ExternalBase, InlineBase
 from feedbax.application.project_writer import dump_text_project
@@ -156,12 +158,11 @@ def _write_train(root: Path, *, pinned_base: Path | None = None):
 
 
 def _cli_request_id(root: Path) -> str:
-    cli = subprocess.run(
-        [sys.executable, "-m", "feedbax.cli", "plan"],
-        cwd=root, capture_output=True, text=True, check=False, timeout=HANG_SECONDS,
-    )
-    assert cli.returncode == 0, cli.stderr
-    address, request_id = cli.stdout.split()
+    out, err = StringIO(), StringIO()
+    with chdir(root), redirect_stdout(out), redirect_stderr(err):
+        code = main(["plan"])
+    assert code == 0, err.getvalue()
+    address, request_id = out.getvalue().split()
     assert address == "train"
     return request_id
 

@@ -28,6 +28,7 @@ SMALL, LARGE = 5, 40
 NAME = "populated"
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _BUILD_SECONDS = 600
+_FAST_SIZES = (SMALL, 2 * SMALL)
 
 
 def populated_project(steps: int) -> Project:
@@ -116,29 +117,39 @@ def _clone(source: Path, target: Path) -> None:
 
 
 def _kept(steps: int) -> Path:
-    """The run project of `steps` steps, run now unless it was run before from the same source."""
-    identity = sha256(host_source()["sha256"].encode())
+    """The run project of `steps` steps, run now unless it was run before from the same source.
+
+    The fast tier's sizes, `SMALL` and twice `SMALL`, are run together, since most of a run's cost is its process.
+    """
+    sizes = _FAST_SIZES if steps in _FAST_SIZES else (steps,)
+    source = sha256(host_source()["sha256"].encode())
     for path in (Path(__file__), _REPOSITORY / "uv.lock", _REPOSITORY / ".python-version"):
-        identity.update(path.read_bytes())
-    identity.update(populated_project(steps).model_dump_json().encode())
-    root = _REPOSITORY / ".cache" / "populated-project" / str(steps)
+        source.update(path.read_bytes())
+    root = _REPOSITORY / ".cache" / "populated-project"
+    kept = {}
+    for size in sizes:
+        identity = source.copy()
+        identity.update(populated_project(size).model_dump_json().encode())
+        kept[size] = root / str(size) / identity.hexdigest()
     root.mkdir(parents=True, exist_ok=True)
-    kept = root / identity.hexdigest()
     with (root / ".lock").open("w") as lock:
         flock(lock, LOCK_EX)
-        if not kept.exists():
-            for other in root.iterdir():
-                if other.is_dir():
-                    shutil.rmtree(other)
+        if missing := [size for size in sizes if not kept[size].exists()]:
+            for size in missing:
+                kept[size].parent.mkdir(exist_ok=True)
+                for other in kept[size].parent.iterdir():
+                    if other.is_dir():
+                        shutil.rmtree(other)
             with tempfile.TemporaryDirectory(dir=root) as staging:
                 built = subprocess.run(
-                    [sys.executable, "-m", __name__, staging, str(steps)],
+                    [sys.executable, "-m", __name__, staging, *map(str, missing)],
                     cwd=_REPOSITORY, capture_output=True, text=True, timeout=_BUILD_SECONDS,
                 )
                 if built.returncode:
                     raise RuntimeError(built.stderr)
-                (Path(staging) / NAME).rename(kept)
-    return kept
+                for size in missing:
+                    (Path(staging) / str(size) / NAME).rename(kept[size])
+    return kept[steps]
 
 
 def _run_everything(root: Path, steps: int) -> None:
@@ -180,4 +191,5 @@ def _run_everything(root: Path, steps: int) -> None:
 
 
 if __name__ == "__main__":
-    _run_everything(Path(sys.argv[1]), int(sys.argv[2]))
+    for size in map(int, sys.argv[2:]):
+        _run_everything(Path(sys.argv[1]) / str(size), size)

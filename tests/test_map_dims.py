@@ -3,12 +3,13 @@
 from copy import deepcopy
 from functools import cache
 
+from fastapi.testclient import TestClient
 import numpy as np
 
 from feedbax.cli import main
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
-from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
+from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun, compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.host.light_jobs import dataset_member
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -18,6 +19,7 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.contracts.studio_project import StudioMemberName
 from feedbax.project_members import merge_cards, split_card
+from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support import map_probe
 from tests.support.host import wait_until
@@ -204,10 +206,21 @@ def test_listing_outputs_that_already_stack_listed_outputs_is_refused():
 
 
 def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, probe_operations, tmp_path, monkeypatch):
+    """One run of the two Evaluate steps of two Train steps, read by the two cards and by an analyze that lists both
+    Evaluate steps on one role."""
     host = inline_host
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     host.policy(compute=2, light=2)
+    direct = _two_model_definition(MASSES)
     definition = _two_cards()
+    # Two unrelated analysis documents may not share a member key, so the copy renames the members it keeps.
+    analysis = direct["documents"]["velocity-analysis"] | {"label": "Direct analysis"}
+    payload = analysis["payload"]
+    payload["operations"]["direct_summarize"] = payload["operations"].pop("summarize")
+    payload["views"] = {"direct_profile": payload["views"].pop("profile")}
+    payload["views"]["direct_profile"]["inputs"]["summary"]["element"] = "direct_summarize"
+    definition["documents"]["direct-analysis"] = analysis
+    definition["steps"]["direct"] = direct["steps"]["analyze"] | {"base": {"document": "direct-analysis"}}
     pair = definition["documents"]["pair-analysis"]["payload"]["operations"]
     summarize = definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]
     pair["align_over"] = deepcopy(pair["align_a"]) | {"operation": "map_probe.align_over"}
@@ -228,6 +241,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     review = folders.read_plan("mapped", revision=None)
     plan = review.plan
     assert not plan.diagnostics, plan.diagnostics
+    assert sum(run.key.step in {"conditions", "conditions_b"} for run in plan.runs) == 8
 
     assert main(["run", str(projects / "mapped")]) == 0
     jobs = wait_until(lambda: (
@@ -271,3 +285,40 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
         [("conditions", "align_a", *pair) for pair in pairs]
         + [("conditions_b", "align_b", model, mass) for model in ("train", "train_b") for mass in ("light", "heavier")]
     )
+
+    (analyze,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun) and run.key.step == "direct")
+    align = plan.elements[ElementKey(analyze.key, "align")]
+    decoded = decode_request(plan.requests[align.request_id], plan.documents.__getitem__)
+    assert len(decoded.inputs["states"]) == 8
+    receipt = SuccessView(store).read_success(
+        ContentObjectRef.model_validate(by_request[align.request_id]["outcome"]["store_success"]),
+    ).receipt
+    with open_stored_dataset(store, dataset_member(receipt.products["velocity"][0])) as data:
+        stacked = data.descriptor.variables["parallel_velocity"].dims
+        names = align.names
+        labels = list(zip(
+            *(
+                [names[name][value].key for value in data.data(name).tolist()] if name in names
+                else data.data(name).tolist()
+                for name in ("source", "model", "mass")
+            ),
+            strict=True,
+        ))
+        rates = data.data("rate").tolist()
+        assert data.descriptor.coords["trial"].dims == ("trial",)
+    assert stacked == ("member", "checkpoint", "condition", "trial", "state_time")
+    assert sorted(labels) == sorted(
+        (source, model, mass)
+        for source, masses in (("conditions", ("nominal", "heavy")), ("conditions_b", ("light", "heavier")))
+        for model in ("train", "train_b") for mass in masses
+    )
+    assert [rate is None for rate in rates] == [model == "train" for _, model, _ in labels]
+    assert by_request[plan.elements[ElementKey(analyze.key, "direct_profile")].request_id]["state"] == "succeeded"
+
+    with TestClient(create_app(projects_dir=projects)) as client:
+        response = client.post("/api/projects/mapped/authoring/analyze", json={
+            "revision": review.revision,
+            "key": {"variant": analyze.key.variant, "step": analyze.key.step, "row": analyze.key.row},
+        })
+    assert response.status_code == 200, response.text
+    assert "/v1/model/state/plant/effector~1velocity" in response.json()["states"]["variables"]

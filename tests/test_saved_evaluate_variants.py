@@ -2,10 +2,17 @@
 
 from copy import deepcopy
 
+import jax
 import numpy as np
 import pytest
 
 from feedbax.compiler.model_document import lower_model_document
+from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
+from feedbax.contracts.objective_document import StoredObjectiveDocument
+from feedbax.host.method_checkpoint import read_method_checkpoint
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.runtime._graph_key_schedule import model_initialization_key
+from feedbax.tasks.document import TaskParameters
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
@@ -70,10 +77,17 @@ def _saved_variants():
         },
         "value": "float16",
     }]
+    effort = definition["documents"]["objective"]["payload"]["terms"]["effort"] | {"weight": 3}
+    definition["documents"]["check-score"] = definition["documents"]["objective"] | {
+        "label": "Check score", "payload": {"id": "check-score", "terms": {"check-effort": effort}},
+    }
     definition["steps"] = {
         "train": steps["train"], "baseline": baseline, "replacement": replacement, "perturbed": perturbed,
         "different-dtype": dtype,
         "incompatible": step({"select-task": _patch("task", incompatible)}),
+        "check": baseline | {"inputs": baseline["inputs"] | {
+            "objective": {"kind": "objective", "source": {"document": "check-score"}},
+        }},
     }
     trained = steps["train"]["base"]["inline"]["trial_documents"]["model"]["document"]
     components = new_application_registry_bundle().components
@@ -195,24 +209,38 @@ def _short_reaches(steps):
 
 
 
-def test_timed_intervention_uses_the_exact_trained_checkpoint(host, tmp_path):
+def _selected_task_variants():
+    """Two Trains of short reaches whose target differs; an Evaluate of each with a task field changed, and timed
+    pulses added to the low Train's Model at the root and inside a nested controller."""
     from feedbax.contracts.model_address import ModelAddress
-    from feedbax.contracts.project_sources import pointer
 
     raw = managed_evaluation_definition()
+    train = raw["steps"]["train"]
     raw["documents"]["task"] = _short_reaches(5)
     raw["documents"]["objective"]["payload"]["terms"]["effort"].pop("window")
-    train = raw["steps"]["train"]
-    baseline = raw["steps"]["baseline"]
-    baseline["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
-    raw["steps"] = {"train": train, "baseline": baseline}
-    registries = new_application_registry_bundle()
+    train["sweep"] = {"axes": {"target": {"values": {
+        name: {"patches": {"trial_documents.task.variables.target.value.args.1.value": {"value": y}}}
+        for name, y in (("low", -0.2), ("high", 0.3))
+    }}}}
+    evaluate = raw["steps"]["baseline"]
+    params = evaluate["base"]["inline"]["params"]
+    params["trial_set"] = {"kind": "sample", "count": 1}
+    unchanged = deepcopy(evaluate)
+    unchanged["inputs"]["subject"]["where"] = {"rule": "target=low"}
+    evaluate["sweep"] = {"axes": {"trained": {"input": "subject"}}}
+    params["variation"] = {"target-x": _patch("task.variables.target.value.args.0.value", 0.4)}
+    refused_step = deepcopy(evaluate)
+    refused_step["base"]["inline"]["params"]["variation"] = {
+        "bad-length": _patch("task.epochs.move.end.length.value", -1),
+    }
+    raw["steps"] = {"train": train, "baseline": evaluate, "refused": refused_step, "unpulsed": unchanged}
+    components = new_application_registry_bundle().components
     addresses = {}
     for name, owner in (
         ("root-pulse", {"composites": [], "element": {"kind": "wire", "id": "plant-wire"}}),
         ("nested-pulse", _attachment_owner("read")),
     ):
-        raw["steps"][name] = deepcopy(baseline)
+        raw["steps"][name] = deepcopy(unchanged)
         read_changed_model(raw, name, [{
             "op": "add", "after": None,
             "address": owner | {"element": {"kind": "attachment", "parent": owner["element"], "id": "pulse"}},
@@ -224,80 +252,28 @@ def test_timed_intervention_uses_the_exact_trained_checkpoint(host, tmp_path):
                     "end": {"offset": "2 st"},
                 }]},
             },
-        }], base="reach-model", components=registries.components)
+        }], base="reach-model", components=components)
         addresses[name] = ModelAddress.model_validate(owner | {
             "element": {"kind": "attachment", "parent": owner["element"], "id": "pulse"},
         }).to_text()
-
-    folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "checkpoint-window", Project.model_validate(raw))
-    reviewed = folders.read_plan("checkpoint-window", revision=None)
-    assert not reviewed.plan.diagnostics
-    assert not [(run.key, run.problems) for run in reviewed.plan.runs if run.problems]
-
-    planned = {run.key.step: run for run in reviewed.plan.runs}
-    jobs = JobService(host, registries)
-    names = ("train", "baseline", *addresses)
-    started = jobs.admit_plan(
-        folders, reviewed, run_keys=tuple(planned[name].key for name in names), token=token("checkpoint-window"),
-    ).items
-    assert [item.disposition for item in started] == ["admitted"] * len(names)
-    settled = [wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed")
-                          or job_row(host, item.job_id, "blocked")) for item in started]
-    assert [row["state"] for row in settled] == ["succeeded"] * len(names), [
-        row["outcome"].get("error", {}).get("message") for row in settled
-    ]
-    assert all(row["edges"][0]["binding"]["terminal"]["receipt"] == settled[0]["outcome"]["store_success"]
-               for row in settled[1:])
-    velocities = {}
-    for name, item in zip(names[1:], started[1:], strict=True):
-        result = jobs.read_evaluation_result(store=reviewed.store_path, job_id=item.job_id)
-        with result.open_states() as states:
-            velocities[name] = states.data("/v1/model/state/plant/effector~1velocity")[0, 0, 0]
-            if name in addresses:
-                np.testing.assert_array_equal(
-                    states.data(pointer(("v1", "task", "intervention_window", addresses[name])))[0, 0, 0],
-                    [False, False, True, True, False],
-                )
-    baseline_velocity = velocities.pop("baseline")
-    for pulse_velocity in velocities.values():
-        np.testing.assert_array_equal(pulse_velocity[:3], baseline_velocity[:3])
-        assert pulse_velocity[-1, 0] > baseline_velocity[-1, 0]
+    return Project.model_validate(raw), addresses
 
 
-def _selected_task_variants():
-    raw = managed_evaluation_definition()
-    train = raw["steps"]["train"]
-    raw["documents"]["task"] = _short_reaches(5)
-    raw["documents"]["objective"]["payload"]["terms"]["effort"].pop("window")
-    train["sweep"] = {"axes": {"target": {"values": {
-        name: {"patches": {"trial_documents.task.variables.target.value.args.1.value": {"value": y}}}
-        for name, y in (("low", -0.2), ("high", 0.3))
-    }}}}
-    evaluate = raw["steps"]["baseline"]
-    evaluate["sweep"] = {"axes": {"trained": {"input": "subject"}}}
-    params = evaluate["base"]["inline"]["params"]
-    params["trial_set"] = {"kind": "sample", "count": 1}
-    params["variation"] = {"target-x": _patch("task.variables.target.value.args.0.value", 0.4)}
-    refused_step = deepcopy(evaluate)
-    refused_step["base"]["inline"]["params"]["variation"] = {
-        "bad-length": _patch("task.epochs.move.end.length.value", -1),
-    }
-    raw["steps"] = {"train": train, "baseline": evaluate, "refused": refused_step}
-    return Project.model_validate(raw)
+def test_saved_task_field_and_timed_intervention_use_each_selected_train(host, tmp_path, monkeypatch):
+    from feedbax.contracts.project_sources import pointer
 
-
-def test_saved_task_field_preserves_each_selected_train_task(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path / "projects")
     project = "task-fields"
-    _save_project(folders, project, _selected_task_variants())
+    authored, addresses = _selected_task_variants()
+    _save_project(folders, project, authored)
     plan = folders.read_plan(project, revision=None)
     producers = {run.key: run for run in plan.plan.runs if run.kind == "train"}
     selected = [run for run in plan.plan.runs if run.key.step == "baseline"]
     assert len(producers) == len(selected) == 2
     assert not plan.plan.diagnostics
+    assert not [(run.key, run.problems) for run in plan.plan.runs if run.problems and run.key.step != "refused"]
     assert [
         [problem.path for problem in run.problems] for run in plan.plan.runs if run.key.step == "refused"
     ] == [["/params/variation/bad-length"]] * 2
@@ -309,30 +285,55 @@ def test_saved_task_field_preserves_each_selected_train_task(host, tmp_path, mon
     assert len(refused) == 2 and all(item.disposition == "rejected" and item.job_id is None for item in refused)
     assert not host.jobs(project=plan.project_id)
 
+    pulsed = [next(run for run in plan.plan.runs if run.key.step == name) for name in ("unpulsed", *addresses)]
     started = jobs.admit_plan(
-        folders, plan, run_keys=(*producers, *(run.key for run in selected)), token=token("selected-task-patch"),
+        folders, plan, run_keys=(*producers, *(run.key for run in (*selected, *pulsed))),
+        token=token("selected-task-patch"),
     ).items
     assert all(item.disposition == "admitted" for item in started)
-    targets = []
-    for run, item in zip(selected, started[len(producers):], strict=True):
-        settled = wait_until(lambda: (
+    trains = {
+        key: wait_until(lambda: job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed"))
+        for key, item in zip(producers, started, strict=False)
+    }
+    assert all(row["state"] == "succeeded" for row in trains.values()), trains
+    settled = {}
+    for run, item in zip((*selected, *pulsed), started[len(producers):], strict=True):
+        row = wait_until(lambda: (
             job_row(host, item.job_id, "succeeded") or job_row(host, item.job_id, "failed")
             or job_row(host, item.job_id, "blocked")
         ))
-        assert settled["state"] == "succeeded", settled["outcome"]
+        assert row["state"] == "succeeded", row["outcome"]
+        producer = run.inputs["subject"].producer
+        assert row["edges"][0]["binding"]["terminal"]["receipt"] == trains[producer]["outcome"]["store_success"]
+        settled[run.key.step, producer.row] = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
+    targets = []
+    for run in selected:
         producer = producers[run.inputs["subject"].producer]
         inherited = decode_request(
             plan.plan.requests[producer.request_id], plan.plan.documents.__getitem__,
         ).spec.trial_documents.task
         x, y = (arg.value for arg in next(item for item in inherited.variables if item.id == "target").value.args)
         assert x == 0.1
-        result = jobs.read_evaluation_result(store=plan.store_path, job_id=item.job_id)
-        with result.open_states() as states:
+        with settled["baseline", producer.key.row].open_states() as states:
             actual = states.data("/v1/task/output/target_pos")
             np.testing.assert_allclose(actual[..., 0], 0.4)
             np.testing.assert_allclose(actual[..., 1], y)
         targets.append(y)
     assert set(targets) == {-0.2, 0.3}
+
+    velocities = {}
+    for run in pulsed:
+        with settled[run.key.step, run.inputs["subject"].producer.row].open_states() as states:
+            velocities[run.key.step] = states.data("/v1/model/state/plant/effector~1velocity")[0, 0, 0]
+            if run.key.step in addresses:
+                np.testing.assert_array_equal(
+                    states.data(pointer(("v1", "task", "intervention_window", addresses[run.key.step])))[0, 0, 0],
+                    [False, False, True, True, False],
+                )
+    baseline_velocity = velocities.pop("unpulsed")
+    for pulse_velocity in velocities.values():
+        np.testing.assert_array_equal(pulse_velocity[:3], baseline_velocity[:3])
+        assert pulse_velocity[-1, 0] > baseline_velocity[-1, 0]
 
 
 def test_python_task_field_patch_respects_existing_variation_order_and_overlap():
@@ -366,7 +367,7 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
     ((step, (problem,)),) = [(run.key.step, run.problems) for run in reviewed.plan.runs if run.problems]
     assert (step, problem.path) == ("incompatible", "/params/variation/select-task")
     planned = {run.key.step: run for run in reviewed.plan.runs}
-    cases = ["baseline", "replacement", "perturbed", "different-dtype"]
+    cases = ["baseline", "replacement", "perturbed", "different-dtype", "check"]
     assert len({planned[name].request_id for name in cases}) == len(cases)
     for name in cases:
         assert planned[name].inputs["subject"].producer == planned["train"].key
@@ -419,6 +420,8 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
         assert row["state"] == "succeeded", row["outcome"]
         result = jobs.read_evaluation_result(store=reviewed.store_path, job_id=item.job_id)
         results[name] = result
+        if name == "check":
+            continue
         assert result._manifest().provenance.parents[0].id == checkpoint.pointer.transaction_id
         with result.open_states() as states:
             descriptors[name] = states.descriptor
@@ -457,6 +460,27 @@ def test_saved_task_replacement_and_scale_use_one_exact_trained_checkpoint(host,
     np.testing.assert_allclose(perturbed[velocity], 0.5 * replacement[velocity], rtol=3e-5, atol=1e-7)
     assert replacement["objective/total"] > 0
     np.testing.assert_allclose(perturbed["objective/total"], 0.25 * replacement["objective/total"], rtol=2e-5)
+
+    slot = read_method_checkpoint(
+        checkpoint.checkpoint_root, checkpoint.pointer, components=registry.components,
+        model_store=ImmutableArtifactBlobProvider(reviewed.store_path),
+    ).model
+    spec = decode_request(reviewed.plan.requests[planned["train"].request_id], reviewed.plan.documents.__getitem__).spec
+    documents = spec.trial_documents
+    stated = StoredObjectiveDocument.model_validate(folders.read(project).project.documents["check-score"].payload).lower()
+    paired = compile_trial_execution(
+        documents.model, documents.task_source, registry.components, registry.expression_functions,
+        python_tasks=registry.python_tasks, objective=stated, input_bindings=documents.input_bindings,
+        initialization_key=model_initialization_key(spec.seed or 0), artifact_provider=slot.provider,
+    )
+    assert isinstance(paired, PreparedTrialExecution), paired
+    reference = paired.execution.evaluate(
+        slot.restore(paired.executable.graph), paired.objective, TaskParameters(),
+        key=jax.random.PRNGKey(731), trial_ids=documents.task_source.condition_ids,
+    )
+    with results["check"].open_states() as dataset:
+        np.testing.assert_allclose(dataset.data("objective/trial_loss")[0, 0], reference.objective.trial_losses, atol=1e-7)
+        assert {"objective/terms/check-effort", "objective/coverage/check-effort"} <= dataset.descriptor.variables.keys()
 
     read_slice = ArrayContainerReader.read_unverified_slice
     reads = []
