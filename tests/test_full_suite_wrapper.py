@@ -504,6 +504,28 @@ def test_session_worker_count_follows_what_it_runs(tmp_path, selection, workers)
     assert f"WORKERS {workers}\n" in result.stdout, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    ("named", "runner", "want"),
+    [(3, ["-n", "auto"], "4"), (1, ["-n", "0"], "1")],
+    ids=["distributed", "in-the-pytest-process"],
+)
+def test_an_admitted_real_process_run_books_a_lease_for_what_it_runs(monkeypatch, named, runner, want) -> None:
+    module = load_full_suite_module()
+    monkeypatch.setenv("ADMIT", "1")
+    monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "12")
+    monkeypatch.delenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", raising=False)
+    root = Path(__file__).resolve().parents[1]
+    roots = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))[:named]]
+    workers = module.real_process_workers(roots, root)
+    runner_args = module.group_runner_args("real-process", roots, root)
+    command = module.group_command("real-process", ["pytest", *runner_args], workers)
+
+    assert runner_args[:2] == runner
+    assert command[:8] == [
+        "admit", "run", "--want", want, "--min", "1", "--mem", module.REAL_PROCESS_WORKER_MEMORY,
+    ]
+
+
 def test_worker_and_thread_budgets_are_part_of_memo_identity(monkeypatch, tmp_path) -> None:
     full_suite = load_full_suite_module()
     repo = make_full_suite_repo(tmp_path / "repo")

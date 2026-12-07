@@ -460,24 +460,31 @@ def admitted() -> bool:
     return os.environ.get("ADMIT") == "1"
 
 
-def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo_root: Path) -> list[str]:
-    """The xdist arguments of a group: the real-process tests run on at most `REAL_PROCESS_WORKERS`.
+def real_process_workers(collection_roots: Sequence[str], repo_root: Path) -> int:
+    """Workers of the real-process run: at most `REAL_PROCESS_WORKERS`, and none for one or two files."""
+    return min(REAL_PROCESS_WORKERS, auto_worker_count([repo_root / root for root in collection_roots]))
 
-    Under `admit` the real-process run's own lease sets that count (see `group_command`).
+
+def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo_root: Path) -> list[str]:
+    """The xdist arguments of a group: the real-process tests run on `real_process_workers`.
+
+    Under `admit` a distributed real-process run takes its count from its own lease (see `group_command`).
     """
     if group != "real-process":
         return xdist_args()
-    if admitted():
-        return xdist_args("auto")
-    paths = [repo_root / root for root in collection_roots]
-    return xdist_args(str(min(REAL_PROCESS_WORKERS, auto_worker_count(paths))))
+    workers = real_process_workers(collection_roots, repo_root)
+    return xdist_args("auto" if admitted() and workers else str(workers))
 
 
-def group_command(group: Group | None, command: list[str]) -> list[str]:
-    """`command`, which a host that admits work runs under a real-process lease when `group` is the real-process one."""
+def group_command(group: Group | None, command: list[str], workers: int) -> list[str]:
+    """`command`, which a host that admits work runs under a real-process lease when `group` is the real-process one.
+
+    The lease books `REAL_PROCESS_WORKER_MEMORY` for each of `workers`, or for the pytest process when it runs
+    the tests itself.
+    """
     if group != "real-process" or not admitted():
         return command
-    lease = ["--want", str(REAL_PROCESS_WORKERS), "--min", "1", "--mem", REAL_PROCESS_WORKER_MEMORY]
+    lease = ["--want", str(max(workers, 1)), "--min", "1", "--mem", REAL_PROCESS_WORKER_MEMORY]
     return ["admit", "run", *lease, "--", *command]
 
 
@@ -645,6 +652,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 group=group,
                 affected=selection is not None,
             ),
+            real_process_workers(collection_roots, repo_root),
         )
         for group in groups
     ]
