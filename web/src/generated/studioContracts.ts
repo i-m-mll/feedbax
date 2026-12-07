@@ -617,6 +617,18 @@ export interface StudioPlanStructure {
   revision: string;
   rows: StudioPlanTrainRow[];
   window_map: StudioPlanMap;
+  pending?: StudioPlanStepAddress[];
+}
+
+export interface StudioPlanStepAddress {
+  variant: string;
+  step_id: string;
+}
+
+export interface StudioPlanStepCompiled {
+  project_id: string;
+  step: StudioPlanStepAddress;
+  structure: StudioPlanStructure;
 }
 
 export interface StudioSeenRun {
@@ -8790,9 +8802,29 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
       "revision": z.string(),
       "rows": z.array(StudioPlanTrainRowSchema),
       "window_map": StudioPlanMapSchema,
+      "pending": z.array(StudioPlanStepAddressSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioPlanStructure>;
+
+export const StudioPlanStepAddressSchema: z.ZodType<StudioPlanStepAddress> = z.lazy(() =>
+  z
+    .object({
+      "variant": z.string(),
+      "step_id": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepAddress>;
+
+export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled> = z.lazy(() =>
+  z
+    .object({
+      "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "step": StudioPlanStepAddressSchema,
+      "structure": StudioPlanStructureSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepCompiled>;
 
 export const StudioSeenRunSchema: z.ZodType<StudioSeenRun> = z.lazy(() =>
   z
@@ -18913,6 +18945,8 @@ export const contractSchemas = {
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
+  StudioPlanStepAddress: StudioPlanStepAddressSchema,
+  StudioPlanStepCompiled: StudioPlanStepCompiledSchema,
   StudioSeenRun: StudioSeenRunSchema,
   StudioLastSeen: StudioLastSeenSchema,
   StudioPlanTrainRow: StudioPlanTrainRowSchema,
@@ -19170,6 +19204,8 @@ export interface ContractTypeMap {
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
   StudioPlanStructure: StudioPlanStructure;
+  StudioPlanStepAddress: StudioPlanStepAddress;
+  StudioPlanStepCompiled: StudioPlanStepCompiled;
   StudioSeenRun: StudioSeenRun;
   StudioLastSeen: StudioLastSeen;
   StudioPlanTrainRow: StudioPlanTrainRow;

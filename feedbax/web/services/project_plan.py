@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
@@ -11,7 +11,7 @@ from itertools import chain
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
-from threading import Event
+from threading import Event, Lock
 from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote
@@ -58,6 +58,8 @@ from feedbax.contracts.jobs import (
     StudioPlanMapRow,
     StudioPlanRequest,
     StudioPlanStep,
+    StudioPlanStepAddress,
+    StudioPlanStepCompiled,
     StudioPlanStructure,
     StudioPlanSubset,
     StudioPlanTrainRow,
@@ -116,6 +118,7 @@ from feedbax.planner.project_plan import (
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
 )
+from feedbax.planner.compile_session import CompiledSteps
 from feedbax.planner.figure_names import dataset_view_names
 from feedbax.planner.project_plan_io import run_key
 from feedbax.planner.trial_names import TrialNameParts, numbered_trial_parts, trial_labels
@@ -162,7 +165,7 @@ from feedbax.jobs import (
     saved_request_status,
 )
 from feedbax.orchestration.session_jobs import ApprovedRowStatus
-from feedbax.project_folder import SavedProjectPlans
+from feedbax.project_folder import KEPT_COMPILE_SESSIONS, SavedProjectPlans
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -535,16 +538,70 @@ def plan_structure(
     )
 
 
+def plan_step_structure(
+    settled: SettledProjectPlan, at: tuple[str, str], diagnostics: Sequence[ProjectDiagnostic], *,
+    evaluation_tasks: PythonTaskRegistry | None = None,
+) -> StudioPlanStructure:
+    """A compiled step's share of its revision's plan structure, with ``diagnostics`` as its Problems."""
+    window_map = plan_map(settled, steps={at}, diagnostics=diagnostics, evaluation_tasks=evaluation_tasks)
+    return StudioPlanStructure(
+        revision=settled.revision,
+        rows=[
+            _planned_train(run) for run in settled.plan.runs
+            if run.kind == "train" and (run.key.variant, run.key.step) == at
+        ],
+        window_map=window_map.model_copy(update={"variants": [], "regroup_refused": []}),
+    )
+
+
+_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
+
+
+def joined_structure(
+    header: StudioPlanStructure, parts: Iterable[StudioPlanStructure], pending: Iterable[tuple[str, str]],
+) -> StudioPlanStructure:
+    """``header`` with each step's share added, and ``pending`` the steps that have none yet."""
+    parts = tuple(parts)
+    lists = {
+        name: [*getattr(header.window_map, name), *(
+            item for part in parts for item in getattr(part.window_map, name)
+        )] if name not in _HEADER_ONLY else getattr(header.window_map, name)
+        for name in StudioPlanMap.model_fields
+    }
+    return StudioPlanStructure(
+        revision=header.revision,
+        rows=[*header.rows, *(row for part in parts for row in part.rows)],
+        window_map=StudioPlanMap(**lists),
+        pending=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in pending],
+    )
+
+
+@dataclass
+class _SessionStructure:
+    """What one compile session has said of its revision's plan structure."""
+
+    header: StudioPlanStructure | None = None
+    steps: dict[tuple[str, str], StudioPlanStructure] = field(default_factory=dict)
+
+
 def plan_map(
     settled: SettledProjectPlan, *, variants: tuple[str, ...] | None = None,
     evaluation_tasks: PythonTaskRegistry | None = None,
+    steps: Collection[tuple[str, str]] | None = None, diagnostics: Sequence[ProjectDiagnostic] | None = None,
 ) -> StudioPlanMap:
-    """Project authored steps and compiler facts from the acknowledged Plan, without reading a result."""
+    """Project authored steps and compiler facts from the acknowledged Plan, without reading a result.
+
+    With ``steps``, only those steps and what belongs to them, and ``diagnostics`` in place of the plan's.
+    """
     plan = settled.plan
+
+    def selected(variant: str, step: str) -> bool:
+        return (variants is None or variant in variants) and (steps is None or (variant, step) in steps)
+
     document_ids: dict[tuple[str, str], dict[str, str]] = {}
     document_uses: dict[tuple[str, str], set[str]] = defaultdict(set)
     for row in plan.rows:
-        if not row.resolved:
+        if not row.resolved or not selected(row.key.variant, row.key.step):
             continue
         key = row.key.variant, row.key.step
         document_uses[key].update(row.document_uses - row.followed_documents)
@@ -631,7 +688,7 @@ def plan_map(
     step_rows: dict[tuple[str, str], list[PlannedRow]] = defaultdict(list)
     for row in plan.rows:
         step_rows[row.key.variant, row.key.step].append(row)
-    gathered = {at: gather_axes(rows) for at, rows in step_rows.items()}
+    gathered = {at: gather_axes(rows) for at, rows in step_rows.items() if selected(*at)}
     axis_values = {
         at: value for _, values in gathered.values() for at, value in values.items()
     }
@@ -692,8 +749,8 @@ def plan_map(
     problems = [
         *(StudioProjectWindowMapProblem.from_diagnostic(
             problem, declaration=project_declaration_name(settled.configuration.project),
-        ) for problem in plan.diagnostics if includes(problem.variant)),
-        *row_problems(plan, variants),
+        ) for problem in (plan.diagnostics if diagnostics is None else diagnostics) if includes(problem.variant)),
+        *row_problems(plan, variants, steps),
     ]
     return StudioPlanMap(
         variants=[
@@ -717,7 +774,7 @@ def plan_map(
                     ),
                 ),
             )
-            for (variant, step_id), step in plan.steps.items() if includes(variant)
+            for (variant, step_id), step in plan.steps.items() if selected(variant, step_id)
         ],
         rows=[
             StudioPlanMapRow(
@@ -745,24 +802,25 @@ def plan_map(
                     for axis, member in row.input_axes.items()
                 },
             )
-            for row in plan.rows if includes(row.key.variant)
+            for row in plan.rows if selected(row.key.variant, row.key.step)
         ],
         edges=[
             StudioPlanEdge(
                 from_key=StudioSavedTrainKey.model_validate(producer, from_attributes=True),
                 to_key=StudioSavedTrainKey.model_validate(consumer.key, from_attributes=True),
             )
-            for consumer in plan.rows if includes(consumer.key.variant)
+            for consumer in plan.rows if selected(consumer.key.variant, consumer.key.step)
             for producer in dict.fromkeys(source for binding in _run_inputs(consumer) for source in binding.sources)
         ],
         problems=problems,
         requests=[
             StudioPlanRequest(**plan_request_address(request.key), request_id=request.request_id)
             for request in chain(plan.runs, elements)
-            if includes(run_key(request.key).variant)
+            if selected(run_key(request.key).variant, run_key(request.key).step)
         ],
         evaluations=[
-            _planned_evaluation(run) for run in plan.runs if run.kind == "evaluate" and includes(run.key.variant)
+            _planned_evaluation(run) for run in plan.runs
+            if run.kind == "evaluate" and selected(run.key.variant, run.key.step)
         ],
         analysis_elements=[
             StudioPlanElement(
@@ -778,7 +836,7 @@ def plan_map(
                 ],
             )
             for (run, name), requests in _by_element(elements).items()
-            if includes(run.variant)
+            if selected(run.variant, run.step)
         ],
         analysis_figures=[
             StudioProjectWindowMapFigure(
@@ -786,7 +844,7 @@ def plan_map(
                 name=name, caption=figure.caption,
                 data=[StudioFigureRole(id=role, name=label) for role, label in figure_role_names(figure.data).items()],
             )
-            for row in plan.rows if includes(row.key.variant) and isinstance(row, PlannedAnalyzeRun)
+            for row in plan.rows if selected(row.key.variant, row.key.step) and isinstance(row, PlannedAnalyzeRun)
             for name, figure in row.figures.items()
         ],
         regroup_refused=sorted(settled.regroup_refused),
@@ -827,10 +885,14 @@ def _task_conditions(
     return conditions
 
 
-def row_problems(plan: ProjectPlan, variants: tuple[str, ...] | None = None) -> Iterator[StudioProjectWindowMapProblem]:
+def row_problems(
+    plan: ProjectPlan, variants: tuple[str, ...] | None = None, steps: Collection[tuple[str, str]] | None = None,
+) -> Iterator[StudioProjectWindowMapProblem]:
     """Each Problem that keeps a row of ``plan`` from running, once, at its own path."""
     for row in plan.rows:
         if variants is not None and row.key.variant not in variants:
+            continue
+        if steps is not None and (row.key.variant, row.key.step) not in steps:
             continue
         fields = plan.variant_projects[row.key.variant].steps[row.key.step].set_fields
         documents = row.document_ids.get
@@ -1167,6 +1229,31 @@ class ProjectPlanService:
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
         self._asked: set[str] = set()
+        self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
+        self._structures_lock = Lock()
+        folders.on_steps_compiled(self._steps_compiled)
+
+    def _session_structure(self, session: int) -> _SessionStructure:
+        with self._structures_lock:
+            kept = self._structures.get(session)
+            if kept is None:
+                kept = self._structures[session] = _SessionStructure()
+                if len(self._structures) > KEPT_COMPILE_SESSIONS:
+                    self._structures.popitem(last=False)
+            return kept
+
+    def _steps_compiled(self, settled: SettledProjectPlan, compiled: CompiledSteps) -> None:
+        """Keep each compiled step's share of the plan structure, then send it to the event connections."""
+        kept = self._session_structure(compiled.session)
+        for at in compiled.steps:
+            part = plan_step_structure(
+                settled, at, compiled.diagnostics[at], evaluation_tasks=self.jobs.registries.python_tasks,
+            )
+            kept.steps[at] = part
+            self.folders.step_events.publish(StudioPlanStepCompiled(
+                project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
+                structure=part,
+            ))
 
     def read(
         self, project_id: str, *, revision: str, source_runs: Iterable[RunKey] = (),
@@ -1190,9 +1277,21 @@ class ProjectPlanService:
         return view
 
     def structure(self, project_id: str, *, revision: str) -> StudioPlanStructure:
-        """Project one saved revision's plan, which needs its compile and none of its results."""
-        return plan_structure(
-            self.folders.read_plan(project_id, revision=revision), evaluation_tasks=self.jobs.registries.python_tasks,
+        """At once, one saved revision's plan structure: the steps compiled so far, and the others pending.
+
+        Starts the revision's compile if none is running, and compiles nothing itself.
+        """
+        progress = self.folders.plan_progress(project_id, revision=revision)
+        kept = self._session_structure(progress.session)
+        if kept.header is None:
+            kept.header = StudioPlanStructure(
+                revision=progress.prepared.revision, rows=[],
+                window_map=plan_map(progress.prepared, steps=(), evaluation_tasks=self.jobs.registries.python_tasks),
+            )
+        parts = dict(kept.steps)
+        return joined_structure(
+            kept.header, (parts[at] for at in progress.order if at in parts),
+            (at for at in progress.order if at not in parts),
         )
 
     def read_ahead(self, project_ids: Iterable[str], stopped: Event) -> None:
@@ -1215,7 +1314,7 @@ class ProjectPlanService:
         return view.response(include_window_map=include_window_map, evaluation_tasks=evaluation_tasks)
 
     def step_trials(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioStepTrials:
-        settled = self.folders.read_plan(project_id, revision=revision)
+        settled = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)})
         rows = [row for row in settled.plan.rows if (row.key.variant, row.key.step) == (variant, step)]
         evaluates = [row for row in rows if isinstance(row, PlannedRun) and row.kind == "evaluate"]
         jobs = self.jobs.read_plan_attempts(

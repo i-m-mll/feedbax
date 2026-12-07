@@ -255,7 +255,7 @@ def test_one_sets_view_reads_no_other_set_and_compiles_no_step(studio, monkeypat
 
     monkeypatch.setattr(set_view, "read_set", counted_read)
     monkeypatch.setattr(set_authoring, "read_set", counted_read)
-    monkeypatch.setattr(project_folder, "compile_project", counted_compile)
+    monkeypatch.setattr(project_folder, "open_compiler", counted_compile)
     monkeypatch.setattr(authored_scope, "compile_project", counted_compile)
     _view(folders, client, "train", "variants")
     _view(folders, client, "varied", "variants")

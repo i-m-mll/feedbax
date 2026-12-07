@@ -778,13 +778,15 @@ def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
     entered = Event()
     release = Event()
 
-    def pause_old_compile(project, **kwargs):
+    open_compiler = project_folder.open_compiler
+
+    def pause_old_compile(project, *args, **kwargs):
         if project.documents[_MODEL].payload["interior"]["components"]["plant"]["fields"]["mass"] == 1.5:
             entered.set()
             assert release.wait(HANG_SECONDS)
-        return compile_project(project, **kwargs)
+        return open_compiler(project, *args, **kwargs)
 
-    monkeypatch.setattr(project_folder, "compile_project", pause_old_compile)
+    monkeypatch.setattr(project_folder, "open_compiler", pause_old_compile)
     with ThreadPoolExecutor(max_workers=1) as pool:
         previous = pool.submit(
             service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
@@ -830,7 +832,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     snapshot = folders.open_native_folder(root)[0].snapshot
 
     compiles = 0
-    original = project_folder.compile_project
+    original = project_folder.open_compiler
 
     @wraps(original)
     def counted(*args, **kwargs):
@@ -838,7 +840,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
         compiles += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(project_folder, "open_compiler", counted)
     run = RunKey("default", "train", "default")
     modes = [frozenset({run}), frozenset()]
     if not source_first:

@@ -81,7 +81,9 @@ def selected_model_and_task(
         return None
     if definition is None:
         key = RunKey(body.run.variant, body.run.step, body.run.row)
-        plan = folders.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+        plan = folders.read_plan(
+            project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
+        ).plan
         definition = plan.selected_definitions.get(key)
     if definition is None or (model := selected_model(definition, body.document)) is None:
         return None

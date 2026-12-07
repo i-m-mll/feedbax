@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
+from contextlib import nullcontext
 from time import monotonic
 from typing import Annotated
 from uuid import UUID
@@ -38,6 +40,7 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
+    StudioPlanStepCompiled,
     StudioPlanStructure,
     StudioSavedTrainRuns,
     StudioSpendingChange,
@@ -635,7 +638,21 @@ async def job_events(
         for cursor in await run_in_threadpool(remote.venue_cursors)
     } if remote is not None and projects else {}
 
+    step_events = request.app.state.project_folders.step_events if folders else None
+
     async def stream() -> AsyncIterator[str]:
+        loop = asyncio.get_running_loop()
+        stepped = asyncio.Event()
+        subscription = nullcontext(list) if step_events is None else step_events.subscribed(
+            folders, lambda: loop.call_soon_threadsafe(stepped.set),
+        )
+        with subscription as compiled_steps:
+            async for chunk in events(compiled_steps, stepped):
+                yield chunk
+
+    async def events(
+        compiled_steps: Callable[[], list[StudioPlanStepCompiled]], stepped: asyncio.Event,
+    ) -> AsyncIterator[str]:
         head = boundary
         page = initial_page
         cursor = start
@@ -690,22 +707,38 @@ async def job_events(
                         observed_folders.add(revision.project_id)
                         changed_plans.add(revision.project_id)
 
+            if replay_complete:
+                for compiled in compiled_steps():
+                    yield f"event: plan_step\ndata: {compiled.model_dump_json(exclude_unset=True)}\n\n"
             for folder in sorted(changed_plans):
                 change = StudioProjectPlanChanged(project_id=folder)
                 yield f"event: project_plan_changed\ndata: {change.model_dump_json()}\n\n"
             wait = 5 if remote is None else 0.75
             if watch is not None and replay_complete:
                 wait = min(wait, max(0, next_observation - monotonic()))
+            poll = asyncio.ensure_future(run_in_threadpool(
+                service.events,
+                after=cursor,
+                projects=projects,
+                wait=wait,
+                machine=machine,
+            ))
+            step = asyncio.ensure_future(stepped.wait())
             try:
-                head, page = await run_in_threadpool(
-                    service.events,
-                    after=cursor,
-                    projects=projects,
-                    wait=wait,
-                    machine=machine,
-                )
+                while replay_complete:
+                    await asyncio.wait((poll, step), return_when=asyncio.FIRST_COMPLETED)
+                    if not step.done():
+                        break
+                    stepped.clear()
+                    step = asyncio.ensure_future(stepped.wait())
+                    for compiled in compiled_steps():
+                        yield f"event: plan_step\ndata: {compiled.model_dump_json(exclude_unset=True)}\n\n"
+                head, page = await poll
             except (HostError, FollowerStopped):
                 return
+            finally:
+                step.cancel()
+                poll.cancel()
 
     return StreamingResponse(
         stream(),
