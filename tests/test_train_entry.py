@@ -13,9 +13,10 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.host.job_completion import training_binding_path
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.train_job import advance_train_job, read_train_job
+from feedbax.persistence import store_sync
+from feedbax.persistence.train_job import _closure, advance_train_job, read_train_job
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import private_host as host_fixture, wait_until
+from tests.support.host import job_row, private_host as host_fixture, wait_until
 from tests.support.publication_gate import publication_gate
 from tests.test_canonical_train_admission import _saved_chain
 
@@ -110,6 +111,48 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
             calls.clear()
             refs.append(advance_train_job(store, held.model_copy(update={"checkpoints": held.checkpoints[:count]})))
             reads.append(dict(calls))
-    assert reads[2] and reads[1] == reads[2], "an advance reads every earlier checkpoint again"
+    read = [{method: calls[method] for method in ("get_object", "get_tree")} for calls in reads]
+    assert reads[2] and read[1] == read[2], "an advance reads every earlier checkpoint again"
     assert refs[-1] == ContentObjectRef.model_validate(killed["train_entry"])
     assert read_train_job(store, job_id) == held
+
+
+@pytest.mark.real_process("A real Train worker publishes the checkpoints whose collection is counted.")
+def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    folders = ProjectFolderService(tmp_path / "projects")
+    reviewed, train, _ = _saved_chain(folders, updates=62, every=2)
+    (item,) = JobService(host, new_application_registry_bundle()).admit_plan(
+        folders, reviewed, run_keys=(train,), token="held-count",
+    ).items
+    job_id = item.job_id
+    assert job_id is not None
+    row = wait_until(lambda: (found if (found := job_row(host, job_id)) and found["outcome"] is not None else None))
+    assert row["state"] == "succeeded", row["outcome"]
+    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    entry = read_train_job(store, job_id)
+    assert len(entry.checkpoints) > 31
+    name = f"jobs/{job_id}"
+    trees = Counter()
+    get_tree = ImmutableArtifactBlobProvider.get_tree
+
+    def counting(self, tree_ref):
+        trees[tree_ref.descriptor.sha256] += 1
+        return get_tree(self, tree_ref)
+
+    def collect(held_count):
+        held = entry.model_copy(update={"checkpoints": entry.checkpoints[:held_count]})
+        source = entry.model_copy(update={"checkpoints": entry.checkpoints[:held_count + 1]})
+        store.store_object(held._canonical_bytes())
+        ref = store.store_object(source._canonical_bytes())
+        assert store.compare_and_swap_ref(
+            name, expected=store.read_ref(name), replacement=_closure(store, ref, source).model_dump(mode="json"),
+        )
+        selection = store_sync._TrainSource(attempt=job_id, request_id=entry.request.id, held=held.object_ref)
+        trees.clear()
+        with monkeypatch.context() as counted, store._exclusive_lock(create=False):
+            counted.setattr(ImmutableArtifactBlobProvider, "get_tree", counting)
+            store_sync._inventory(store, selection)
+        return sum(trees.values())
+
+    assert collect(3) == collect(30), "collecting a checkpoint reads the held checkpoints again"

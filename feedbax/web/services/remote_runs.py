@@ -37,7 +37,7 @@ from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
 from feedbax.host import HostError
-from feedbax.host.protocol import JsonObject
+from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.jobs import JobConflict, JobNotFound, JobService, can_resume_job
 from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
@@ -298,6 +298,14 @@ def _advanced_entries(rows: Sequence[JsonObject], custody: dict[str, str]) -> di
     return advanced
 
 
+def _live_entries(rows: Sequence[JsonObject]) -> dict[str, str]:
+    """The Train entry digest each live attempt last published."""
+    return {
+        str(row["id"]): ContentObjectRef.model_validate(entry).sha256
+        for row in rows if row["state"] in LIVE_STATES and (entry := row.get("train_entry")) is not None
+    }
+
+
 def remote_job(state: RemoteRunsState, job_id: str) -> tuple[RemoteMachine, StudioActivityJob] | None:
     for machine in state.machines:
         for job in machine.jobs:
@@ -402,10 +410,11 @@ class StudioRemoteRuns:
         self._version = 0
         self._transfer_progress: dict[tuple[UUID, str], StoreTransferProgress] = {}
         self._collecting: set[tuple[UUID, str]] = set()
+        self._sessions: dict[UUID, tuple[SessionRecord, SessionJobs]] = {}
         self._document: RemoteRunsState | None = None
         self._local_host = None
         self._known_mirrors: set[str] = set()
-        self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=2, thread_name_prefix="venue-collection")
+        self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=8, thread_name_prefix="venue-collection")
         if runpod is not None:
             runpod.bind(self._compose_account, self._account_changed)
             runpod.start()
@@ -443,6 +452,9 @@ class StudioRemoteRuns:
                 self._composed = composed
                 self._reconciled_openings.discard(target)
                 self._unreachable.pop(target, None)
+                self._sessions = {
+                    session: held for session, held in self._sessions.items() if held[0].launch.request.target != target
+                }
                 if target not in composed.venues:
                     self._observations = {
                         session: observation for session, observation in self._observations.items()
@@ -742,8 +754,25 @@ class StudioRemoteRuns:
                     self._version += 1
 
         def collect() -> None:
+            """Collect ``pending``, then again each live Train that advanced meanwhile, until none did."""
+            wanted = dict(pending)
             try:
-                session.collect_delegated(project=project, store=store, progress=report, pending=pending)
+                while wanted:
+                    before = session.history.custody(session_id)
+                    collected = {
+                        attempt.attempt_id for attempt in
+                        session.collect_delegated(project=project, store=store, progress=report, pending=wanted)
+                    }
+                    after = session.history.custody(session_id)
+                    _, snapshot = session.observation()
+                    with self._lock:
+                        if self._collector is None or snapshot is None:
+                            return
+                    live = _live_entries(snapshot["jobs"])
+                    advanced = {job for job in collected if after.get(job) != before.get(job)}
+                    # A newer pass recorded a different entry than the one queued: take that one instead.
+                    stale = {job for job in wanted if job not in collected and live.get(job, wanted[job]) != wanted[job]}
+                    wanted = {job: live[job] for job in advanced | stale if job in live}
             except (HostError, OSError, JobConflict, SessionError, ValueError):
                 log.exception("Result collection is unresolved for %s on %s", project, session_id)
             finally:
@@ -809,6 +838,22 @@ class StudioRemoteRuns:
             history.destination_stores(session_id), provider=provider,
         )
 
+    def _session_jobs(self, venue: StudioVenue, record: SessionRecord) -> SessionJobs:
+        """The open session's jobs, attached once while its record is unchanged."""
+        session_id = record.launch.request.id
+        with self._lock:
+            held = self._sessions.get(session_id)
+        if held is not None and held[0] == record:
+            return held[1]
+        session = venue.jobs(venue.driver, session_id)
+        with self._lock:
+            self._sessions[session_id] = record, session
+        return session
+
+    def _forget_session(self, session_id: UUID) -> None:
+        with self._lock:
+            self._sessions.pop(session_id, None)
+
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
         """Advance the durable Jobs observations even with no Studio window open."""
         self._local_host = local_jobs.host
@@ -835,16 +880,18 @@ class StudioRemoteRuns:
                 with self._lock:
                     previous = self._observations.get(session_id)
                 if record.phase != "open":
+                    self._forget_session(session_id)
                     if previous is None or record != previous.record:
                         provider = self._provider_state(venue.driver, record, previous) if record.phase == "opening" else None
                         self._publish(self._archived(local_jobs, record, provider))
                     continue
                 provider = self._provider_state(venue.driver, record, previous)
                 if provider is not None and provider.state == "off":
+                    self._forget_session(session_id)
                     self._publish(self._archived(local_jobs, record, provider))
                     continue
                 try:
-                    session = venue.jobs(venue.driver, session_id)
+                    session = self._session_jobs(venue, record)
                     session.replay(folders)
                     page = session.poll()
                     _, snapshot = session.observation()
@@ -856,6 +903,7 @@ class StudioRemoteRuns:
                     if state["session_id"] != str(session_id) or cutoff != record.launch.ends_at_ms:
                         raise SessionError("The machine did not confirm the authorized cutoff.")
                 except (HostError, OSError, SessionError) as error:
+                    self._forget_session(session_id)
                     if previous is None or previous.reachable:
                         log.info("Venue %s is unreachable: %s", session_id, error)
                     self._publish(self._archived(local_jobs, record, provider))
@@ -874,9 +922,10 @@ class StudioRemoteRuns:
                     record, activity, stores, True, not (state["live_jobs"] or pending or state["expired"] or state["closing"]),
                     state.get("idle_since_ms"), provider, cutoff,
                 ))
-                if page["cursor"] < page["head"]:
-                    continue
-                collectable = state["pending"] | _advanced_entries(snapshot["jobs"], session.history.custody(session_id))
+                # Finished jobs are collected once their terminal events are replayed; live Trains from any pass.
+                collectable = (state["pending"] if page["cursor"] >= page["head"] else {}) | _advanced_entries(
+                    snapshot["jobs"], session.history.custody(session_id),
+                )
                 for project, store in stores.items():
                     collect = {job.job_id: collectable[job.job_id] for job in activity
                                if job.project_id == project and job.job_id in collectable}

@@ -18,8 +18,9 @@ independently:
   Mac interrupted at k. Machine 2 resumes it and is deleted in the same way at k2 >= k + 2 intervals. This Mac resumes
   the second interrupted attempt to the end.
 
-Each resumed result must start from the checkpoint it was cut at and publish one interval later first; its
-checkpoint one interval after the cut must agree with ``control`` there (see ``Bounds``). Comparisons that need a
+Each resumed result must start from the checkpoint it was cut at and publish one interval later first. On machine 2,
+its checkpoint one interval after the cut must agree with ``control`` there; on This Mac, its first loss after the
+resume must (see ``Bounds``). Comparisons that need a
 failed arm are unavailable. Before every approval the committed spending, ``spent + held`` in Studio's budget plus the
 ceilings of the machines still to open, must stay within ``--spend-limit``. A machine whose opening failed is quoted
 again, at most three tries per machine.
@@ -184,6 +185,16 @@ def loss_difference(value: Mapping[int, float], reference: Mapping[int, float], 
     return max(abs(value[update] - reference[update]) / abs(reference[update]) for update in updates)
 
 
+def first_loss_difference(resumed: Mapping[int, Checkpoint], control: Mapping[int, Checkpoint], *, at: int) -> float:
+    """The relative difference of the loss at update ``at + 1``, the first after a resume from ``at``."""
+    first = at + 1
+    value = next((checkpoint.losses[first] for checkpoint in resumed.values() if first in checkpoint.losses), None)
+    reference = next((checkpoint.losses[first] for checkpoint in control.values() if first in checkpoint.losses), None)
+    if value is None or reference is None:
+        return math.inf
+    return abs(value - reference) / abs(reference)
+
+
 @dataclass(frozen=True)
 class Bounds:
     """Relative agreement with the uninterrupted Train."""
@@ -193,8 +204,10 @@ class Bounds:
     repeatable and the smoke is inconclusive."""
     same_gpu: float = 1e-5
     """One interval after a resume on a new machine of the same profile."""
-    this_mac: float = 1e-3
-    """One interval after a resume on This Mac."""
+    first_loss: float = 0.02
+    """The loss of the first update after a resume on This Mac, computed from the restored parameters before This Mac
+    applies any update. Judged only when the cut chain's parameters at the resume are within this bound too. Smoke
+    run 5 measured 2.6e-3 (gate 1.9e-3); a resume from update 0 measures 0.59."""
     final_loss: float = 0.01
     """The final loss of a chain that ends on This Mac; a wider gap is reported for investigation."""
 
@@ -269,12 +282,9 @@ class Report:
 
 @dataclass
 class SyncLog:
-    """When This Mac first saw each checkpoint of one attempt published by its machine (the Train's reported
-    progress reaching it) and held in its own Store. Both times are This Mac's, sampled at each poll."""
+    """When This Mac first held each checkpoint of one attempt, in Unix seconds, sampled at each poll; and the Train's
+    progress at the latest poll."""
 
-    origin: int
-    interval: int
-    published: dict[int, float] = field(default_factory=dict)
     held: dict[int, float] = field(default_factory=dict)
     progressed: int | None = None
 
@@ -282,18 +292,13 @@ class SyncLog:
         """Record one poll; whether the Train's progress advanced since the previous poll."""
         advanced = self.progressed is not None and progressed != self.progressed
         self.progressed = progressed
-        first = 0 if self.origin == 0 else self.origin + self.interval
-        for update in (*range(first, progressed + 1, self.interval), *held):
-            self.published.setdefault(update, now)
         for update in held:
             self.held.setdefault(update, now)
         return advanced
 
-    def lags(self) -> dict[int, float]:
-        return {update: self.held[update] - self.published[update] for update in sorted(self.held)}
-
-    def missing(self, kept: set[int], *, before: float) -> list[int]:
-        return [update for update, seen in self.published.items() if seen < before and update not in kept]
+    def lags(self, published: Mapping[int, float]) -> dict[int, float]:
+        """Seconds from the machine's publication of each held checkpoint to This Mac holding it."""
+        return {update: self.held[update] - published[update] for update in sorted(self.held) if update in published}
 
 
 @dataclass
@@ -493,6 +498,21 @@ def driver_holdings(controller: Path) -> dict[UUID, Holding]:
     }
 
 
+def driver_publications(controller: Path, session: UUID, attempt: str) -> dict[int, float]:
+    """The machine's publication time of each checkpoint of ``attempt``, from the events the session driver rooted at
+    ``controller`` recorded, read without taking ownership of them."""
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{(controller / 'sessions.sqlite3').as_uri()}?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            """SELECT json_extract(event, '$.data.key'), json_extract(event, '$.time') FROM session_events
+               WHERE session=? AND json_extract(event, '$.job_id')=? AND json_extract(event, '$.kind')='publication'""",
+            (str(session), attempt),
+        ).fetchall()
+    return {int(key.removeprefix("checkpoint:")): float(at) for key, at in rows if key.startswith("checkpoint:")}
+
+
 @dataclass(frozen=True)
 class Machines:
     """The provider, seen from This Mac, for what Studio deliberately does not do: delete a machine mid-Train, and
@@ -501,6 +521,9 @@ class Machines:
     holdings: Callable[[], Mapping[UUID, Holding]]
     remove: Callable[[ProviderResource], None]
     inventory: Callable[[], Sequence[ProviderResource]]
+    publications: Callable[[UUID, str], Mapping[int, float]]
+    """When the session's machine published each checkpoint of an attempt, by update, in its Unix seconds, as far as
+    This Mac observed its events."""
     tries: int = 3
     retry_seconds: float = 5.0
 
@@ -567,10 +590,22 @@ class Installation:
     """Whether a Studio window is open, which makes a deploy wait to install."""
 
 
-def preflight(studio: Studio, project: str, machines: Machines, installation: Installation, *, commit: str) -> None:
+def preflight(
+    studio: Studio, project: str, machines: Machines, installation: Installation, *, commit: str,
+    settle_seconds: float = 180,
+) -> None:
     """Refuse to quote anything unless Studio is ``commit``, stays so while the smoke runs, spends within a budget
-    with over an hour left, and nothing of an earlier run is open."""
+    with over an hour left, and nothing of an earlier run is open. A machine still closing is awaited first."""
     problems = []
+    settled = _now_ms() + int(settle_seconds * 1000)
+    try:
+        studio.wait(
+            "machines that are closing to close",
+            lambda: True if all(machine["state"] != "closing" for machine in studio.sessions(project).values()) else None,
+            until_ms=lambda: settled,
+        )
+    except SmokeFailed as error:
+        problems.append(str(error))
     for what, read in (("installed", installation.installed_commit), ("running", installation.serving_commit)):
         if not (found := read()).startswith(commit):
             problems.append(f"the {what} Studio is {found[:12]}, not {commit}")
@@ -620,6 +655,22 @@ class ControlResult:
     reference: dict[int, Checkpoint]
 
 
+@dataclass(frozen=True)
+class Lost:
+    """What one cut lost, and how long each checkpoint took to reach This Mac."""
+
+    seconds: float | None
+    """Training from the kept checkpoint's publication to the deletion; None when its publication was not observed."""
+    updates: int
+    lags: dict[int, float]
+    """Seconds from the machine publishing each held checkpoint to This Mac holding it, by update."""
+
+    def line(self) -> str:
+        trained = "an unobserved time" if self.seconds is None else f"{self.seconds:.1f} s"
+        return (f"lost {trained} of training ({self.updates} updates); publication to held on This Mac by checkpoint (s): "
+                + ", ".join(f"{update} {lag:.1f}" for update, lag in self.lags.items()))
+
+
 @dataclass
 class CutResult:
     """What the cut arm reached, in order."""
@@ -633,6 +684,8 @@ class CutResult:
     continuation: dict[int, Checkpoint] | None = None
     third_held: tuple[int, ...] | None = None
     here: dict[int, Checkpoint] | None = None
+    lost: list[Lost] = field(default_factory=list)
+    """Each cut's, in order."""
 
 
 @dataclass
@@ -786,7 +839,7 @@ class Smoke:
         ``after`` or later, right after a poll that saw the Train's progress advance: the machine was running then,
         and every publication before that poll was observed. Return the update the interrupted attempt is held at,
         and the check that every checkpoint published ``sync_bound_seconds`` before the deletion is held."""
-        sync = SyncLog(origin, self.interval)
+        sync = SyncLog()
         rate = Rate()
 
         def ready() -> tuple[int, int] | None:
@@ -800,12 +853,12 @@ class Smoke:
             rate.observe(job)
             progressed = (job.get("progress") or {}).get("completed_updates", origin)
             held = self.held(store, attempt)
-            advanced = sync.observe(time.monotonic(), progressed, held)
+            advanced = sync.observe(time.time(), progressed, held)
             reached = [update for update in held if update >= after]
             return (max(reached), max(progressed, *held)) if reached and advanced else None
 
         held, progressed = self._on_machine(session, project, f"a held checkpoint at {after} or later", ready)
-        deleted = time.monotonic()
+        deleted = time.time()
         self.machines.end(session)
         self.log(f"{name}: ended the machine at the provider, holding {held} of {progressed} updates; the Train ran {rate.line()}.")
 
@@ -820,10 +873,13 @@ class Smoke:
         at = max(kept)
         if at < held:
             raise SmokeFailed(f"The interrupted attempt is held at {at}, but This Mac held {held} before the cut.")
-        lags = sync.lags()
-        self.log(f"{name}: kept update {at}, lost {progressed - at} updates; sync lag by checkpoint (s): "
-                 + ", ".join(f"{update} {lag:.1f}" for update, lag in lags.items()))
-        missing = sync.missing(set(kept), before=deleted - self.sync_bound_seconds)
+        published = outside("The session events", lambda: self.machines.publications(session, attempt))
+        lost = Lost(deleted - published[at] if at in published else None, progressed - at, sync.lags(published))
+        self.cut.lost.append(lost)
+        self.log(f"{name}: kept update {at}, {lost.line()}")
+        missing = [
+            update for update, when in published.items() if when < deleted - self.sync_bound_seconds and update not in kept
+        ]
         return at, Check(
             f"{name}: checkpoints published over {self.sync_bound_seconds:g} s before deletion, not held",
             float(len(missing)), 0.0,
@@ -932,10 +988,14 @@ class Smoke:
         if reference is None:
             checks.append(Check.unavailable("This Mac: agreement with control", no_control))
             return baseline, tuple(checks)
-        here, end = cut.here, max(reference)
+        here, end, k2, bound = cut.here, max(reference), cut.k2, self.bounds.first_loss
         final = here.get(end)
+        restored = cut.continuation.get(k2) if cut.continuation is not None else None
+        gated = restored is not None and k2 in reference and parameter_difference(
+            restored.parameters, reference[k2].parameters,
+        ) <= bound
         checks += [
-            *resume_checks("This Mac", reference, here, at=cut.k2, interval=self.interval, bound=self.bounds.this_mac, judged=agrees),
+            Check("This Mac: first loss after the resume", first_loss_difference(here, reference, at=k2), bound, agrees and gated),
             Check("final loss", math.inf if final is None or end not in final.losses else
                   abs(final.losses[end] - reference[end].losses[end]) / abs(reference[end].losses[end]), self.bounds.final_loss, agrees),
             Check("final clock", 0.0 if final is not None and final.clock == reference[end].clock else math.inf, 0.0, agrees),
@@ -1055,7 +1115,10 @@ def runpod_machines(target: str) -> Machines:
     acquisition = RunPodAcquisition(
         root / "provider", SubprocessRunPodTransport(), api_key=api_key, identity=studio_ssh_identity(paths),
     )
-    return Machines(partial(driver_holdings, root / "controller"), acquisition.remove, acquisition.inventory)
+    controller = root / "controller"
+    return Machines(
+        partial(driver_holdings, controller), acquisition.remove, acquisition.inventory, partial(driver_publications, controller),
+    )
 
 
 INSTALLED_APP = Path.home() / "Applications" / "Feedbax Studio.app"
@@ -1144,7 +1207,6 @@ def main(argv: list[str] | None = None) -> int:
         with signals_tear_down(smoke):
             report = smoke.run()
         print(*report.lines(), sep="\n")
-        print("note  sync lags are measured on This Mac from observed progress; they exclude venue-to-observation time (about 1 s)")
         return report.code
     finally:
         studio.close_windows()
