@@ -2,20 +2,40 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
-from fastapi.testclient import TestClient
 
 from feedbax.contracts.project import Project
 from feedbax.web.app import create_app
 from scripts.remote_resume_smoke import (
-    DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Studio, parameter_difference, read_checkpoints, resume_checks, subject_project, write_project,
+    DEFAULT_INTERVAL, DEFAULT_UPDATES, SUBJECT_STEP, Bounds, Studio, open_window, parameter_difference, read_checkpoints,
+    resume_checks, subject_project, write_project,
 )
+from tests.support.desktop_service import desktop_service
 
 INTERVAL = DEFAULT_INTERVAL
 CUT = 2 * INTERVAL
+
+
+@contextmanager
+def _studio(app, **timing) -> Iterator[tuple[Studio, Path]]:
+    """The smoke's client of ``app``, served as the desktop app serves it, and the app's control socket."""
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
+        control = Path(short) / "service.sock"
+        with desktop_service(app, control):
+            studio = Studio(partial(open_window, control), **timing)
+            try:
+                yield studio, control
+            finally:
+                studio.close_windows()
 
 
 def _train(control: dict, updates: int, continuation: dict | None = None) -> dict:
@@ -51,11 +71,10 @@ def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tm
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     folder = tmp_path / "projects" / "discrimination"
     write_project(folder, _discrimination_project(updates=DEFAULT_UPDATES))
-    with TestClient(create_app(projects_dir=folder.parent)) as client:
-        studio = Studio(client, poll_seconds=0.2, deadline_seconds=240)
-        project = studio.project_id(folder)
+    with _studio(create_app(projects_dir=folder.parent), poll_seconds=0.2, deadline_seconds=240) as (studio, _):
+        project = studio.open(folder)
         rows = [studio.row(project, step) for step in ("control", "prefix", "exact", "optimizer-reset", "schedule-restart", "from-zero")]
-        response = client.post(f"/api/projects/{project}/train-runs", json={
+        response = studio.windows[project].post(f"/api/projects/{project}/train-runs", json={
             "revision": rows[0]["revision"], "run_keys": [row["key"] for row in rows], "token": "discrimination",
             "start_trains": [row["key"] for row in rows],
         })
@@ -95,32 +114,25 @@ REHEARSAL_UPDATES = 6000
 ISSUER_KEY = b"fixture issuing key for the remote resume smoke"
 
 
-@pytest.mark.round(
-    "The smoke script runs its whole procedure through Studio's HTTP API against three loopback machines: one "
-    "deleted mid-Train, one that resumes and is deleted mid-Train, and This Mac finishing the Train."
-)
-def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
+def _loopback_owner(root: Path):
+    """The app's owner of remote runs, with one profile of loopback machines on This Mac; the owner, its provider
+    and its profile."""
     import sys
-    import time
     from functools import partial
-    from pathlib import Path
 
     from feedbax.contracts.execution_target import SessionTargetProfile
     from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
     from feedbax.orchestration.session_jobs import SessionJobs
     from feedbax.orchestration.venue_jobs import VenueJobs
     from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
-    from scripts.remote_resume_smoke import Machines, Smoke
     from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidence, verify_authorization
     from tests.support.store_transport import loopback_store
 
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    provider = LocalVenueProvider(tmp_path / "provider")
+    provider = LocalVenueProvider(root / "provider")
     driver = SessionDriver(
-        tmp_path / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
+        root / "controller", provider, verify_authorization=partial(verify_authorization, key=ISSUER_KEY),
     )
-    transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
+    transport = loopback_store(root / "transfer", root / "ssh").endpoint.connection
 
     def venue_jobs(driver, session_id):
         directory = provider.directory(driver.record(session_id).venue)
@@ -144,14 +156,47 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
         (profile,), (StudioVenue(driver, ENVIRONMENT, venue_jobs, 600, lambda _: StudioVenueQuote(provider.rate)),),
         attest=authorize,
     )
+    return owner, provider, profile
+
+
+def test_quote_reaches_studio_as_a_window_and_opens_nothing(tmp_path, capsys):
+    from scripts.remote_resume_smoke import main
+
+    owner, provider, profile = _loopback_owner(tmp_path)
+    with _studio(create_app(projects_dir=tmp_path / "projects", remote_runs=owner)) as (_, control):
+        try:
+            code = main([
+                "--quote", "--control", str(control), "--venue", f"loopback:{profile.id}",
+                "--workdir", str(tmp_path / "work"), "--updates", "200",
+            ])
+        finally:
+            owner.stop_collection()
+    quote = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert quote["ceiling_microusd"] == profile.maximum_microusd
+    assert not provider.inventory()
+
+
+@pytest.mark.round(
+    "The smoke script runs its whole procedure through Studio's HTTP API against three loopback machines: one "
+    "deleted mid-Train, one that resumes and is deleted mid-Train, and This Mac finishing the Train."
+)
+def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
+    import time
+
+    from scripts.remote_resume_smoke import Machines, Smoke
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    owner, provider, profile = _loopback_owner(tmp_path)
     projects = tmp_path / "projects"
     subject = tmp_path / "subject"
     write_project(subject, subject_project(updates=REHEARSAL_UPDATES, interval=INTERVAL))
     lines: list[str] = []
-    with TestClient(create_app(projects_dir=projects, remote_runs=owner)) as client:
+    with _studio(create_app(projects_dir=projects, remote_runs=owner), poll_seconds=0.2, deadline_seconds=240) as (studio, _):
         try:
             smoke = Smoke(
-                Studio(client, poll_seconds=0.2, deadline_seconds=240),
+                studio,
                 Machines(tmp_path / "controller", provider.remove, provider.inventory),
                 projects, profile.id, subject, SUBJECT_STEP, INTERVAL, log=lines.append,
             )
