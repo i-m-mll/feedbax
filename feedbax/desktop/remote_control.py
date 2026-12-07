@@ -20,7 +20,7 @@ from feedbax.contracts.jobs import (
     RemoteQuoteRequest, RemoteRunsState, StopMode, StudioActivityJob, StudioJobEventHistory, StudioJobStopItem,
     StudioMachineQuote, StudioSpendingChange, StudioVenueStream,
     RunPodAccount, RunPodAccountCandidate, RunPodAccountConnect, RunPodAccountOutcome, RunPodAccountProblem,
-    RunPodConnectMethod,
+    RunPodConnectMethod, RunPodMachine, RunPodMachineAdded, RunPodMachineOffers,
 )
 from feedbax.desktop.control import CONTROL_ROUTE, _LocalConnection
 from feedbax.host import HostError
@@ -166,6 +166,14 @@ def register_remote_runs_control(app: FastAPI, owner: RemoteRunsOwner, local: Ca
     def disconnect_runpod_account():
         return answer(owner.disconnect_runpod_account)
 
+    @app.get(ROUTE + "/runpod-machines/offers", include_in_schema=False)
+    def runpod_machine_offers():
+        return answer(owner.runpod_machine_offers)
+
+    @app.post(ROUTE + "/runpod-machines", include_in_schema=False)
+    def add_runpod_machine(body: RunPodMachine):
+        return answer(lambda: owner.add_runpod_machine(body))
+
     @app.post(ROUTE + "/history", include_in_schema=False)
     def history(body: _History):
         return answer(lambda: owner.venue_history(
@@ -280,6 +288,12 @@ class RemoteRunsClient:
 
     def disconnect_runpod_account(self) -> RunPodAccountOutcome:
         return RunPodAccountOutcome.model_validate(self._call("runpod-account/disconnect", "{}", timeout=60))
+
+    def runpod_machine_offers(self) -> RunPodMachineOffers:
+        return RunPodMachineOffers.model_validate(self._call("runpod-machines/offers", timeout=60))
+
+    def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded:
+        return RunPodMachineAdded.model_validate(self._call("runpod-machines", machine))
 
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],

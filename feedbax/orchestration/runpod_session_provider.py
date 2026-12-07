@@ -22,6 +22,7 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, TypeAdapter
 
+from feedbax.contracts.jobs import RunPodMachineOffer
 from feedbax.contracts.strict_json import strict_validate_json
 from feedbax.host.io import private_directory, sync_directory, write_json
 from feedbax.host.protocol import JsonObject
@@ -259,19 +260,6 @@ def _epoch_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
-RunPodStock = Literal["NONE", "LOW", "MEDIUM", "HIGH"]
-
-
-class RunPodCatalogGpu(SessionModel):
-    """One GPU type a pod can be created with, at its single-GPU Secure Cloud list price."""
-
-    id: Nonempty
-    name: Nonempty
-    memory_gb: Positive
-    hourly_microusd: Positive
-    stock: RunPodStock
-
-
 def _microusd(rate: object) -> int | None:
     if type(rate) not in (int, float):
         return None
@@ -281,7 +269,7 @@ def _microusd(rate: object) -> int | None:
     return int((value * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
 
 
-def _catalog_gpu(row: object) -> RunPodCatalogGpu | None:
+def _catalog_offer(row: object) -> RunPodMachineOffer | None:
     if not isinstance(row, Mapping) or row.get("secure") is not True:
         return None
     price = row.get("price")
@@ -292,7 +280,7 @@ def _catalog_gpu(row: object) -> RunPodCatalogGpu | None:
         and type(memory) is int and memory > 0 and stock in ("NONE", *_AVAILABLE_STOCK)
     ):
         return None
-    return RunPodCatalogGpu(id=gpu_id, name=name, memory_gb=memory, hourly_microusd=hourly, stock=stock)
+    return RunPodMachineOffer(gpu=gpu_id, name=name, memory_gb=memory, hourly_microusd=hourly, stock=stock.lower())
 
 
 class RunPodAcquisition:
@@ -327,7 +315,7 @@ class RunPodAcquisition:
     def hourly_microusd(self, request: SessionRequest) -> int:
         return RunPodResources.model_validate(request.resources).hourly_microusd
 
-    def catalog(self, cuda_version: str) -> tuple[RunPodCatalogGpu, ...]:
+    def catalog(self, cuda_version: str) -> tuple[RunPodMachineOffer, ...]:
         """The GPU types a single-GPU Secure Cloud pod can be created with on ``cuda_version``, cheapest first."""
         reply = self._api("GET", "/v2/catalog/gpus", params={
             "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "cudaVersions": cuda_version,
@@ -337,8 +325,8 @@ class RunPodAcquisition:
         rows = (reply.body or {}).get("gpus")
         if reply.status != 200 or not isinstance(rows, list):
             raise SessionError("RunPod did not list its GPU types.")
-        offers = (_catalog_gpu(row) for row in rows)
-        return tuple(sorted((offer for offer in offers if offer is not None), key=lambda gpu: (gpu.hourly_microusd, gpu.name)))
+        offers = (_catalog_offer(row) for row in rows)
+        return tuple(sorted((offer for offer in offers if offer is not None), key=lambda offer: (offer.hourly_microusd, offer.name)))
 
     def review_quote(self, request: SessionRequest) -> JsonObject:
         """Fetch exact GPU compute pricing without creating provider resources."""

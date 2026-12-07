@@ -824,6 +824,42 @@ class RunPodAccountOutcome(StrictModel):
     problem: RunPodAccountProblem | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class RunPodMachineOffer(StrictModel):
+    """A GPU type RunPod offers for a one-GPU Secure Cloud machine on the release's CUDA version, at its list price."""
+
+    gpu: str = Field(min_length=1)
+    """RunPod's identifier of the GPU type."""
+    name: str = Field(min_length=1)
+    memory_gb: int = Field(gt=0)
+    hourly_microusd: int = Field(gt=0)
+    stock: Literal["none", "low", "medium", "high"]
+
+
+class RunPodMachineOffers(StrictModel):
+    offers: list[RunPodMachineOffer]
+    """Cheapest first."""
+
+
+class RunPodMachine(StrictModel):
+    """A RunPod machine: a GPU type, the most an hour of it may cost, and the most one approval may spend."""
+
+    label: str = Field(min_length=1, max_length=80)
+    gpu: str = Field(min_length=1)
+    """RunPod's identifier of the GPU type."""
+    hourly_microusd: int = Field(gt=0, strict=True)
+    maximum_microusd: int | None = Field(default=None, gt=0, strict=True, exclude_if=lambda value: value is None)
+    """One hour at ``hourly_microusd`` when absent."""
+
+    @property
+    def session_maximum_microusd(self) -> int:
+        return self.hourly_microusd if self.maximum_microusd is None else self.maximum_microusd
+
+
+class RunPodMachineAdded(StrictModel):
+    machine: str
+    """The new machine's target."""
+
+
 class JobOutcome(StrictModel):
     outcome: Literal["succeeded", "stopped", "failed", "interrupted", "blocked", "not_chosen"]
     error: JobError | None = None

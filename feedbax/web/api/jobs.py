@@ -46,6 +46,9 @@ from feedbax.contracts.jobs import (
     RunPodAccountOutcome,
     RunPodAccountProblem,
     RunPodConnectMethod,
+    RunPodMachine,
+    RunPodMachineAdded,
+    RunPodMachineOffers,
     StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
@@ -58,7 +61,7 @@ from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import HostError
 from feedbax.jobs import JobConflict, JobNotFound, JobService, TrainsUnconfirmed
-from feedbax.orchestration.session import SessionError
+from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.project_plan import admit_run_selection
@@ -507,6 +510,25 @@ def connect_runpod_account(body: RunPodAccountConnect, request: Request) -> RunP
 def disconnect_runpod_account(request: Request) -> RunPodAccountOutcome:
     try:
         return _remote_runs(request).disconnect_runpod_account()
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.get("/runpod-machines/offers")
+def runpod_machine_offers(request: Request) -> RunPodMachineOffers:
+    """The GPU types RunPod offers for a machine on the release's CUDA version, read from RunPod now."""
+    try:
+        return _remote_runs(request).runpod_machine_offers()
+    except ProviderUnreachable as exc:
+        raise HTTPException(503, detail=str(exc)) from exc
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/runpod-machines")
+def add_runpod_machine(body: RunPodMachine, request: Request) -> RunPodMachineAdded:
+    try:
+        return _remote_runs(request).add_runpod_machine(body)
     except (JobConflict, SessionError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 

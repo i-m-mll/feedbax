@@ -502,7 +502,7 @@ def test_the_catalog_lists_secure_single_gpu_offers_on_the_release_cuda_cheapest
     provider = _provider(tmp_path, fake.handle, None)
     offers = provider.catalog("12.8")
     assert [(offer.name, offer.memory_gb, offer.hourly_microusd, offer.stock) for offer in offers] == [
-        ("A40", 48, 400_000, "HIGH"), ("RTX 4090", 24, 750_000, "LOW"),
+        ("A40", 48, 400_000, "high"), ("RTX 4090", 24, 750_000, "low"),
     ]
     assert fake.catalog_queries == [{"include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "cudaVersions": "12.8"}]
     assert not any(method != "GET" for method, _ in fake.requests)
