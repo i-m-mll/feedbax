@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, cast
@@ -16,7 +15,6 @@ from pydantic import Field, field_validator, model_validator
 
 from feedbax.contracts import strict_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.execution_target import OpeningStep
 from feedbax.contracts.strict_json import strict_json_loads, strict_model_validate_json
 from feedbax.host import watchdog
 from feedbax.host.client import HostClient, StdioAttachment
@@ -30,7 +28,7 @@ from feedbax.orchestration.repo_snapshot import (
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodPlatform
 from feedbax.orchestration.session import (
-    Digest, Positive, ProviderMachineObservation, ProviderResource, SessionDriver, SessionError, SessionLaunch, SessionModel,
+    Digest, OpeningReport, Positive, ProviderMachineObservation, ProviderResource, SessionDriver, SessionError, SessionLaunch, SessionModel,
     SessionOpeningFailed, SessionRealization, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import SessionJobs
@@ -243,13 +241,14 @@ class RunPodSessionProvider:
 
     def realize(
         self, resource: ProviderResource, launch: SessionLaunch, *,
-        adoption_token: str, controller_token: str, opening: Callable[[OpeningStep], None],
+        adoption_token: str, controller_token: str, opening: OpeningReport,
     ) -> SessionRealization:
         self._check_environment(launch.request)
         if resource.intent != launch.intent or not self.enforces_cutoff:
             raise SessionError("RunPod realization requires the owned venue and scoped cutoff authority.")
         endpoint = self.acquisition.endpoint(
             resource, opening=True, realization_seconds=self._install_timeout + 45,
+            observe=lambda venue: opening("connecting", venue),
         )
         connection = SSHStoreConnection(endpoint.host, endpoint.ssh_argv, self._rsync)
         deadline = endpoint.opening_deadline
@@ -267,7 +266,7 @@ class RunPodSessionProvider:
     def _realize(
         self, resource: ProviderResource, launch: SessionLaunch, connection: SSHStoreConnection,
         placement: JsonObject, deadline: float, *, adoption_token: str, controller_token: str,
-        opening: Callable[[OpeningStep], None],
+        opening: OpeningReport,
     ) -> SessionRealization:
         def remaining() -> float:
             seconds = min(deadline - time.monotonic(), launch.ends_at_ms / 1000 - time.time())

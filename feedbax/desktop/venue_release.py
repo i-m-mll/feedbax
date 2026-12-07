@@ -22,10 +22,11 @@ RUNPOD_CUDA_VERSION = "12.8"
 RUNPOD_MIN_DRIVER_MAJOR = 570
 RUNPOD_PLATFORM = RunPodPlatform(
     image=RUNPOD_IMAGE, cuda_version=RUNPOD_CUDA_VERSION, min_driver_major=RUNPOD_MIN_DRIVER_MAJOR,
-    min_compute_capability="5.2", ephemeral_disk_gb=40,
+    min_compute_capability="5.2", ephemeral_disk_gb=40, startup_seconds=300,
 )
 """Written by ``scripts/pin_runpod_image.py``; the remote smoke run qualifies a new pin. JAX on CUDA 12 supports compute
-capability 5.2 and newer; CUDA 12.8 needs driver 570."""
+capability 5.2 and newer; CUDA 12.8 needs driver 570. A fresh host can take minutes to pull the image, so the opening gets
+the 300 s maximum until a measured opening sets it."""
 
 
 def stage_runpod_venue(source: Path, destination: Path, revision: str, uv_linux: Path) -> None:

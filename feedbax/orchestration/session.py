@@ -20,7 +20,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.execution_target import (
     LOCAL_TARGET_ID, CloseWhenIdle as CloseWhenIdle, KeepOpen as KeepOpen, OpeningObservation, OpeningStep,
-    SessionLifecycle, SessionTarget, TargetId, TargetRealization,
+    SessionLifecycle, SessionTarget, TargetId, TargetRealization, VenueObservation,
 )
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
@@ -31,6 +31,12 @@ from feedbax.orchestration.project_lock import ProjectLock
 
 class SessionError(RuntimeError):
     pass
+
+
+class OpeningReport(Protocol):
+    """Record the step an opening reached, with what the provider reported about the machine."""
+
+    def __call__(self, step: OpeningStep, venue: VenueObservation | None = None, /) -> None: ...
 
 
 class ProviderUnreachable(SessionError):
@@ -198,7 +204,7 @@ class SessionProvider(Protocol):
 
     def realize(
         self, resource: ProviderResource, launch: SessionLaunch, *,
-        adoption_token: str, controller_token: str, opening: Callable[[OpeningStep], None],
+        adoption_token: str, controller_token: str, opening: OpeningReport,
     ) -> SessionRealization: ...
 
     def realization(self, resource: ProviderResource) -> SessionRealization: ...
@@ -385,11 +391,12 @@ class SessionDriver:
 
             launch = state.launch
 
-            def report_opening(step: OpeningStep) -> None:
+            def report_opening(step: OpeningStep, venue: VenueObservation | None = None, /) -> None:
                 nonlocal state
                 last = state.opening_observations[-1] if state.opening_observations else None
-                if last is None or last.step != step:
-                    events = (*state.opening_observations, OpeningObservation(step=step, observed_at_ms=self._clock_ms()))
+                if last is None or (last.step, last.venue) != (step, venue):
+                    observed = OpeningObservation(step=step, observed_at_ms=self._clock_ms(), venue=venue)
+                    events = (*state.opening_observations, observed)
                     state = state.model_copy(update={"opening_observations": events})
                     self._write(state, token)
 
