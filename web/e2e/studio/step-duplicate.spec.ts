@@ -8,7 +8,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 
 const runs = (page: Page) => page.getByRole('table', { name: 'Runs', exact: true });
 
-test('a duplicated Train step reads its source\'s results until it differs, and one Undo removes it', { tag: '@round' }, async ({ page, request, studio }) => {
+test('a duplicated Train step reads its source\'s results until it differs, and one Undo removes it', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'step-duplicate',
   ));

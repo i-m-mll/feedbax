@@ -1,7 +1,7 @@
 """Distribution identity rejection and real wheel/sdist acceptance.
 
 Small authenticated packages exercise identity rejection without building Feedbax.
-The ``slow`` acceptance scenarios build and install the actual package, prove
+The ``distribution`` acceptance scenarios build and install the actual package, prove
 public model imports, and protect source immutability on success and failure.
 Their shared immutable build fixtures run together under xdist's loadgroup scheduler.
 """
@@ -346,7 +346,7 @@ def test_wheel_rejects_conflicting_checkout_identity(
         resolve_feedbax_revision()
 
 
-@pytest.mark.slow
+@pytest.mark.distribution("A real wheel build refuses a source checkout with uncommitted changes.")
 def test_wheel_build_rejects_dirty_source(
     installed_wheel: tuple[Path, Path, str],
     tmp_path: Path,
@@ -374,7 +374,7 @@ def test_wheel_build_rejects_dirty_source(
     assert "must be built from a clean source checkout" in result.stderr
 
 
-@pytest.mark.slow
+@pytest.mark.distribution("A real sdist and the wheel built from it carry the checkout's verified identity.")
 def test_git_sdist_wheel_preserves_exact_verified_identity(
     sdist_distribution: tuple[Path, Path, str],
 ) -> None:
@@ -387,7 +387,7 @@ def test_git_sdist_wheel_preserves_exact_verified_identity(
     assert payload["revision"] == revision_id
 
 
-@pytest.mark.slow
+@pytest.mark.distribution("A real wheel installs into a fresh environment and its public models verify there.")
 def test_noneditable_wheel_installs_and_verifies_public_models(installed_wheel) -> None:
     source, package_root, revision_id = installed_wheel
     assert package_root != source / "feedbax"
@@ -421,7 +421,7 @@ def _rewrite_sdist(
 
 
 @pytest.mark.parametrize("mutation", ["missing", "tampered"])
-@pytest.mark.slow
+@pytest.mark.distribution("A real wheel build from an sdist refuses missing or tampered provenance.")
 def test_sdist_wheel_rejects_missing_or_tampered_provenance(
     sdist_distribution: tuple[Path, Path, str],
     tmp_path: Path,
@@ -450,7 +450,7 @@ def test_sdist_wheel_rejects_missing_or_tampered_provenance(
         assert "commit identity is unverifiable" in result.stderr
 
 
-@pytest.mark.slow
+@pytest.mark.distribution("A real wheel build that fails after it starts leaves the source checkout unchanged.")
 def test_post_initialize_failure_never_mutates_source_checkout(
     installed_wheel: tuple[Path, Path, str],
     tmp_path: Path,
@@ -487,7 +487,7 @@ def test_post_initialize_failure_never_mutates_source_checkout(
     assert not (source / "feedbax" / "_distribution_provenance.json").exists()
 
 
-@pytest.mark.slow
+@pytest.mark.distribution("Real wheel builds run at once stay isolated and leave the source checkout clean.")
 def test_concurrent_direct_wheel_builds_are_isolated_and_source_clean(
     installed_wheel: tuple[Path, Path, str],
     tmp_path: Path,

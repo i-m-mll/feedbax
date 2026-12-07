@@ -9,7 +9,7 @@ test.use({ viewport: { width: 1440, height: 900 } });
 // Catches an Analyze whose operation reads the Objective but offers no Objective field, a missing Objective refused
 // anywhere but on that field, a chosen Objective stored in another shape than Evaluate's, and the producer's Objective
 // chosen back leaving a stated one.
-test('an Analyze that reads the Objective states one, and reads its Train\'s again', { tag: '@round' }, async ({ page, studio }) => {
+test('an Analyze that reads the Objective states one, and reads its Train\'s again', { tag: '@jobs' }, async ({ page, studio }) => {
   const projectId = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed-analyze-objective', studio.home, 'analyzed'));
   const path = `/api/projects/${projectId}`;
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });

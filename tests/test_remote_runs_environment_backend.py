@@ -165,7 +165,7 @@ def _project_backend(root: Path, interpreter: Path, environment: Path, location:
         end_group(process)
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "Two Studio backends, the app's and a project environment's with a Train method only it has, share one owner"
     " of a fake machine: quote, one approval, live rows, Stop, custody while the project backend is down, and Close."
 )

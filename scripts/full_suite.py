@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Literal, Sequence
 
 
 SCHEMA_VERSION = 2
@@ -32,6 +32,12 @@ NATIVE_THREAD_ENV_VARS = (
 )
 AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 DEFAULT_AUTO_WORKERS = 12
+# Each real-process test can start a Host and job workers of its own; twelve at once exhausted memory.
+REAL_PROCESS_WORKERS = 4
+# What `admit` books for each real-process worker. `pytest -m round -n 4` on develop, 6 December 2026, measured
+# each xdist worker's peak physical footprint with the Hosts and job workers it starts at 3.16 to 4.45 GiB (the
+# session's peak 11.84 GiB). admit.toml books the in-process tests' workers.
+REAL_PROCESS_WORKER_MEMORY = "4.5GiB"
 SERIAL_FILE_LIMIT = 2
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
@@ -53,19 +59,19 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
     "tox.ini",
     "uv.lock",
 )
-# None of these expressions deselect `slow`, and that is deliberate. The
-# per-iteration default gate deselects it through `addopts` in `pyproject.toml`
-# because the `slow` tests build a real wheel and install it, which needs a
-# clean Git checkout plus a network or warm `uv` cache — resources a gate that
-# must pass on every invocation cannot promise. These expressions are passed on
-# the command line, and a command-line `-m` overrides `addopts`, so the closeout
-# bar this wrapper runs restores the `slow` tier every time. `test_full_suite_wrapper`
-# pins both halves of that relationship.
+# A whole profile runs every group: a command-line `-m` overrides the deselection in `addopts`.
+# An affected run never runs `distribution`. Every run except a profiled one runs its in-process and its
+# real-process tests as two invocations, the second on at most `REAL_PROCESS_WORKERS`.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
     "mjx": "optional_mjx or not optional_mjx",
     "all": "optional_mjx or not optional_mjx",
 }
+
+
+Group = Literal["in-process", "real-process"]
+GROUPS: tuple[Group, ...] = ("in-process", "real-process")
+NO_TESTS_COLLECTED = 5
 
 
 class TemporaryRootOwnershipError(RuntimeError):
@@ -284,7 +290,6 @@ def write_suite_profile(
         "native_threads": int(
             os.environ.get("FEEDBAX_TEST_NATIVE_THREADS", str(DEFAULT_NATIVE_THREADS))
         ),
-        "cache_disabled": os.environ.get("FEEDBAX_DISABLE_JAX_COMPILATION_CACHE") == "1",
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")
@@ -332,9 +337,7 @@ def execution_environment_digest() -> str:
     relevant = {
         key: value
         for key, value in os.environ.items()
-        if key.startswith("JAX_")
-        or key.startswith("XLA_")
-        or key == "FEEDBAX_DISABLE_JAX_COMPILATION_CACHE"
+        if key.startswith(("JAX_", "XLA_"))
     }
     return hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
 
@@ -406,7 +409,7 @@ def has_green_memo(memo_dir: Path, fingerprint: SuiteFingerprint) -> bool:
 def write_green_memo(
     memo_dir: Path,
     fingerprint: SuiteFingerprint,
-    command: Sequence[str],
+    commands: Sequence[Sequence[str]],
 ) -> Path:
     memo_dir.mkdir(parents=True, exist_ok=True)
     path = memo_file(memo_dir, fingerprint)
@@ -415,14 +418,14 @@ def write_green_memo(
         "status": "green",
         "recorded_at": datetime.now(UTC).isoformat(),
         "fingerprint": fingerprint.payload,
-        "command": list(command),
+        "commands": [list(command) for command in commands],
     }
     tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     tmp_path.replace(path)
     return path
 
 
-def xdist_args() -> list[str]:
+def xdist_args(workers: str | None = None) -> list[str]:
     if os.environ.get("FEEDBAX_FULL_SUITE_DISABLE_XDIST") == "1":
         # Explicitly force serial. The pyproject addopts default enables
         # `-n auto`, so an empty runner list would still run in parallel; a
@@ -431,7 +434,44 @@ def xdist_args() -> list[str]:
         return ["-n", "0"]
     if distribution_version("pytest-xdist") is None:
         return []
-    return ["-n", os.environ.get("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "auto"), "--dist=loadgroup"]
+    workers = workers or os.environ.get("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "auto")
+    return ["-n", workers, "--dist=loadgroup"]
+
+
+def admitted() -> bool:
+    """Whether this host admits test work through `admit` (its shell environment sets `ADMIT=1`)."""
+    return os.environ.get("ADMIT") == "1"
+
+
+def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo_root: Path) -> list[str]:
+    """The xdist arguments of a group: the real-process tests run on at most `REAL_PROCESS_WORKERS`.
+
+    Under `admit` the real-process run's own lease sets that count (see `group_command`).
+    """
+    if group != "real-process":
+        return xdist_args()
+    if admitted():
+        return xdist_args("auto")
+    paths = [repo_root / root for root in collection_roots]
+    return xdist_args(str(min(REAL_PROCESS_WORKERS, auto_worker_count(paths))))
+
+
+def group_command(group: Group | None, command: list[str]) -> list[str]:
+    """`command`, which a host that admits work runs under a real-process lease when `group` is the real-process one."""
+    if group != "real-process" or not admitted():
+        return command
+    lease = ["--want", str(REAL_PROCESS_WORKERS), "--min", "1", "--mem", REAL_PROCESS_WORKER_MEMORY]
+    return ["admit", "run", *lease, "--", *command]
+
+
+def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
+    """The `-m` expression of a profile, or of one of its groups; an affected run leaves out `distribution`."""
+    terms = [SUITE_MARKER_EXPRESSIONS[suite_profile]]
+    if affected:
+        terms.append("not distribution")
+    if group is not None:
+        terms.append("real_process" if group == "real-process" else "not real_process")
+    return terms[0] if len(terms) == 1 else " and ".join([f"({terms[0]})", *terms[1:]])
 
 
 def pytest_command(
@@ -440,12 +480,10 @@ def pytest_command(
     suite_profile: str = "core",
     runner_args: Sequence[str] | None = None,
     collection_roots: Sequence[str] = ("tests",),
-    fast_tier: bool = False,
+    group: Group | None = None,
+    affected: bool = False,
 ) -> list[str]:
-    """The pytest command of a profile; `fast_tier` leaves out the `slow` and `round` tests."""
-    marker_expression = SUITE_MARKER_EXPRESSIONS[suite_profile]
-    if fast_tier:
-        marker_expression = f"({marker_expression}) and not slow and not round"
+    """The pytest command of a profile, or of one of its groups; see `marker_expression`."""
     resolved_runner_args = xdist_args() if runner_args is None else runner_args
     return [
         sys.executable,
@@ -454,7 +492,7 @@ def pytest_command(
         *collection_roots,
         *resolved_runner_args,
         "-m",
-        marker_expression,
+        marker_expression(suite_profile, group, affected=affected),
         *pytest_args,
     ]
 
@@ -575,14 +613,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     if selection is not None:
         selection = {"base": args.affected_base, **selection}
 
+    if selection is not None and args.profile_json:
+        raise ValueError("--profile-json profiles a whole profile, not an affected run")
+    # A profile describes one pytest session, so a profiled run is one invocation.
+    groups: tuple[Group | None, ...] = (None,) if args.profile_json else GROUPS
+    commands = [
+        group_command(
+            group,
+            pytest_command(
+                passthrough,
+                suite_profile=args.suite_profile,
+                runner_args=group_runner_args(group, collection_roots, repo_root),
+                collection_roots=collection_roots,
+                group=group,
+                affected=selection is not None,
+            ),
+        )
+        for group in groups
+    ]
     runner_args = xdist_args()
-    command = pytest_command(
-        passthrough,
-        suite_profile=args.suite_profile,
-        runner_args=runner_args,
-        collection_roots=collection_roots,
-        fast_tier=selection is not None and scope == "all",
-    )
     if args.print_fingerprint:
         fingerprint = build_fingerprint(
             repo_root,
@@ -606,7 +655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.profile_json:
-        command.extend(["-p", "scripts.pytest_suite_profile"])
+        commands[0].extend(["-p", "scripts.pytest_suite_profile"])
 
     if args.dry_run:
         fingerprint = build_fingerprint(
@@ -625,7 +674,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             json.dumps(
                 {
-                    "command": command,
+                    "commands": commands,
                     "memo_allowed": fingerprint.memo_allowed,
                     "memo_dir": str(memo_dir),
                     "refusal_reasons": fingerprint.refusal_reasons,
@@ -666,20 +715,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if candidate:
         print(f"Running affected Python suite: {len(collection_roots)} related test files")
-    else:
-        print("Running:", " ".join(command))
     started = time.perf_counter()
+    returncode = 0
     with owned_suite_temporary_root() as temporary_root:
         env = {**os.environ, "TMPDIR": str(temporary_root)}
         raw_profile = temporary_root / "profile.json"
         if args.profile_json:
             env["FEEDBAX_SUITE_PROFILE_RAW"] = str(raw_profile)
-        result = subprocess.run(
-            command,
-            cwd=repo_root,
-            env=env,
-            check=False,
-        )
+        for group, command in zip(groups, commands):
+            print("Running:", " ".join(command), flush=True)
+            status = subprocess.run(command, cwd=repo_root, env=env, check=False).returncode
+            if group is not None and status == NO_TESTS_COLLECTED:
+                status = 0
+            returncode = returncode or status
         if args.profile_json:
             profile_data = read_suite_profile(raw_profile)
             write_suite_profile(
@@ -687,7 +735,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 profile_data,
                 fingerprint,
                 elapsed_seconds=time.perf_counter() - started,
-                returncode=result.returncode,
+                returncode=returncode,
                 cleanup_complete=False,
             )
     if args.profile_json:
@@ -696,17 +744,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             profile_data,
             fingerprint,
             elapsed_seconds=time.perf_counter() - started,
-            returncode=result.returncode,
+            returncode=returncode,
         )
     if (
-        result.returncode == 0
+        returncode == 0
         and not args.no_memo
         and not args.profile_json
         and fingerprint.memo_allowed
     ):
-        path = write_green_memo(memo_dir, fingerprint, command)
+        path = write_green_memo(memo_dir, fingerprint, commands)
         print(f"Recorded full-suite green memo: {path}")
-    return result.returncode
+    return returncode
 
 
 if __name__ == "__main__":

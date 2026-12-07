@@ -17,7 +17,7 @@ function plottedUpdates(chart: Locator) {
   });
 }
 
-test('a completed Train plots one point per update it retained', { tag: '@round' }, async ({ page, request }) => {
+test('a completed Train plots one point per update it retained', { tag: '@jobs' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '3'));
   const project = snapshot.project_id;
   const admission = await request.post(`${projectPath}/train-runs`, { data: {

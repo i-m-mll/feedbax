@@ -13,7 +13,7 @@ import { documentKeys, storedDocument, storedStep, storedValue } from './fixture
 import { readSaved } from './fixtures/studioKeyboard';
 
 test.use({ studioFrontend: 'dev' });
-// Every test here needs a Studio of its own kind, which is why each is in the round tier; they share one worker.
+// Every test here needs a Studio of its own kind, which is why each is tagged @jobs; they share one worker.
 test.describe.configure({ mode: 'default' });
 
 // Model documents change only through addressed Model operations, and an edit under a list does

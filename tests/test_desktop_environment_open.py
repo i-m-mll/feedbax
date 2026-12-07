@@ -268,7 +268,7 @@ def _project_backend(root: Path, *command: str):
         end_group(process)
 
 
-@pytest.mark.round("A desktop backend's parent process starts its worker before it has imported Studio's application.")
+@pytest.mark.real_process("A desktop backend's parent process starts its worker before it has imported Studio's application.")
 def test_project_backend_parent_starts_workers_without_importing_their_applications(studio_root):
     code = """
 import runpy
@@ -289,7 +289,7 @@ runpy.run_module("feedbax.desktop.serve", run_name="__main__", alter_sys=True)
         pass
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A project's desktop backend is started twice in a real environment, and its second start compiles only the"
     " module edited between them."
 )
@@ -374,7 +374,7 @@ def _serve_fixture(root: Path, uv: Path) -> None:
         asyncio.run(_serve(release, paths, listener, rules))
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "a real uv sync supplies an editable package to the desktop service, a real worker computes with it, "
     "and a saved edit restarts the backend while keeping the existing browser session",
 )

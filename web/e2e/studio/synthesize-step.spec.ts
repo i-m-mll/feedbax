@@ -40,7 +40,7 @@ test('New makes a Synthesize step whose Method and settings are edited in its in
 
 // Catches: a synthesized model an Evaluate or a Train start cannot read, or one read as a Train checkpoint, so the
 // Evaluate's result names no origin.
-test('a Synthesize step on the shipped Model is run, read by an Evaluate made from it, and starts a Train', { tag: '@round' }, async ({ page, request, studio }) => {
+test('a Synthesize step on the shipped Model is run, read by an Evaluate made from it, and starts a Train', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.synthesis', 'seed', studio.home, 'synthesis'));
   const projectPath = `/api/projects/${project}`;
   const runsPath = `${projectPath}/train-runs`;
@@ -117,7 +117,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
 });
 
 // Catches a successful synthesized rollout whose recorded position never reaches the Scene.
-test('the shipped linear controller draws its solved reach in the Scene', { tag: '@round' }, async ({ page, request, studio }) => {
+test('the shipped linear controller draws its solved reach in the Scene', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const project: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.synthesis', 'seed_linear', studio.home, 'linear-controller-scene',
   ));

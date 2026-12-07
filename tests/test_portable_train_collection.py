@@ -45,7 +45,7 @@ host = host_fixture
 ISSUER_KEY = b"fixture issuing key for portable Train collection"
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A Train on a machine sends each checkpoint home while it runs, and resumes on this Mac after the machine is lost."
 )
 def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp_path, monkeypatch):

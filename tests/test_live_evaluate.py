@@ -29,7 +29,7 @@ from tests.support.host import job_row, restart, token, wait_until
 from tests.test_saved_update_series import definition
 
 
-@pytest.mark.round(
+@pytest.mark.real_process(
     "A Train worker process killed mid-delivery must leave its live Evaluate's scored prefix to replay after a"
     " Host restart, and the resumed Train must backfill the interrupted checkpoint."
 )

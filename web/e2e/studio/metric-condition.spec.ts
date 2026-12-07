@@ -25,7 +25,7 @@ async function savedPlan(request: APIRequestContext, projectPath: string) {
 // a run whose producer fails the condition drawn like any other or as a failure, and a Not chosen run counted on its
 // step's card.
 test('a metric condition offers the declared metric, refuses an unknown one, and leaves failing runs Not chosen and uncounted',
-  { tag: '@round' }, async ({ page, request, studio }) => {
+  { tag: '@jobs' }, async ({ page, request, studio }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const evaluation = 'web.e2e.studio.fixtures.canonical_evaluate';
     const { snapshot, projectPath } = await seedManagedProject(request, await pythonSeeds(evaluation, 'measured-subset-files'));

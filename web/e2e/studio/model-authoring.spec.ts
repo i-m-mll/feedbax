@@ -45,7 +45,7 @@ async function drag(page: Page, from: Locator, to: Locator | { x: number; y: num
  * Catches a Model view that cannot author a model a Train can run: a gesture that writes nothing, a wire stored on the
  * wrong ports, or a document that does not survive a reload.
  */
-test('authors a Model with the pointer and trains it @round', async ({ page, request }) => {
+test('authors a Model with the pointer and trains it @jobs', async ({ page, request }) => {
   const { snapshot } = await startProject(page);
   const projectPath = '/api/projects/' + snapshot.project_id;
   const runsPath = projectPath + '/train-runs';

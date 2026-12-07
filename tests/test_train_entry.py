@@ -22,7 +22,7 @@ from tests.test_canonical_train_admission import _saved_chain
 host = host_fixture
 
 
-@pytest.mark.round("A real Train worker publishes checkpoints to its Host, and is killed with signal 9.")
+@pytest.mark.real_process("A real Train worker publishes checkpoints to its Host, and is killed with signal 9.")
 def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     folders = ProjectFolderService(tmp_path / "projects")

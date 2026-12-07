@@ -165,7 +165,7 @@ def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earli
         assert abs(budget - CALIBRATIONS[_ARMS[arm]]) < 1e-6 * CALIBRATIONS[_ARMS[arm]], (arm, budget)
 
 
-@pytest.mark.round("A Host must start a new worker process that loads the edited plugin source of a calibration.")
+@pytest.mark.real_process("A Host must start a new worker process that loads the edited plugin source of a calibration.")
 def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_product_stale(
     budget_bundle, private_host, tmp_path, monkeypatch,
 ):

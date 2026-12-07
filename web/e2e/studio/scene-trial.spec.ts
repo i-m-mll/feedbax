@@ -166,7 +166,7 @@ async function taskLabels(page: Page, projectId: string, members: 'epochs' | 'va
 // Catches a recorded trial drawn at its initial pose rather than at the playhead's recorded state, a recorded pose
 // drawn without the rest pose beneath it, and a swept Evaluate whose clock offers no recorded trial until one of its
 // runs is picked.
-test('with a Done evaluation the mechanism at the last step is at its path\'s end', { tag: '@round' }, async ({ page, studio }) => {
+test('with a Done evaluation the mechanism at the last step is at its path\'s end', { tag: '@jobs' }, async ({ page, studio }) => {
   await doneEvaluationScene(page, studio.home, 'seed', 'scene-trial', ['conditions']);
   await expect(trialPicker(page)).toHaveText(/^trial 1 of \d+$/);
   const track = scene(page).locator('[data-scene-track]');
@@ -192,7 +192,7 @@ test('with a Done evaluation the mechanism at the last step is at its path\'s en
 
 // Catches the Scene of a multi-replicate subject never playing (a replay sent without a replicate is refused), and a
 // Scene that plays another replicate than the one picked.
-test('an Evaluate of a two-replicate Train plays in the Scene, and picking replicate 2 draws that replicate', { tag: '@round' }, async ({ page, request, studio }) => {
+test('an Evaluate of a two-replicate Train plays in the Scene, and picking replicate 2 draws that replicate', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const replays: { replicate?: number | null; ok: boolean }[] = [];
   page.on('response', (response) => {
     if (response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/evaluate-replay')) {
@@ -225,7 +225,7 @@ test('an Evaluate of a two-replicate Train plays in the Scene, and picking repli
 
 // Catches All that does not reach recorded trials, a Scene that draws only the picked trial's path under All or draws
 // every path alike, and Trails that leave a path drawn past the playhead.
-test('All on a Done evaluation draws every trial\'s path, the picked one heavier, and Trails end them at the playhead', { tag: '@round' }, async ({ page, studio }) => {
+test('All on a Done evaluation draws every trial\'s path, the picked one heavier, and Trails end them at the playhead', { tag: '@jobs' }, async ({ page, studio }) => {
   await doneEvaluationScene(page, studio.home, 'seed-eight-trials', 'scene-trials');
   await expect(trialPicker(page)).toHaveText('trial 1 of 8');
   await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
@@ -273,7 +273,7 @@ const meanPathCount = (mean: TrialMean) => mean.conditions
 // that lists fewer Task rows than one trial's or draws a row empty, By that does not change the conditions, By and
 // Align that Escape leaves open, an Align control left on the bar, a clock that overflows the bottom bar of a narrow
 // window, and an Evaluate bar whose buttons share the scrubber's line.
-test('Mean by condition aligned to an epoch draws one mean path with its spread per condition, on time from that epoch', { tag: '@round' }, async ({ page, studio }) => {
+test('Mean by condition aligned to an epoch draws one mean path with its spread per condition, on time from that epoch', { tag: '@jobs' }, async ({ page, studio }) => {
   const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-conditions', 'scene-mean');
   const epochLabels = await taskLabels(page, projectId, 'epochs');
   const variableLabels = await taskLabels(page, projectId, 'variables');
@@ -356,7 +356,7 @@ test('Mean by condition aligned to an epoch draws one mean path with its spread 
 // Catches a figure pane that draws its saved product under Mean, or asks for a Mean other than the clock's, a By menu
 // that closes, or that Escape leaves open, while the figure is drawn again, a clock whose span is not the figure's
 // aligned data, and a hover label whose text is hard to read on its box.
-test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s By and Align', { tag: '@round' }, async ({ page, studio }) => {
+test('under Mean a figure draws the Service\'s Mean rendering for the clock\'s By and Align', { tag: '@jobs' }, async ({ page, studio }) => {
   const projectId = await doneEvaluationScene(page, studio.home, 'seed-mean-figure', 'figure-mean', ['analyze']);
   const epochLabels = await taskLabels(page, projectId, 'epochs');
   await footer(page).getByRole('button', { name: 'Shelf', exact: true }).click();
