@@ -115,7 +115,13 @@ def test_a_warm_task_view_reuses_choices_and_compiles_one_field_edit(tmp_path, m
             sweep_sources.append(source.document)
         return source
 
-    monkeypatch.setattr(project_folder, "compile_project", counted_compile)
+    open_compiler = project_folder.open_compiler
+
+    def counted_session(*args, **kwargs):
+        compiles.append(1)
+        return open_compiler(*args, **kwargs)
+
+    monkeypatch.setattr(project_folder, "open_compiler", counted_session)
     monkeypatch.setattr(authored_scope, "compile_project", counted_compile)
     monkeypatch.setattr(trial_authoring, "_project", counted_project)
     monkeypatch.setattr(trial_authoring, "_sweep_source", counted_sweep_source)
