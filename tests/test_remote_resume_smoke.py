@@ -28,6 +28,7 @@ from scripts.remote_resume_smoke import (
     signals_tear_down, subject_project, write_project,
 )
 from tests.support.desktop_service import desktop_service
+from tests.support.host import wait_until
 
 INTERVAL = DEFAULT_INTERVAL
 CUT = 2 * INTERVAL
@@ -511,8 +512,7 @@ def test_sigterm_stops_the_smoke_and_runs_teardown(tmp_path):
     smoke = _smoke(sim, tmp_path)
 
     def terminate():
-        while len(sim.approvals) < 2:
-            time.sleep(0.005)
+        wait_until(lambda: len(sim.approvals) >= 2)
         os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=terminate, daemon=True).start()

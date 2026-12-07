@@ -27,18 +27,24 @@ def load_full_suite_module():
     return module
 
 
-def test_affected_collection_omits_an_unrelated_failing_test(tmp_path: Path) -> None:
+def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> None:
     root = make_full_suite_repo(tmp_path / "repo")
-    test_file = root / "tests" / "test_affected_sentinel.py"
-    test_file.write_text(
+    (root / "tests" / "test_placeholder.py").write_text(
+        "import pytest\n\n"
+        "def test_placeholder():\n    pass\n\n"
+        "@pytest.mark.real_process\ndef test_named():\n    pass\n\n"
+        "@pytest.mark.real_process\ndef test_unnamed():\n    assert False\n",
+        encoding="utf-8",
+    )
+    (root / "tests" / "test_affected_sentinel.py").write_text(
         "def test_unrelated_failure():\n    assert False\n",
         encoding="utf-8",
     )
     scripts = root / "scripts"
     scripts.mkdir()
     (scripts / "affected_tests.py").write_text(
-        'print(\'{"python": {"scope": "selected", '
-        '"tests": ["tests/test_placeholder.py"], "reason": ""}}\')\n',
+        'print(\'{"python": {"scope": "selected", "tests": ["tests/test_placeholder.py"], "reason": "", '
+        '"real_process": ["tests/test_placeholder.py::test_named"]}}\')\n',
         encoding="utf-8",
     )
     command = [
@@ -69,10 +75,10 @@ def test_affected_collection_omits_an_unrelated_failing_test(tmp_path: Path) -> 
     )
 
     assert affected.returncode == 0, affected.stdout + affected.stderr
-    assert "1 passed" in affected.stdout
-    assert "test_affected_sentinel.py" not in affected.stdout
+    assert affected.stdout.count("1 passed") == 2
     assert reference.returncode == 1
     assert "1 failed, 1 passed" in reference.stdout
+    assert "1 failed, 1 passed" in reference.stdout.split("1 failed, 1 passed", 1)[1]
 
 
 def make_full_suite_repo(repo: Path) -> Path:
