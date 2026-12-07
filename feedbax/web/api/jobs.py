@@ -145,6 +145,18 @@ def plan_structure(project_id: ProjectName, revision: Sha256, request: Request, 
     ), headers=dict(response.headers))
 
 
+@router.get("/projects/{project_id}/plan-step", response_model_exclude_unset=True)
+def plan_step(
+    project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+) -> StudioPlanStepCompiled:
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.step_structure(
+            project_id, revision=revision, variant=variant, step=step,
+        ))
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
 @router.get("/projects/{project_id}/step-trials")
 def step_trials(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,

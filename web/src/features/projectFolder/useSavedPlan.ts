@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
+import { fetchPlanStep, fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
 import { useFollowingQuery } from '@/hooks/useFollowingQuery';
 import type { RegionPending } from '@/components/activity/StudioRegion';
 import type {
@@ -117,6 +117,11 @@ export interface SavedPlan {
   whenCurrent(gesture: () => void, step?: string): void;
   /** Runs `change` now unless gestures wait for the plan, else after them, so they act on what they were made on. */
   inTurn(change: () => void): void;
+  /**
+   * Asks for pending `step` of the shown revision before the compile session's other steps, and draws it when it
+   * arrives, as its event would. A step whose request fails is left to the session's own order and its event.
+   */
+  demand(variant: string, step: string, signal: AbortSignal): void;
   refetch(): Promise<unknown>;
 }
 
@@ -158,6 +163,19 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     staleTime: Infinity,
     gcTime: 0,
   });
+  /** Keeps `event`, a step's share of its revision's structure, and merges it into the structure held of that revision. */
+  const stepCompiled = useCallback((event: StudioPlanStepCompiled) => {
+    const log = compiled.current;
+    const { revision: of } = event.structure;
+    const events = log.get(of);
+    if (events) events.push(event);
+    else log.set(of, [event]);
+    while (log.size > keptRevisions) log.delete(log.keys().next().value!);
+    queries.setQueryData<StudioPlanStructure>(structureKey(projectId, of), (held) => held && withStepCompiled(held, event));
+  }, [queries, projectId]);
+  const demand = useCallback((variant: string, step: string, signal: AbortSignal) => {
+    void fetchPlanStep(projectId, revision, variant, step, signal).then(stepCompiled, () => undefined);
+  }, [projectId, revision, stepCompiled]);
   useEffect(() => {
     /** Logs `event`, a check of `steps`, and merges it into the reply held of its revision. */
     const checked = (event: PlanCheck, steps: readonly StudioPlanStepAddress[]) => {
@@ -173,15 +191,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
       queries.setQueryData<StudioSavedTrainRuns>(planKey(projectId, event.revision), (held) => held && withCheck(held, event));
     };
     return editor.subscribePlanSteps({
-    step: (event) => {
-      const log = compiled.current;
-      const { revision: of } = event.structure;
-      const events = log.get(of);
-      if (events) events.push(event);
-      else log.set(of, [event]);
-      while (log.size > keptRevisions) log.delete(log.keys().next().value!);
-      queries.setQueryData<StudioPlanStructure>(structureKey(projectId, of), (held) => held && withStepCompiled(held, event));
-    },
+    step: stepCompiled,
     checked: (event) => checked(event, [event.step]),
     failed: (event) => checked(event, event.steps),
     connected: () => {
@@ -194,7 +204,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
       void queries.refetchQueries({ queryKey: planKey(projectId, shown), exact: true });
     },
     });
-  }, [editor, queries, projectId]);
+  }, [editor, queries, projectId, stepCompiled]);
   const full = query.error ? undefined : query.data;
   const planned = structure.data;
   /** The latest reply of another revision, whose results a run keeps while its requests are the same. */
@@ -289,7 +299,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, refetch,
+    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
     waiting: !current && !error,
   };
 }

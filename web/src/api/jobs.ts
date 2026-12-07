@@ -48,6 +48,12 @@ export function fetchPlanStructure(project: string, revision: string, signal?: A
   return readContract(`/api/projects/${encodeURIComponent(project)}/plan-structure?${query}`, 'StudioPlanStructure', { signal });
 }
 
+/** One step's share of a revision's plan structure, as its `plan_step` event carries it; the compile session compiles that step first. */
+export function fetchPlanStep(project: string, revision: string, variant: string, step: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision, variant, step });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/plan-step?${query}`, 'StudioPlanStepCompiled', { signal });
+}
+
 /** A revision's statuses: each step checked so far, and the others pending, which arrive as `plan_step_checked` events. */
 export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ revision });

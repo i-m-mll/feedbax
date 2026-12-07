@@ -1,5 +1,6 @@
 import type { SourceNaming } from '@/components/values/adapters/fieldView';
 import { documentPayload } from './documentPayload';
+import { pendingRun, type NamedRun } from './namedRun';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { fetchSavedEvaluationReplay } from '@/api/jobs';
@@ -18,7 +19,7 @@ import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/
 import {
   DocumentReferenceSchema, StoredModelDocumentSchema,
   type EvaluateModelRequest, type StoredModelDocument, type StudioSavedEvaluationRow, type StudioStepTrials, type StudioTrialName,
-  type StudioSavedTrainKey, type StudioProjectWindowMapProblem, type ModelAddress, type TrialRecord,
+  type StudioProjectWindowMapProblem, type ModelAddress, type TrialRecord,
   type StudioSavedEvaluationReplayRequest, type StudioTrialAuthoring, type TrialMean, type TrialMeanOptions, type TrialMeanSelection,
 } from '@/generated/studioContracts';
 import { modelDocumentId, ownDefinition } from './authoredEdits';
@@ -87,7 +88,7 @@ interface DetailInputs {
   readonly sceneAxes: SceneAxes;
   /** The recorded checkpoints the Scene's trials can be read at, when there is a choice. */
   readonly checkpoints: ReturnType<typeof useSavedEvaluationScene>['checkpoints'];
-  readonly namedRun?: StudioSavedTrainKey;
+  readonly namedRun: NamedRun;
   readonly selectedSweepValues: ReadonlyMap<string, ReadonlySet<string>>;
   readonly confirmRunRemoval: ConfirmRunRemoval;
   readonly askStore: AskStore;
@@ -426,7 +427,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     planCurrent: input.planCurrent,
     fieldRows: input.fieldRows,
     fieldAxes: input.fieldAxes,
-    fieldEditable: !outside && Boolean(input.namedRun && (named || (
+    fieldEditable: !outside && Boolean(input.namedRun && input.namedRun !== pendingRun && (named || (
       input.step?.kind === 'evaluate' ? input.evaluateScope
         : producesModel(input.step?.kind) && (saved.project.sweep ? canEdit && graphScope?.localVariant
           : canEdit || selection?.kind === 'values' || selection?.kind === 'rows')
@@ -435,7 +436,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     relate: input.relate && ((address) => input.relate!({ kind: 'port', address })),
     topologyApplies,
     evaluate: input.step?.kind === 'evaluate' && input.namedRun && input.evaluateScope
-      ? { run: input.namedRun, scope: input.evaluateScope } : undefined,
+      ? { step: input.step.id, run: input.namedRun, scope: input.evaluateScope } : undefined,
     problem: revealedMember && revealedMember.document === storedId
       ? { address: revealedMember.address, reason: reveal!.problem?.detail ?? reveal!.reason } : undefined,
     problems: input.modelProblems?.flatMap((item) => {

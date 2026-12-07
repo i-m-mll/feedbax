@@ -471,6 +471,34 @@ def test_the_plan_structure_answers_before_any_step_and_the_step_events_complete
     assert merged == expected
 
 
+def test_a_step_read_of_the_plan_structure_is_that_steps_event(tmp_path, monkeypatch):
+    """Caught: a read that asks the compile session for one step answers with a share other than the one its
+    ``plan_step`` event carries, which the page merges in its place."""
+    from tests.support.compile_projects import CHAIN
+
+    from feedbax.contracts.jobs import StudioPlanStepCompiled
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    _branching_folder(tmp_path / "projects")
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    with TestClient(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
+        opened = client.get("/api/projects/branching").json()
+        project, revision = opened["project_id"], opened["revision"]
+        with client.app.state.project_folders.step_events.subscribed([project]) as compiled_steps:
+            reply = client.get(f"/api/projects/{project}/plan-step", params={
+                "revision": revision, "variant": "default", "step": CHAIN[-1],
+            })
+            assert reply.status_code == 200, reply.text
+            client.app.state.project_folders.read_plan(project, revision=revision)
+            events = compiled_steps()
+        absent = client.get(f"/api/projects/{project}/plan-step", params={
+            "revision": revision, "variant": "default", "step": "absent",
+        })
+    (event,) = [event for event in events if event.step.step_id == CHAIN[-1]]
+    assert StudioPlanStepCompiled.model_validate(reply.json()) == event
+    assert absent.status_code == 404, absent.text
+
+
 def _unordered(structure: dict) -> dict:
     """``structure`` with each list a sorted list of its items' JSON."""
     import json

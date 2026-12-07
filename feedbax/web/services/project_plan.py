@@ -1582,6 +1582,22 @@ class ProjectPlanService:
             (at for at in progress.order if at not in parts),
         )
 
+    def step_structure(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioPlanStepCompiled:
+        """Once ``step`` and the steps it reads have compiled, its share of the revision's plan structure, as its
+        ``plan_step`` event carries it. The revision's compile session compiles that step before any other."""
+        at = (variant, step)
+        self.folders.read_plan(project_id, revision=revision, steps={at})
+        progress = self.folders.plan_progress(project_id, revision=revision)
+        kept = self._session_structure(progress.session)
+        with kept.lock:
+            part = kept.steps.get(at)
+        if part is None:
+            raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
+        return StudioPlanStepCompiled(
+            project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
+            structure=part,
+        )
+
     def read_ahead(self, project_ids: Iterable[str], stopped: Event) -> None:
         """Read each project's plan before a window asks, so that its requests find it read or join the read.
 

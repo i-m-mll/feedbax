@@ -112,7 +112,7 @@ const tablePlace = '/table';
 const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
-  editor, key, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
+  editor, key, keyPending = false, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
 }: {
   /** The clock's Mean, which every figure draws while it is picked. */
   mean?: TrialMeanSelection;
@@ -126,6 +126,8 @@ export function useManagedAnalyze({
   /** The project's steps, whose outputs the step's input roles can be bound to. */
   steps: readonly PlanStepView[];
   key?: StudioSavedTrainKey;
+  /** The saved revision's plan has yet to name `key`'s run: the view keeps what it drew, reads nothing for it, and edits nothing. */
+  keyPending?: boolean;
   projection?: ShownPlan;
   wholeStep: boolean;
   focusedView?: string | null;
@@ -166,7 +168,7 @@ export function useManagedAnalyze({
       const read = AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, review.document));
       return { run: id, shape: catalogShape, review, analysis: read.success ? read.data : undefined };
     },
-    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
+    enabled: !!document && !!key && !keyPending && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
@@ -174,7 +176,7 @@ export function useManagedAnalyze({
   /** The document the catalog is of, as its revision stores it. */
   const catalogAnalysis = authoring.data?.analysis;
   /** Whether its commands apply; a gesture made while the workspace is unsettled waits for it. */
-  const bindApplies = !!step && wholeStep && !outside;
+  const bindApplies = !!step && wholeStep && !outside && !keyPending;
   const catalogReady = !!catalog && catalog.document === document && authoring.data?.shape === catalogShape;
   /** A catalog still being read may yet allow the edit; the workspace waits for it, so a command made then is held. */
   const editApplies = bindApplies && !!analysis && !!document && (authoring.isFetching || catalogReady);
