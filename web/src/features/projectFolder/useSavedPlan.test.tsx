@@ -102,7 +102,7 @@ async function reopen() {
   await waitFor(() => expect(client.getQueryState(lastSeenQuery('reach').queryKey)?.status).not.toBe('pending'));
   await act(async () => {});
   return {
-    plans: result, structure, full,
+    editor, plans: result, structure, full,
     /** Each run the window draws, with its checked status or the one it was last seen with. */
     runs: () => Object.fromEntries((result.current.drawn
       ? projectWindowPlan(project, names, result.current.drawn, null).steps[0].runs : [])
@@ -218,4 +218,91 @@ it.each(['{', '{"seen_at":1,"structure":{},"runs":[]}'])('opens as with no recor
   expect(plans.current.drawn).toBeUndefined();
   act(() => structure.resolve(structureOf(hex(1), { a: 'request-a' })));
   await waitFor(() => expect(runs()).toEqual({ a: { seen: undefined } }));
+});
+
+/** The share of a revision's structure that step `step` makes: its one run, which makes `request`. */
+function shareOf(revision: string, step: string, request: string): StudioPlanStructure {
+  const key = { variant: 'base', step, row: 'r' };
+  return { revision, rows: [], window_map: {
+    variants: [], edges: [], problems: [],
+    steps: [{ variant: 'base', step_id: step, label: step, kind: 'train', group: null, inputs: [], document_ids: {} }],
+    rows: [{ key, name: `${step}-r`, label: null, coordinates: {} }],
+    requests: [{ key, request_id: request }],
+  } };
+}
+
+const twoSteps: StudioProjectSnapshot['project'] = { steps: {
+  first: { kind: 'train', label: 'First', base: { inline: {} } },
+  second: { kind: 'train', label: 'Second', base: { inline: {} } },
+} };
+const twoNames = { base: { documents: {}, steps: { first: 'First', second: 'Second' }, elements: {} } };
+
+/** A reply that holds `first` and names `second` pending. */
+function partial(revision: string): StudioPlanStructure {
+  const { window_map: map } = shareOf(revision, 'first', 'request-first');
+  return { revision, rows: [], window_map: { ...map, variants: [{ id: 'base', label: 'Base' }] }, pending: [{ variant: 'base', step_id: 'second' }] };
+}
+
+async function openTwoSteps() {
+  const structure = held<StudioPlanStructure>();
+  fetchPlanStructure.mockReturnValue(structure.promise);
+  fetchSavedTrainRuns.mockReturnValue(new Promise(() => {}));
+  const editor = new ProjectEditController({
+    configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames },
+  }, {} as ProjectEditTransport);
+  const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
+  await waitFor(() => expect(client.getQueryState(lastSeenQuery('reach').queryKey)?.status).not.toBe('pending'));
+  return {
+    editor, plans: result, structure,
+    compile: (request: string) => act(() => editor.planStep({
+      project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(hex(1), 'second', request),
+    })),
+    /** Each step the window draws, with the request of each of its runs. */
+    steps: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps.map(({ id, runs }) =>
+      [id, runs.map(({ id: run }) => result.current.drawn?.window_map?.requests
+        ?.find(({ key }) => JSON.stringify([key.variant, key.step, key.row]) === run)?.request_id)])),
+  };
+}
+
+// Catches: a step drawn only when every step has compiled, or a compiled step left drawn from the record.
+it('draws a pending step from the record until its event arrives, then from the event', async () => {
+  keep({ ...shareOf(hex(1), 'second', 'request-seen'), window_map: {
+    ...shareOf(hex(1), 'second', 'request-seen').window_map, variants: [{ id: 'base', label: 'Base' }],
+  } }, {});
+  const { plans, structure, compile, steps } = await openTwoSteps();
+  act(() => structure.resolve(partial(hex(1))));
+  await waitFor(() => expect(plans.current.current).toBe(true));
+  expect(steps()).toEqual({ first: ['request-first'], second: ['request-seen'] });
+  expect([...plans.current.pendingSteps]).toEqual([[JSON.stringify(['base', 'second']), 'first']]);
+  expect(plans.current.whole).toBe(false);
+  compile('request-second');
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+  expect(steps()).toEqual({ first: ['request-first'], second: ['request-second'] });
+  expect(plans.current.pendingSteps.size).toBe(0);
+});
+
+// Catches: a step that compiles while its reply, or a reply read again, is on the way staying pending.
+it('merges a step compiled before its reply arrived', async () => {
+  const { plans, structure, compile, steps } = await openTwoSteps();
+  compile('request-early');
+  act(() => structure.resolve(partial(hex(1))));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+  expect(steps()).toEqual({ first: ['request-first'], second: ['request-early'] });
+
+  fetchPlanStructure.mockResolvedValue(partial(hex(1)));
+  await act(() => client.refetchQueries({ queryKey: ['saved-plan-structure'] }));
+  expect(plans.current.whole).toBe(true);
+});
+
+// Catches: a gesture on a pending step acting before it has runs, or holding up one on a compiled step.
+it('runs a gesture on a pending step once it compiles, and one on a compiled step at once', async () => {
+  const { plans, structure, compile } = await openTwoSteps();
+  act(() => structure.resolve(partial(hex(1))));
+  await waitFor(() => expect(plans.current.current).toBe(true));
+  const made: string[] = [];
+  act(() => plans.current.whenCurrent(() => made.push('first'), 'first'));
+  act(() => plans.current.whenCurrent(() => made.push('second'), 'second'));
+  expect(made).toEqual(['first']);
+  compile('request-second');
+  await waitFor(() => expect(made).toEqual(['first', 'second']));
 });

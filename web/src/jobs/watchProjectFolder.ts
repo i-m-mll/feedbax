@@ -1,4 +1,4 @@
-import type { StudioProjectPlanChanged, StudioProjectRevision } from '@/generated/studioContracts';
+import type { StudioPlanStepCompiled, StudioProjectPlanChanged, StudioProjectRevision } from '@/generated/studioContracts';
 import type { StudioJobCommand, StudioJobPort } from './studioJobConnection';
 import { openJobPort } from './studioJobStream';
 
@@ -8,6 +8,7 @@ export function watchProjectFolder(
     revision: (event: StudioProjectRevision) => void;
     connected: () => void;
     planChanged?: (event: StudioProjectPlanChanged) => void;
+    planStep?: (event: StudioPlanStepCompiled) => void;
   },
 ): () => void {
   let port: StudioJobPort | null = null;
@@ -21,6 +22,7 @@ export function watchProjectFolder(
       if (data.type === 'folder-connected') handlers.connected();
       if (data.type === 'folder-revision' && data.revision.project_id === id) handlers.revision(data.revision);
       if (data.type === 'project-plan-changed' && data.change.project_id === id) handlers.planChanged?.(data.change);
+      if (data.type === 'plan-step' && data.compiled.project_id === id) handlers.planStep?.(data.compiled);
     };
     opened.postMessage({ type: 'subscribe-folder', folderId: id } satisfies StudioJobCommand);
   }

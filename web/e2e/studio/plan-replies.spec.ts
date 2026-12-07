@@ -162,3 +162,82 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await expect(seen).toHaveCount(0);
   await expect(run).toBeDisabled();
 });
+
+type Address = { variant: string; step_id: string };
+type Keyed = { key?: { variant: string; step: string }; to_key?: { variant: string; step: string } };
+type Structure = { revision: string; rows: Keyed[]; window_map: Record<string, unknown> & { steps: Address[] }; pending?: Address[] };
+
+/** The part of `whole` that `holds` steps make, as their `plan_step` events carry it. */
+function shareOf(whole: Structure, holds: (variant: string, step: string) => boolean): Structure {
+  const keyed = (item: Keyed & Partial<Address> & { variant?: string | null; step?: string | null }) => {
+    const key = item.to_key ?? item.key ?? (item.step_id !== undefined ? { variant: item.variant!, step: item.step_id }
+      : item.variant != null && item.step != null ? { variant: item.variant, step: item.step } : undefined);
+    return !!key && holds(key.variant, key.step);
+  };
+  const map = Object.fromEntries(Object.entries(whole.window_map).map(([name, value]) =>
+    [name, Array.isArray(value) ? name === 'variants' || name === 'regroup_refused' ? [] : value.filter(keyed) : value]));
+  return { revision: whole.revision, rows: whole.rows.filter(keyed), window_map: map as Structure['window_map'] };
+}
+
+/**
+ * Answers the project's structure as a Service whose compile is held after `first` would: that step's share, with the
+ * others pending. `release` sends each other step's event as the Service would on the event connection.
+ */
+async function holdCompileAfter(page: Page, project: string, projectPath: string, first: string) {
+  let events: unknown[] = [];
+  await page.route((url) => url.pathname === `${projectPath}/plan-structure`, async (route) => {
+    const whole = await (await route.fetch()).json() as Structure;
+    const compiled = (variant: string, step: string) => step === first;
+    const pending = whole.window_map.steps.filter(({ step_id }) => step_id !== first);
+    const reply = shareOf(whole, compiled);
+    reply.window_map.variants = whole.window_map.variants as never;
+    events = pending.map((step) => ({ project_id: project, step: { variant: step.variant, step_id: step.step_id },
+      structure: shareOf(whole, (variant, id) => variant === step.variant && id === step.step_id) }));
+    await route.fulfill({ json: { ...reply, pending: pending.map(({ variant, step_id }) => ({ variant, step_id })) } });
+  });
+  return {
+    release: () => page.evaluate((sent) => {
+      const channel = new BroadcastChannel('feedbax-studio-jobs');
+      for (const compiled of sent) channel.postMessage({ type: 'plan-step', compiled });
+      channel.close();
+    }, events),
+  };
+}
+
+// Catches: a step drawn only once every step has compiled; a compiled step's Inspector waiting for the others; other
+// steps losing what they showed; and cards that move as the other steps arrive.
+test('a step compiled first is drawn and inspected while the others keep what they showed', async ({ page, studio }) => {
+  const { project, projectPath } = await populated(studio.home, 'plan-steps');
+  await runProjectFixture(module, 'results', studio.home, 'plan-steps', '5');
+  await page.goto(`/?project=${encodeURIComponent(project)}`);
+  const checked = mapCard(page, 'evaluate-0').locator('[data-status-mark="succeeded"]');
+  await expect(checked.first()).toBeVisible();
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), `feedbax.studio.last-seen.${project}`)).not.toBeNull();
+  const marks = await checked.count();
+  const boxes = () => page.locator('[data-map-card]').evaluateAll((cards) => cards.map((card) => {
+    const { x, y, width, height } = card.getBoundingClientRect();
+    return [card.getAttribute('data-map-step'), ...[x, y, width, height].map(Math.round)];
+  }));
+
+  const results = await hold(page, `${projectPath}/train-runs`, (_, request) => request.method() === 'GET');
+  const compile = await holdCompileAfter(page, project, projectPath, 'train-0');
+  await page.reload();
+  await results.sent;
+  await expect(mapCard(page, 'evaluate-0').locator('[data-status-seen="succeeded"]')).toHaveCount(marks);
+  await expect(mapCard(page, 'evaluate-0')).toHaveAttribute('aria-busy', 'true');
+  await expect(mapCard(page, 'train-0')).not.toHaveAttribute('aria-busy', 'true');
+  await mapStep(page, 'train-0').click();
+  await reveal(page, 'Inspector');
+  const inspector = inspectorOf(page);
+  await expect(inspector.locator('h3')).toHaveText('Train 0');
+  await expect(inspector.getByRole('textbox', { name: 'Batches', exact: true })).toBeEditable();
+  await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
+  const before = await boxes();
+
+  await compile.release();
+  await expect(page.locator('[data-map-card][aria-busy="true"]')).toHaveCount(0);
+  expect(await boxes()).toEqual(before);
+  results.release();
+  await expect(checked).toHaveCount(marks);
+  expect(await boxes()).toEqual(before);
+});

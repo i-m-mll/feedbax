@@ -17,6 +17,7 @@ import type {
   StudioMemberCommandResult,
   StudioMemberName,
   StudioMemberNameRequest,
+  StudioPlanStepCompiled,
   ProjectValueEdit,
   StudioProjectCreateFiles,
   StudioProjectDocument,
@@ -413,9 +414,15 @@ function isAcknowledgedAddition(
     });
 }
 
+export interface PlanStepListener {
+  step(event: StudioPlanStepCompiled): void;
+  connected(): void;
+}
+
 export class ProjectEditController {
   private readonly abort = new AbortController();
   private readonly listeners = new Set<() => void>();
+  private readonly planStepListeners = new Set<PlanStepListener>();
   private readonly queued: PendingEdit[] = [];
   private document: StudioProjectDocument;
   private draft: ProjectEditContent;
@@ -823,8 +830,20 @@ export class ProjectEditController {
     this.publish();
   }
 
+  /** The Service compiled one step of a revision's plan. */
+  planStep(event: StudioPlanStepCompiled) {
+    for (const listener of this.planStepListeners) listener.step(event);
+  }
+
+  /** Listens to the steps the Service compiles, and to each new connection, across which events may have been missed. */
+  subscribePlanSteps(listener: PlanStepListener) {
+    this.planStepListeners.add(listener);
+    return () => { this.planStepListeners.delete(listener); };
+  }
+
   connected() {
     if (this.abort.signal.aborted) return;
+    for (const listener of this.planStepListeners) listener.connected();
     void this.sequence(async () => {
       const retry = this.queued.length > 0 && isServiceFailure(this.error);
       await this.refresh();
@@ -927,6 +946,7 @@ export class ProjectEditController {
     this.cancelSettle();
     this.abort.abort();
     this.listeners.clear();
+    this.planStepListeners.clear();
   }
 
   private capture(): ProjectEditSnapshot {
