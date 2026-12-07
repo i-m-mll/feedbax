@@ -2656,8 +2656,9 @@ def take_custody(
 ) -> ContentObjectRef:
     """Copy and verify one attempt's content into ``store``, returning what was taken; it reads no project and no registry.
 
-    A live Train is taken at the source's current entry, which can be newer than the observed one. The destination
-    Store answers what custody is already held, so a repeat transfers nothing.
+    A live Train is taken at the source's current entry, which can be newer than the observed one. A succeeded Train
+    also brings its final entry, so ``store`` holds every checkpoint it published. The destination Store answers what
+    custody is already held, so a repeat transfers nothing.
     """
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.store_sync import collect_success
@@ -2688,6 +2689,10 @@ def take_custody(
         raise JobConflict("The destination Store holds different evidence for this attempt.")
     else:
         view.read_owned_success(ref)
+    if kind == "train" and (entry := attempt.get("train_entry")) is not None:
+        final = ContentObjectRef.model_validate(entry)
+        if held_train_job_ref(destination, attempt_id) != final:
+            collect_train_job(source, destination, attempt=attempt_id, request_id=request_id, expected=final, progress=progress)
     return ref
 
 
