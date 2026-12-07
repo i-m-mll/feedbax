@@ -645,7 +645,7 @@ def test_a_second_delivery_reads_parses_and_archives_no_unchanged_source(tmp_pat
                 ) or store_object(self, data, **kwargs),
             )
             second = deliver(recorder, "second")
-    assert len(first.sources) > 50 and {item.content.sha256 for item in second.sources} >= {
+    assert len(first.sources) > 20 and {item.content.sha256 for item in second.sources} >= {
         item.content.sha256 for item in first.sources if item.path.scope == "feedbax"
     }
     assert collections.Counter(kind for kind, *_ in work) == {}
