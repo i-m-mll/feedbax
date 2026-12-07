@@ -90,8 +90,8 @@ INSTALLER_SCRIPTS = ("install.py", "seal.py")
 STUDIO_ENVIRONMENT = {"VITE_FEEDBAX_DESKTOP": "1"}
 COMMIT_BOUND = frozenset({"feedbax", "venue", "release"})
 """Components that record the commit they were built at, and so are built for every release."""
-WHEEL_TIME = 315532800
-"""1980-01-01, the time given to the built Feedbax wheel so that its installation records do not vary."""
+UV_CACHE = "uv_cache.json"
+"""uv's record of when it installed a local wheel; removed so that identical installations are identical."""
 
 
 def scratch() -> Path:
@@ -502,6 +502,18 @@ def _install_wheels(python: Path, site: Path, requirements: Path, *links: Path) 
         "--require-hashes", "-r", requirements)
     if (site / "bin").exists():
         shutil.rmtree(site / "bin")
+    for record in site.glob(f"*.dist-info/{UV_CACHE}"):
+        _forget(record)
+
+
+def _forget(path: Path) -> None:
+    """Remove an installed file whose contents vary between identical installations, and its line in RECORD."""
+    listing = path.parent / "RECORD"
+    entry = f"{path.parent.name}/{path.name},"
+    listing.write_text("".join(
+        line for line in listing.read_text().splitlines(keepends=True) if not line.startswith(entry)
+    ))
+    path.unlink()
 
 
 def _requirements(path: Path, wheels: dict[str, dict]) -> Path:
@@ -573,7 +585,6 @@ def build_feedbax(build: Build) -> None:
     run("uv", "build", "--wheel", "--python", python, "--require-hashes",
         "--build-constraints", ROOT / "desktop" / "build-requirements.txt", "--out-dir", dist)
     (wheel,) = dist.glob("feedbax-*.whl")
-    os.utime(wheel, (WHEEL_TIME, WHEEL_TIME))
     name, version, _, _ = parse_wheel_filename(wheel.name)
     build.feedbax_wheel = {name: {
         "version": str(version), "filename": wheel.name, "url": wheel.as_uri(), "sha256": sha256(wheel),

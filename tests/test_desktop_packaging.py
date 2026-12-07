@@ -354,11 +354,14 @@ class FakeToolchain:
             if name == "feedbax":
                 (wheel,) = (wheel for link in links for wheel in link.glob("feedbax-*.whl"))
                 (package / "__init__.py").write_text(wheel.read_text())
-                (site / "feedbax-0.2.0.dist-info").mkdir()
-                (site / "feedbax-0.2.0.dist-info" / "RECORD").write_text("feedbax")
             else:
                 (package / "__init__.py").write_text(name)
                 (package / "_native.so").write_bytes(MACH_O + name.encode())
+            # uv records when it installed a local wheel.
+            metadata = site / f"{name}-1.0.dist-info"
+            metadata.mkdir()
+            (metadata / "uv_cache.json").write_text(str(len(self.calls)))
+            (metadata / "RECORD").write_text(f"{name}/__init__.py,,\n{metadata.name}/uv_cache.json,,\n")
 
     def command(self, *arguments, timeout=45) -> str:
         argv = tuple(str(argument) for argument in arguments)
