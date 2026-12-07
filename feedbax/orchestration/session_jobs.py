@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_urlsafe
-from typing import TYPE_CHECKING, NamedTuple, Never
+from typing import TYPE_CHECKING, Literal, NamedTuple, Never
 from uuid import UUID
 
 from pydantic import Field, JsonValue
@@ -301,6 +301,12 @@ class ApprovedSessionRuns:
                    WHERE a.session=? AND json_extract(d.request, '$.project')=?""",
                 (str(session_id), project),
             ).fetchone() is not None
+
+    def opening(self, session_id: UUID) -> Literal["staged", "failed"] | None:
+        """Whether ``session_id`` is an approved opening, and whether it failed; None when it is not one."""
+        with self.driver.connection() as db:
+            row = db.execute("SELECT failure FROM session_openings WHERE session=?", (str(session_id),)).fetchone()
+        return None if row is None else "staged" if row[0] is None else "failed"
 
     def continuing(self, attempt: str) -> bool:
         """Whether an approved Resume of ``attempt`` may still admit its continuation."""

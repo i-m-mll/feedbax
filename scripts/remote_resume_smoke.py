@@ -1,8 +1,8 @@
 """Cut a remote Train midway, resume it from the checkpoint This Mac holds, and compare it with an uninterrupted Train.
 
-Billable: it opens three RunPod machines, each approved by the owner with Touch ID when Studio asks. Run it only with
-the owner's approval, never unattended, and never as part of a test suite. ``--quote`` prints the first quote and
-stops before any approval.
+Billable: it opens three RunPod machines, each approved by the owner with Touch ID when Studio asks, or with no prompt
+within a machine budget the owner granted in Studio. Run it only with the owner's approval, never unattended, and never
+as part of a test suite. ``--quote`` prints the first quote and stops before any approval.
 
 Procedure, on two copies of one project, ``control`` and ``cut``, each with its own Store:
 
@@ -48,6 +48,8 @@ SUBJECT_SEED = 20261206
 DEFAULT_UPDATES = 20_000
 DEFAULT_INTERVAL = 50
 LOSS = ("train_loss",)
+APPROVAL_SECONDS = 300
+"""An approval waits for the owner's Touch ID, then freezes and stages the project."""
 
 
 def subject_project(*, updates: int, interval: int) -> Project:
@@ -248,37 +250,63 @@ class Inconclusive(SmokeFailed):
     pass
 
 
+@dataclass(frozen=True)
+class Window:
+    """A Studio window's session: its project, and a client on the backend that serves it."""
+
+    project: str
+    client: httpx.Client
+
+
+def open_window(control: Path, folder: Path) -> Window:
+    """Open ``folder`` as Studio's native client opens a window: a ticket from the app's private control socket,
+    exchanged at the origin of the backend that serves the folder for the window's session cookie."""
+    from feedbax.desktop.control import TicketRefused, call_ticket
+
+    try:
+        ready = call_ticket(control, {"project_folder": str(folder.resolve())}, timeout=120)
+    except TicketRefused as error:
+        raise SmokeFailed(f"Studio refused to open {folder}: {error.fault}") from error
+    origin = ready["origin"]
+    client = httpx.Client(base_url=origin, headers={"Origin": origin}, timeout=60)
+    exchanged = client.post("/_desktop/exchange", headers={"X-Feedbax-Ticket": ready["ticket"]})
+    if exchanged.status_code != 204:
+        client.close()
+        raise SmokeFailed(f"Studio refused the window session for {folder}: HTTP {exchanged.status_code} {exchanged.text}")
+    return Window(ready["project"]["id"], client)
+
+
 @dataclass
 class Studio:
-    """The routes the Studio window uses, on one app backend."""
+    """The routes the Studio window uses, each on the backend that serves its project."""
 
-    client: httpx.Client
+    open_window: Callable[[Path], Window]
     poll_seconds: float = 0.5
     deadline_seconds: float = 3600.0
+    windows: dict[str, httpx.Client] = field(default_factory=dict)
 
     def _json(self, response: httpx.Response, *expected: int) -> Any:
         if response.status_code not in (expected or (200,)):
             raise SmokeFailed(f"{response.request.method} {response.request.url.path}: HTTP {response.status_code} {response.text}")
         return response.json() if response.content else None
 
-    def project_id(self, folder: Path) -> str:
-        """The project Studio lists for ``folder``, once the owner has opened it."""
+    def open(self, folder: Path) -> str:
+        """Open ``folder`` in Studio; its project id."""
+        window = self.open_window(folder)
+        self.windows[window.project] = window.client
+        return window.project
 
-        def listed() -> str | None:
-            listing = self._json(self.client.get("/api/projects"))["projects"]
-            return next((entry["project_id"] for entry in listing if Path(entry["folder"]).resolve() == folder.resolve()), None)
-
-        if (found := listed()) is None:
-            print(f"Open {folder} in Studio.", flush=True)
-            found = self.wait(f"Studio to list {folder}", listed)
-        return found
+    def close_windows(self) -> None:
+        for client in self.windows.values():
+            client.close()
+        self.windows.clear()
 
     def revision(self, project: str) -> str:
-        return self._json(self.client.get(f"/api/projects/{project}"))["revision"]
+        return self._json(self.windows[project].get(f"/api/projects/{project}"))["revision"]
 
     def row(self, project: str, step: str) -> dict:
         revision = self.revision(project)
-        rows = self._json(self.client.get(f"/api/projects/{project}/train-runs", params={"revision": revision}))["rows"]
+        rows = self._json(self.windows[project].get(f"/api/projects/{project}/train-runs", params={"revision": revision}))["rows"]
         (row,) = (row for row in rows if row["key"]["step"] == step)
         return row | {"revision": revision}
 
@@ -287,17 +315,19 @@ class Studio:
         body = {"revision": row["revision"], "run_keys": [row["key"]], "target": target}
         if continues is not None:
             body["continues"] = continues
-        return self._json(self.client.post(f"/api/projects/{project}/train-runs/quote", json=body))
+        return self._json(self.windows[project].post(f"/api/projects/{project}/train-runs/quote", json=body, timeout=120))
 
     def approve(self, project: str, quote: dict) -> UUID:
         receipt = self._json(
-            self.client.post(f"/api/projects/{project}/train-runs/approve", json={"quote": quote["id"]}), 202,
+            self.windows[project].post(
+                f"/api/projects/{project}/train-runs/approve", json={"quote": quote["id"]}, timeout=APPROVAL_SECONDS,
+            ), 202,
         )
         return UUID(receipt["session_id"])
 
     def train_here(self, project: str, step: str, token: str) -> str:
         row = self.row(project, step)
-        submission = self._json(self.client.post(f"/api/projects/{project}/train-runs", json={
+        submission = self._json(self.windows[project].post(f"/api/projects/{project}/train-runs", json={
             "revision": row["revision"], "run_keys": [row["key"]], "token": token, "start_trains": [row["key"]],
         }), 202)
         (item,) = submission["items"]
@@ -305,20 +335,22 @@ class Studio:
             raise SmokeFailed(f"Train was not admitted: {item['reason']}")
         return item["job_id"]
 
-    def resume_here(self, job_id: str, token: str) -> str:
-        return self._json(self.client.post(f"/api/jobs/{job_id}/resume", json={"token": token}), 202)["job_id"]
+    def resume_here(self, project: str, job_id: str, token: str) -> str:
+        return self._json(self.windows[project].post(f"/api/jobs/{job_id}/resume", json={"token": token}), 202)["job_id"]
 
     def jobs(self, project: str) -> list[dict]:
-        return self._json(self.client.get("/api/jobs", params={"project": project}))["jobs"]
+        return self._json(self.windows[project].get("/api/jobs", params={"project": project}))["jobs"]
 
     def job(self, project: str, job_id: str) -> dict | None:
         return next((job for job in self.jobs(project) if job["job_id"] == job_id), None)
 
-    def sessions(self) -> dict[UUID, dict]:
-        return {UUID(item["id"]): item for item in self._json(self.client.get("/api/sessions")) if item["id"] != "local"}
+    def sessions(self, project: str) -> dict[UUID, dict]:
+        """The app's machines, as the window of ``project`` lists them."""
+        listed = self._json(self.windows[project].get("/api/sessions"))
+        return {UUID(item["id"]): item for item in listed if item["id"] != "local"}
 
-    def close(self, session: UUID) -> None:
-        self._json(self.client.post(f"/api/sessions/{session}/close"), 204)
+    def close(self, project: str, session: UUID) -> None:
+        self._json(self.windows[project].post(f"/api/sessions/{session}/close"), 204)
 
     def wait[T](self, what: str, read: Callable[[], T | None]) -> T:
         deadline = time.monotonic() + self.deadline_seconds
@@ -374,7 +406,8 @@ class Smoke:
     sync_bound_seconds: float = 30.0
     """A checkpoint the machine published longer than this before it was deleted must be held on This Mac."""
     log: Callable[[str], None] = print
-    sessions: list[UUID] = field(default_factory=list)
+    sessions: dict[UUID, str] = field(default_factory=dict)
+    """Each machine this smoke opened, with the project it was opened for."""
 
     def prepare(self) -> tuple[Path, Path]:
         folders = self.workdir / "control", self.workdir / "cut"
@@ -395,7 +428,7 @@ class Smoke:
         quote = self.studio.quote(project, self.step, self.target, continues=continues)
         self.log(f"Quote {quote['machine']}: ${quote['hourly_microusd'] / 1e6:.2f}/h, ceiling ${quote['ceiling_microusd'] / 1e6:.2f}. Approve in Studio.")
         session = self.studio.approve(project, quote)
-        self.sessions.append(session)
+        self.sessions[session] = project
         return session
 
     def _collected(self, project: str, attempt: str) -> dict | None:
@@ -454,7 +487,7 @@ class Smoke:
 
     def run(self) -> list[Check]:
         control_folder, cut_folder = self.prepare()
-        control, cut = (self.studio.project_id(folder) for folder in (control_folder, cut_folder))
+        control, cut = (self.studio.open(folder) for folder in (control_folder, cut_folder))
         control_store, cut_store = self._store(control_folder), self._store(cut_folder)
         try:
             machine_0 = self._open(control)
@@ -463,8 +496,8 @@ class Smoke:
             k, first_sync = self._cut("cut 1", cut, cut_store, first, machine_1, origin=0, after=2 * self.interval)
             control_attempt = self.studio.wait("the control Train", lambda: self._train_attempt(control, live=False))
             self.studio.wait("control collected", lambda: self._collected(control, control_attempt))
-            self.studio.close(machine_0)
-            self.studio.close(machine_1)
+            self.studio.close(control, machine_0)
+            self.studio.close(cut, machine_1)
             reference = read_checkpoints(control_store, control_attempt)
             before = read_checkpoints(cut_store, first)
             baseline = Check(f"baseline: cut and control at {k}", parameter_difference(before[k].parameters, reference[k].parameters), self.bounds.baseline)
@@ -477,11 +510,11 @@ class Smoke:
             k2, second_sync = self._cut(
                 "cut 2", cut, cut_store, second, machine_2, origin=k, after=k + 2 * self.interval,
             )
-            self.studio.close(machine_2)
+            self.studio.close(cut, machine_2)
             checks = [baseline, first_sync, second_sync, *self._first_publication(cut_store, second, k)]
             checks += resume_checks("new machine", reference, read_checkpoints(cut_store, second), at=k, interval=self.interval, bound=self.bounds.same_gpu)
 
-            third = self.studio.resume_here(second, "remote-resume-smoke-here")
+            third = self.studio.resume_here(cut, second, "remote-resume-smoke-here")
             self.studio.wait("the resume on This Mac", lambda: self._collected(cut, third))
             here = read_checkpoints(cut_store, third)
             end = max(reference)
@@ -499,10 +532,10 @@ class Smoke:
 
     def teardown(self) -> None:
         """Close every session; delete at the provider whatever a refused Close leaves, and say so."""
-        for session in self.sessions:
-            if self.studio.sessions().get(session, {}).get("state") not in {None, "off"}:
+        for session, project in self.sessions.items():
+            if self.studio.sessions(project).get(session, {}).get("state") not in {None, "off"}:
                 try:
-                    self.studio.close(session)
+                    self.studio.close(project, session)
                 except SmokeFailed as error:
                     self.log(f"Close {session}: {error}")
         left = self.machines.remaining(tuple(self.sessions))
@@ -536,7 +569,7 @@ def runpod_machines() -> Machines:
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--backend", required=True, help="origin of the Studio app backend, e.g. http://127.0.0.1:PORT")
+    parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
     parser.add_argument("--venue", required=True, help="runpod:<profile id>")
     parser.add_argument("--workdir", type=Path, required=True, help="a folder for the project copies and their Stores; Studio must be able to open them")
     parser.add_argument("--project", type=Path, help="a project folder to use instead of the default subject")
@@ -563,12 +596,13 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--venue must be runpod:<profile id>")
     arguments.workdir.mkdir(parents=True, exist_ok=True)
     subject = _subject(arguments)
-    with httpx.Client(base_url=arguments.backend, timeout=60) as client:
-        studio = Studio(client)
+    control = arguments.control or _installed_control()
+    studio = Studio(lambda folder: open_window(control, folder))
+    try:
         if arguments.quote:
-            control = arguments.workdir / "control"
-            copy_project(subject, control)
-            print(json.dumps(studio.quote(studio.project_id(control), arguments.step, target), indent=2))
+            folder = arguments.workdir / "control"
+            copy_project(subject, folder)
+            print(json.dumps(studio.quote(studio.open(folder), arguments.step, target), indent=2))
             return 0
         smoke = Smoke(studio, runpod_machines(), arguments.workdir, target, subject, arguments.step, arguments.interval, sync_bound_seconds=arguments.sync_bound)
         try:
@@ -581,6 +615,14 @@ def main(argv: list[str] | None = None) -> int:
         print("not exercised  a continuation that succeeds on a pod and is collected (lane D's loopback test covers it)")
         print("note  sync lags are measured on This Mac from observed progress; they exclude venue-to-observation time (about 1 s)")
         return 0 if all(check.passed for check in checks) else 1
+    finally:
+        studio.close_windows()
+
+
+def _installed_control() -> Path:
+    from feedbax.desktop.release import AppPaths
+
+    return AppPaths.resolve().control / "service.sock"
 
 
 if __name__ == "__main__":

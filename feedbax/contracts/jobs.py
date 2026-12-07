@@ -729,6 +729,35 @@ class StudioMachineApprovalReceipt(StrictModel):
     session_id: UUID
 
 
+class StudioSpendingEveryRun(StrictModel):
+    """Every machine quote needs the owner's Touch ID."""
+
+    mode: Literal["every_run"]
+
+
+class StudioSpendingBudget(StrictModel):
+    """One Touch ID allows machine spending up to ``budget_microusd`` until ``expires_at_ms``."""
+
+    mode: Literal["budget"]
+    budget_microusd: int = Field(gt=0)
+    expires_at_ms: int = Field(gt=0)
+
+
+StudioSpendingChange = Annotated[StudioSpendingEveryRun | StudioSpendingBudget, Field(discriminator="mode")]
+
+
+class StudioSpendingGrant(StudioSpendingBudget):
+    """The active budget and what runs admitted under it have spent and may still spend."""
+
+    spent_microusd: int = Field(ge=0)
+    """What finished machines cost: the provider's billing where it reports it, else billed time at the quoted rate."""
+    held_microusd: int = Field(ge=0)
+    """The cost ceilings of admitted machines that have not finished."""
+
+
+StudioSpending = Annotated[StudioSpendingEveryRun | StudioSpendingGrant, Field(discriminator="mode")]
+
+
 class JobOutcome(StrictModel):
     outcome: Literal["succeeded", "stopped", "failed", "interrupted", "blocked", "not_chosen"]
     error: JobError | None = None
@@ -868,6 +897,8 @@ class RemoteRunsState(StrictModel):
     openings: list[RemoteOpening]
     cursors: list[StudioVenueCursor]
     held: list[RemoteHeldAttempt]
+    spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
+    """How machine spending is approved, where the owner can approve it."""
 
 
 class RemoteQuoteRequest(StrictModel):
@@ -898,6 +929,7 @@ class StudioJobSnapshot(StrictModel):
     remote_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     machine_catalog_version: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     venue_cursors: list[StudioVenueCursor] = Field(default_factory=list, exclude_if=lambda value: not value)
+    spending: StudioSpending | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StudioSubmissionItem(StrictModel):

@@ -11,6 +11,8 @@ import {
   type StudioSavedMachineQuoteRequest,
   type StudioRunRefusal,
   type StudioSavedTrainRunRequest,
+  type StudioSpendingBudget,
+  type StudioSpendingEveryRun,
   type StudioTrialReplayResponse,
   type TrialRecord,
   TrialRecordSchema,
@@ -161,6 +163,15 @@ export async function warmStudioWorkers() {
 
 export async function closeStudioMachine(id: string) {
   await requestResponse(`/api/sessions/${encodeURIComponent(id)}/close`, { method: 'POST' });
+}
+
+/** Changes how machine spending is approved; the backend asks the owner for Touch ID first. */
+export async function changeStudioMachineSpending(change: StudioSpendingEveryRun | StudioSpendingBudget) {
+  const path = '/api/machine-spending';
+  const body = change.mode === 'budget'
+    ? sentBody('StudioSpendingBudget', change, path, 'PUT')
+    : sentBody('StudioSpendingEveryRun', change, path, 'PUT');
+  await requestResponse(path, { method: 'PUT', body });
 }
 
 export async function fetchStudioJobHistory(

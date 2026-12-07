@@ -45,6 +45,7 @@ _INTENT = re.compile(r"feedbax-session-[0-9a-f]{64}")
 _RESOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _PODS = "/v2/pods"
 _SECRETS = "/v2/account/secrets"
+_POD_BILLING = "/v2/billing/pods"
 _CREATE_REJECTIONS = frozenset({400, 401, 402, 403, 404, 409, 413, 422, 429})
 _AVAILABLE_STOCK = ("LOW", "MEDIUM", "HIGH")
 _BOOT_KEY = "FEEDBAX_BOOT_SSH_KEY"
@@ -583,7 +584,9 @@ class RunPodAcquisition:
         pod = self._owned_detail(resource, f"{_PODS}/{_identity(resource.id)}")
         observed = _epoch_ms()
         if pod is None:
-            return ProviderMachineObservation(state="off", observed_at_ms=observed)
+            return ProviderMachineObservation(
+                state="off", observed_at_ms=observed, billed_microusd=self._billed_microusd(resource),
+            )
         actual = pod.get("status")
         if actual in ("EXITED", "TERMINATED", "FAILED"):
             state = "off"
@@ -596,9 +599,31 @@ class RunPodAcquisition:
         started = project_runpod_provision_facts(pod)["billing_started_at"]
         return ProviderMachineObservation(
             state=state, observed_at_ms=observed,
+            billed_microusd=self._billed_microusd(resource) if state == "off" else None,
             billing_started_at_ms=round(datetime.fromisoformat(started).timestamp() * 1000)
             if isinstance(started, str) else None,
         )
+
+    def _billed_microusd(self, resource: ProviderResource) -> int | None:
+        """What RunPod's pod billing history says the pod cost, or None when it lists no billed time for it.
+
+        Read only once the pod is off, so the total is final apart from RunPod's own reporting delay.
+        """
+        reply = self._api("GET", _POD_BILLING, params={
+            "podId": _identity(resource.id), "bucketSize": "day", "lastN": 31,
+        })
+        records = (reply.body or {}).get("records")
+        if reply.status != 200 or not isinstance(records, list):
+            # A key without billing:read is refused here; Studio then estimates the cost from billed time.
+            return None
+        try:
+            billed_ms = sum(int(record["timeBilledMs"]) for record in records)
+            total = sum(Decimal(str(record["totalAmount"])) for record in records)
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            raise SessionError("RunPod reported invalid pod billing.") from None
+        if billed_ms <= 0 or not total.is_finite() or total < 0:
+            return None
+        return int((total * 1_000_000).to_integral_value())
 
     @staticmethod
     def _pod_state(resource: ProviderResource, path: Path) -> _PodRequested:

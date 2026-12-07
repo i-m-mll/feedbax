@@ -40,6 +40,7 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRunRequest,
     StudioPlanStructure,
     StudioSavedTrainRuns,
+    StudioSpendingChange,
     StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
@@ -467,6 +468,15 @@ def close_session(session_id: UUID, request: Request) -> None:
         raise HTTPException(409, detail=str(exc)) from exc
     except HostError as exc:
         raise _host_error(exc) from exc
+
+
+@router.put("/machine-spending", status_code=204)
+def change_machine_spending(body: StudioSpendingChange, request: Request) -> None:
+    """Change how machine spending is approved; the owner confirms with Touch ID."""
+    try:
+        _remote_runs(request).change_spending(body)
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
 
 
 @router.get("/orchestration/targets")

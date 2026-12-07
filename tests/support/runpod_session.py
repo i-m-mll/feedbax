@@ -96,6 +96,8 @@ class FakeRunPod:
             secret = {"id": self.secret_id, "name": body["name"], "description": body["description"]}
             self.secrets[self.secret_id] = secret
             return httpx.Response(201, json=secret)
+        if (method, path) == ("GET", "/v2/billing/pods"):
+            return httpx.Response(200, json={"records": [], "metadata": {"recordCount": 0}})
         for prefix, rows in (("/v2/pods/", self.pods), ("/v2/account/secrets/", self.secrets)):
             if not path.startswith(prefix):
                 continue
