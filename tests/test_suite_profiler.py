@@ -24,11 +24,12 @@ def test_pass(shared):
     assert shared is not None
 def test_fail(shared):
     assert False
+@pytest.mark.real_process("starts nothing")
 def test_skip():
     pytest.skip("intentional")
 """)
     config = tmp_path / "pytest.ini"
-    config.write_text("[pytest]\nmarkers = xdist_group(name)\n")
+    config.write_text("[pytest]\nmarkers =\n    xdist_group(name)\n    real_process(sentence)\n")
     output = tmp_path / "profile.json"
     result = subprocess.run(
         [
@@ -65,6 +66,9 @@ def test_skip():
     assert row["outcomes"] == {"passed": 1, "failed": 1, "skipped": 1}
     assert set(row["phases"]) == {"setup", "call", "teardown"}
     assert len(row["workers"]) == 1
+    assert [name.split("@", 1)[0] for name, test in data["tests"].items() if test.get("real_process")] == [
+        "tests/test_sample.py::test_skip"
+    ]
 
 
 def test_profiler_retains_worker_crash_without_worker_output(tmp_path):

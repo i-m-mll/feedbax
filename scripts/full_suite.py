@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from typing import Any, Iterator, Literal, Sequence
 
 
@@ -436,6 +437,22 @@ def xdist_args(workers: str | None = None) -> list[str]:
         return []
     workers = workers or os.environ.get("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "auto")
     return ["-n", workers, "--dist=loadgroup"]
+
+
+SIZE_UNITS = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
+
+
+def parse_size(text: str) -> int:
+    """Bytes in a size written as `admit` reads it, such as `4.5GiB`."""
+    unit = next((unit for unit in SIZE_UNITS if text.endswith(unit)), None)
+    return int(float(text.removesuffix(unit or "").removesuffix("B")) * SIZE_UNITS.get(unit, 1))
+
+
+def booked_worker_memory(group: Group, repo_root: Path) -> int:
+    """Bytes `admit` books for each worker of `group`: admit.toml's `mem_per_worker` for the in-process tests."""
+    if group == "real-process":
+        return parse_size(REAL_PROCESS_WORKER_MEMORY)
+    return parse_size(tomllib.loads((repo_root / "admit.toml").read_text(encoding="utf-8"))["mem_per_worker"])
 
 
 def admitted() -> bool:

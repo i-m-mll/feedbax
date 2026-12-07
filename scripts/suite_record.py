@@ -3,7 +3,9 @@
 The 1-minute load average at the start and end is recorded to read the wall time by; it gates nothing.
 `reaped_cpu_seconds` is the exact CPU of the pytest process tree that
 was waited for; the profile's `cpu` adds the Hosts and job workers that left it.
-It fails when a test not marked `real_process` spawned a Host or a Studio server, naming the test.
+It fails when a test not marked `real_process` spawned a Host or a Studio server, naming the test, and when a
+worker's peak memory with its descendants exceeds what `admit` books for a worker of its group
+(`booked_worker_memory`); a worker that ran a `real_process` test is a real-process worker.
 Records go to the shared test cache unless `--out` names a directory.
 Arguments after `--` are passed to pytest, which is how a small selection is recorded.
 """
@@ -13,13 +15,26 @@ from datetime import UTC, datetime
 import json
 import os
 import resource
+import statistics
 from pathlib import Path
 import subprocess
 import sys
 import time
 from typing import Any
 
-from scripts.full_suite import repo_root_from, shared_cache_root
+from scripts.full_suite import GROUPS, Group, booked_worker_memory, repo_root_from, shared_cache_root
+
+
+def overbooked(profile: dict[str, Any], booked: dict[Group, int]) -> dict[str, tuple[int, int]]:
+    """Each worker whose peak memory exceeds the booking of its group, with its peak and that booking."""
+    real_process = {test["worker"] for test in profile.get("tests", {}).values() if test.get("real_process")}
+    peaks = profile.get("memory", {}).get("worker_peak_memory_bytes", {})
+    over = {}
+    for worker, peak in peaks.items():
+        booking = booked["real-process" if worker in real_process else "in-process"]
+        if peak > booking:
+            over[worker] = (peak, booking)
+    return over
 
 
 def main(argv=None) -> int:
@@ -90,22 +105,32 @@ def main(argv=None) -> int:
     }
     profile.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
+    peaks = list(data.get("memory", {}).get("worker_peak_memory_bytes", {}).values())
     summary = {
         "wall_seconds": round(wall, 1),
         "cpu_seconds": round(data.get("cpu", {}).get("cpu_seconds", float("nan")), 1),
         "start_load": round(start_load, 2),
         "end_load": round(end_load, 2),
         "returncode": result.returncode,
+        "max_worker_peak_gib": round(max(peaks, default=float("nan")) / 2**30, 2),
+        "median_worker_peak_gib": round(statistics.median(peaks) / 2**30, 2) if peaks else float("nan"),
         "profile": str(profile),
     }
     print(json.dumps(summary))
+    failed = False
     servers = {name: test["servers"] for name, test in data.get("tests", {}).items() if test.get("servers")}
     if servers:
         print("In-process tests spawned a Host or a Studio server:", file=sys.stderr)
         for name, roles in sorted(servers.items()):
             print(f"  {name}: {', '.join(roles)}", file=sys.stderr)
-        return result.returncode or 1
-    return result.returncode
+        failed = True
+    over = overbooked(data, {group: booked_worker_memory(group, repo_root) for group in GROUPS})
+    if over:
+        print("Workers exceeded the memory admit books for them:", file=sys.stderr)
+        for worker, (peak, booking) in sorted(over.items()):
+            print(f"  {worker}: {peak / 2**30:.2f} GiB, booked {booking / 2**30:.2f} GiB", file=sys.stderr)
+        failed = True
+    return result.returncode or int(failed)
 
 
 if __name__ == "__main__":
