@@ -2,9 +2,11 @@ import clsx from 'clsx';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand } from '@/features/projectWindow/studioCommands';
 import { holdWhile } from '@/features/projectWindow/heldGestures';
 import { useId, useState, type PropsWithChildren } from 'react';
-import { closeStudioMachine } from '@/api/jobs';
+import { changeStudioMachineSpending, closeStudioMachine } from '@/api/jobs';
 import { statusCounted, uncountedRun } from '@/components/ui/StatusMark';
-import type { StudioActivityJob, StudioRemoteSession } from '@/generated/studioContracts';
+import type {
+  StudioActivityJob, StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
+} from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from './StudioRegion';
 import { StudioRunInspector } from './StudioRunInspector';
@@ -21,6 +23,9 @@ export type ActivityRunName = (job: StudioActivityJob) => string | undefined;
 import { Button, IconButton } from '@/components/ui/Button';
 import { X } from 'lucide-react';
 import { Section } from '@/components/ui/Section';
+import { NumberField } from '@/components/ui/NumberField';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
+import { TextField } from '@/components/ui/TextField';
 import { StudioName } from '@/help/StudioName';
 
 
@@ -217,6 +222,76 @@ function ActivityMachine({ machine }: { machine: StudioRemoteSession }) {
   </section>;
 }
 
+/** A time as a `datetime-local` input's value, in this Mac's time zone. */
+function localInputTime(epochMs: number) {
+  const date = new Date(epochMs);
+  return new Date(epochMs - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function ActivitySpending({ spending }: { spending: StudioSpendingEveryRun | StudioSpendingGrant }) {
+  const heading = useId();
+  const budgetId = useId();
+  const endsId = useId();
+  const actions = useStudioJobActions();
+  const granted = spending.mode === 'budget' ? spending : undefined;
+  const [mode, setMode] = useState(spending.mode);
+  const [budget, setBudget] = useState(granted ? granted.budget_microusd / 1_000_000 : null);
+  const [ends, setEnds] = useState(granted ? localInputTime(granted.expires_at_ms) : '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const endsMs = ends ? new Date(ends).getTime() : NaN;
+  const change: StudioSpendingEveryRun | StudioSpendingBudget | undefined = mode === 'every_run'
+    ? { mode }
+    : budget !== null && budget > 0 && Number.isFinite(endsMs)
+      ? { mode, budget_microusd: Math.round(budget * 1_000_000), expires_at_ms: endsMs }
+      : undefined;
+  const unchanged = change?.mode === 'every_run'
+    ? spending.mode === 'every_run'
+    : change !== undefined && granted !== undefined
+      && change.budget_microusd === granted.budget_microusd && change.expires_at_ms === granted.expires_at_ms;
+  async function apply() {
+    if (!change) return;
+    setError(undefined);
+    setBusy(true);
+    try {
+      await changeStudioMachineSpending(change);
+      actions.refresh();
+    } catch (cause) {
+      setError(studioRegionIssue('machineSpending', cause).reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section aria-labelledby={heading} className="space-y-2 rounded-md border border-shell-divider px-3 py-2 text-sm">
+    <h3 id={heading} className="font-medium"><StudioName id="machineSpending" /></h3>
+    {granted && <dl className="grid grid-cols-[auto_1fr] gap-x-3">
+      <dt><StudioName id="budget" /></dt><dd>{studioMoney(granted.budget_microusd)}</dd>
+      <dt><StudioName id="spent" /></dt><dd>{studioMoney(granted.spent_microusd)}</dd>
+      <dt><StudioName id="heldSpending" /></dt><dd>{studioMoney(granted.held_microusd)}</dd>
+      <dt><StudioName id="budgetEnds" /></dt><dd>{studioDateTime(granted.expires_at_ms)}</dd>
+    </dl>}
+    <SegmentedControl
+      aria-label={studioName('machineSpending')}
+      value={mode}
+      onValueChange={setMode}
+      disabled={busy}
+      items={[
+        { value: 'every_run', label: studioName('approveEachRun'), help: 'approveEachRun' },
+        { value: 'budget', label: studioName('approveUpToBudget'), help: 'approveUpToBudget' },
+      ]}
+    />
+    {mode === 'budget' && <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
+      <label htmlFor={budgetId}><StudioName id="budget" /></label>
+      <NumberField id={budgetId} value={budget} onValueChange={setBudget} min={0} step={1}
+        format={{ style: 'currency', currency: 'USD' }} disabled={busy} />
+      <label htmlFor={endsId}><StudioName id="budgetEnds" /></label>
+      <TextField id={endsId} type="datetime-local" value={ends} disabled={busy} onValueChange={setEnds} />
+    </div>}
+    {error && <p role="alert">{error}</p>}
+    <Button disabled={!change || unchanged || busy} onClick={() => void apply()}><StudioName id="applySpending" /></Button>
+  </section>;
+}
+
 function ActivityCommand({
   name,
   job,
@@ -299,6 +374,8 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
   const machine = snapshot.data?.sessions.find((session) => session.id === 'local');
   const remoteMachines = snapshot.data?.sessions.filter((session): session is StudioRemoteSession => 'name' in session) ?? [];
   const machineByJob = new Map(remoteMachines.flatMap((session) => session.job_ids.map((id) => [id, session.name] as const)));
+  const spending = snapshot.data?.spending;
+  const spendingField = spending && <ActivitySpending spending={spending} />;
   const machineField = machine && (
     <dl className="flex justify-between rounded-md border border-shell-divider px-3 py-2 text-sm">
       <dt className="font-medium"><StudioName id="thisMac" /></dt>
@@ -327,12 +404,14 @@ function ActivityContent({ projectNames, onOpenRun, onClose, standalone, resultS
       empty={(
         <>
           {machineField}
+          {spendingField}
           {remoteMachines.map((session) => <ActivityMachine key={session.id} machine={session} />)}
           <ul aria-label={studioName('runs')} className="min-h-10 rounded-md border border-dashed border-shell-divider" />
         </>
       )}
     >
       {machineField}
+      {spendingField}
       {remoteMachines.map((session) => <ActivityMachine key={session.id} machine={session} />)}
       <ul aria-label={studioName('runs')} className="space-y-3">
         {groups.map(({ projectId, runs }) => (

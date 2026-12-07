@@ -198,7 +198,7 @@ def restart(host: HostClient) -> None:
 
 
 def wait_until(read: Callable[[], T]) -> T:
-    """Return the first truthy value of `read`, evaluating it again whenever the current test's Host changes.
+    """Return the first truthy value of `read`, evaluating it again whenever the current test's Host records a change.
 
     Between evaluations it long-polls the Host's events, so it waits at most `_LISTEN_SECONDS` for a change
     the Host does not record (a file a worker writes); without a Host it evaluates every `_STEP_SECONDS`.
@@ -217,15 +217,15 @@ def wait_until(read: Callable[[], T]) -> T:
             raise AssertionError(
                 f"The expected state did not arrive within {HANG_SECONDS} s. {_live_jobs(listening)}"
             )
-        began = time.monotonic()
         if listening is not None and cursor is not None:
             try:
                 cursor = listening.events(cursor, limit=1, wait=_LISTEN_SECONDS, start_host=False)["head"]
+                continue
             except HostError as error:
                 if error.code != "disconnected":
                     raise
                 cursor = None
-        time.sleep(max(0.0, _STEP_SECONDS - (time.monotonic() - began)))
+        time.sleep(_STEP_SECONDS)
 
 
 async def wait_until_async(read: Callable[[], T]) -> T:
