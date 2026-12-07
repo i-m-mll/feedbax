@@ -62,6 +62,13 @@ class _Studio:
         revision = self.get(self.project)["revision"]
         return revision, checked_train_runs(self.open, self.project_id, revision)["window_map"]
 
+    def problems(self) -> list | None:
+        """The plan's problems, or None when a restart of the backend closes its connection first."""
+        try:
+            return self.window()[1]["problems"]
+        except (EOFError, URLError, OSError):
+            return None
+
     def status(self, steps: tuple[str, ...]) -> dict[str, set[str]]:
         status: dict[str, set[str]] = {step: set() for step in steps}
         for row in self.window()[1]["rows"]:
@@ -153,12 +160,12 @@ def test_studio_opened_on_a_uv_project_runs_its_package(tmp_path):
         assert host.ping()["pid"] == host_pid
 
         source.write_text(original + "\ndef broken(:\n")
-        problems = wait_until(lambda: studio.window()[1]["problems"])
+        problems = wait_until(studio.problems)
         packaged = {problem.get("package") for problem in problems if problem["code"] != "blocked_input"}
         assert packaged == {"environment_fixture"}, problems
         assert len({(problem["code"], problem["detail"]) for problem in problems if problem["step"] is None}) == 1
         source.write_text(original)
-        wait_until(lambda: studio.answering() and not studio.window()[1]["problems"])
+        wait_until(lambda: studio.answering() and studio.problems() == [])
     finally:
         launcher.send_signal(signal.SIGTERM)
         launcher.wait(timeout=HANG_SECONDS)
