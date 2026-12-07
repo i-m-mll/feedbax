@@ -4,6 +4,7 @@ CPU and memory are counted for each pytest process, for every process that inher
 `TAG_ENV`, which includes Hosts and job workers that leave the pytest process tree, and for every
 descendant of those, which includes children started with an environment that drops the tag. Each
 Host and Studio server a test not marked `real_process` spawned is listed under the test's `servers`.
+Each test's spawned CPU is also split by `process_role`.
 """
 
 from collections import Counter, defaultdict
@@ -20,27 +21,47 @@ import pytest
 
 from scripts.full_suite import PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
 from scripts.process_memory import memory_reader
+from feedbax.host import launcher
 
 TAG_ENV = "FEEDBAX_SUITE_PROFILE_TAG"
 POLL_SECONDS = 0.1
 
 
-SERVER_MODULES = {
+SERVER_ROLES = {"Host", "Studio server"}
+MODULE_ROLES = {
     "feedbax.host": "Host",
     "feedbax.web.serve": "Studio server",
     "feedbax.desktop.serve": "Studio server",
     "scripts.studio_dev": "Studio server",
+    "pytest": "pytest",
 }
+HOST_CLIENT_COMMANDS = {"attach", "init-session"}
+XDIST_BOOTSTRAP = "import sys;exec(eval(sys.stdin.readline()))"
 
 
-def server_role(argv: list[str]) -> str | None:
-    """`Host` or `Studio server` when `argv` runs one, from the module it runs with `-m`."""
-    if "-m" not in argv[:-1]:
-        return None
-    module, *rest = argv[argv.index("-m") + 1:]
-    if module == "feedbax.host" and {"attach", "init-session"} & set(rest):
-        return None
-    return SERVER_MODULES.get(module)
+def process_role(argv: list[str]) -> str:
+    """What a process is, from its command line: a Host, a Studio server, a Host job role
+    (`worker`, `launcher`, ...) by the name the launcher bootstrap runs it under, the module a
+    Python process runs with `-m`, or else the program's file name."""
+    if not argv:
+        return "unknown"
+    program = Path(argv[0]).name
+    if "-m" in argv[:-1]:
+        module, *rest = argv[argv.index("-m") + 1:]
+        if module == "feedbax.host" and HOST_CLIENT_COMMANDS & set(rest):
+            return "Host client"
+        return MODULE_ROLES.get(module, module)
+    if "-c" in argv[:-1]:
+        code, *rest = argv[argv.index("-c") + 1:]
+        if code == launcher.BOOTSTRAP and len(rest) >= 2:
+            return f"job {rest[1]}"
+        if code == XDIST_BOOTSTRAP:
+            return "pytest worker"
+        return f"{program} -c"
+    if program.startswith("python"):
+        scripts = [arg for arg in argv[1:] if not arg.startswith("-") and arg.endswith(".py")]
+        return Path(scripts[0]).name if scripts else program
+    return program
 
 
 def _rusage_seconds(who: int) -> float:
@@ -67,7 +88,8 @@ class TaggedProcesses:
         self.untagged: set[int] = set()
         self.tracked: dict[int, psutil.Process] = {}
         self.cpu: dict[int, float] = {}
-        self.ended_cpu = 0.0
+        self.roles: dict[int, str] = {}
+        self.ended_cpu: Counter[str] = Counter()
         self.seen = 0
         self.test: str | None = None
         self.servers: dict[str, list[str]] = defaultdict(list)
@@ -95,13 +117,6 @@ class TaggedProcesses:
             return False
         return tag == self.tag or tag.startswith((f"{self.tag}:", f"{self.tag}/"))
 
-    @staticmethod
-    def _role(process: psutil.Process) -> str | None:
-        try:
-            return server_role(process.cmdline())
-        except (psutil.Error, OSError):
-            return None
-
     def sample(self) -> None:
         with self.lock:
             live = set(psutil.pids())
@@ -121,26 +136,33 @@ class TaggedProcesses:
                 for pid in found:
                     self.tracked[pid] = new.pop(pid)[0]
                     self.seen += 1
-                    process = self.tracked[pid]
-                    if self.test is not None and (role := self._role(process)) is not None:
-                        self.servers[self.test].append(role)
                 owners |= found
                 found = {pid for pid, (_, ppid) in new.items() if ppid in owners}
             self.untagged |= new.keys()
             memory = self.memory(self.me)
             for pid, process in list(self.tracked.items()):
                 try:
+                    # Read every sample: a child forked moments ago may not have exec'd its command yet.
+                    role = process_role(process.cmdline())
                     times = process.cpu_times()
                     memory += self.memory(pid)
-                    self.cpu[pid] = times.user + times.system
                 except (psutil.Error, OSError):
-                    self.ended_cpu += self.cpu.pop(pid, 0.0)
+                    if pid in self.cpu:
+                        self.ended_cpu[self.roles.pop(pid)] += self.cpu.pop(pid)
                     del self.tracked[pid]
+                    continue
+                if self.test is not None and role in SERVER_ROLES and self.roles.get(pid) != role:
+                    self.servers[self.test].append(role)
+                self.roles[pid] = role
+                self.cpu[pid] = times.user + times.system
             self.peak_memory = max(self.peak_memory, memory)
 
-    def total(self) -> float:
+    def by_role(self) -> Counter[str]:
         with self.lock:
-            return self.ended_cpu + sum(self.cpu.values())
+            total = Counter(self.ended_cpu)
+            for pid, cpu in self.cpu.items():
+                total[self.roles[pid]] += cpu
+            return total
 
 
 class Meter:
@@ -149,17 +171,21 @@ class Meter:
     def __init__(self, tagged: TaggedProcesses):
         self.tagged = tagged
 
-    def read(self) -> tuple[float, float]:
+    def read(self) -> tuple[float, Counter[str]]:
         self.tagged.sample()
-        return _rusage_seconds(resource.RUSAGE_SELF), self.tagged.total()
+        return _rusage_seconds(resource.RUSAGE_SELF), self.tagged.by_role()
 
     @staticmethod
-    def between(start, stop) -> dict[str, float]:
-        own, spawned = (b - a for a, b in zip(start, stop))
+    def between(start, stop) -> dict:
+        own = stop[0] - start[0]
+        roles = {role: cpu - start[1][role] for role, cpu in stop[1].items()}
+        roles = {role: cpu for role, cpu in sorted(roles.items(), key=lambda item: -item[1]) if cpu > 0}
+        spawned = sum(roles.values())
         return {
             "cpu_seconds": own + spawned,
             "own_cpu_seconds": own,
             "spawned_cpu_seconds": spawned,
+            "spawned_cpu_seconds_by_role": roles,
         }
 
 
@@ -295,7 +321,7 @@ class SuiteProfiler:
         """CPU since this process started, with that of its workers, Hosts and job workers."""
         self.tagged.stop()
         return {
-            **Meter.between((0.0, 0.0), self.meter.read()),
+            **Meter.between((0.0, Counter()), self.meter.read()),
             "collection_cpu_seconds": self.collection_cpu_seconds,
             "tagged_processes": self.tagged.seen,
         }
