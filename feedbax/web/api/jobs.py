@@ -636,7 +636,7 @@ async def job_events(
         for cursor in await run_in_threadpool(remote.venue_cursors)
     } if remote is not None and projects else {}
 
-    step_events = request.app.state.project_plan.step_events
+    step_events = request.app.state.project_folders.step_events
 
     async def stream() -> AsyncIterator[str]:
         with step_events.subscribed(folders) as compiled_steps:

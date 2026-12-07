@@ -330,10 +330,9 @@ def test_the_plan_structure_answers_before_any_step_and_the_step_events_complete
     with _held_steps(monkeypatch) as release, TestClient(create_app(
         projects_dir=tmp_path / "projects", automatic_run="off",
     )) as client:
-        service = client.app.state.project_plan
         opened = client.get(f"/api/projects/{project}").json()
         project, revision = opened["project_id"], opened["revision"]
-        with service.step_events.subscribed([project]) as compiled_steps, counting(compose_step) as counts:
+        with client.app.state.project_folders.step_events.subscribed([project]) as compiled_steps, counting(compose_step) as counts:
             reply = client.get(f"/api/projects/{project}/plan-structure", params={"revision": revision})
             assert reply.status_code == 200, reply.text
             assert counts["compose_step"].calls == 0

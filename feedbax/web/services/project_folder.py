@@ -14,6 +14,7 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
+from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
@@ -89,6 +90,8 @@ class ProjectFolderService(ProjectFolder):
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
+        self.step_events = PlanStepEvents()
+        """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
         self._opened_location = opened_location

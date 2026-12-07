@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections import Counter, OrderedDict, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
-from itertools import chain, count
+from itertools import chain
 from math import isfinite, prod
 import json
 from mimetypes import guess_type
@@ -574,41 +574,6 @@ def joined_structure(
         window_map=StudioPlanMap(**lists),
         pending=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in pending],
     )
-
-
-class PlanStepEvents:
-    """Each event connection's queue of the steps compiled in the folders it subscribes to."""
-
-    def __init__(self) -> None:
-        self._lock = Lock()
-        self._queues: dict[int, tuple[frozenset[str], deque[StudioPlanStepCompiled]]] = {}
-        self._numbers = count()
-
-    @contextmanager
-    def subscribed(self, folders: Iterable[str]) -> Iterator[Callable[[], list[StudioPlanStepCompiled]]]:
-        """While entered, a function that takes the events queued since it was last called."""
-        queue: deque[StudioPlanStepCompiled] = deque()
-        with self._lock:
-            number = next(self._numbers)
-            self._queues[number] = frozenset(folders), queue
-
-        def drain() -> list[StudioPlanStepCompiled]:
-            with self._lock:
-                events = list(queue)
-                queue.clear()
-            return events
-
-        try:
-            yield drain
-        finally:
-            with self._lock:
-                del self._queues[number]
-
-    def publish(self, event: StudioPlanStepCompiled) -> None:
-        with self._lock:
-            for folders, queue in self._queues.values():
-                if event.project_id in folders:
-                    queue.append(event)
 
 
 @dataclass
@@ -1264,7 +1229,6 @@ class ProjectPlanService:
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
         self._asked: set[str] = set()
-        self.step_events = PlanStepEvents()
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
         folders.on_steps_compiled(self._steps_compiled)
@@ -1286,7 +1250,7 @@ class ProjectPlanService:
                 settled, at, compiled.diagnostics[at], evaluation_tasks=self.jobs.registries.python_tasks,
             )
             kept.steps[at] = part
-            self.step_events.publish(StudioPlanStepCompiled(
+            self.folders.step_events.publish(StudioPlanStepCompiled(
                 project_id=settled.project_id, step=StudioPlanStepAddress(variant=at[0], step_id=at[1]),
                 structure=part,
             ))
