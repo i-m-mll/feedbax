@@ -143,9 +143,12 @@ def component_roots(contents: Path, name: str) -> list[Path]:
     return found
 
 
-def components_records(manifest: Mapping[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
-    """The inventory and native records of each component of a sealed manifest."""
-    return _grouped(manifest["inventory"], manifest["native"])
+def components_records(manifest: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The inventory and native records, digest and paths of each component of a sealed manifest."""
+    return {
+        name: records | {key: manifest["components"][name][key] for key in ("digest", "paths")}
+        for name, records in _grouped(manifest["inventory"], manifest["native"]).items()
+    }
 
 
 def _grouped(inventory: Mapping[str, Any], native: Mapping[str, Any]) -> dict[str, dict[str, dict[str, Any]]]:
@@ -156,8 +159,25 @@ def _grouped(inventory: Mapping[str, Any], native: Mapping[str, Any]) -> dict[st
     return grouped
 
 
-def _component_digests(inventory: Mapping[str, Any], native: Mapping[str, Any]) -> dict[str, str]:
-    return {name: hashlib.sha256(json_bytes(records)).hexdigest() for name, records in _grouped(inventory, native).items()}
+def _component_digests(
+    inventory: Mapping[str, Any], native: Mapping[str, Any], names: Iterable[str] = COMPONENTS,
+) -> dict[str, str]:
+    grouped = _grouped(inventory, native)
+    return {name: hashlib.sha256(json_bytes(grouped[name])).hexdigest() for name in names}
+
+
+def _component_files(contents: Path, names: Iterable[str]) -> list[tuple[str, Path]]:
+    """Every non-directory entry of the named components, found by walking only their roots."""
+    names = frozenset(names)
+    found: dict[str, Path] = {}
+    for name in names:
+        for root in component_roots(contents, name):
+            relative = root.relative_to(contents).as_posix()
+            entries = [(relative, root)] if root.is_symlink() or not root.is_dir() else [
+                (f"{relative}/{inner}", path) for inner, path in _files(root)
+            ]
+            found.update((path, entry) for path, entry in entries if component_root(path)[0] in names)
+    return list(found.items())
 
 
 _CLONE_NOFOLLOW = 0x0001
@@ -425,7 +445,7 @@ def _verify_background_layout(contents: Path, manifest: dict[str, Any]) -> Path 
 
 def seal(
     app: Path, manifest: dict[str, Any], signing_identity: str, keys: Mapping[str, str],
-    kept: Mapping[str, Mapping[str, dict[str, Any]]],
+    kept: Mapping[str, Mapping[str, Any]],
 ) -> None:
     """Sign the bundle and write its manifest, taking the records of each kept component as given.
 
@@ -444,10 +464,8 @@ def seal(
     helper = _verify_background_layout(contents, manifest)
     if helper is None:
         raise ValueError("sealing requires a dedicated Background Activity app")
-    def unkept() -> list[tuple[str, Path]]:
-        return [(relative, path) for relative, path in _files(contents) if component_root(relative)[0] not in kept]
-
-    fresh = unkept()
+    built = [name for name in COMPONENTS if name not in kept]
+    fresh = _component_files(contents, built)
     clear_bundle_attributes(
         contents / root for root in sorted({component_root(relative)[1] for relative, _ in fresh})
     )
@@ -461,15 +479,15 @@ def seal(
         command("codesign", "--force", "--sign", identity, "--timestamp=none", contents / RUNTIME_BUNDLE,
                 timeout=SEAL_GUARD)
     command("codesign", "--force", "--sign", identity, "--timestamp=none", helper)
-    files = unkept()
+    files = _component_files(contents, built)
     inventory = _inventory(contents, sealed=False, entries=files)
-    for records in kept.values():
-        native |= records["native"]
-        inventory |= records["inventory"]
-    digests = _component_digests(inventory, native)
+    digests = _component_digests(inventory, native, built)
     paths: dict[str, set[str]] = {name: set() for name in COMPONENTS}
     for name, records in kept.items():
-        paths[name].update(component_root(relative)[1] for relative in (*records["inventory"], *records["native"]))
+        native |= records["native"]
+        inventory |= records["inventory"]
+        digests[name] = records["digest"]
+        paths[name].update(records["paths"])
     for relative, _ in files:
         name, root = component_root(relative)
         paths[name].add(root)
@@ -489,13 +507,15 @@ def seal(
     command("codesign", "--force", "--sign", identity, "--timestamp=none", app, timeout=SEAL_GUARD)
 
 
-def _verify_components(contents: Path, manifest: Mapping[str, Any], files: Iterable[str]) -> None:
+def _verify_components(
+    contents: Path, manifest: Mapping[str, Any], files: Iterable[str], built: frozenset[str],
+) -> None:
     declared = manifest["components"]
     if set(declared) != set(COMPONENTS):
         raise ValueError("the release does not declare exactly the known components")
-    digests = _component_digests(manifest["inventory"], manifest["native"])
+    digests = _component_digests(manifest["inventory"], manifest["native"], built)
     for name, component in declared.items():
-        if component["digest"] != digests[name]:
+        if name in digests and component["digest"] != digests[name]:
             raise ValueError(f"the {name} component does not match its records")
         for root in component["paths"]:
             if component_root(root) != (name, root) or not (contents / root).exists():
@@ -560,7 +580,7 @@ def verify(app: Path, built: Iterable[str] = COMPONENTS) -> dict[str, Any]:
     payload = {path: value for path, value in inventory.items() if not _unsealed(path)}
     if payload != recorded:
         raise ValueError("sealed payload does not match the release inventory")
-    _verify_components(contents, manifest, inventory)
+    _verify_components(contents, manifest, inventory, built)
     description = command("codesign", "--display", "--verbose=4", app)
     cdhash = re.search(r"^CDHash=([a-f0-9]+)$", description, re.M)
     team = re.search(r"^TeamIdentifier=(.+)$", description, re.M)
