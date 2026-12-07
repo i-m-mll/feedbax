@@ -548,6 +548,29 @@ export interface RunPodAccountProblem {
   route?: "account" | "balance" | null;
 }
 
+export interface RunPodMachine {
+  label: string;
+  gpu: string;
+  hourly_microusd: number;
+  maximum_microusd?: number | null;
+}
+
+export interface RunPodMachineAdded {
+  machine: string;
+}
+
+export interface RunPodMachineOffer {
+  gpu: string;
+  name: string;
+  memory_gb: number;
+  hourly_microusd: number;
+  stock: "none" | "low" | "medium" | "high";
+}
+
+export interface RunPodMachineOffers {
+  offers: RunPodMachineOffer[];
+}
+
 export interface RunPodKeyMethod {
   method: "api_key";
   key: unknown;
@@ -8633,6 +8656,45 @@ export const RunPodAccountProblemSchema: z.ZodType<RunPodAccountProblem> = z.laz
     })
     .strict()
 ) as unknown as z.ZodType<RunPodAccountProblem>;
+
+export const RunPodMachineSchema: z.ZodType<RunPodMachine> = z.lazy(() =>
+  z
+    .object({
+      "label": z.string().min(1).max(80),
+      "gpu": z.string().min(1),
+      "hourly_microusd": z.number().int().safe().gt(0),
+      "maximum_microusd": z.number().int().safe().gt(0).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodMachine>;
+
+export const RunPodMachineAddedSchema: z.ZodType<RunPodMachineAdded> = z.lazy(() =>
+  z
+    .object({
+      "machine": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodMachineAdded>;
+
+export const RunPodMachineOfferSchema: z.ZodType<RunPodMachineOffer> = z.lazy(() =>
+  z
+    .object({
+      "gpu": z.string().min(1),
+      "name": z.string().min(1),
+      "memory_gb": z.number().int().safe().gt(0),
+      "hourly_microusd": z.number().int().safe().gt(0),
+      "stock": z.union([z.literal("none"), z.literal("low"), z.literal("medium"), z.literal("high")]),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodMachineOffer>;
+
+export const RunPodMachineOffersSchema: z.ZodType<RunPodMachineOffers> = z.lazy(() =>
+  z
+    .object({
+      "offers": z.array(RunPodMachineOfferSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<RunPodMachineOffers>;
 
 export const RunPodKeyMethodSchema: z.ZodType<RunPodKeyMethod> = z.lazy(() =>
   z
@@ -18787,6 +18849,10 @@ export const contractSchemas = {
   RunPodAccountNone: RunPodAccountNoneSchema,
   RunPodAccountOutcome: RunPodAccountOutcomeSchema,
   RunPodAccountProblem: RunPodAccountProblemSchema,
+  RunPodMachine: RunPodMachineSchema,
+  RunPodMachineAdded: RunPodMachineAddedSchema,
+  RunPodMachineOffer: RunPodMachineOfferSchema,
+  RunPodMachineOffers: RunPodMachineOffersSchema,
   RunPodKeyMethod: RunPodKeyMethodSchema,
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
@@ -19036,6 +19102,10 @@ export interface ContractTypeMap {
   RunPodAccountNone: RunPodAccountNone;
   RunPodAccountOutcome: RunPodAccountOutcome;
   RunPodAccountProblem: RunPodAccountProblem;
+  RunPodMachine: RunPodMachine;
+  RunPodMachineAdded: RunPodMachineAdded;
+  RunPodMachineOffer: RunPodMachineOffer;
+  RunPodMachineOffers: RunPodMachineOffers;
   RunPodKeyMethod: RunPodKeyMethod;
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;

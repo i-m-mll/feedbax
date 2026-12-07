@@ -14,7 +14,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 from typing import Annotated, Literal, Protocol, TypeGuard
 from urllib.parse import quote
@@ -22,6 +22,7 @@ from uuid import UUID
 
 from pydantic import Field, SecretStr, TypeAdapter
 
+from feedbax.contracts.jobs import RunPodMachineOffer
 from feedbax.contracts.strict_json import strict_validate_json
 from feedbax.host.io import private_directory, sync_directory, write_json
 from feedbax.host.protocol import JsonObject
@@ -90,15 +91,27 @@ class _ControlPlaneUnavailable(ProviderUnreachable):
     """A bounded RunPod REST request failed in transport."""
 
 
-class RunPodResources(SessionModel):
-    """Exact single-device boot configuration and all-in hourly bound."""
+type MajorMinor = Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")]
+
+
+def _version(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in value.split("."))
+
+
+class RunPodPlatform(SessionModel):
+    """What a release runs on: its image by digest, the CUDA version and the oldest driver and GPU it supports."""
 
     image: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$")]
-    gpu_id: Nonempty
-    cuda_version: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")]
-    compute_capability: Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+$")]
+    cuda_version: MajorMinor
+    min_compute_capability: MajorMinor
     min_driver_major: Positive
     ephemeral_disk_gb: Positive
+
+
+class RunPodResources(RunPodPlatform):
+    """Exact single-device boot configuration and all-in hourly bound."""
+
+    gpu_id: Nonempty
     hourly_microusd: Positive
     startup_seconds: Annotated[int, Field(gt=0, le=300, strict=True)] = 60
 
@@ -279,6 +292,29 @@ def _epoch_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+def _microusd(rate: object) -> int | None:
+    if type(rate) not in (int, float):
+        return None
+    value = Decimal(str(rate))
+    if not value.is_finite() or value <= 0:
+        return None
+    return int((value * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+
+
+def _catalog_offer(row: object) -> RunPodMachineOffer | None:
+    if not isinstance(row, Mapping) or row.get("secure") is not True:
+        return None
+    price = row.get("price")
+    hourly = _microusd(price.get("secure")) if isinstance(price, Mapping) else None
+    gpu_id, name, memory, stock = row.get("id"), row.get("name"), row.get("memory"), row.get("availability", "NONE")
+    if not (
+        hourly is not None and isinstance(gpu_id, str) and gpu_id and isinstance(name, str) and name
+        and type(memory) is int and memory > 0 and stock in ("NONE", *_AVAILABLE_STOCK)
+    ):
+        return None
+    return RunPodMachineOffer(gpu=gpu_id, name=name, memory_gb=memory, hourly_microusd=hourly, stock=stock.lower())
+
+
 class RunPodAcquisition:
     target = "runpod"
 
@@ -310,6 +346,19 @@ class RunPodAcquisition:
 
     def hourly_microusd(self, request: SessionRequest) -> int:
         return RunPodResources.model_validate(request.resources).hourly_microusd
+
+    def catalog(self, cuda_version: str) -> tuple[RunPodMachineOffer, ...]:
+        """The GPU types a single-GPU Secure Cloud pod can be created with on ``cuda_version``, cheapest first."""
+        reply = self._api("GET", "/v2/catalog/gpus", params={
+            "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "cudaVersions": cuda_version,
+        })
+        if reply.status in (401, 403, 408, 429) or reply.status >= 500:
+            raise ProviderUnreachable(f"RunPod could not list its GPU types (HTTP {reply.status}).")
+        rows = (reply.body or {}).get("gpus")
+        if reply.status != 200 or not isinstance(rows, list):
+            raise SessionError("RunPod did not list its GPU types.")
+        offers = (_catalog_offer(row) for row in rows)
+        return tuple(sorted((offer for offer in offers if offer is not None), key=lambda offer: (offer.hourly_microusd, offer.name)))
 
     def review_quote(self, request: SessionRequest) -> JsonObject:
         """Fetch exact GPU compute pricing without creating provider resources."""
@@ -851,7 +900,8 @@ class RunPodAcquisition:
             raise SessionOpeningFailed("Pinned RunPod SSH could not attest exactly one GPU.")
         name, driver, capability, device_id = fields
         if not (
-            name == config.gpu_id and capability == config.compute_capability
+            name == config.gpu_id and re.fullmatch(r"[0-9]+\.[0-9]+", capability)
+            and _version(capability) >= _version(config.min_compute_capability)
             and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", driver)
             and int(driver.split(".", 1)[0]) >= config.min_driver_major
             and device_id.startswith("GPU-")

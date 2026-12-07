@@ -3,11 +3,14 @@ import { bindStudioCommand, commandAttributes, jobAllowsCommand } from '@/featur
 import { holdWhile } from '@/features/projectWindow/heldGestures';
 import { useId, useState, type PropsWithChildren } from 'react';
 import {
-  changeStudioMachineSpending, checkRunPodAccount, closeStudioMachine, connectRunPodAccount, disconnectRunPodAccount,
+  addRunPodMachine, changeStudioMachineSpending, checkRunPodAccount, closeStudioMachine, connectRunPodAccount,
+  disconnectRunPodAccount, fetchRunPodMachineOffers,
 } from '@/api/jobs';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Table, TableCell, TableHeaderCell, TableRow } from '@/components/ui/Table';
 import { statusCounted, uncountedRun } from '@/components/ui/StatusMark';
 import type {
-  RunPodAccountCandidate, RunPodAccountConnected, RunPodAccountNone, RunPodAccountProblem, StudioActivityJob,
+  RunPodAccountCandidate, RunPodAccountConnected, RunPodAccountNone, RunPodAccountProblem, RunPodMachineOffer, StudioActivityJob,
   StudioRemoteSession, StudioSpendingBudget, StudioSpendingEveryRun, StudioSpendingGrant,
 } from '@/generated/studioContracts';
 import { StudioJobsProvider, useStudioJobActions, useStudioJobs, useStudioJobsProject, useStudioUnreadableJobs } from '@/hooks/useStudioJobs';
@@ -16,7 +19,7 @@ import { StudioRunInspector } from './StudioRunInspector';
 import { StudioCollectionProgress, StudioRunProgress, StudioRunReason, StudioRunStatus } from './StudioRunStatus';
 import {
   studioDateTime, studioDefinitionStatus, studioMachinePower, studioMachineStatus, studioMoney, studioName, studioOpeningStep, studioReason,
-  studioRunPodProblem, studioStep, type StudioResultState, type StudioRunStatusId,
+  studioRunPodProblem, studioStep, studioStock, studioBytes, type StudioResultState, type StudioRunStatusId,
 } from './studioVocabulary';
 
 /** The state a finished job's result is in, where the window knows its validity. */
@@ -296,6 +299,89 @@ function ActivitySpending({ spending }: { spending: StudioSpendingEveryRun | Stu
   </section>;
 }
 
+const microusd = (usd: number) => Math.round(usd * 1_000_000);
+
+/** A form that adds a machine of a GPU type RunPod offers for the release: its hourly ceiling starts at the listed price. */
+function ActivityAddMachine({ onDone }: { onDone(): void }) {
+  const nameId = useId();
+  const hourlyId = useId();
+  const maximumId = useId();
+  const actions = useStudioJobActions();
+  const queries = useQueryClient();
+  const offers = useQuery({ queryKey: ['runpod-machine-offers'], queryFn: ({ signal }) => fetchRunPodMachineOffers(signal) });
+  const [chosen, setChosen] = useState<RunPodMachineOffer>();
+  const [label, setLabel] = useState('');
+  const [hourly, setHourly] = useState<number | null>(null);
+  const [maximum, setMaximum] = useState<number | null>(null);
+  const [refusal, setRefusal] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  function choose(offer: RunPodMachineOffer) {
+    setChosen(offer);
+    setLabel(offer.name);
+    setHourly(offer.hourly_microusd / 1_000_000);
+    setMaximum(offer.hourly_microusd / 1_000_000);
+  }
+  const hourlyMicrousd = hourly === null ? undefined : microusd(hourly);
+  const maximumMicrousd = maximum === null ? undefined : microusd(maximum);
+  const ready = chosen && label.trim() && hourlyMicrousd !== undefined && hourlyMicrousd >= chosen.hourly_microusd
+    && maximumMicrousd !== undefined && maximumMicrousd > 0;
+  async function add() {
+    if (!ready) return;
+    setRefusal(undefined);
+    setBusy(true);
+    try {
+      await addRunPodMachine({
+        label: label.trim(), gpu: chosen.gpu, hourly_microusd: hourlyMicrousd,
+        ...maximumMicrousd === hourlyMicrousd ? {} : { maximum_microusd: maximumMicrousd },
+      });
+      await queries.invalidateQueries({ queryKey: ['execution-targets'] });
+      actions.refresh();
+      onDone();
+    } catch (cause) {
+      setRefusal(studioRegionIssue('addMachine', cause).reason);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (offers.isPending) return <RegionSkeleton />;
+  if (offers.isError) return <div className="space-y-2">
+    <p role="alert">{studioRegionIssue('addMachine', offers.error).reason}</p>
+    <Button onClick={onDone}><StudioName id="cancel" /></Button>
+  </div>;
+  return <form className="space-y-2" noValidate onSubmit={(event) => { event.preventDefault(); void add(); }}>
+    <Table columns={[{ least: '8rem' }, { least: '4rem' }, { least: '5rem' }, { least: '4rem' }]} aria-label={studioName('addMachine')}>
+      <thead><tr>
+        <TableHeaderCell><StudioName id="gpuType" /></TableHeaderCell>
+        <TableHeaderCell><StudioName id="gpuMemory" /></TableHeaderCell>
+        <TableHeaderCell><StudioName id="hourlyRate" /></TableHeaderCell>
+        <TableHeaderCell><StudioName id="stock" /></TableHeaderCell>
+      </tr></thead>
+      <tbody>{offers.data.offers.map((offer) => <TableRow key={offer.gpu} selected={offer.gpu === chosen?.gpu} tabIndex={0}
+        onClick={() => choose(offer)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(offer); } }}>
+        <TableCell>{offer.name}</TableCell>
+        <TableCell>{studioBytes(offer.memory_gb * 1_000_000_000)}</TableCell>
+        <TableCell>{studioMoney(offer.hourly_microusd)}</TableCell>
+        <TableCell>{studioStock(offer.stock)}</TableCell>
+      </TableRow>)}</tbody>
+    </Table>
+    {chosen && <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
+      <label htmlFor={nameId}><StudioName id="machineName" /></label>
+      <TextField id={nameId} value={label} maxLength={80} disabled={busy} onValueChange={setLabel} />
+      <label htmlFor={hourlyId}><StudioName id="hourlyCeiling" /></label>
+      <NumberField id={hourlyId} value={hourly} onValueChange={setHourly} min={chosen.hourly_microusd / 1_000_000} step={0.01}
+        format={{ style: 'currency', currency: 'USD', maximumFractionDigits: 6 }} disabled={busy} />
+      <label htmlFor={maximumId}><StudioName id="openingCeiling" /></label>
+      <NumberField id={maximumId} value={maximum} onValueChange={setMaximum} min={0} step={0.01}
+        format={{ style: 'currency', currency: 'USD', maximumFractionDigits: 6 }} disabled={busy} />
+    </div>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="submit" variant="primary" disabled={!ready || busy}><StudioName id="addMachine" /></Button>
+      <Button disabled={busy} onClick={onDone}><StudioName id="cancel" /></Button>
+    </div>
+    {refusal && <p role="alert">{refusal}</p>}
+  </form>;
+}
+
 /** RunPod's console page where a person creates API keys; the desktop app opens it in the default browser. */
 const runpodKeysPage = 'https://console.runpod.io/user/settings';
 
@@ -305,6 +391,7 @@ function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPo
   const actions = useStudioJobActions();
   const [key, setKey] = useState('');
   const [candidate, setCandidate] = useState<RunPodAccountCandidate>();
+  const [adding, setAdding] = useState(false);
   const [refusal, setRefusal] = useState<string>();
   const [busy, setBusy] = useState(false);
   async function act(step: () => Promise<RunPodAccountProblem | null | undefined>) {
@@ -353,9 +440,10 @@ function ActivityRunPodAccount({ account }: { account: RunPodAccountNone | RunPo
         <StudioName id="connectAccount" />
       </Button>
       <Button disabled={busy} onClick={() => setCandidate(undefined)}><StudioName id="cancel" /></Button>
-    </div> : account.state === 'connected' ? <Button disabled={busy} onClick={() => void disconnect()}>
-      <StudioName id="disconnectAccount" />
-    </Button> : <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void check(); }}>
+    </div> : account.state === 'connected' ? adding ? <ActivityAddMachine onDone={() => setAdding(false)} /> : <div className="flex flex-wrap gap-2">
+      <Button onClick={() => setAdding(true)}><StudioName id="addMachine" /></Button>
+      <Button disabled={busy} onClick={() => void disconnect()}><StudioName id="disconnectAccount" /></Button>
+    </div> : <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void check(); }}>
       <div className="grid grid-cols-[auto_1fr] items-center gap-x-3">
         <label htmlFor={keyId}><StudioName id="apiKey" /></label>
         <TextField id={keyId} type="password" autoComplete="off" spellCheck={false} value={key} disabled={busy}
