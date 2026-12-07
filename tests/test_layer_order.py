@@ -20,7 +20,7 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         # The root facade's exports are lazy, so it imports nothing at load.
         "feedbax", "feedbax._atomic", "feedbax._real_path", "feedbax._recent", "feedbax._distribution_provenance", "feedbax._immutable_snapshot",
         "feedbax._interpolation", "feedbax._ode", "feedbax._private_json", "feedbax._secure_fs", "feedbax._vendor",
-        "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
+        "feedbax.backends", "feedbax.checkpoint_coordinates", "feedbax.home", "feedbax.plugins", "feedbax.registry_errors", "feedbax.revision",
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
         "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
         "feedbax.host.protocol", "feedbax.host.python", "feedbax.host.source_roster", "feedbax.host.watchdog",

@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from feedbax.bin.project_commands import add_home_argument, reached, studio_host
+
 if TYPE_CHECKING:
     from feedbax.bin.project_commands import CommandOutput
     from feedbax.contracts.project_io import TextProject
@@ -31,6 +33,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         default=Path("."),
         help=_PROJECT_DIR_HELP,
     )
+    add_home_argument(gc)
 
     export = commands.add_parser(
         "export", help="Export an exact committed receipt to a same-volume packet."
@@ -124,17 +127,17 @@ def _transfer_packet(text: TextProject, args: argparse.Namespace) -> int:
 
 def run(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.contracts.project_io import find_text_project, read_text_project_snapshot
+    from feedbax.host import HostError
 
     try:
         text = read_text_project_snapshot(find_text_project(args.project_dir))
         if args.store_command != "gc":
             return _transfer_packet(text, args)
 
-        from feedbax.host import HostClient
         from feedbax.project_retention import inspect_project_retention
 
-        report = inspect_project_retention(text, HostClient(interpreter=None))
-    except (ValueError, OSError) as error:
+        report = inspect_project_retention(text, reached(studio_host(args.home, start=False)))
+    except (HostError, ValueError, OSError) as error:
         output.failure(error, path=args.project_dir)
         return 2
     print(json.dumps({"dry_run": True, **asdict(report)}, indent=2))

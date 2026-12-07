@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
+    from feedbax.host import HostClient
+
     from feedbax.contracts.jobs import StudioProjectWindowMapProblem
     from feedbax.contracts.model_address import ModelAddress
     from feedbax.contracts.project_resolution import ProjectDiagnostic
@@ -119,6 +121,40 @@ class CommandOutput:
             f"{problem.address}{stored_path}{layer}{held} {problem.path}{address}{on} [{problem.code}]: {problem.detail}",
             file=sys.stderr,
         )
+
+
+def add_home_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--home", type=Path,
+        help="Address the Studio of this home (default: the home FEEDBAX_HOST_ROOT names, else the installed Studio).",
+    )
+
+
+def studio_host(home: Path | None, *, start: bool) -> HostClient:
+    """A client of the Host the command addresses; it may start that Host only when ``start`` and the home is not
+    the installed Studio's, whose service alone starts its Host."""
+    from feedbax.desktop.release import addressed_host
+    from feedbax.host import HostClient
+
+    addressed = addressed_host(home)
+    return HostClient(addressed.root, interpreter=Path(sys.executable) if start and not addressed.installed else None)
+
+
+def not_running(host: HostClient) -> str:
+    return f"Studio is not running at {host.root}; --home names another home."
+
+
+def reached(host: HostClient) -> HostClient:
+    """``host``, once its Host answers, starting it if the client may."""
+    from feedbax.host import HostError
+
+    try:
+        host.ping()
+    except HostError as error:
+        if error.code == "disconnected":
+            raise HostError("studio_not_running", not_running(host)) from error
+        raise
+    return host
 
 
 class UsageError(ValueError):

@@ -6,11 +6,11 @@ from feedbax.compiler.model_assets import model_asset_refs
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.graph import GraphSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence import paths
+from feedbax.home import studio_data_root
 
 
 def _provider() -> ImmutableArtifactBlobProvider:
-    return ImmutableArtifactBlobProvider((paths.STUDIO_DATA_ROOT / "content").absolute())
+    return ImmutableArtifactBlobProvider((studio_data_root() / "content").absolute())
 
 
 def import_mujoco_asset(data: bytes) -> ContentObjectRef:

@@ -150,12 +150,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     machines.add_argument("--label", help="the machine's name; the GPU's name by default")
     args = parser.parse_args(argv)
 
-    from feedbax.desktop.release import AppPaths
+    from feedbax.desktop.release import addressed_home
     from feedbax.desktop.remote_control import RemoteRunsClient
     from feedbax.jobs import JobConflict
     from feedbax.orchestration.session import SessionError
 
-    paths = AppPaths.resolve(instance_root=args.home.expanduser().resolve() if args.home else None)
+    paths = addressed_home(args.home)
     client = RemoteRunsClient(paths.control / "service.sock")
     try:
         if args.command == "status":

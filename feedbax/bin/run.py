@@ -10,7 +10,7 @@ from uuid import uuid4
 from feedbax._secure_fs import directory_operation
 from feedbax.application.composition import load_application
 
-from .project_commands import CommandOutput, run_project_command
+from .project_commands import CommandOutput, add_home_argument, reached, run_project_command, studio_host
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -24,6 +24,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         "--label", default=os.environ.get("FEEDBAX_ACTOR_LABEL"),
         help="Label the submission (default: FEEDBAX_ACTOR_LABEL).",
     )
+    add_home_argument(parser)
 
 
 def _enter_project_environment(root: Path, args: argparse.Namespace, output: CommandOutput) -> int | None:
@@ -52,6 +53,7 @@ def _enter_project_environment(root: Path, args: argparse.Namespace, output: Com
     argv = [
         "run", str(args.project_dir), *args.runs, *(("--label", args.label) if args.label is not None else ()),
         *(("--start-trains",) if args.start_trains else ()), *(("--json",) if args.json else ()),
+        *(("--home", str(args.home)) if args.home is not None else ()),
     ]
     interpreter = str(environment.interpreter)
     os.execve(
@@ -65,7 +67,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.contracts.project_io import ProjectReadError, locate_text_project, project_declaration_name
     from feedbax.planner.project_plan import PlannedAnalyzeRun, PlannedRun
     from feedbax.contracts.result_address import ResultAddress, row_names, selects
-    from feedbax.host import HostClient, HostError, require_matching_host
+    from feedbax.host import HostError, require_matching_host
     from feedbax.jobs import JobConflict, JobService, TrainsUnconfirmed
     from feedbax.plugins.bootstrap import BootstrapError
     from feedbax.project_folder import ProjectFolder, ProjectFolderInvalid, ProjectFolderLocation
@@ -122,7 +124,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
             output.diagnostic(problem, declaration=project_declaration_name(reviewed.configuration.project))
         if not selected:
             return 2
-        host = HostClient(interpreter=Path(sys.executable))
+        host = reached(studio_host(args.home, start=True))
         require_matching_host(host)
         jobs = JobService(host, registries)
         view = read_settled_project_plan(reviewed, jobs)

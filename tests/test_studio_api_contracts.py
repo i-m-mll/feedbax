@@ -68,7 +68,7 @@ def _response_model_members(response_model: object) -> list[type[BaseModel]]:
     return []
 
 
-def test_component_api_serves_representation_contract() -> None:
+def test_component_api_serves_representation_contract(tmp_path) -> None:
     class ApiRepresentedGain(Gain):
         """API represented component fixture."""
 
@@ -99,7 +99,7 @@ def test_component_api_serves_representation_contract() -> None:
         ),
     )
     register_owners(registry, "example", ApiRepresentedGain)
-    app = create_app()
+    app = create_app(projects_dir=tmp_path)
     with TestClient(app) as client:
         registry.seal()
         current = app.state.bootstrap_state
@@ -142,8 +142,8 @@ def test_studio_api_transport_models_declare_identity_and_reject_old_or_extra() 
 
 
 
-def test_generated_studio_contracts_cover_route_response_models() -> None:
-    app = create_app()
+def test_generated_studio_contracts_cover_route_response_models(tmp_path) -> None:
+    app = create_app(projects_dir=tmp_path)
     generated_model_names = {model.__name__ for model in (*MODEL_TYPES, *AUTHORED_CONTRACT_MODELS)}
     generated_contract_names = set(CONTRACT_MODEL_NAMES)
     missing: list[str] = []
@@ -204,9 +204,9 @@ def test_generated_studio_contracts_include_nested_model_dependencies() -> None:
     } == {}
 
 
-def test_generated_studio_contracts_are_current() -> None:
+def test_generated_studio_contracts_are_current(tmp_path) -> None:
     # OpenAPI can annotate recursive root references through endpoint fields.
-    create_app().openapi()
+    create_app(projects_dir=tmp_path).openapi()
     assert OUTPUT.read_text(encoding="utf-8") == generate()
 
 

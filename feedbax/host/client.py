@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
-from feedbax.host.io import encode, private_directory, receive, socket_path
+from feedbax.host.io import OWNER_ENV, encode, private_directory, receive, socket_path
 from feedbax.host.protocol import (
     HANG_SECONDS,
     MAX_RPC_BYTES,
@@ -37,19 +37,24 @@ from feedbax.host.protocol import (
 from feedbax.host.python import python_argv
 from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot
 from feedbax.host.source import host_source
+from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
 
 def default_root() -> Path:
-    return Path(
-        os.environ.get("FEEDBAX_HOST_ROOT") or (Path.home() / ".feedbax" / "host")
-    ).expanduser()
+    """The Host root of this process's Studio home."""
+    return home_directory(HOST_ROOT_VARIABLE)
 
 
-def launch_host(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+def launch_host(
+    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
+) -> subprocess.Popen:
     """Start a Host process at `root` under `interpreter`, in a session of its own, logging to its `host.log`.
 
-    Every start by a client goes through here; `env` replaces the inherited environment.
+    Every start by a client goes through here; `env` replaces the inherited environment. A Host started with an
+    `owner` pid ends when that process exits.
     """
+    if owner is not None:
+        env = {**(os.environ if env is None else env), OWNER_ENV: str(owner)}
     private_directory(root)
     with (root / "host.log").open("ab") as log:
         process = subprocess.Popen(
@@ -142,14 +147,16 @@ def owned_host(root: Path, interpreter: Path, *, mode: ShutdownMode = "interrupt
 class HostClient:
     def __init__(
         self, root: Path | None = None, *, interpreter: Path | None,
-        attachment: StdioAttachment | None = None, session: SessionAccess | None = None,
+        attachment: StdioAttachment | None = None, session: SessionAccess | None = None, owner: int | None = None,
     ):
         """Start a local Host with ``interpreter`` when none answers, or pass None to require an existing Host.
 
-        An attachment controls startup at its own venue.
+        A Host this client starts ends when the ``owner`` process exits, when one is given. An attachment controls
+        startup at its own venue.
         """
         self.root = (root or default_root()).resolve()
         self.interpreter = interpreter
+        self.owner = owner
         self.address = socket_path(self.root)
         self._attachment = attachment
         self._session = session
@@ -193,7 +200,7 @@ class HostClient:
             except (FileNotFoundError, ConnectionRefusedError):
                 if not self._start_allowed or self.interpreter is None:
                     raise
-                process = launch_host(self.root, self.interpreter)
+                process = launch_host(self.root, self.interpreter, owner=self.owner)
             deadline = time.monotonic() + HANG_SECONDS
             while True:
                 try:
@@ -203,7 +210,7 @@ class HostClient:
                     # That Host may be exiting, idle, and release the root unanswered; then start another.
                     held = self._host_lock_held()
                     if process.returncode == ROOT_HELD_EXIT and not held and time.monotonic() < deadline:
-                        process = launch_host(self.root, self.interpreter)
+                        process = launch_host(self.root, self.interpreter, owner=self.owner)
                         continue
                     starting = process.returncode is None or held
                     if not starting or time.monotonic() >= deadline:

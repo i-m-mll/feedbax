@@ -99,7 +99,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     from fastapi.testclient import TestClient
 
     from feedbax.contracts.artifact_custody import ContentGcRequest
-    from feedbax.persistence import paths
+    from feedbax.home import WEB_DATA_VARIABLE
     from feedbax.web.api import graphs, projects
     from feedbax.persistence.model_assets import model_artifact_provider
     from feedbax.web.services.project_folder import ProjectFolderService
@@ -108,7 +108,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     fixture = ImmutableArtifactBlobProvider(tmp_path / "fixture")
     graph = _document(fixture, 0.001).graph
     asset = graph.subgraphs["physics"].mujoco_asset.asset
-    monkeypatch.setattr(paths, "STUDIO_DATA_ROOT", tmp_path)
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path))
     app = FastAPI()
     app.state.bootstrap_state = SimpleNamespace(bundle=SimpleNamespace(components=ComponentRegistry()))
     app.include_router(graphs.router, prefix="/api/graphs")

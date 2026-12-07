@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from feedbax.home import HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE, home_directory
+
 RELEASE_SCHEMA = "feedbax.desktop.release.v1"
 SERVICE_PROTOCOL = 1
 PRODUCTION_BUNDLE_ID = "org.feedbax.studio"
@@ -112,11 +114,13 @@ class AppPaths:
     def configure_studio(self, *, desktop: bool = True) -> None:
         """Bind the existing Studio authorities before loading its Python modules."""
         os.environ.update(
-            FEEDBAX_WEB_DATA=str(self.web),
-            FEEDBAX_TRAJECTORIES_DIR=str(self.state / "trajectories"),
+            **{
+                WEB_DATA_VARIABLE: str(self.web),
+                TRAJECTORIES_VARIABLE: str(self.state / "trajectories"),
+                HOST_ROOT_VARIABLE: str(self.host),
+            },
             FEEDBAX_EXPERIMENTS_CONFIG_DIR=str(self.config),
             FEEDBAX_RUNS_DIR=str(self.workspace / "runs"),
-            FEEDBAX_HOST_ROOT=str(self.host),
             JAX_PLATFORMS="cpu",
             TMPDIR=str(self.cache / "tmp"),
             PYTHONDONTWRITEBYTECODE="1",
@@ -134,6 +138,32 @@ class AppPaths:
             control_stat.st_uid != os.getuid() or control_stat.st_mode & 0o077
         ):
             raise PermissionError(f"desktop control directory must be owner-only: {self.control}")
+
+
+def addressed_home(home: Path | None) -> AppPaths:
+    """The Studio home a command addresses: the one ``home`` names, else the installed Studio's."""
+    return AppPaths.resolve(instance_root=home.expanduser().resolve() if home is not None else None)
+
+
+@dataclass(frozen=True)
+class AddressedHost:
+    """The Host root a command addresses, and whether it is the installed Studio's, where only the service starts
+    a Host."""
+
+    root: Path
+    installed: bool
+
+
+def addressed_host(home: Path | None) -> AddressedHost:
+    """The Host root of the home ``home`` names, else of the home the environment names, else the installed one."""
+    installed = addressed_home(None).host
+    if home is not None:
+        root = addressed_home(home).host
+    elif os.environ.get(HOST_ROOT_VARIABLE):
+        root = home_directory(HOST_ROOT_VARIABLE)
+    else:
+        root = installed
+    return AddressedHost(root, root.resolve() == installed.resolve())
 
 
 def _windows_local_app_data() -> Path:

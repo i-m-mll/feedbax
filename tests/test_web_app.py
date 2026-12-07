@@ -1,7 +1,9 @@
 import json
 
 from fastapi.testclient import TestClient
+import pytest
 
+from feedbax.home import HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE
 from feedbax.host import HostClient
 from feedbax.web.app import create_app
 
@@ -30,3 +32,15 @@ def test_target_catalog_reads_inventory_without_starting_the_local_host(tmp_path
         assert present.json()["targets"][0]["profile"] == absent.json()["targets"][0]["profile"] | {
             "runtime": {"backend": "cpu", "devices": ["Test CPU"]},
         }
+
+
+def test_a_backend_without_a_home_refuses_to_start(tmp_path, monkeypatch):
+    """Nothing reaches the owner's home on behalf of a process that named none."""
+    for variable in (HOST_ROOT_VARIABLE, WEB_DATA_VARIABLE, TRAJECTORIES_VARIABLE):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "owner"))
+    with pytest.raises(RuntimeError, match=WEB_DATA_VARIABLE):
+        create_app()
+    with pytest.raises(RuntimeError, match=HOST_ROOT_VARIABLE), TestClient(create_app(projects_dir=tmp_path)):
+        pass
+    assert not (tmp_path / "owner").exists()

@@ -34,8 +34,8 @@ def expression_functions():
 
 
 @pytest.fixture
-def client():
-    with TestClient(create_app()) as test_client:
+def client(tmp_path):
+    with TestClient(create_app(projects_dir=tmp_path)) as test_client:
         yield test_client
 
 
