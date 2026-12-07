@@ -225,15 +225,24 @@ def admission_source_catalog(project_root: Path, owners: Mapping[str, str]) -> S
     return _admission_catalog(tuple(_catalog_roots(project_root, owners).items()))
 
 
-@lru_cache(maxsize=512)
 def module_imports(data: bytes, package: str, entered: frozenset[str]) -> frozenset[str]:
     """Imports in a module's namespace and the bodies entered by the delivery."""
-    pending: list[tuple[ast.AST, str]] = [(node, "") for node in _parse(data).body]
-    imports = set()
+    imports: set[str] = set()
+    for required, names in _scoped_imports(data, package):
+        if required <= entered:
+            imports.update(names)
+    return frozenset(imports)
+
+
+@lru_cache(maxsize=1024)
+def _scoped_imports(data: bytes, package: str) -> tuple[tuple[frozenset[str], frozenset[str]], ...]:
+    """Each group of a module's imports with the functions that must all be entered to reach it."""
+    pending: list[tuple[ast.AST, str, frozenset[str]]] = [(node, "", frozenset()) for node in _parse(data).body]
+    groups: dict[frozenset[str], set[str]] = defaultdict(set)
     while pending:
-        node, scope = pending.pop()
+        node, scope, required = pending.pop()
         if isinstance(node, ast.Import):
-            imports.update(alias.name for alias in node.names)
+            groups[required].update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             name = node.module or ""
             if node.level:
@@ -241,17 +250,18 @@ def module_imports(data: bytes, package: str, entered: frozenset[str]) -> frozen
                     name = resolve_name("." * node.level + name, package)
                 except ImportError:
                     continue
-            imports.add(name)
-            imports.update(f"{name}.{alias.name}" for alias in node.names if alias.name != "*")
+            groups[required].add(name)
+            groups[required].update(f"{name}.{alias.name}" for alias in node.names if alias.name != "*")
         elif isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
-            pending.extend((child, scope) for child in node.orelse)
-        elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            pending.extend((child, scope, required) for child in node.orelse)
+        elif isinstance(node, ast.ClassDef):
+            pending.extend((child, f"{scope}{node.name}.", required) for child in node.body)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             name = f"{scope}{node.name}"
-            if isinstance(node, ast.ClassDef) or name in entered:
-                pending.extend((child, name + ".") for child in node.body)
+            pending.extend((child, name + ".", required | {name}) for child in node.body)
         else:
-            pending.extend((child, scope) for child in ast.iter_child_nodes(node))
-    return frozenset(imports)
+            pending.extend((child, scope, required) for child in ast.iter_child_nodes(node))
+    return tuple((required, frozenset(names)) for required, names in groups.items())
 
 
 @lru_cache(maxsize=512)

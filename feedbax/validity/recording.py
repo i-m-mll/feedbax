@@ -165,7 +165,7 @@ class WorkerRecorder:
             if self._numerical_depth == 0:
                 self.host.enable()
 
-    def _source_paths(self) -> dict[SourcePath, tuple[set[str], set[str]]]:
+    def _loaded_files(self) -> set[str]:
         self.catalog = source_catalog(self.project)
         if self._source_roots != self.catalog.roots:
             self._source_roots = self.catalog.roots.copy()
@@ -175,8 +175,11 @@ class WorkerRecorder:
             and isinstance(name := vars(module).get("__file__"), str)
         }
         filenames.update(name for name, entered in self.entered.names.items() if "<module>" in entered)
+        return filenames
+
+    def _source_paths(self) -> dict[SourcePath, tuple[set[str], set[str]]]:
         result: dict[SourcePath, tuple[set[str], set[str]]] = {}
-        for name in filenames:
+        for name in self._loaded_files():
             source = self._source_path(name)
             if source is None:
                 continue
@@ -243,8 +246,8 @@ class WorkerRecorder:
     def observe_new_sources(self) -> bool:
         """Capture newly loaded files and report changes after their witness."""
         changed = False
-        for path in self._source_paths():
-            if path not in self.loaded:
+        for name in self._loaded_files():
+            if (path := self._source_path(name)) is not None and path not in self.loaded:
                 self._current_source(path)
                 changed |= path in self._indeterminate
         return changed
@@ -538,7 +541,7 @@ class WorkerRecorder:
         assert attempt is not None and self.project is not None
         self._audit.reading = True
         try:
-            self._source_paths()
+            self._loaded_files()
             used = self._used_sources(attempt, self._registry_bindings(attempt))
             self._verify_file_reads(attempt)
             self._verify_environment(attempt)
