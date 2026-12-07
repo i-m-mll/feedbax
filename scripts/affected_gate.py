@@ -107,8 +107,7 @@ def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None
         python = ["scripts/full_suite.sh", "--no-memo"]
         if include_capabilities and report["capabilities"]:
             python.append("--include-optional")
-        if python_gate["scope"] == "selected":
-            python.extend(["--affected-tests", *python_gate["tests"]])
+        python.extend(["--affected-base", base])
         run(python, env=env, timeout=420)
     if studio_gate["scope"] == "all":
         run(["bun", "run", "test"], cwd=ROOT / "web", env=env)
