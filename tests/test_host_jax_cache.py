@@ -1,7 +1,10 @@
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+import pytest
 
 from feedbax.host import jax_cache
 from tests.support.hang import HANG_SECONDS
@@ -35,6 +38,74 @@ def _compile(directory: Path, order: str) -> int:
         env=env, capture_output=True, text=True, timeout=HANG_SECONDS, check=True,
     )
     return int(result.stdout)
+
+
+_TRAIN = r"""
+import json
+import os
+from pathlib import Path
+import sys
+
+import jax
+import jax.monitoring
+
+from feedbax.host import jax_cache
+from feedbax.host.io import JAX_CACHE_ENV, private_directory
+
+counts = {"hits": 0, "misses": 0}
+
+def count(name, **kwargs):
+    for kind in counts:
+        if name == f"/jax/compilation_cache/cache_{kind}":
+            counts[kind] += 1
+
+jax.monitoring.register_event_listener(count)
+jax_cache.install(private_directory(Path(os.environ[JAX_CACHE_ENV])))
+
+from feedbax.application.bundle import new_application_registry_bundle
+from feedbax.jobs import JobService
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.host import job_row, wait_until
+from tests.support.inline_host import inline_host_at
+
+projects, root = map(Path, sys.argv[1:])
+folders = ProjectFolderService(projects)
+plan = folders.read_plan("reach", revision=None)
+(run,) = plan.plan.runs
+with inline_host_at(root) as host:
+    (item,) = JobService(host, new_application_registry_bundle()).admit_plan(
+        folders, plan, run_keys=(run.key,), token="train"
+    ).items
+    wait_until(lambda: job_row(host, item.job_id, "succeeded"))
+print(json.dumps(counts))
+"""
+
+
+@pytest.mark.slow
+def test_a_train_reading_the_compile_cache_saves_the_checkpoints_of_a_cold_compile(tmp_path):
+    from tests.test_desktop_background_activity import _project
+
+    repo = Path(__file__).resolve().parents[1]
+    cache = tmp_path / "cache"
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("FEEDBAX_", "JAX_"))}
+    env.update({"FEEDBAX_HOST_JAX_CACHE_DIR": str(cache), "JAX_PLATFORMS": "cpu", "PYTHONPATH": str(repo)})
+
+    def train(name: str) -> dict:
+        projects = tmp_path / name / "projects"
+        _project(projects / "reach", batches=2)
+        result = subprocess.run(
+            [sys.executable, "-c", _TRAIN, str(projects), str(tmp_path / name / "host")],
+            cwd=repo, env=env, capture_output=True, text=True, timeout=HANG_SECONDS, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        blobs = {path.name for path in (projects / "reach" / "results").glob("**/transactions/*/blobs/*.safetensors")}
+        return {**json.loads(result.stdout.splitlines()[-1]), "blobs": blobs}
+
+    cold = train("cold")
+    assert cold["misses"] > 0
+    warm = train("warm")
+    assert warm["hits"] > 0
+    assert warm["blobs"] and warm["blobs"] == cold["blobs"]
 
 
 def test_installed_cache_writes_one_whole_entry_and_another_process_hits_it(tmp_path):

@@ -3,8 +3,7 @@
 `host` is one Host per pytest process, shared by the tests that use it one after another. Its inputs are
 fixed: it is started with the environment captured at session start, each test's keys are namespaced
 (`run_job`, `token`), every job still live when a test ends is stopped, and the policy read at session start
-is restored. A test that finds a different Host answering, or none, fails and the Host is replaced.
-`FEEDBAX_TEST_PRIVATE_HOSTS=1` gives every test its own Host through the same fixture. Every Host a test starts,
+is restored. A test that finds a different Host answering, or none, fails and the Host is replaced. Every Host a test starts,
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
 The fast tier starts no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
@@ -51,10 +50,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-PRIVATE_HOSTS_ENV = "FEEDBAX_TEST_PRIVATE_HOSTS"
-FRESH_WORKERS_ENV = "FEEDBAX_HOST_FRESH_WORKERS"
 FOLLOWER_THREAD = "studio-job-activity"
-HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts", "reusing_host"})
+HOST_FIXTURES = frozenset({"host", "private_host", "private_hosts"})
 _STEP_SECONDS = 0.02
 _LISTEN_SECONDS = 0.2
 
@@ -399,19 +396,10 @@ def _shared_host(tmp_path_factory, _host_environment) -> Iterator[_Served]:
 
 
 @pytest.fixture
-def host(request, tmp_path, _host_environment) -> Iterator[HostClient]:
-    """The pytest process's shared Host, or with `FEEDBAX_TEST_PRIVATE_HOSTS=1` one Host per test."""
+def host(request) -> Iterator[HostClient]:
+    """The pytest process's shared Host."""
     _require_round(request.node)
-    namespace = f"t{next(_tests)}-"
-    if os.environ.get(PRIVATE_HOSTS_ENV) != "1":
-        yield from _serve(request.getfixturevalue("_shared_host"), namespace)
-        return
-    private = _Served(tmp_path, _host_environment, itertools.count())
-    private.start()
-    try:
-        yield from _serve(private, namespace)
-    finally:
-        private.stop()
+    yield from _serve(request.getfixturevalue("_shared_host"), f"t{next(_tests)}-")
 
 
 def _serve(served: _Served, namespace: str) -> Iterator[HostClient]:
@@ -502,13 +490,6 @@ def private_host(private_hosts) -> Iterator[HostClient]:
     client.ping()
     with _following(client.root, ""):
         yield client
-
-
-@pytest.fixture
-def reusing_host(monkeypatch, request) -> HostClient:
-    """A `private_host` whose workers serve deliveries one after another in every run of `make test-round`."""
-    monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
-    return request.getfixturevalue("private_host")
 
 
 @pytest.fixture(autouse=True)

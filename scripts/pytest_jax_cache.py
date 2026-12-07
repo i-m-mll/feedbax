@@ -30,9 +30,6 @@ _RESTORED = (
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
     """Point this process and the Hosts it starts at the shared cache until cleanup."""
-    if os.environ.get("FEEDBAX_DISABLE_JAX_COMPILATION_CACHE") == "1":
-        return
-
     scope = ExitStack()
     config.add_cleanup(scope.close)
     if JAX_CACHE_ENV not in os.environ:

@@ -284,7 +284,6 @@ def write_suite_profile(
         "native_threads": int(
             os.environ.get("FEEDBAX_TEST_NATIVE_THREADS", str(DEFAULT_NATIVE_THREADS))
         ),
-        "cache_disabled": os.environ.get("FEEDBAX_DISABLE_JAX_COMPILATION_CACHE") == "1",
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")
@@ -332,9 +331,7 @@ def execution_environment_digest() -> str:
     relevant = {
         key: value
         for key, value in os.environ.items()
-        if key.startswith("JAX_")
-        or key.startswith("XLA_")
-        or key == "FEEDBAX_DISABLE_JAX_COMPILATION_CACHE"
+        if key.startswith(("JAX_", "XLA_"))
     }
     return hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
 

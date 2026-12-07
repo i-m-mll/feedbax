@@ -26,7 +26,7 @@ from tests.support import minimal_worker
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_desktop_project_open import _desktop_clients, _ticket_result
 from tests.support.host import (
-    FRESH_WORKERS_ENV, HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
+    HELD_UNTIL_STOPPED, admit, held_until_released, job_row, restart, run_job, wait_until,
 )
 from tests.support.hang import HANG_SECONDS
 
@@ -266,7 +266,6 @@ def test_warming_rewarms_idle_host_after_restart(private_host, tmp_path, monkeyp
 def test_warming_after_restart_keeps_one_idle_worker_for_the_next_train(
     tmp_path, monkeypatch, request, desktop_owned,
 ):
-    monkeypatch.delenv(FRESH_WORKERS_ENV, raising=False)
     host = request.getfixturevalue("local_host")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "intents.jsonl"))
