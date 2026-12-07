@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import unicodedata
 from typing import Annotated, Any, Literal, Protocol
 
@@ -67,19 +67,16 @@ class LegacyContentFormatError(ArtifactBlobCustodyError):
 
 
 def _canonical_content_path(value: str) -> str:
-    path = PurePosixPath(value)
     if (
         not value
-        or path.is_absolute()
         or "\\" in value
         or "\x00" in value
         or any(part in {"", ".", ".."} for part in value.split("/"))
     ):
         raise ValueError("content-tree members require canonical POSIX relative paths")
-    canonical = path.as_posix()
-    if unicodedata.normalize("NFC", canonical) != canonical:
+    if unicodedata.normalize("NFC", value) != value:
         raise ValueError("content-tree member paths must use NFC Unicode normalization")
-    return canonical
+    return value
 
 
 _ObjectDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -167,25 +164,11 @@ class ContentTree(StrictModel):
         collision_keys = [unicodedata.normalize("NFC", path).casefold() for path in all_paths]
         if len(collision_keys) != len(set(collision_keys)):
             raise ValueError("content-tree paths collide after target-path normalization")
-        file_set = set(files)
         directory_set = set(directories)
         for path in all_paths:
-            parent = PurePosixPath(path).parent
-            while parent != PurePosixPath("."):
-                if parent.as_posix() not in directory_set:
-                    raise ValueError(f"content-tree path lacks explicit parent directory: {path}")
-                parent = parent.parent
-        for path in directories:
-            if path in file_set:
-                raise ValueError("content-tree path is both a directory and a file")
-        folded_paths = [unicodedata.normalize("NFC", path).casefold() for path in all_paths]
-        folded_files = {unicodedata.normalize("NFC", path).casefold() for path in file_set}
-        if any(
-            other.startswith(f"{file_path}/")
-            for file_path in folded_files
-            for other in folded_paths
-        ):
-            raise ValueError("content-tree file path collides with a descendant path")
+            cut = path.rfind("/")
+            if cut != -1 and path[:cut] not in directory_set:
+                raise ValueError(f"content-tree path lacks explicit parent directory: {path}")
         return self
 
 

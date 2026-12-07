@@ -170,6 +170,16 @@ def test_content_tree_rejects_links_and_portable_name_collisions(tmp_path: Path)
         )
     with pytest.raises(ValueError, match="lacks explicit parent directory"):
         ContentTree(files=(ContentTreeFile(relative_path="nested/value", object=object_ref),))
+    with pytest.raises(ValueError, match="collide"):
+        ContentTree(
+            directories=("data",),
+            files=(
+                ContentTreeFile(relative_path="Data", object=object_ref),
+                ContentTreeFile(relative_path="data/value", object=object_ref),
+            ),
+        )
+    with pytest.raises(ValueError, match="collide"):
+        ContentTree(directories=("data",), files=(ContentTreeFile(relative_path="data", object=object_ref),))
 
 
 def test_store_uses_existing_suffixless_cas_and_round_trips_exact_binary_bytes(
