@@ -61,6 +61,29 @@ def selection(base: str, env: dict[str, str]) -> dict:
     return report
 
 
+def reference_steps(profile_json: Path | None, python_junit: Path | None) -> list[tuple[list[str], Path, int]]:
+    """Each command of the reference gate, with its directory and timeout in seconds.
+
+    Its pytest run is every group: in-process, real-process, distribution and, where installed, MJX.
+    """
+    python = ["scripts/full_suite.sh", "--no-memo", "--include-optional"]
+    if profile_json is not None:
+        python.extend(["--profile-json", str(profile_json)])
+    if python_junit is not None:
+        python.append(f"--junitxml={python_junit}")
+    web = ROOT / "web"
+    return [
+        (["uv", "run", "--no-sync", "python", "scripts/generate_studio_contracts.py"], ROOT, 60),
+        (["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"], ROOT, 60),
+        (python, ROOT, 900),
+        (["bun", "run", "test"], web, 60),
+        (["bun", "run", "test:e2e"], web, 60),
+        (["bun", "run", "test:studio:round"], web, 1800),
+        (["bun", "run", "test:studio:release"], web, 600),
+        (["bun", "run", "build"], web, 60),
+    ]
+
+
 def reference(env: dict[str, str], profile_json: Path | None, python_junit: Path | None) -> None:
     status = subprocess.run(
         ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -71,29 +94,11 @@ def reference(env: dict[str, str], profile_json: Path | None, python_junit: Path
     )
     if status.returncode or status.stdout:
         raise RuntimeError("complete reference requires a clean checkout for wheel provenance")
-    run(["uv", "run", "--no-sync", "python", "scripts/generate_studio_contracts.py"], env=env)
-    run(
-        ["git", "diff", "HEAD", "--exit-code", "--", "web/src/generated/studioContracts.ts"],
-        env=env,
-    )
-    python = ["scripts/full_suite.sh", "--no-memo"]
-    if profile_json is not None:
-        python.extend(["--profile-json", str(profile_json)])
-    if python_junit is not None:
-        python.append(f"--junitxml={python_junit}")
-    run(python, env=env, timeout=420)
-    run(["bun", "run", "test"], cwd=ROOT / "web", env=env)
-    run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
-    run(["bun", "run", "build"], cwd=ROOT / "web", env=env)
+    for command, cwd, timeout in reference_steps(profile_json, python_junit):
+        run(command, cwd=cwd, env=env, timeout=timeout)
 
 
-def affected(
-    base: str,
-    env: dict[str, str],
-    profile_json: Path | None,
-    python_junit: Path | None,
-    include_capabilities: bool,
-) -> None:
+def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None:
     report = selection(base, env)
     print(json.dumps(report, indent=2, sort_keys=True), flush=True)
     python_gate = report["python"]
@@ -104,10 +109,6 @@ def affected(
             python.append("--include-optional")
         if python_gate["scope"] == "selected":
             python.extend(["--affected-tests", *python_gate["tests"]])
-        if profile_json is not None:
-            python.extend(["--profile-json", str(profile_json)])
-        if python_junit is not None:
-            python.append(f"--junitxml={python_junit}")
         run(python, env=env, timeout=420)
     if studio_gate["scope"] == "all":
         run(["bun", "run", "test"], cwd=ROOT / "web", env=env)
@@ -145,8 +146,8 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--base", help="Select changes since this Git commit.")
     mode.add_argument("--reference", action="store_true", help="Run every reference gate.")
-    parser.add_argument("--profile-json", type=Path, help="Write the Python timing profile.")
-    parser.add_argument("--python-junit", type=Path, help="Write the executed Python test cases.")
+    parser.add_argument("--profile-json", type=Path, help="Write the Python timing profile of --reference.")
+    parser.add_argument("--python-junit", type=Path, help="Write the Python test cases --reference executed.")
     parser.add_argument(
         "--include-capabilities",
         action="store_true",
@@ -156,6 +157,8 @@ def main() -> int:
         "--plan", action="store_true", help="Print selection without running gates."
     )
     args = parser.parse_args()
+    if args.base and (args.profile_json or args.python_junit):
+        parser.error("--profile-json and --python-junit apply to --reference")
     if args.reference and args.include_capabilities:
         parser.error(
             "--include-capabilities applies to --base; use full_suite.sh --include-optional for the complete optional suite"
@@ -164,7 +167,13 @@ def main() -> int:
     env.setdefault("FEEDBAX_TEST_NATIVE_THREADS", "1")
     if args.plan:
         report = (
-            {"reference": "complete", "requires_clean_checkout": True}
+            {
+                "reference": [
+                    {"command": command, "cwd": str(cwd.relative_to(ROOT))}
+                    for command, cwd, _ in reference_steps(args.profile_json, args.python_junit)
+                ],
+                "requires_clean_checkout": True,
+            }
             if args.reference
             else selection(args.base, env)
         )
@@ -174,13 +183,7 @@ def main() -> int:
         if args.reference:
             reference(env, args.profile_json, args.python_junit)
         else:
-            affected(
-                args.base,
-                env,
-                args.profile_json,
-                args.python_junit,
-                args.include_capabilities,
-            )
+            affected(args.base, env, args.include_capabilities)
     except (RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"affected gate failed: {exc}", file=sys.stderr)
         return 1

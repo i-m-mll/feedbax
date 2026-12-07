@@ -201,7 +201,7 @@ def test_nonempty_pytest_addopts_disables_green_memo(monkeypatch, tmp_path: Path
     assert not full_suite.has_green_memo(memo_dir, fingerprint)
 
 
-def test_profiles_select_slow_and_optional_categories(tmp_path: Path) -> None:
+def test_profiles_and_affected_groups_select_their_categories(tmp_path: Path) -> None:
     """Exercise pytest's actual default/CLI marker precedence on a tiny corpus."""
     full_suite = load_full_suite_module()
     repo_root = Path(__file__).resolve().parents[1]
@@ -220,29 +220,34 @@ def test_profiles_select_slow_and_optional_categories(tmp_path: Path) -> None:
     (tests / "test_categories.py").write_text("""import pytest
 
 def test_core(): pass
+@pytest.mark.round("A process starts.")
+def test_round(): pass
 @pytest.mark.slow
 def test_slow(): pass
 @pytest.mark.optional_mjx
 def test_mjx(): pass
 @pytest.mark.optional_mjx
-@pytest.mark.slow
-def test_mjx_slow(): pass
+@pytest.mark.round("A process starts.")
+def test_mjx_round(): pass
 """)
-    core = {"test_core", "test_slow"}
-    mjx = {"test_mjx", "test_mjx_slow"}
+    core = {"test_core", "test_round", "test_slow"}
+    mjx = {"test_mjx", "test_mjx_round"}
     cases = {
-        None: {"test_core"},
-        "core": core,
-        "mjx": core | mjx,
-        "all": core | mjx,
+        (None, None): {"test_core"},
+        ("core", None): core,
+        ("mjx", None): core | mjx,
+        ("all", None): core | mjx,
+        ("core", "in-process"): {"test_core"},
+        ("core", "real-process"): {"test_round"},
+        ("all", "real-process"): {"test_round", "test_mjx_round"},
     }
     collection = ["--collect-only", "-q", "-p", "xdist.plugin"]
-    for profile, expected in cases.items():
+    for (profile, group), expected in cases.items():
         command = (
             [sys.executable, "-m", "pytest", "tests", "-n", "0", *collection]
             if profile is None
             else full_suite.pytest_command(
-                collection, suite_profile=profile, runner_args=["-n", "0"]
+                collection, suite_profile=profile, runner_args=["-n", "0"], group=group
             )
         )
         result = subprocess.run(
@@ -260,7 +265,7 @@ def test_mjx_slow(): pass
             for line in result.stdout.splitlines()
             if line.startswith("tests/test_categories.py::")
         }
-        assert selected == expected, profile
+        assert selected == expected, (profile, group)
 
 
 def test_tracked_change_disables_memo_recording(monkeypatch, tmp_path: Path) -> None:
