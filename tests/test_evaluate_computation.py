@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from feedbax._frozen_json import thaw_json
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.computation_validity import ComputationDifferent, ComputationEqual, EvaluatePrefix
@@ -301,7 +302,7 @@ def test_measures_share_post_step_velocity_and_record_its_origin_once(tmp_path):
     from feedbax.persistence.evaluation_trial_records import RecordedTrialLayout, read_trial_record
 
     project = load_shipped_projects()["point-mass-reaching"]
-    raw = project.documents["point-mass"].payload
+    raw = thaw_json(project.documents["point-mass"].payload)
     raw["ports"]["outputs"] = {
         name: {"label": name, "type": {}} for name in ("velocity", "effector")
     }

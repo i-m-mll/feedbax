@@ -146,7 +146,7 @@ class RequestDocumentMemo:
         self, spec: RequestSpec, name: str, projection: Any, digest: str, data: bytes
     ) -> None:
         self._entries[type(spec), name] = _FactoredDocument(
-            deepcopy(getattr(spec, name)), projection, digest, data
+            getattr(spec, name), projection, digest, data
         )
 
 
@@ -383,7 +383,7 @@ def encode_request(
     if trial_documents is not None and trial is None:
         assert document_memo is not None
         inline = projection["trial_documents"]
-        document_memo._inline_trial = deepcopy(trial_documents), _InlineTrialDocuments(
+        document_memo._inline_trial = trial_documents, _InlineTrialDocuments(
             _dump_canonical_json_v2(inline), _encoded_train_task({"trial_documents": inline}),
         )
     return encoded

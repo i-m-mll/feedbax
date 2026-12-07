@@ -32,6 +32,7 @@ from feedbax.project_folder import SavedPlanMemo, compile_saved_project
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
+from tests.support.documents import editing
 from tests.test_project_analyze_plan import _operations, _project
 
 
@@ -103,7 +104,8 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
 
 def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path):
     project = _report_project()
-    project.documents["velocity-report"].payload["blocks"] = []
+    with editing(project, "velocity-report") as report:
+        report["blocks"] = []
     for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
         path = tmp_path / "reach" / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -155,9 +157,8 @@ def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
     operations = _operations()
     memo = ProjectPlanMemo()
     initial = _compile(project, operations, memo)
-    project.documents["velocity-report"].payload["blocks"][0]["markdown"] += (
-        "\n\nThe reset sample is included."
-    )
+    with editing(project, "velocity-report") as report:
+        report["blocks"][0]["markdown"] += "\n\nThe reset sample is included."
     text_edit = _compile(project, operations, memo)
     assert text_edit == _compile(project, operations)
     assert {
@@ -166,7 +167,8 @@ def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
         if change.state != "unchanged"
     } == {_REPORT: ElementChange("changed", "payload.blocks.0.markdown")}
 
-    project.documents["velocity-figure"].payload["theme"] = "plotly_dark"
+    with editing(project, "velocity-figure") as figure:
+        figure["theme"] = "plotly_dark"
     figure_edit = _compile(project, operations, memo)
     assert figure_edit == _compile(project, operations)
     assert {
@@ -183,15 +185,16 @@ def test_second_figure_edit_and_analyze_sibling_diagnostic_keep_precise_authorit
     project = _report_project()
     operations = _operations()
     memo = ProjectPlanMemo()
-    analysis = project.documents["velocity-analysis"].payload
-    alternate = deepcopy(analysis["views"]["profile"])
-    alternate["figure"] = {"document": "alternate-figure"}
-    analysis["views"]["alternate"] = alternate
-    project.documents["alternate-figure"] = deepcopy(project.documents["velocity-figure"])
-    unrelated = deepcopy(analysis["operations"]["align"])
-    unrelated["params"]["target"] = 3
-    analysis["operations"]["unrelated"] = unrelated
-    project.documents["velocity-report"].payload["blocks"].append({"figure": "other"})
+    with editing(project, "velocity-analysis") as analysis:
+        alternate = deepcopy(analysis["views"]["profile"])
+        alternate["figure"] = {"document": "alternate-figure"}
+        analysis["views"]["alternate"] = alternate
+        unrelated = deepcopy(analysis["operations"]["align"])
+        unrelated["params"]["target"] = 3
+        analysis["operations"]["unrelated"] = unrelated
+    project.documents["alternate-figure"] = project.documents["velocity-figure"]
+    with editing(project, "velocity-report") as report:
+        report["blocks"].append({"figure": "other"})
     project.steps["report"].inputs["other"] = StepReference(
         step="analyze", element="alternate", product="figure"
     )
@@ -199,7 +202,8 @@ def test_second_figure_edit_and_analyze_sibling_diagnostic_keep_precise_authorit
     assert [item.element for item in original.diagnostics] == ["unrelated"]
     assert _report_run(original).inputs.keys() == {"velocity_summary", "other"}
 
-    project.documents["alternate-figure"].payload["theme"] = "plotly_dark"
+    with editing(project, "alternate-figure") as figure:
+        figure["theme"] = "plotly_dark"
     revised = _compile(project, operations, memo)
     assert revised == _compile(project, operations)
     old, new = _report_run(original), _report_run(revised)
@@ -215,13 +219,14 @@ def test_completeness_is_per_request_and_repeated_placements_share_one_binding()
     project = _report_project()
     operations = _operations()
     initial = _compile(project, operations)
-    document = project.documents["velocity-report"].payload
-    document["completeness"] = "allow_omissions"
+    with editing(project, "velocity-report") as document:
+        document["completeness"] = "allow_omissions"
     policy_edit = _compile(project, operations)
     assert diff_plan_requests(initial, policy_edit)[_REPORT] == ElementChange(
         "changed", "payload.completeness"
     )
-    document["blocks"].append({"figure": "velocity_summary", "caption": "Again"})
+    with editing(project, "velocity-report") as document:
+        document["blocks"].append({"figure": "velocity_summary", "caption": "Again"})
     allowed = _compile(project, operations)
     run = _report_run(allowed)
     request = decode_request(allowed.requests[run.request_id], allowed.documents.__getitem__)
@@ -306,20 +311,22 @@ def test_wrong_or_ambiguous_figure_ref_is_refused_and_text_report_needs_no_regis
     assert request.kind == "report" and request.inputs == {}
 
 
-def _summary_table(project):
-    analysis = project.documents["velocity-analysis"].payload
-    view = {
-        "label": "Summary table",
-        "table": {"rows": ["condition"], "columns": [{"value": "condition"}, {"value": "mean"}]},
-        "inputs": {"summary": {"element": "summarize", "product": "summary"}},
-    }
-    analysis["views"]["values"] = view
-    return view["table"]
+def _summary_table(project, table):
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["views"]["values"] = {
+            "label": "Summary table",
+            "table": table,
+            "inputs": {"summary": {"element": "summarize", "product": "summary"}},
+        }
+
+
+_TABLE = {"rows": ["condition"], "columns": [{"value": "condition"}, {"value": "mean"}]}
 
 
 def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
     project = _report_project()
-    table = _summary_table(project)
+    table = deepcopy(_TABLE)
+    _summary_table(project, table)
     operations = _operations()
     missing = _compile(project, operations)
     (problem,) = missing.diagnostics
@@ -330,12 +337,14 @@ def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
     assert _PROFILE in missing.elements
     table["select"] = {"checkpoint": {"index": 0}}
     table["columns"][1]["value"] = {"variable": "mean", "select": {"state_time": {"index": 1}}}
+    _summary_table(project, table)
     selected = _compile(project, operations)
     assert not selected.diagnostics
     assert selected.elements[key].outputs == {"table": TablePort()}
     table["rows"] = ["condition", "checkpoint", "state_time"]
     table.pop("select")
     table["columns"][1]["value"] = "mean"
+    _summary_table(project, table)
     expanded = _compile(project, operations)
     assert not expanded.diagnostics
     assert key in expanded.elements
@@ -343,9 +352,10 @@ def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
 
 def test_table_format_requires_a_floating_point_field():
     project = _report_project()
-    table = _summary_table(project)
-    table["rows"] = ["condition", "checkpoint", "state_time"]
-    table["columns"] = [{"value": "count", "format": ".2f"}]
+    _summary_table(project, {
+        "rows": ["condition", "checkpoint", "state_time"],
+        "columns": [{"value": "count", "format": ".2f"}],
+    })
     plan = _compile(project, _operations())
     (problem,) = plan.diagnostics
     assert problem.path == "payload.views.values.table.columns.0.format"
@@ -356,12 +366,12 @@ def test_table_format_requires_a_floating_point_field():
 @pytest.mark.parametrize("role_collision", [False, True], ids=["figure-product", "shared-role"])
 def test_report_table_refuses_figures_at_the_block(role_collision):
     project = _report_project()
-    report = project.documents["velocity-report"].payload
     role = "velocity_summary"
-    if not role_collision:
-        report["blocks"] = [{"markdown": "Text before the table."}]
-    index = len(report["blocks"])
-    report["blocks"].append({"table": role})
+    with editing(project, "velocity-report") as report:
+        if not role_collision:
+            report["blocks"] = [{"markdown": "Text before the table."}]
+        index = len(report["blocks"])
+        report["blocks"].append({"table": role})
     plan = _compile(project, _operations())
     (problem,) = plan.diagnostics
     assert problem.step == "report"
@@ -419,7 +429,9 @@ def test_analyze_edit_only_lowers_the_edited_steps_rows(compile_forty_step_proje
     monkeypatch.setattr(project_plan._Compiler, "lower_analyze_row", count)
     edited = project.documents["edited-analysis"]
     assert isinstance(edited, BasedDocument)
-    edited.differences["/operations/summarize/params/bounds_scale"] = SetDocumentValue(value=2.0)
+    project.documents["edited-analysis"] = edited.model_copy(update={"differences": {
+        **edited.differences, "/operations/summarize/params/bounds_scale": SetDocumentValue(value=2.0),
+    }})
     text = save()
     key = RunKey("default", "analyze-0", "default")
     revised = read(text, key)

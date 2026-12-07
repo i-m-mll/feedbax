@@ -166,7 +166,7 @@ def resolve_evaluation_variant(
                 continue
             if parts[0] != "graph":
                 raise ValueError("expected an addressed model or task patch")
-            current, raw, owners = graph, graph_payload, []
+            current, raw, owners = graph, payload["graph"], []
             offset = 1
             while parts[offset:offset + 1] == ["subgraphs"] and len(parts) > offset + 1:
                 name = parts[offset + 1]

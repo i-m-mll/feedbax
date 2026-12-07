@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider, ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
@@ -107,7 +108,7 @@ def authored_document_input(
         if document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
             raise ValueError("Initial model input requires a Model document")
         return InitialModelSource(
-            document=StoredModelDocument.model_validate(document.payload).lower(components), seed=reference.seed,
+            document=read_payload(StoredModelDocument, document.payload).lower(components), seed=reference.seed,
         )
     if isinstance(reference, LoadedModelReference):
         from feedbax.contracts.project import LoadedModelDocument
@@ -118,9 +119,9 @@ def authored_document_input(
     if isinstance(reference, ObjectiveDocumentReference):
         if document.schema_id != STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
             raise ValueError("Objective input requires an Objective document")
-        return StoredObjectiveDocument.model_validate(document.payload).lower()
+        return read_payload(StoredObjectiveDocument, document.payload).lower()
     if document.schema_id == STORED_TASK_DOCUMENT_SCHEMA_ID:
-        return StoredTaskDocument.model_validate(document.payload).lower()
+        return read_payload(StoredTaskDocument, document.payload).lower()
     if document.schema_id == PYTHON_TASK_SCHEMA_ID:
         from feedbax.tasks.registry import resolve_python_task_instance
 

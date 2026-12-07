@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from feedbax._frozen_json import thaw_json
 from feedbax.application.project_parsimony import restated_default_advice
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelTime
@@ -283,7 +284,7 @@ def test_editing_the_base_for_its_remaining_reader_preserves_an_unselected_copy(
     project = _Project(tmp_path, data)
     with project.client:
         prior = project.ids()
-        original = project.composed("model")
+        original = thaw_json(project.composed("model"))
         based = project.project().documents["model-2"]
         result = project.edit(_mass(3.0), step="other")
         assert not result["created"]
@@ -320,7 +321,7 @@ def test_an_evaluation_edit_with_its_subject_chosen_is_written_to_the_subjects_d
     project = _Project(tmp_path, _data())
     with project.client:
         prior = project.ids()
-        original = project.composed("model")
+        original = thaw_json(project.composed("model"))
         result = project.edit(_mass(2.0), step="check", chosen=("fee",))
         assert result["created"] == []
         assert set(project.project().documents) == set(_data()["documents"])
@@ -617,7 +618,7 @@ def test_invalid_swept_field_edits_the_active_member_and_marks_its_axis(tmp_path
     project = _Project(tmp_path, data)
 
     with project.client:
-        original = project.composed("model")
+        original = thaw_json(project.composed("model"))
         revision = project.snapshot()["revision"]
         before = project.plan()
         assert len(before.runs) == 3 and all(not row.problems for row in before.runs)

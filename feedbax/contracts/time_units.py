@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import LiteralValue
 
@@ -14,7 +14,7 @@ TimeUnit = Literal["s", "st"]
 TimeUse = Literal["constant", "length", "offset"]
 
 
-class TimeValue(StrictModel):
+class TimeValue(SharedModel):
     """A time in the authored unit. An offset may be zero or negative."""
 
     value: Annotated[float, Field(allow_inf_nan=False)]

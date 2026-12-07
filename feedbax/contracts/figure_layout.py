@@ -5,14 +5,14 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 
 
 DATA_DERIVED_AXIS_RANGE_SCHEMA_ID = "feedbax.spec.data_derived_axis_range"
 DATA_DERIVED_AXIS_RANGE_SCHEMA_VERSION = "feedbax.spec.data_derived_axis_range.v1"
 
 
-class AxisLabels(StrictModel):
+class AxisLabels(SharedModel):
     """Per-panel axis label overrides. Cartesian panels accept x and y."""
 
     x: str | None = None
@@ -20,7 +20,7 @@ class AxisLabels(StrictModel):
     z: str | None = None
 
 
-class DataDerivedAxisRange(StrictModel):
+class DataDerivedAxisRange(SharedModel):
     """One rendered-data range shared by a named group of panel axes."""
 
     schema_id: str = DATA_DERIVED_AXIS_RANGE_SCHEMA_ID
@@ -43,7 +43,7 @@ class DataDerivedAxisRange(StrictModel):
         return self
 
 
-class PanelAxis(StrictModel):
+class PanelAxis(SharedModel):
     """Declarative settings for one panel axis."""
 
     type: Literal["linear", "log"] | None = None
@@ -75,7 +75,7 @@ class PanelAxis(StrictModel):
         return self
 
 
-class ComparisonGridParams(StrictModel):
+class ComparisonGridParams(SharedModel):
     """Defaults for panel population."""
 
     shared_xaxes: bool | str = False
@@ -84,7 +84,7 @@ class ComparisonGridParams(StrictModel):
     vertical_spacing: float | None = None
 
 
-class FigureMarginParams(StrictModel):
+class FigureMarginParams(SharedModel):
     """Optional Plotly figure margins."""
 
     l: float | None = None  # noqa: E741 - Plotly's public margin key is "l".
@@ -95,7 +95,7 @@ class FigureMarginParams(StrictModel):
     autoexpand: bool | None = None
 
 
-class FigureView(StrictModel):
+class FigureView(SharedModel):
     """Presentation settings for the whole figure."""
 
     width: int | None = None

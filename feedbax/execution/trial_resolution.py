@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 
 import jax
 import numpy as np
-from pydantic import BaseModel
 from pydantic_core import to_json
 
 from feedbax._recent import Recent
@@ -33,6 +32,7 @@ from feedbax.compiler.model_signals import (
 from feedbax.compiler.resolution import ParameterResolutionError, ParameterResolutionErrors
 from feedbax.contracts.retained_state import RetainedStateField, RetainedStateLayout
 from feedbax.contracts.graph import GraphSpec
+from feedbax.contracts.identity import content_digest, optional_digest
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider
 from feedbax.contracts.expression_values import Level, Problem, ProblemCode, ScopedValue, Site, ValueBase, ValueType
@@ -52,7 +52,7 @@ from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.objectives.document import ObjectiveDocument, ObjectiveExecutor, ObjectiveUse, compile_objective
 from feedbax.runtime.graph import GraphTraceRequest, InitialOrderError
 from feedbax.execution.trial_execution import TrialExecution, TrialModelOutput
-from feedbax.tasks.document import DocumentTask, TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
+from feedbax.tasks.document import TaskDocument, TrialSource, bind_task_inputs, compile_task, delay_initial_problems
 from feedbax.tasks.registry import (
     PythonTaskRegistry,
     PythonTaskTemplate,
@@ -347,7 +347,7 @@ PAIRS: Recent[tuple, TrialPair | tuple[Problem, ...]] = Recent(64)
 
 
 class TrialPairs:
-    """One compile's pairing of Models and Tasks. Each caller receives its own copy of what it could change.
+    """One compile's pairing of Models and Tasks. A pair is shared by every caller and never changed.
 
     A pair is kept in `PAIRS` for every compile; the constants a compile evaluates are kept for that compile.
     """
@@ -382,49 +382,14 @@ class TrialPairs:
         if isinstance(task, PythonTaskSelection):
             return paired()
         key = (
-            components, functions, *map(_content, (model, task, graph_override)),
+            components, functions, content_digest(model), content_digest(task), optional_digest(graph_override),
             to_json((input_bindings or {}, task_labels)), nominal, keyed_root_ports, input_driver,
             jax.config.jax_enable_x64,
         )
         if (kept := PAIRS.get(key)) is None:
-            pair = paired()
-            PAIRS.put(key, _separate(pair))
-            return pair
-        return _separate(kept)
-
-
-def _content(value: BaseModel | None) -> bytes | None:
-    """A document's values and which of them are set. A collection that started as a default can change without being set."""
-    return None if value is None else to_json(
-        [value.model_dump(round_trip=True, exclude_unset=unset) for unset in (False, True)], inf_nan_mode="constants",
-    )
-
-
-def _separate(pair: TrialPair | tuple[Problem, ...]) -> TrialPair | tuple[Problem, ...]:
-    """Copy the documents and collections of a pair that are not frozen or read-only."""
-    if isinstance(pair, tuple):
-        return pair
-    task = pair.task
-    assert isinstance(task, DocumentTask)
-    rows = task.validation_rows
-    return replace(
-        pair,
-        lowered=replace(
-            pair.lowered, graph=pair.lowered.graph.model_copy(deep=True), origins=dict(pair.lowered.origins),
-            task=None if pair.lowered.task is None else pair.lowered.task.model_copy(deep=True),
-        ),
-        prototypes=dict(pair.prototypes),
-        task_source=pair.task_source.model_copy(deep=True),
-        task=replace(
-            task,
-            validation_rows=rows._replace(variables=dict(rows.variables), epoch_steps=dict(rows.epoch_steps)),
-            condition_families=dict(task.condition_families),
-            paired_trial_ids=None if task.paired_trial_ids is None else dict(task.paired_trial_ids),
-            interface=replace(task.interface, set_choices=tuple(
-                (name, choices.model_copy(deep=True)) for name, choices in task.interface.set_choices
-            )),
-        ),
-    )
+            kept = paired()
+            PAIRS.put(key, kept)
+        return kept
 
 
 def _trial_step_problems(

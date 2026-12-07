@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+
+from feedbax._frozen_json import freeze_json
 
 from feedbax.contracts.figure_document import FigureDocument
 from feedbax.contracts.model_address import ModelAddress
@@ -16,6 +18,10 @@ from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TableDocument
 from feedbax.contracts.training import TrialDocuments as TrialDocuments
 from feedbax.plugins.declarations import validate_declaration_key
+
+
+SharedSettings = Annotated[dict[str, JsonValue], AfterValidator(freeze_json)]
+"""Method settings, read-only: a request spec is shared by every reader, and a change builds a new spec."""
 
 
 class NumericalSettings(BaseModel):
@@ -76,7 +82,7 @@ class DocumentTrainingRequestSpec(RequestSpec):
 
     trial_documents: TrialDocuments
     method: str
-    settings: dict[str, JsonValue]
+    settings: SharedSettings
     training_config: DocumentTrainingConfig
     seed: int | None = Field(default=None, strict=True, ge=0, lt=2**32)
     checkpoint_initialization: Literal["initialize_from"] | TrainContinuation | None = None
@@ -119,7 +125,7 @@ class SynthesisRequestSpec(RequestSpec):
 
     trial_documents: TrialDocuments
     method: str
-    settings: dict[str, JsonValue]
+    settings: SharedSettings
     target: ModelAddress = ModelAddress.at_stored_path(())
     numerical_settings: NumericalSettings = NumericalSettings(floating_point_bits=64)
 

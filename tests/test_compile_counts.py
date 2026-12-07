@@ -48,3 +48,49 @@ def test_count_projects_compile_cleanly_with_one_row_per_shared_input_value():
     branched = compile_project(branching())
     assert not branched.diagnostics
     assert {row.key.step for row in branched.rows} == {*CHAIN, "wide", *(step for branch in BRANCHES for step in branch)}
+
+
+def test_every_work_stamp_is_data(monkeypatch):
+    """Caught: a step's stamp holding a function, registry or compiler, which no digest or kept entry can name.
+
+    The registries and compiler code are named once, by `compiler_authority`; a stamp holds only values.
+    """
+    import io
+    import pickle
+    from dataclasses import is_dataclass
+    from types import MappingProxyType
+
+    from feedbax.planner import project_plan
+    from feedbax.planner.compile_counts import _PLAIN
+
+    held: list[str] = []
+
+    class _Stamp(pickle.Pickler):
+        def persistent_id(self, value: object) -> int | None:
+            if isinstance(value, type):
+                return id(value)
+            if isinstance(value, _PLAIN) or is_dataclass(value):
+                return None
+            held.append(type(value).__qualname__)
+            return id(value)
+
+        def reducer_override(self, value: object):
+            if isinstance(value, MappingProxyType):
+                return dict, (dict(value),)
+            return NotImplemented
+
+    work = project_plan._work
+    stamps = 0
+
+    def stamped(previous, current, key, stamp, inputs, compute):
+        nonlocal stamps
+        stamps += 1
+        _Stamp(io.BytesIO(), protocol=pickle.HIGHEST_PROTOCOL).dump(stamp)
+        return work(previous, current, key, stamp, inputs, compute)
+
+    monkeypatch.setattr(project_plan, "_work", stamped)
+    for project in (shared_rows(2), branching()):
+        memo = project_plan.ProjectPlanMemo()
+        for _ in range(2):
+            compile_project(project, memo=memo)
+    assert stamps and not held

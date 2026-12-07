@@ -435,3 +435,37 @@ def _unordered(structure: dict) -> dict:
         "revision": structure["revision"], "rows": items(structure["rows"]),
         "window_map": {name: items(value) for name, value in structure["window_map"].items()},
     }
+
+
+_SHARED_DOCUMENT_WORK = (
+    "feedbax.contracts.stored_model:StoredModelDocument.lower",
+    "feedbax.contracts.task_document:StoredTaskDocument.lower",
+    "feedbax.contracts.objective_document:StoredObjectiveDocument.lower",
+    "feedbax.contracts.figure_document:StoredFigureDocument.lower",
+    "feedbax.contracts.stored_members:project_member",
+    "feedbax.contracts.project:check_typed_payload",
+    "feedbax.contracts.project:apply_differences",
+)
+
+
+def _compile_cold(rows: int, forget: Callable[[], None], *derivations: str):
+    forget()
+    project = shared_rows(rows)
+    with counting(*derivations) as counts:
+        assert not compile_project(project).diagnostics
+    return counts
+
+
+def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_the_rows(first_compile):
+    """Caught: a Model, Task, Objective or Analysis that every row uses validated, lowered or composed again per row."""
+    small, large = (_compile_cold(rows, first_compile, *_SHARED_DOCUMENT_WORK) for rows in (2, 4))
+    assert {name: count.calls for name, count in large.derivations.items()} == {
+        name: count.calls for name, count in small.derivations.items()
+    }
+
+
+def test_a_compile_deep_copies_nothing(first_compile):
+    """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
+    compile_project(shared_rows(1))  # Builds the application's registries, which a compile does not repeat.
+    counts = _compile_cold(2, first_compile)
+    assert (counts.deepcopies, counts.deep_model_copies) == (0, 0)
