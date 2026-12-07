@@ -54,7 +54,7 @@ set -euo pipefail
 umask 077
 key="${FEEDBAX_BOOT_SSH_KEY:-}"
 unset FEEDBAX_BOOT_SSH_KEY LD_LIBRARY_PATH
-"${@:4}"
+"${@:6}"
 unset RUNPOD_API_KEY
 printf '%s\n' 'RunPod venue cutoff guard armed.' >&2
 hold_for_guard() {
@@ -74,9 +74,14 @@ public="$algorithm $blob"
 test "$public" = "$1"
 mv -f -- "$temporary" "$2/ssh_host_ed25519_key"
 printf '%s\n' "$public" >"$2/ssh_host_ed25519_key.pub"
+mkdir -p -- "$4"
+printf '%s\n' "$3" >>"$4/authorized_keys"
+chmod 600 "$4/authorized_keys"
 trap - EXIT ERR
 printf '%s\n' 'RunPod pinned SSH host key installed.' >&2
-exec "$3"
+# The image's start.sh starts sshd only when PUBLIC_KEY is set; an account may register none.
+export PUBLIC_KEY="${PUBLIC_KEY:-$3}"
+exec "$5"
 """
 _GPU_PROBE = "nvidia-smi --query-gpu=name,driver_version,compute_cap,uuid --format=csv,noheader"
 
@@ -223,17 +228,44 @@ def _secret_resource(body: Mapping[str, object]) -> ProviderResource:
     return ProviderResource(id=_identity(body.get("id")), intent=intent if owned else None, kind="secret")
 
 
+def _generate_ed25519(key: Path, purpose: str) -> str:
+    result = _run_command(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key)],
+        timeout_seconds=5,
+    )
+    if result.returncode:
+        raise SessionError(f"Could not generate {purpose}.")
+    return " ".join(key.with_suffix(".pub").read_text(encoding="ascii").split()[:2])
+
+
 def _fresh_boot_host_key() -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="feedbax-ssh-key-") as directory:
         key = Path(directory) / "host"
-        result = _run_command(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key)],
-            timeout_seconds=5,
-        )
-        if result.returncode:
-            raise SessionError("Could not generate an ephemeral RunPod host key.")
-        public = " ".join(key.with_suffix(".pub").read_text(encoding="ascii").split()[:2])
+        public = _generate_ed25519(key, "an ephemeral RunPod host key")
         return base64.b64encode(key.read_bytes()).decode("ascii"), public
+
+
+@dataclass(frozen=True)
+class SshIdentity:
+    """Feedbax's own client key, installed into each pod by its boot command."""
+
+    private_key: Path
+    public_key: str
+
+    @classmethod
+    def ensure(cls, directory: Path) -> SshIdentity:
+        """Read the identity kept in ``directory``, generating it on first need."""
+        directory = private_directory(directory)
+        key = directory / "id_ed25519"
+        if not key.is_file():
+            with tempfile.TemporaryDirectory(prefix=".generating-", dir=directory) as scratch:
+                fresh = Path(scratch) / key.name
+                _generate_ed25519(fresh, "the Feedbax SSH identity")
+                fresh.with_suffix(".pub").replace(key.with_suffix(".pub"))
+                fresh.replace(key)
+            sync_directory(directory)
+        public = " ".join(key.with_suffix(".pub").read_text(encoding="ascii").split()[:2])
+        return cls(key, public)
 
 
 def _rate_within_cap(rate: object, cap_microusd: int) -> TypeGuard[int | float]:
@@ -251,14 +283,14 @@ class RunPodAcquisition:
     target = "runpod"
 
     def __init__(
-        self, root: Path, transport: RunPodTransport, *, api_key: str, ssh_key_path: Path,
+        self, root: Path, transport: RunPodTransport, *, api_key: str, identity: SshIdentity,
         running_cutoff: RunPodRunningCutoff | None = None, ssh_executable: str = "ssh",
     ) -> None:
         self.root = private_directory(root.resolve())
         sync_directory(self.root.parent)
         self.transport = transport
         self._api_key = SecretStr(api_key)
-        self._ssh_key_path = ssh_key_path
+        self._identity = identity
         self._running_cutoff = running_cutoff
         self._ssh_executable = ssh_executable
 
@@ -429,8 +461,7 @@ class RunPodAcquisition:
             "observed_at_ms": _epoch_ms(),
         }
 
-    @staticmethod
-    def _pod_body(state: _Intent, config: RunPodResources) -> JsonObject:
+    def _pod_body(self, state: _Intent, config: RunPodResources) -> JsonObject:
         secret = _secret_metadata(state.launch.intent)["name"]
         exact: JsonObject = {
             "name": state.launch.intent, "image": config.image, "cloud": "SECURE",
@@ -440,7 +471,8 @@ class RunPodAcquisition:
             "ports": ["22/tcp"], "startSsh": True,
             "env": {_BOOT_KEY: "{{ RUNPOD_SECRET_" + secret + " }}"},
             "entrypoint": ["/bin/bash", "-c", _BOOT_COMMAND, "feedbax-host-key",
-                           state.public_key, "/etc/ssh", "/start.sh", *_absolute_command(state.cutoff.boot_argv)],
+                           state.public_key, "/etc/ssh", self._identity.public_key, "/root/.ssh", "/start.sh",
+                           *_absolute_command(state.cutoff.boot_argv)],
             "cmd": [],
         }
         protected = exact.keys() | {
@@ -801,7 +833,7 @@ class RunPodAcquisition:
         ):
             raise SessionOpeningFailed("RunPod venue differs from the authorized exact CUDA placement.")
         transport = SubprocessRunPodTransport(
-            ssh_host=ip, ssh_port=port, ssh_key_path=self._ssh_key_path,
+            ssh_host=ip, ssh_port=port, ssh_key_path=self._identity.private_key,
             strict_ssh_host_key=True, ssh_known_hosts_path=str(self.root / f"{resource.intent}.known-hosts"),
             ssh_boot_public_key=state.public_key, ssh_executable=self._ssh_executable,
         )

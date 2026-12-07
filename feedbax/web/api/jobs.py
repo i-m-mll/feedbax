@@ -41,6 +41,11 @@ from feedbax.contracts.jobs import (
     StudioPlanStructure,
     StudioSavedTrainRuns,
     StudioSpendingChange,
+    RunPodAccountCandidate,
+    RunPodAccountConnect,
+    RunPodAccountOutcome,
+    RunPodAccountProblem,
+    RunPodConnectMethod,
     StudioStepTrials,
 )
 from feedbax.contracts.project import Sha256
@@ -475,6 +480,33 @@ def change_machine_spending(body: StudioSpendingChange, request: Request) -> Non
     """Change how machine spending is approved; the owner confirms with Touch ID."""
     try:
         _remote_runs(request).change_spending(body)
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/runpod-account/check")
+def check_runpod_account(
+    body: RunPodConnectMethod, request: Request,
+) -> RunPodAccountCandidate | RunPodAccountProblem:
+    """Read the RunPod account a connect method reaches; nothing is kept until it is connected."""
+    try:
+        return _remote_runs(request).check_runpod_account(body)
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/runpod-account/connect")
+def connect_runpod_account(body: RunPodAccountConnect, request: Request) -> RunPodAccountOutcome:
+    try:
+        return _remote_runs(request).connect_runpod_account(body.candidate)
+    except (JobConflict, SessionError) as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+
+
+@router.post("/runpod-account/disconnect")
+def disconnect_runpod_account(request: Request) -> RunPodAccountOutcome:
+    try:
+        return _remote_runs(request).disconnect_runpod_account()
     except (JobConflict, SessionError) as exc:
         raise HTTPException(409, detail=str(exc)) from exc
 

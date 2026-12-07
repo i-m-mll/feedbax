@@ -348,6 +348,10 @@ def test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited
         assert compiled_sources() <= {edited}
 
 
+def _no_authorization(*_):
+    raise AssertionError("The fixture service opens no machine.")
+
+
 def _serve_fixture(root: Path, uv: Path) -> None:
     import asyncio
 
@@ -355,6 +359,7 @@ def _serve_fixture(root: Path, uv: Path) -> None:
     from feedbax.desktop import remote_runs
     from feedbax.desktop.__main__ import _serve
     from feedbax.desktop.control import bind_studio
+    from feedbax.web.services.remote_runs import StudioRemoteRuns
 
     contents = Path(sys.executable).resolve().parent.parent
     release = SimpleNamespace(
@@ -365,7 +370,7 @@ def _serve_fixture(root: Path, uv: Path) -> None:
         document={"source_commit": "fixture", "dependency_manifest_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
     )
     revision.assert_feedbax_revision_exact = lambda _: "fixture"
-    remote_runs.load_remote_runs = lambda *_: None
+    remote_runs.load_remote_runs = lambda *_: StudioRemoteRuns((), (), attest=_no_authorization)
     paths = AppPaths.resolve(instance_root=root)
     paths.configure_studio()
     os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(contents)

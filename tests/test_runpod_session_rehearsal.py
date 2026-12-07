@@ -33,7 +33,7 @@ from feedbax.orchestration.repo_tree import snapshot_tree_identity
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, SshIdentity
 from feedbax.orchestration.session import KeepOpen, SessionDriver, SessionError, SessionRequest
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -52,7 +52,7 @@ from tests.support.hang import HANG_SECONDS
 
 
 
-def _loopback_ssh(path, *, gate, lost_reply, trace, resources, login):
+def _loopback_ssh(path, *, gate, lost_reply, trace, resources, login, authorized):
     path.write_text(f"""#!{sys.executable}
 import os
 from pathlib import Path
@@ -70,6 +70,9 @@ else:
     assert arguments[position - 2:position] == ["-l", "root"]
     options = arguments[:position - 2]
 assert "StrictHostKeyChecking=yes" in options and "IdentitiesOnly=yes" in options and "2222" in options
+identity = options[options.index("-i") + 1]
+offered = subprocess.run(["ssh-keygen", "-y", "-f", identity], capture_output=True, text=True, check=True).stdout
+assert " ".join(offered.split()[:2]) in Path({str(authorized)!r}).read_text().splitlines()
 forwarded = shlex.split(" ".join(arguments[position + 1:]))
 with open({str(trace)!r}, "a") as log:
     log.write(("rsync" if "--server" in forwarded else " ".join(forwarded[:3])) + "\\n")
@@ -125,7 +128,8 @@ def native_execution(tmp_path):
     )
     gate, trace = tmp_path / "sshd-link-down", tmp_path / "ssh.trace"
     ssh, lost_reply = tmp_path / "injected-ssh", tmp_path / "lost-admission-reply"
-    _loopback_ssh(ssh, gate=gate, lost_reply=lost_reply, trace=trace, resources=resources, login=login)
+    _loopback_ssh(ssh, gate=gate, lost_reply=lost_reply, trace=trace, resources=resources, login=login,
+                  authorized=fake.login_ssh / "authorized_keys")
     uv = shutil.which("uv")
     assert uv is not None
     uv_version = subprocess.check_output([uv, "--version"], text=True, timeout=HANG_SECONDS).split()[1]
@@ -141,7 +145,7 @@ def native_execution(tmp_path):
     with fake.serve_scoped() as origin:
         acquisition = RunPodAcquisition(
             controller / "provider", SubprocessRunPodTransport(http_transport=httpx.MockTransport(fake.handle)),
-            api_key=ACCOUNT_KEY, ssh_key_path=tmp_path / "unused-client-key",
+            api_key=ACCOUNT_KEY, identity=SshIdentity.ensure(tmp_path / "control" / "ssh"),
             running_cutoff=NativeRunPodCutoff(str(workspace), sys._base_executable, _test_origin=origin),
             ssh_executable=str(ssh),
         )

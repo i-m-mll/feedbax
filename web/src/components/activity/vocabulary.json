@@ -645,7 +645,16 @@
     "spent": "Spent",
     "heldSpending": "Held",
     "budgetEnds": "Ends",
-    "applySpending": "Approve"
+    "applySpending": "Approve",
+    "runpodAccount": "RunPod account",
+    "accountEmail": "Email",
+    "accountBalance": "Balance",
+    "apiKey": "API key",
+    "openRunPodKeys": "Open RunPod",
+    "checkAccount": "Check",
+    "connectAccount": "Connect",
+    "disconnectAccount": "Disconnect",
+    "budgetEnded": "Ended"
   },
   "help": {
     "accept": "Keeps the selected results despite code changes since they were made, with a reason you give.",
@@ -1097,7 +1106,16 @@
     "spent": "What finished machines cost: the provider's billing where it reports it, else billed time at the hourly rate.",
     "heldSpending": "The cost ceilings of machines still running under the budget.",
     "budgetEnds": "After this time, each machine quote needs Touch ID again.",
-    "applySpending": "Asks for Touch ID, then changes how machine spending is approved."
+    "applySpending": "Asks for Touch ID, then changes how machine spending is approved.",
+    "runpodAccount": "The RunPod account machines are rented from.",
+    "accountEmail": "The email of the account, as RunPod reports it.",
+    "accountBalance": "The account's balance, as RunPod reports it.",
+    "apiKey": "An API key created in RunPod's console. Studio keeps it in the Keychain.",
+    "openRunPodKeys": "Opens RunPod's console, where API keys are created.",
+    "checkAccount": "Reads the account this key belongs to, without keeping the key.",
+    "connectAccount": "Keeps the key in the Keychain and offers this account's machines.",
+    "disconnectAccount": "Removes the key from the Keychain and stops offering RunPod machines.",
+    "budgetEnded": "The budget has ended; each machine quote needs Touch ID until a new budget is approved."
   },
   "unit": {
     "second": "s",
@@ -1206,6 +1224,19 @@
       "compiling": "Compiling",
       "restoring": "Restoring",
       "finalizing": "Finishing"
+    },
+    "runpodProblem": {
+      "none": "Not connected",
+      "rejected": "RunPod does not accept this key",
+      "unreachable": "RunPod did not answer",
+      "unexpected": "RunPod answered in a form Studio does not read",
+      "expired": "Checked too long ago",
+      "keychain": "The Keychain refused the key",
+      "machines_open": "A machine on this account is not off"
+    },
+    "runpodRoute": {
+      "account": "the account (GET /v2/account)",
+      "balance": "the balance (GET /v2/billing/balance)"
     }
   },
   "reason": {
@@ -1341,7 +1372,8 @@
     "removeRuns": "Remove {count} runs?",
     "oneRun": "1 run",
     "removedResultsRemain": "Existing results remain on disk but disappear from the project.",
-    "wire": "{source} → {reader}"
+    "wire": "{source} → {reader}",
+    "runpodRefused": "This key cannot read {route}"
   },
   "step": {
     "train": {
