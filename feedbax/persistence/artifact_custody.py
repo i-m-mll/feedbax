@@ -14,7 +14,7 @@ import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -27,10 +27,9 @@ from pydantic import ValidationError as PydanticValidationError
 from feedbax._secure_fs import (
     SecurePathRigor,
     canonicalize_trusted_system_aliases,
-    close_directory_chain,
+    directory_chain,
     directory_open_flags,
     file_open_flags,
-    open_directory_chain,
     open_existing_directory,
     open_existing_file,
     rename_no_replace,
@@ -248,8 +247,8 @@ _file_flags = partial(
     rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
     error_factory=ArtifactBlobContainmentError,
 )
-_open_directory_chain = partial(
-    open_directory_chain,
+_directory_chain = partial(
+    directory_chain,
     error_factory=ArtifactBlobContainmentError,
     context="immutable blob custody directory",
 )
@@ -258,7 +257,6 @@ _recheck_directory_chain = partial(
     error_factory=ArtifactBlobContainmentError,
     context="immutable blob custody directory",
 )
-_close_directory_chain = close_directory_chain
 
 
 def _write_file_descriptor(file_descriptor: int, data: bytes) -> None:
@@ -415,98 +413,97 @@ def _stage_blob(
     validate: Callable[[Path], None] | None = None,
     on_corrupt: Callable[[Exception], None] | None = None,
 ) -> os.stat_result:
-    records = _open_directory_chain(destination.parent, create=True)
-    parent_descriptor = records[-1][1]
-    temporary_name = f"payload-{uuid.uuid4().hex}"
-    staging_descriptor: int | None = None
-    temporary_descriptor: int | None = None
-    final_descriptor: int | None = None
-    try:
-        staging_descriptor = _open_materialization_staging_container(
-            parent_descriptor=parent_descriptor
-        )
-        temporary_descriptor = create_payload(staging_descriptor, temporary_name)
-        if validate is not None:
-            os.lseek(temporary_descriptor, 0, os.SEEK_SET)
-            validate(_descriptor_path(temporary_descriptor))
-        _remove_write_permissions(temporary_descriptor, os.fstat(temporary_descriptor))
-        os.fsync(temporary_descriptor)
-        if _stream_file_descriptor(temporary_descriptor) != expected_identity:
-            raise ArtifactBlobIntegrityError(f"staged blob failed verification: {destination}")
+    with _directory_chain(destination.parent, create=True) as records:
+        parent_descriptor = records[-1][1]
+        temporary_name = f"payload-{uuid.uuid4().hex}"
+        staging_descriptor: int | None = None
+        temporary_descriptor: int | None = None
+        final_descriptor: int | None = None
         try:
-            _publish_materialized_file_no_replace(
-                temporary_name,
-                destination.name,
-                temporary_parent_descriptor=staging_descriptor,
-                parent_descriptor=parent_descriptor,
+            staging_descriptor = _open_materialization_staging_container(
+                parent_descriptor=parent_descriptor
             )
-            installed = True
-        except FileExistsError:
-            installed = False
-        final_descriptor, before = open_existing_file(
-            destination.name,
-            rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
-            error_factory=ArtifactBlobIntegrityError,
-            context=f"canonical blob {destination}",
-            dir_fd=parent_descriptor,
-        )
-        stored_identity = _stream_file_descriptor(final_descriptor)
-        after = os.fstat(final_descriptor)
-        path_stat = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
-        if _file_state(before) != _file_state(after) or _file_state(path_stat) != _file_state(after):
-            raise ArtifactBlobIntegrityError(
-                f"canonical blob identity changed during publication: {destination}"
-            )
-        _recheck_directory_chain(records)
-        if stored_identity != expected_identity:
-            if stored_identity[0] == expected_identity[0]:
-                raise ArtifactBlobReferenceError(f"publication size differs from verified object: {destination}")
-            error = ObjectVerificationError(
-                f"canonical blob bytes do not match content identity: {destination}, found {stored_identity}",
-                found_sha256=stored_identity[0], found_size=stored_identity[1],
-            )
-            if on_corrupt is None:
-                raise error
-            on_corrupt(error)
-            incumbent = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
-            if _file_state(incumbent) != _file_state(after):
-                raise ArtifactBlobIntegrityError(f"corrupt occupant changed before replacement: {destination}")
-            os.replace(
-                temporary_name, destination.name,
-                src_dir_fd=staging_descriptor, dst_dir_fd=parent_descriptor,
-            )
-            installed = True
-            after = os.fstat(temporary_descriptor)
-            if _file_state(os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)) != _file_state(after):
-                raise ArtifactBlobIntegrityError(f"verified replacement changed during publication: {destination}")
-        _recheck_directory_chain(records)
-        if installed:
-            os.fsync(parent_descriptor)
-        if after.st_mode & 0o222:
-            _remove_write_permissions(final_descriptor, after)
-            os.fsync(final_descriptor)
-            return os.fstat(final_descriptor)
-        return after
-    except OSError as exc:
-        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-            raise ArtifactBlobContainmentError(
-                f"canonical blob path traverses a symlink or non-directory: {destination}"
-            ) from exc
-        raise
-    finally:
-        if temporary_descriptor is not None:
-            os.close(temporary_descriptor)
-        if final_descriptor is not None:
-            os.close(final_descriptor)
-        if staging_descriptor is not None:
+            temporary_descriptor = create_payload(staging_descriptor, temporary_name)
+            if validate is not None:
+                os.lseek(temporary_descriptor, 0, os.SEEK_SET)
+                validate(_descriptor_path(temporary_descriptor))
+            _remove_write_permissions(temporary_descriptor, os.fstat(temporary_descriptor))
+            os.fsync(temporary_descriptor)
+            if _stream_file_descriptor(temporary_descriptor) != expected_identity:
+                raise ArtifactBlobIntegrityError(f"staged blob failed verification: {destination}")
             try:
-                _remove_private_materialization_staging_name(
-                    directory_descriptor=staging_descriptor,
-                    temporary_name=temporary_name,
+                _publish_materialized_file_no_replace(
+                    temporary_name,
+                    destination.name,
+                    temporary_parent_descriptor=staging_descriptor,
+                    parent_descriptor=parent_descriptor,
                 )
-            except OSError:
-                os.close(staging_descriptor)
-        _close_directory_chain(records)
+                installed = True
+            except FileExistsError:
+                installed = False
+            final_descriptor, before = open_existing_file(
+                destination.name,
+                rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
+                error_factory=ArtifactBlobIntegrityError,
+                context=f"canonical blob {destination}",
+                dir_fd=parent_descriptor,
+            )
+            stored_identity = _stream_file_descriptor(final_descriptor)
+            after = os.fstat(final_descriptor)
+            path_stat = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
+            if _file_state(before) != _file_state(after) or _file_state(path_stat) != _file_state(after):
+                raise ArtifactBlobIntegrityError(
+                    f"canonical blob identity changed during publication: {destination}"
+                )
+            _recheck_directory_chain(records)
+            if stored_identity != expected_identity:
+                if stored_identity[0] == expected_identity[0]:
+                    raise ArtifactBlobReferenceError(f"publication size differs from verified object: {destination}")
+                error = ObjectVerificationError(
+                    f"canonical blob bytes do not match content identity: {destination}, found {stored_identity}",
+                    found_sha256=stored_identity[0], found_size=stored_identity[1],
+                )
+                if on_corrupt is None:
+                    raise error
+                on_corrupt(error)
+                incumbent = os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)
+                if _file_state(incumbent) != _file_state(after):
+                    raise ArtifactBlobIntegrityError(f"corrupt occupant changed before replacement: {destination}")
+                os.replace(
+                    temporary_name, destination.name,
+                    src_dir_fd=staging_descriptor, dst_dir_fd=parent_descriptor,
+                )
+                installed = True
+                after = os.fstat(temporary_descriptor)
+                if _file_state(os.stat(destination.name, dir_fd=parent_descriptor, follow_symlinks=False)) != _file_state(after):
+                    raise ArtifactBlobIntegrityError(f"verified replacement changed during publication: {destination}")
+            _recheck_directory_chain(records)
+            if installed:
+                os.fsync(parent_descriptor)
+            if after.st_mode & 0o222:
+                _remove_write_permissions(final_descriptor, after)
+                os.fsync(final_descriptor)
+                return os.fstat(final_descriptor)
+            return after
+        except OSError as exc:
+            if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                raise ArtifactBlobContainmentError(
+                    f"canonical blob path traverses a symlink or non-directory: {destination}"
+                ) from exc
+            raise
+        finally:
+            if temporary_descriptor is not None:
+                os.close(temporary_descriptor)
+            if final_descriptor is not None:
+                os.close(final_descriptor)
+            if staging_descriptor is not None:
+                try:
+                    _remove_private_materialization_staging_name(
+                        directory_descriptor=staging_descriptor,
+                        temporary_name=temporary_name,
+                    )
+                except OSError:
+                    os.close(staging_descriptor)
 
 
 def _stage_blob_bytes(
@@ -608,8 +605,9 @@ def _verify_blob(
 def _open_blob_for_read(
     target: Path, expected_size: int | None, *, freeze: bool = False,
 ) -> Iterator[int]:
+    chain = ExitStack()
     try:
-        records = _open_directory_chain(target.parent, create=False)
+        records = chain.enter_context(_directory_chain(target.parent, create=False))
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"artifact blob is missing: {target}") from exc
     parent_descriptor = records[-1][1]
@@ -683,7 +681,7 @@ def _open_blob_for_read(
     finally:
         if file_descriptor is not None:
             os.close(file_descriptor)
-        _close_directory_chain(records)
+        chain.close()
 
 
 def _encode_store_document(document: dict[str, JsonValue]) -> bytes:
@@ -1069,57 +1067,56 @@ class ImmutableArtifactBlobProvider:
     ) -> ContentObjectRef:
         """Store exact file bytes through bounded chunks, checking any declared identity."""
         source = Path(source_path).absolute()
-        source_records = _open_directory_chain(source.parent, create=False)
-        source_descriptor: int | None = None
-        try:
-            source_parent = source_records[-1][1]
-            source_descriptor, before = open_existing_file(
-                source.name,
-                rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
-                error_factory=ArtifactBlobContainmentError,
-                context=f"artifact source {source}",
-                dir_fd=source_parent,
-            )
-            path_stat = os.stat(source.name, dir_fd=source_parent, follow_symlinks=False)
-            if (path_stat.st_dev, path_stat.st_ino) != (before.st_dev, before.st_ino):
-                raise ArtifactBlobIntegrityError(f"artifact source identity changed: {source}")
-            identity = _stream_file_descriptor(source_descriptor)
-            if sha256 is not None and identity[0] != _validate_digest(sha256):
-                raise ArtifactBlobIntegrityError(f"artifact source SHA-256 mismatch: {source}")
-            if size_bytes is not None and identity[1] != _validate_size(
-                size_bytes, field="size_bytes"
-            ):
-                raise ArtifactBlobIntegrityError(f"artifact source size mismatch: {source}")
-            if _file_state(before) != _file_state(os.fstat(source_descriptor)):
-                raise ArtifactBlobIntegrityError(f"artifact source changed during hash: {source}")
-            destination = self._canonical_path(identity[0])
-            self._validate_store_target(destination)
-            with self._exclusive_lock():
-                self._validate_store_target(destination)
-                ref = _content_ref(*identity)
-                validate = self._replacement_validator(ref)
-                if source != destination and not self._reuse_object(ref, validate):
-                    _stage_blob_file(
-                        source_descriptor, destination, identity,
-                        on_corrupt=partial(self._record_publication_damage, ref),
-                        validate=validate,
-                    )
+        with _directory_chain(source.parent, create=False) as source_records:
+            source_descriptor: int | None = None
+            try:
+                source_parent = source_records[-1][1]
+                source_descriptor, before = open_existing_file(
+                    source.name,
+                    rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
+                    error_factory=ArtifactBlobContainmentError,
+                    context=f"artifact source {source}",
+                    dir_fd=source_parent,
+                )
+                path_stat = os.stat(source.name, dir_fd=source_parent, follow_symlinks=False)
+                if (path_stat.st_dev, path_stat.st_ino) != (before.st_dev, before.st_ino):
+                    raise ArtifactBlobIntegrityError(f"artifact source identity changed: {source}")
+                identity = _stream_file_descriptor(source_descriptor)
+                if sha256 is not None and identity[0] != _validate_digest(sha256):
+                    raise ArtifactBlobIntegrityError(f"artifact source SHA-256 mismatch: {source}")
+                if size_bytes is not None and identity[1] != _validate_size(
+                    size_bytes, field="size_bytes"
+                ):
+                    raise ArtifactBlobIntegrityError(f"artifact source size mismatch: {source}")
                 if _file_state(before) != _file_state(os.fstat(source_descriptor)):
-                    raise ArtifactBlobIntegrityError(f"artifact source changed during store: {source}")
-                path_after = os.stat(source.name, dir_fd=source_parent, follow_symlinks=False)
-                if (path_after.st_dev, path_after.st_ino) != (before.st_dev, before.st_ino):
-                    raise ArtifactBlobIntegrityError(f"artifact source identity changed during store: {source}")
-                _recheck_directory_chain(source_records)
-                if source == destination:
-                    if validate is not None:
-                        validate(_descriptor_path(source_descriptor))
-                    _verify_blob(destination, sha256=ref.sha256, size_bytes=ref.size_bytes, freeze=True)
-                self._settle_install(ref)
-                return ref
-        finally:
-            if source_descriptor is not None:
-                os.close(source_descriptor)
-            _close_directory_chain(source_records)
+                    raise ArtifactBlobIntegrityError(f"artifact source changed during hash: {source}")
+                destination = self._canonical_path(identity[0])
+                self._validate_store_target(destination)
+                with self._exclusive_lock():
+                    self._validate_store_target(destination)
+                    ref = _content_ref(*identity)
+                    validate = self._replacement_validator(ref)
+                    if source != destination and not self._reuse_object(ref, validate):
+                        _stage_blob_file(
+                            source_descriptor, destination, identity,
+                            on_corrupt=partial(self._record_publication_damage, ref),
+                            validate=validate,
+                        )
+                    if _file_state(before) != _file_state(os.fstat(source_descriptor)):
+                        raise ArtifactBlobIntegrityError(f"artifact source changed during store: {source}")
+                    path_after = os.stat(source.name, dir_fd=source_parent, follow_symlinks=False)
+                    if (path_after.st_dev, path_after.st_ino) != (before.st_dev, before.st_ino):
+                        raise ArtifactBlobIntegrityError(f"artifact source identity changed during store: {source}")
+                    _recheck_directory_chain(source_records)
+                    if source == destination:
+                        if validate is not None:
+                            validate(_descriptor_path(source_descriptor))
+                        _verify_blob(destination, sha256=ref.sha256, size_bytes=ref.size_bytes, freeze=True)
+                    self._settle_install(ref)
+                    return ref
+            finally:
+                if source_descriptor is not None:
+                    os.close(source_descriptor)
 
     def get_object(
         self,
@@ -1639,127 +1636,126 @@ class ImmutableArtifactBlobProvider:
         destination_path = _canonicalize_trusted_system_aliases(requested_destination)
         self._validate_materialization_destination(destination_path)
 
-        records = _open_directory_chain(destination_path.parent, create=True)
-        parent_descriptor = records[-1][1]
-        destination_name = destination_path.name
-        temporary_name = f"payload-{uuid.uuid4().hex}"
-        staging_descriptor: int | None = None
-        temporary_descriptor: int | None = None
-        final_descriptor: int | None = None
-        temporary_identity: tuple[int, int] | None = None
-        try:
+        with _directory_chain(destination_path.parent, create=True) as records:
+            parent_descriptor = records[-1][1]
+            destination_name = destination_path.name
+            temporary_name = f"payload-{uuid.uuid4().hex}"
+            staging_descriptor: int | None = None
+            temporary_descriptor: int | None = None
+            final_descriptor: int | None = None
+            temporary_identity: tuple[int, int] | None = None
             try:
-                os.stat(destination_name, dir_fd=parent_descriptor, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
-                raise FileExistsError(
-                    f"materialization destination already exists: {destination_path}"
-                )
-
-            staging_descriptor = _open_materialization_staging_container(
-                parent_descriptor=parent_descriptor
-            )
-            temporary_descriptor = os.open(
-                temporary_name,
-                _file_flags(writable=True) | os.O_CREAT | os.O_EXCL,
-                0o600,
-                dir_fd=staging_descriptor,
-            )
-            _write_file_descriptor(temporary_descriptor, data)
-            os.fsync(temporary_descriptor)
-            temporary_stat = os.fstat(temporary_descriptor)
-            temporary_identity = (temporary_stat.st_dev, temporary_stat.st_ino)
-            if (
-                temporary_stat.st_size != len(data)
-                or _read_file_descriptor(temporary_descriptor) != data
-            ):
-                raise ArtifactBlobIntegrityError(
-                    f"materialization temporary bytes failed verification: {destination_path}"
-                )
-            os.close(temporary_descriptor)
-            temporary_descriptor = None
-
-            try:
-                _publish_materialized_file_no_replace(
-                    temporary_name,
-                    destination_name,
-                    temporary_parent_descriptor=staging_descriptor,
-                    parent_descriptor=parent_descriptor,
-                )
-            except FileExistsError as exc:
-                raise FileExistsError(
-                    f"materialization destination already exists: {destination_path}"
-                ) from exc
-            _remove_private_materialization_staging_name(
-                directory_descriptor=staging_descriptor,
-                temporary_name=temporary_name,
-            )
-            staging_descriptor = None
-
-            final_descriptor, final_stat_before = open_existing_file(
-                destination_name,
-                rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
-                error_factory=ArtifactBlobIntegrityError,
-                context=f"materialized artifact {destination_path}",
-                dir_fd=parent_descriptor,
-            )
-            if (
-                final_stat_before.st_dev,
-                final_stat_before.st_ino,
-            ) != temporary_identity or final_stat_before.st_size != len(data):
-                raise ArtifactBlobIntegrityError(
-                    f"materialized artifact identity is invalid: {destination_path}"
-                )
-            materialized_data = _read_file_descriptor(final_descriptor)
-            final_stat_after = os.fstat(final_descriptor)
-            if (
-                _file_state(final_stat_before) != _file_state(final_stat_after)
-                or materialized_data != data
-                or hashlib.sha256(materialized_data).digest() != hashlib.sha256(data).digest()
-            ):
-                raise ArtifactBlobIntegrityError(
-                    f"materialized artifact bytes failed verification: {destination_path}"
-                )
-            path_stat = os.stat(
-                destination_name,
-                dir_fd=parent_descriptor,
-                follow_symlinks=False,
-            )
-            if (path_stat.st_dev, path_stat.st_ino) != temporary_identity:
-                raise ArtifactBlobIntegrityError(
-                    f"materialized artifact path identity changed: {destination_path}"
-                )
-            _recheck_directory_chain(records)
-            external_stat = os.stat(destination_path, follow_symlinks=False)
-            if (external_stat.st_dev, external_stat.st_ino) != temporary_identity:
-                raise ArtifactBlobContainmentError(
-                    f"materialization destination mapping changed: {destination_path}"
-                )
-            self._validate_materialization_destination(destination_path)
-            return requested_destination
-        except OSError as exc:
-            if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
-                raise ArtifactBlobContainmentError(
-                    f"materialization traversed a symlink or non-directory: {destination_path}"
-                ) from exc
-            raise
-        finally:
-            if temporary_descriptor is not None:
-                os.close(temporary_descriptor)
-            if final_descriptor is not None:
-                os.close(final_descriptor)
-            if staging_descriptor is not None:
                 try:
-                    _remove_private_materialization_staging_name(
-                        directory_descriptor=staging_descriptor,
-                        temporary_name=temporary_name,
+                    os.stat(destination_name, dir_fd=parent_descriptor, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise FileExistsError(
+                        f"materialization destination already exists: {destination_path}"
                     )
-                except OSError:
-                    # Preserve an exceptional private orphan for diagnosis.
-                    # Never widen cleanup to a public destination name.
-                    os.close(staging_descriptor)
-            _close_directory_chain(records)
+
+                staging_descriptor = _open_materialization_staging_container(
+                    parent_descriptor=parent_descriptor
+                )
+                temporary_descriptor = os.open(
+                    temporary_name,
+                    _file_flags(writable=True) | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                    dir_fd=staging_descriptor,
+                )
+                _write_file_descriptor(temporary_descriptor, data)
+                os.fsync(temporary_descriptor)
+                temporary_stat = os.fstat(temporary_descriptor)
+                temporary_identity = (temporary_stat.st_dev, temporary_stat.st_ino)
+                if (
+                    temporary_stat.st_size != len(data)
+                    or _read_file_descriptor(temporary_descriptor) != data
+                ):
+                    raise ArtifactBlobIntegrityError(
+                        f"materialization temporary bytes failed verification: {destination_path}"
+                    )
+                os.close(temporary_descriptor)
+                temporary_descriptor = None
+
+                try:
+                    _publish_materialized_file_no_replace(
+                        temporary_name,
+                        destination_name,
+                        temporary_parent_descriptor=staging_descriptor,
+                        parent_descriptor=parent_descriptor,
+                    )
+                except FileExistsError as exc:
+                    raise FileExistsError(
+                        f"materialization destination already exists: {destination_path}"
+                    ) from exc
+                _remove_private_materialization_staging_name(
+                    directory_descriptor=staging_descriptor,
+                    temporary_name=temporary_name,
+                )
+                staging_descriptor = None
+
+                final_descriptor, final_stat_before = open_existing_file(
+                    destination_name,
+                    rigor=SecurePathRigor.SINGLE_LINK_FILE_IDENTITY,
+                    error_factory=ArtifactBlobIntegrityError,
+                    context=f"materialized artifact {destination_path}",
+                    dir_fd=parent_descriptor,
+                )
+                if (
+                    final_stat_before.st_dev,
+                    final_stat_before.st_ino,
+                ) != temporary_identity or final_stat_before.st_size != len(data):
+                    raise ArtifactBlobIntegrityError(
+                        f"materialized artifact identity is invalid: {destination_path}"
+                    )
+                materialized_data = _read_file_descriptor(final_descriptor)
+                final_stat_after = os.fstat(final_descriptor)
+                if (
+                    _file_state(final_stat_before) != _file_state(final_stat_after)
+                    or materialized_data != data
+                    or hashlib.sha256(materialized_data).digest() != hashlib.sha256(data).digest()
+                ):
+                    raise ArtifactBlobIntegrityError(
+                        f"materialized artifact bytes failed verification: {destination_path}"
+                    )
+                path_stat = os.stat(
+                    destination_name,
+                    dir_fd=parent_descriptor,
+                    follow_symlinks=False,
+                )
+                if (path_stat.st_dev, path_stat.st_ino) != temporary_identity:
+                    raise ArtifactBlobIntegrityError(
+                        f"materialized artifact path identity changed: {destination_path}"
+                    )
+                _recheck_directory_chain(records)
+                external_stat = os.stat(destination_path, follow_symlinks=False)
+                if (external_stat.st_dev, external_stat.st_ino) != temporary_identity:
+                    raise ArtifactBlobContainmentError(
+                        f"materialization destination mapping changed: {destination_path}"
+                    )
+                self._validate_materialization_destination(destination_path)
+                return requested_destination
+            except OSError as exc:
+                if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                    raise ArtifactBlobContainmentError(
+                        f"materialization traversed a symlink or non-directory: {destination_path}"
+                    ) from exc
+                raise
+            finally:
+                if temporary_descriptor is not None:
+                    os.close(temporary_descriptor)
+                if final_descriptor is not None:
+                    os.close(final_descriptor)
+                if staging_descriptor is not None:
+                    try:
+                        _remove_private_materialization_staging_name(
+                            directory_descriptor=staging_descriptor,
+                            temporary_name=temporary_name,
+                        )
+                    except OSError:
+                        # Preserve an exceptional private orphan for diagnosis.
+                        # Never widen cleanup to a public destination name.
+                        os.close(staging_descriptor)
 
     def _canonical_path(self, digest: str) -> Path:
         return self.root / content_object_relative_path(digest)
