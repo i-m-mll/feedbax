@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+from feedbax.host.io import GPU_PLATFORMS
+
 type Backend = Literal["cpu", "gpu"]
 
 RESULT_KEYS = frozenset({"JAX_ENABLE_X64", "XLA_FLAGS"})
@@ -19,7 +21,7 @@ FORWARDED_KEYS = RESULT_KEYS | PLACEMENT_KEYS
 def placement_environment(backend: Backend) -> dict[str, str]:
     """GPU workers allocate device memory on demand, so that several share one device."""
     if backend == "gpu":
-        return {"JAX_PLATFORMS": "cuda", "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
+        return {"JAX_PLATFORMS": GPU_PLATFORMS, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
     return {"JAX_PLATFORMS": "cpu"}
 
 
