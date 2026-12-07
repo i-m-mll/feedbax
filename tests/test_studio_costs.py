@@ -290,8 +290,8 @@ def test_an_evaluates_set_entries_and_rows_share_the_model_they_change(first_com
 
 _EXPRESSION_WORK = (
     "feedbax.contracts.expression_text:_parsed_stored_text",
-    "feedbax.contracts.expression_check:_check",
-    "feedbax.expression_compile:_compile_expression",
+    "feedbax.contracts.expression_check:check",
+    "feedbax.expression_compile:compile_expression",
 )
 
 
