@@ -1,6 +1,6 @@
 """The develop run: both test groups, whole, on the head of develop, and the merge that broke each failure.
 
-It follows merges to develop as a job of `scripts.post_merge`: the post-merge entry `trigger` records the merge
+It follows merges to develop as a job of `scripts.post_merge`: the post-merge entry `trigger` leaves a request
 and starts `serve` at low CPU priority, and `serve` runs one develop run at a time, at develop's head, starting
 another when a merge landed during it. Its state, lock, log and single checkout are under `STATE`; the deploy
 does not wait for it.
