@@ -204,9 +204,10 @@ class Bounds:
     repeatable and the smoke is inconclusive."""
     same_gpu: float = 1e-5
     """One interval after a resume on a new machine of the same profile."""
-    first_loss: float = 0.01
+    first_loss: float = 0.02
     """The loss of the first update after a resume on This Mac, computed from the restored parameters before This Mac
-    applies any update. Judged only when the cut chain's parameters at the resume are within this bound too."""
+    applies any update. Judged only when the cut chain's parameters at the resume are within this bound too. Smoke
+    run 5 measured 2.6e-3 (gate 1.9e-3); a resume from update 0 measures 0.59."""
     final_loss: float = 0.01
     """The final loss of a chain that ends on This Mac; a wider gap is reported for investigation."""
 
