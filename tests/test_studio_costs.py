@@ -29,7 +29,7 @@ from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
-from feedbax.contracts.request_identity import encode_request, restore_encoded_spec
+from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
 from feedbax.execution.trial_resolution import PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
@@ -519,6 +519,44 @@ def test_train_rows_that_share_their_trial_documents_encode_them_once(first_comp
         _compile_cold(shared_rows(rows), first_compile, projected)["encode"].inputs[TrialDocuments] for rows in (1, 3)
     )
     assert tuple(encoded) == (1, 1)
+
+
+_ENCODED_INPUTS = "feedbax.contracts.model_input:_encode_document_input"
+
+
+def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none_it_did_not_change(first_compile):
+    """Caught: an Analyze row encoding a document input that another row or an earlier compile already encoded."""
+    once, many = (
+        _compile_cold(analyzed_model(rows), first_compile, _ENCODED_INPUTS)["_encode_document_input"].calls
+        for rows in (1, 4)
+    )
+    edited = analyzed_model(4)
+    analysis = edited.documents["gain-analysis"]
+    operations = analysis.payload["operations"]
+    edited.documents["gain-analysis"] = analysis.model_copy(update={"payload": analysis.payload | {"operations": {
+        "gain": operations["gain"] | {"label": "Gain, renamed"},
+    }}})
+    with counting(_ENCODED_INPUTS) as counts:
+        assert not compile_project(edited).diagnostics
+    assert once == many > 0 and counts["_encode_document_input"].calls == 0, (once, many, counts)
+
+
+def test_producers_with_equal_models_decode_to_one_model(first_compile):
+    """Caught: each decoded Train request holding its own copy of a Model that other requests also hold, so every reader
+    keys and lowers it again."""
+    plan = compile_project(shared_rows(2))
+    first_compile()
+    trains = [decode_request(data, plan.documents.__getitem__) for request, data in plan.requests.items()
+              if request.startswith("train:")]
+    assert len(trains) == 2
+    other = trains[0].spec.model_copy(update={"trial_documents": trains[0].spec.trial_documents.model_copy(update={
+        "objective": trains[0].spec.trial_documents.objective.model_copy(update={"id": "other"}),
+    })})
+    encoded = encode_request(other, trains[0].inputs)
+    other = restore_encoded_spec(encoded.data, (encoded.documents | dict(plan.documents)).__getitem__)
+    decoded = [*(restore_encoded_spec(plan.requests[train.id], plan.documents.__getitem__) for train in trains), other]
+    assert other.trial_documents.objective != decoded[0].trial_documents.objective
+    assert len({id(spec.trial_documents.model) for spec in decoded}) == 1
 
 
 def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_it(tmp_path, monkeypatch):
