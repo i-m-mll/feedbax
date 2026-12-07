@@ -131,6 +131,14 @@ def clean_revision() -> str:
     return git("rev-parse", "HEAD^{commit}")
 
 
+def source_remote() -> str:
+    """The checkout's origin; for a clone of a local repository, such as deploy's checkout, that repository's origin."""
+    remote = git("remote", "get-url", "origin")
+    while Path(remote).is_dir():
+        remote = run("git", "remote", "get-url", "origin", cwd=Path(remote), capture=True).strip()
+    return remote
+
+
 def objects(revision: str, paths: tuple[str, ...]) -> dict[str, str]:
     """The Git object of each path at a revision."""
     return dict(zip(paths, git("rev-parse", *(f"{revision}:{path}" for path in paths)).split()))
@@ -691,7 +699,7 @@ def build_release(build: Build) -> None:
     _write_background_activity(contents, identity.bundle_id, identity.version, identity.build_number)
     resources = contents / "Resources"
     (resources / "mandible-source.json").write_bytes(json_bytes({
-        "remote": git("remote", "get-url", "origin"), "commit": build.target.revision, "path": STUDIO_SOURCE,
+        "remote": source_remote(), "commit": build.target.revision, "path": STUDIO_SOURCE,
     }))
     wheels = build.target.wheels | build.feedbax_wheel
     (resources / "dependencies.json").write_bytes(json_bytes({
