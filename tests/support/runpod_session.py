@@ -109,6 +109,13 @@ class FakeSignup:
         }, headers={"Cache-Control": "no-store"})
 
 
+def _cuda_admits(host: str, minimum: str | None, allowed: list[str] | None) -> bool:
+    """RunPod's documented matching: ``minCudaVersion`` compares numerically, ``allowedCudaVersions`` exactly."""
+    if minimum is not None:
+        return tuple(map(int, host.split("."))) >= tuple(map(int, minimum.split(".")))
+    return allowed is None or host in allowed
+
+
 class FakeRunPod:
     pod_id = "pod-1"
     secret_id = "secret-1"
@@ -122,7 +129,9 @@ class FakeRunPod:
         self.created_pod: dict[str, Any] = {}
         self.quoted_rate = resources.hourly_microusd / 1_000_000
         self.realized_region = "EU-TEST-2"
-        self.stock = "LOW"
+        self.stock: str | None = "LOW"
+        self.host_cuda = resources.cuda_version
+        """The CUDA version of the one host that has the GPU type free."""
         self.region_stock = {"US-TEST-1": "HIGH", self.realized_region: "LOW"}
         self.catalog: list[dict[str, Any]] = [
             {"id": resources.gpu_id, "name": "RTX 4090", "memory": 24, "secure": True, "community": True,
@@ -160,14 +169,21 @@ class FakeRunPod:
         if (method, path) == ("GET", "/v2/billing/balance"):
             return httpx.Response(200, json={"balanceAmount": self.balance, "billingMode": "PREPAID"})
         if (method, path) == ("GET", f"/v2/catalog/gpus/{resources.gpu_id}"):
-            return httpx.Response(200, json={
+            exact = request.url.params.get("cudaVersions")
+            if not _cuda_admits(
+                self.host_cuda, request.url.params.get("minCudaVersion"), exact.split(",") if exact else None,
+            ):
+                return httpx.Response(200, json={
+                    "id": resources.gpu_id, "price": {"secure": self.quoted_rate}, "availability": "NONE",
+                })
+            quoted = {
                 "id": resources.gpu_id, "price": {"secure": self.quoted_rate},
-                "availability": self.stock,
-                "cudaVersions": [{"version": resources.cuda_version, "available": True}],
+                "cudaVersions": [{"version": self.host_cuda, "available": True}],
                 "dataCenters": [
                     {"id": region, "availability": stock} for region, stock in self.region_stock.items()
                 ],
-            })
+            }
+            return httpx.Response(200, json=quoted if self.stock is None else quoted | {"availability": self.stock})
         if path == "/v2/pods":
             if method == "GET":
                 return httpx.Response(200, json={
@@ -175,10 +191,12 @@ class FakeRunPod:
                 })
             assert method == "POST" and self.pod_id not in self.pods
             self.created_pod = body = json.loads(request.content)
+            if not _cuda_admits(self.host_cuda, body["gpu"].get("minCudaVersion"), body["gpu"].get("allowedCudaVersions")):
+                return httpx.Response(500, json={"error": "There are no instances currently available"})
             self.pods[self.pod_id] = {
                 "id": self.pod_id, "name": body["name"], "image": body["image"], "cloud": body["cloud"],
                 "status": "RUNNING", "disk": body["disk"], "ports": body["ports"],
-                "dataCenterId": self.realized_region, "cudaVersion": body["gpu"]["allowedCudaVersions"][0],
+                "dataCenterId": self.realized_region, "cudaVersion": self.host_cuda,
                 "gpu": {"id": body["gpu"]["id"], "count": body["gpu"]["count"]},
                 "mounts": {}, "cost": self.quoted_rate, "createdAt": "2026-11-16T00:00:00Z",
                 "ssh": {"direct": {"username": "root", "host": "127.0.0.1", "port": 2222}},

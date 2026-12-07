@@ -70,7 +70,7 @@ def test_runpod_gate_guards_all_mutations(tmp_path):
 
     cutoff = FakeRunPodCutoff(("/usr/bin/true",))
     fake.quoted_rate *= 2
-    with pytest.raises(SessionError, match="authorized GPU, rate, CUDA and stock"):
+    with pytest.raises(SessionError, match="hourly price is above"):
         _provider(tmp_path, fake.handle, cutoff).acquire(launch)
     assert not any(method == "POST" for method, _ in fake.requests)
     assert cutoff.launches == []
@@ -217,7 +217,7 @@ def test_runpod_checks_realized_offer_before_ssh(tmp_path, monkeypatch, field, v
         pytest.fail("The controller contacted a venue outside the approved offer.")
 
     monkeypatch.setattr(runpod, "_run_command", unexpected_ssh)
-    with pytest.raises(SessionError, match="differs from the authorized exact CUDA placement"):
+    with pytest.raises(SessionError, match="differs from the authorized placement"):
         provider.endpoint(venue, opening=True)
     assert fake.requests.count(("POST", "/v2/pods")) == 1
 
@@ -514,13 +514,48 @@ def test_runpod_pins_endpoint_and_removes_only_the_exact_owned_resources(tmp_pat
 
 def test_the_catalog_lists_secure_single_gpu_offers_on_the_release_cuda_cheapest_first(tmp_path):
     fake = FakeRunPod(runpod_resources())
+    fake.catalog.append({"id": "NVIDIA L4", "name": "L4", "memory": 24, "secure": True, "price": {"secure": 0.39}})
     provider = _provider(tmp_path, fake.handle, None)
     offers = provider.catalog("12.8")
     assert [(offer.name, offer.memory_gb, offer.hourly_microusd, offer.stock) for offer in offers] == [
-        ("A40", 48, 400_000, "high"), ("RTX 4090", 24, 750_000, "low"),
+        ("L4", 24, 390_000, "unreported"), ("A40", 48, 400_000, "high"), ("RTX 4090", 24, 750_000, "low"),
     ]
-    assert fake.catalog_queries == [{"include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "cudaVersions": "12.8"}]
+    assert fake.catalog_queries == [{"include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "minCudaVersion": "12.8"}]
     assert not any(method != "GET" for method, _ in fake.requests)
     fake.handle = lambda request: httpx.Response(403)
     with pytest.raises(ProviderUnreachable):
         _provider(tmp_path, fake.handle, None).catalog("12.8")
+
+
+@pytest.mark.parametrize("host_cuda", ["12.8", "13.2", "12.10"])
+def test_a_host_at_or_above_the_release_cuda_version_quotes_and_opens(tmp_path, monkeypatch, host_cuda):
+    resources = runpod_resources()
+    fake = FakeRunPod(resources)
+    fake.host_cuda = host_cuda
+    launch = _launch(resources)
+    provider = _provider(tmp_path, fake.handle, FakeRunPodCutoff(("/usr/bin/true",)))
+    assert provider.review_quote(launch.request)["cuda_versions"] == [host_cuda]
+    venue = provider.acquire(launch)
+    probe = f"{resources.gpu_id}, 580.65.06, 8.9, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"
+    monkeypatch.setattr(runpod, "_run_command", lambda *_args, **_kwargs: runpod.CommandResult(0, probe, ""))
+    assert provider.endpoint(venue).placement["cuda_version"] == host_cuda
+
+
+@pytest.mark.parametrize(("host_cuda", "stock", "failed"), [
+    ("12.6", "LOW", "no host on CUDA 12.8 or newer is free."),
+    ("13.2", None, "RunPod did not report stock."),
+    ("13.2", "NONE", "RunPod has no stock."),
+])
+def test_a_quote_refusal_names_the_condition_that_failed(tmp_path, host_cuda, stock, failed):
+    resources = runpod_resources()
+    fake = FakeRunPod(resources)
+    fake.host_cuda, fake.stock = host_cuda, stock
+    launch = _launch(resources)
+    cutoff = FakeRunPodCutoff(("/usr/bin/true",))
+    provider = _provider(tmp_path, fake.handle, cutoff)
+    with pytest.raises(SessionError) as refused:
+        provider.review_quote(launch.request)
+    assert str(refused.value) == f"This machine cannot be quoted: {failed}"
+    with pytest.raises(SessionError, match=failed):
+        provider.acquire(launch)
+    assert not fake.pods and cutoff.launches == []

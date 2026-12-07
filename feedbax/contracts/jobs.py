@@ -853,14 +853,15 @@ class RunPodAccountOutcome(StrictModel):
 
 
 class RunPodMachineOffer(StrictModel):
-    """A GPU type RunPod offers for a one-GPU Secure Cloud machine on the release's CUDA version, at its list price."""
+    """A GPU type RunPod offers for a one-GPU Secure Cloud machine on the release's CUDA version or newer, at its list price."""
 
     gpu: str = Field(min_length=1)
     """RunPod's identifier of the GPU type."""
     name: str = Field(min_length=1)
     memory_gb: int = Field(gt=0)
     hourly_microusd: int = Field(gt=0)
-    stock: Literal["none", "low", "medium", "high"]
+    stock: Literal["unreported", "none", "low", "medium", "high"]
+    """``unreported`` when RunPod gave no stock for the GPU type; ``none`` when it reported none free."""
 
 
 class RunPodMachineOffers(StrictModel):

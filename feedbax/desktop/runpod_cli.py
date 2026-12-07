@@ -128,7 +128,8 @@ def _dollars(text: str) -> int:
 
 
 def _offer_lines(offers: Sequence[RunPodMachineOffer]) -> list[str]:
-    rows = [(offer.name, f"{offer.memory_gb} GB", f"{_usd(offer.hourly_microusd)}/h", offer.stock.title(), offer.gpu)
+    rows = [(offer.name, f"{offer.memory_gb} GB", f"{_usd(offer.hourly_microusd)}/h",
+             "Not reported" if offer.stock == "unreported" else offer.stock.title(), offer.gpu)
             for offer in offers]
     widths = [max(len(row[column]) for row in rows) for column in range(4)] if rows else []
     return ["  ".join([*(cell.ljust(width) for cell, width in zip(row[:4], widths)), row[4]]) for row in rows]
@@ -154,11 +155,11 @@ def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
         if args.hourly is not None or args.maximum is not None or args.label is not None:
             print("--hourly, --maximum and --label describe a machine to --add.", file=sys.stderr)
             return 1
-        print("\n".join(_offer_lines(offers)) if offers else "RunPod offers no machine on this release's CUDA version.")
+        print("\n".join(_offer_lines(offers)) if offers else "RunPod offers no machine on this release's CUDA version or newer.")
         return 0
     offer = next((offer for offer in offers if args.add in (offer.gpu, offer.name)), None)
     if offer is None:
-        print(f"RunPod offers no {args.add} machine on this release's CUDA version.", file=sys.stderr)
+        print(f"RunPod offers no {args.add} machine on this release's CUDA version or newer.", file=sys.stderr)
         return 1
     if args.hourly is not None and args.hourly < offer.hourly_microusd:
         print(f"RunPod lists {offer.name} at {_usd(offer.hourly_microusd)} an hour, above --hourly.", file=sys.stderr)
@@ -189,7 +190,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("disconnect", parents=[instance], help="Forget the key and stop offering RunPod machines.")
     machines = commands.add_parser(
         "machines", parents=[instance], help="List the GPU types RunPod offers for a machine, or add one.",
-        description="List the GPU types RunPod offers on the release's CUDA version, with memory, price and stock.",
+        description="List the GPU types RunPod offers on the release's CUDA version or newer, with memory, price and stock.",
     )
     machines.add_argument("--add", metavar="GPU", help="add a machine of this GPU type, by name or RunPod identifier")
     machines.add_argument("--hourly", type=_dollars, metavar="USD", help="the most an hour may cost; the listed price by default")
