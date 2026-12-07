@@ -546,8 +546,10 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
 def test_runpod_native_cutoff_removes_only_its_pod_after_host_and_controller_detach(native_execution):
     run = native_execution
     driver, fake = run.driver, run.fake
+    # An 18 s machine is created only when its pod may take less than that to open.
+    resources = run.resources.model_copy(update={"startup_seconds": 10})
     request = SessionRequest(
-        id=uuid4(), target=run.provider.target, resources=run.resources.model_dump(mode="json"),
+        id=uuid4(), target=run.provider.target, resources=resources.model_dump(mode="json"),
         environment=run.environment.digest, lifecycle=KeepOpen(), maximum_microusd=3_750,
     )
     opened = driver.open(request, _authorization(request), adoption_token=secrets.token_urlsafe())
