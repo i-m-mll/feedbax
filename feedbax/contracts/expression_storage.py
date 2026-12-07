@@ -1,6 +1,6 @@
 """The scalar and text values stored in authored expression fields."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 import re
 from typing import Annotated, Any
 
@@ -41,24 +41,32 @@ EXPRESSION_MEMBER_RESERVED_KEYS = RESERVED_NAMES | frozenset({
 
 
 def _map_refs(value: Expression, convert: Callable[[str], str]) -> Expression:
+    """``value`` with each reference converted, sharing every node whose references are all unchanged."""
     match value:
         case NameValue(reference=reference):
             spelling = convert(reference)
             return value if spelling == reference else value.model_copy(update={"reference": spelling})
         case CallValue(args=args, kwargs=kwargs):
-            return value.model_copy(update={
-                "args": tuple(_map_refs(child, convert) for child in args),
-                "kwargs": {key: _map_refs(child, convert) for key, child in kwargs.items()},
-            })
+            mapped_args = tuple(_map_refs(child, convert) for child in args)
+            mapped_kwargs = {key: _map_refs(child, convert) for key, child in kwargs.items()}
+            if _same(mapped_args, args) and _same(mapped_kwargs.values(), kwargs.values()):
+                return value
+            return value.model_copy(update={"args": mapped_args, "kwargs": mapped_kwargs})
         case DrawValue(args=args):
-            return value.model_copy(update={"args": tuple(_map_refs(child, convert) for child in args)})
+            mapped_args = tuple(_map_refs(child, convert) for child in args)
+            return value if _same(mapped_args, args) else value.model_copy(update={"args": mapped_args})
         case SequenceValue(first=first, last=last, count=count):
-            return value.model_copy(update={
-                "first": _map_refs(first, convert), "last": _map_refs(last, convert),
-                "count": _map_refs(count, convert) if count is not None else None,
-            })
+            bounds = (_map_refs(first, convert), _map_refs(last, convert))
+            mapped_count = _map_refs(count, convert) if count is not None else None
+            if _same((*bounds, mapped_count), (first, last, count)):
+                return value
+            return value.model_copy(update={"first": bounds[0], "last": bounds[1], "count": mapped_count})
         case _:
             return value
+
+
+def _same(mapped: Iterable[object], original: Iterable[object]) -> bool:
+    return all(new is old for new, old in zip(mapped, original, strict=True))
 
 
 def stored_reference(reference: str) -> str:

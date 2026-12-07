@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from functools import cache
 from types import MappingProxyType
 
+from feedbax._recent import Recent
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_sequence import SequenceDefinition, range_refusal, sequence_definition, structural_integer
 from feedbax.contracts.expression_text import resolve_expression
@@ -33,6 +34,7 @@ from feedbax.contracts.expression_values import (
     scope_problems,
 )
 from feedbax.contracts.model_address import ModelAddress
+from feedbax.contracts.content_key import content_key
 from feedbax.contracts.expression_registry import (
     Function,
     FunctionClass,
@@ -162,7 +164,39 @@ def check(
     spans: Mapping[NodePath, TextSpan] | None = None,
     missing_functions: frozenset[str] = frozenset(),
 ) -> Checked | tuple[Problem, ...]:
-    """Return path-addressed Problems for bad authored values."""
+    """Return path-addressed Problems for bad authored values.
+
+    With a sealed registry and no spans, a check runs once per distinct tree, site and registry, and every caller
+    shares its result; ``path`` is applied to the shared result's Problems.
+    """
+    if spans is not None or not functions.sealed:
+        return _check(tree, site, functions, path=path, spans=spans, missing_functions=missing_functions)
+    key = (content_key(tree), content_key(site), functions, missing_functions)
+    if (checked := CHECKED.get(key)) is None:
+        checked = _check(tree, site, functions, missing_functions=missing_functions)
+        CHECKED.put(key, checked)
+    return checked if isinstance(checked, Checked) else at_path(checked, path)
+
+
+CHECKED: Recent[tuple, Checked | tuple[Problem, ...]] = Recent(8192)
+
+
+def at_path(problems: tuple[Problem, ...], path: NodePath) -> tuple[Problem, ...]:
+    """Problems found at the root of a field, placed at ``path``."""
+    if not path:
+        return problems
+    return tuple(problem.model_copy(update={"path": (*path, *problem.path)}) for problem in problems)
+
+
+def _check(
+    tree: Expression,
+    site: Site,
+    functions: FunctionRegistry,
+    *,
+    path: NodePath = (),
+    spans: Mapping[NodePath, TextSpan] | None = None,
+    missing_functions: frozenset[str] = frozenset(),
+) -> Checked | tuple[Problem, ...]:
     if problems := scope_problems(site, path):
         return problems
     if isinstance(tree, UnresolvedValue):

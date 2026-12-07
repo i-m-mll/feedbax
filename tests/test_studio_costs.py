@@ -18,16 +18,22 @@ import pytest
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
+from feedbax.contracts.expression_check import CHECKED
+from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import encode_request
+from feedbax.execution.trial_resolution import PAIRS
+from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.compile_counts import Derivation, counting
 from feedbax.planner.project_analyze import lower_analyze
+from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
+from tests.support.compile_projects import shared_rows
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
 
@@ -280,3 +286,27 @@ def test_an_evaluates_set_entries_and_rows_share_the_model_they_change(first_com
     assert four["__init__"] == eight["__init__"] == two["__init__"]
     each = (four["resolve_component_spec"] - two["resolve_component_spec"]) / 2
     assert eight["resolve_component_spec"] - four["resolve_component_spec"] == 4 * each, (two, four, eight)
+
+
+_EXPRESSION_WORK = (
+    "feedbax.contracts.expression_text:_parsed_stored_text",
+    "feedbax.contracts.expression_check:_check",
+    "feedbax.expression_compile:_compile_expression",
+)
+
+
+def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_rows():
+    """Caught: rows that share a Task and Objective parse, check or compile the same expression again, or a parse is
+    copied for each use."""
+    compile_project(shared_rows(1))
+    work = {}
+    for rows in (2, 5):
+        _parsed_stored_text.cache_clear()
+        CHECKED.clear()
+        COMPILED.clear()
+        PAIRS.clear()
+        with counting(*_EXPRESSION_WORK) as counts:
+            compile_project(shared_rows(rows))
+        work[rows] = {name: count.calls for name, count in counts.derivations.items()}
+    assert work[2] == work[5] and all(work[2].values()), work
+    assert parse_stored_expression("a + 1").value is parse_stored_expression("a + 1").value

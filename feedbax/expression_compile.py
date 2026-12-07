@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import jax.random as random
 import numpy as np
 
+from feedbax._recent import Recent
 from feedbax.contracts.expression_units import UNITS
 from feedbax.contracts.expression_values import (
     CallValue,
@@ -27,11 +28,14 @@ from feedbax.contracts.expression_values import (
     ProblemCode,
     SequenceValue,
     Site,
+    UnresolvedValue,
     ValueBase,
+    walk,
 )
 from feedbax.contracts.time_units import length_steps, literal_time
 from feedbax.expression_builtins import CallContext
-from feedbax.contracts.expression_check import Checked, check
+from feedbax.contracts.expression_check import Checked, at_path, check
+from feedbax.contracts.content_key import content_key
 from feedbax.contracts.expression_registry import Evaluation, FunctionRegistry, StateReset
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.timing import runtime_time_steps
@@ -111,7 +115,48 @@ def compile_expression(
     """Compile with dynamic literal operands.
 
     A kept sweep sample supplies the root draw's already folded key.
+
+    With a sealed registry, an expression compiles once per distinct tree, site, registry, options and x64 setting, and
+    every caller shares the result; ``path`` is applied to the shared result's Problems. The field's address is part of
+    the key only for a tree with calls, whose closures hold it.
     """
+    arguments = dict(
+        period_seconds=period_seconds, reset_on_epoch=reset_on_epoch, discrete_uniform=discrete_uniform,
+        root_draw_key=root_draw_key, nominal=nominal, record_points=record_points,
+    )
+    if not functions.sealed:
+        return _compile_expression(tree, site, functions, field_address=field_address, path=path, **arguments)
+    addressed = isinstance(tree, UnresolvedValue) or any(
+        isinstance(node, CallValue | DrawValue) for _, node in walk(tree)
+    )
+    key = (
+        content_key(tree), content_key(site), functions,
+        field_address if addressed else bool(field_address) and all(field_address),
+        *arguments.values(), jax.config.jax_enable_x64,
+    )
+    if (compiled := COMPILED.get(key)) is None:
+        compiled = _compile_expression(tree, site, functions, field_address=field_address, **arguments)
+        COMPILED.put(key, compiled)
+    return compiled if isinstance(compiled, Compiled) else at_path(compiled, path)
+
+
+COMPILED: Recent[tuple, Compiled | tuple[Problem, ...]] = Recent(8192)
+
+
+def _compile_expression(
+    tree: Expression,
+    site: Site,
+    functions: FunctionRegistry,
+    *,
+    field_address: tuple[str, ...],
+    period_seconds: float | None,
+    reset_on_epoch: bool,
+    discrete_uniform: bool,
+    root_draw_key: bool,
+    nominal: bool,
+    record_points: bool,
+    path: NodePath = (),
+) -> Compiled | tuple[Problem, ...]:
     checked = check(tree, site, functions, path=path)
     if not isinstance(checked, Checked):
         return checked
