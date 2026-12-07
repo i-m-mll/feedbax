@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
@@ -98,7 +99,8 @@ def create_app(
     opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
-    ``rules`` is the origin of the rules process the Interface asks for structure draws."""
+    ``rules`` is the origin of the rules process the Interface asks for structure draws. Without ``host``, Studio uses
+    the Host of the home the process names, and a Host it starts there ends with this process."""
     project_root = projects_dir if projects_dir is not None else studio_data_root() / "projects"
 
     @asynccontextmanager
@@ -126,7 +128,7 @@ def create_app(
             except (OSError, ValueError):
                 service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
-            host if host is not None else HostClient(interpreter=Path(sys.executable)), app.state.bootstrap_state.bundle,
+            host if host is not None else HostClient(interpreter=Path(sys.executable), owner=os.getpid()), app.state.bootstrap_state.bundle,
             targets=targets, submit_session=submit_session,
             automatic_run=automatic_run, quick_duration=quick_duration,
         )

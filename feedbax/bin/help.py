@@ -24,10 +24,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "apply":
-        from feedbax.desktop.release import AppPaths
+        from feedbax.desktop.release import addressed_home
         from feedbax.help import PENDING_FILE, HelpApplyError, apply_pending_help
 
-        pending = AppPaths.resolve(instance_root=args.home.expanduser().resolve()).state / PENDING_FILE
+        pending = addressed_home(args.home).state / PENDING_FILE
         try:
             written = apply_pending_help(pending, [checkout.expanduser().resolve() for checkout in args.checkouts])
         except HelpApplyError as error:

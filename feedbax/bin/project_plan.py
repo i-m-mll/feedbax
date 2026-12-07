@@ -12,7 +12,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from feedbax.application.stored_regions import project_holders
-from feedbax.bin.project_commands import CommandOutput
+from feedbax.bin.project_commands import CommandOutput, add_home_argument, not_running, studio_host
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.project_io import (
@@ -54,6 +54,11 @@ if TYPE_CHECKING:
 
 
 def configure_status_parser(parser: argparse.ArgumentParser) -> None:
+    _configure_selection(parser)
+    add_home_argument(parser)
+
+
+def _configure_selection(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "project_dir",
         nargs="?",
@@ -71,7 +76,7 @@ def configure_status_parser(parser: argparse.ArgumentParser) -> None:
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
-    configure_status_parser(parser)
+    _configure_selection(parser)
     review = parser.add_mutually_exclusive_group()
     review.add_argument("--out", type=Path, metavar="FILE", help="Write a JSON review Plan.")
     review.add_argument(
@@ -394,7 +399,7 @@ def _status_cell(text: str) -> str:
 
 
 def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.host import HostClient, HostError
+    from feedbax.host import HostError
     from feedbax.jobs import PlanJobReader
     from feedbax.application.composition import load_application
     from feedbax.project_folder import ProjectFolderInvalid, SettledProjectPlan
@@ -412,7 +417,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
         settled = SettledProjectPlan.from_text(location, text, plan)
         view = read_settled_project_plan(
             settled,
-            PlanJobReader(HostClient(interpreter=None), registries=load_application().bundle),
+            PlanJobReader(host := studio_host(args.home, start=False), registries=load_application().bundle),
         )
     except HostError as error:
         output.failure(
@@ -428,7 +433,7 @@ def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
         return 2 if problems else 0
 
     if not view.jobs.host_answered:
-        print("feedbax status: no Host answered, so only results in the Store are shown.", file=sys.stderr)
+        print(f"feedbax status: {not_running(host)} Only results in the Store are shown.", file=sys.stderr)
     named_problems: dict[tuple[str | None, str | None, str | None], list[str]] = defaultdict(list)
     for problem in view.window_map(variants=variants).problems:
         named_problems[problem.variant, problem.step, problem.row].append(problem.detail)

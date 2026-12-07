@@ -100,10 +100,12 @@ def _require_round(item: pytest.Item | None) -> None:
         pytest.fail(_NOT_ROUND.format(nodeid=item.nodeid if item is not None else "A fixture outside any test"))
 
 
-def _recorded_launch(root: Path, interpreter: Path, env: Mapping[str, str] | None = None) -> subprocess.Popen:
+def _recorded_launch(
+    root: Path, interpreter: Path, env: Mapping[str, str] | None = None, *, owner: int | None = None,
+) -> subprocess.Popen:
     _require_round(_running)
     _client_starts.append(root.resolve())
-    return _launch_host(root, interpreter, env)
+    return _launch_host(root, interpreter, env, owner=owner)
 
 
 @pytest.hookimpl(wrapper=True)
