@@ -48,6 +48,8 @@ SPARSE_CHECKPOINTS = 1_000_000
 POINT_MASS_LADDER = (16, 12, 8, 6, 4, 3, 2, 1)
 SISU_LADDER = (8, 6, 4, 3, 2, 1)
 SISU_STEP = "hold-adversary"
+STAND_IN_LENGTH = 6
+"""How many times longer the stand-in's trials are than its SISU step's. See ``stand_in_subject``."""
 MACHINE_MAXIMUM_MICROUSD = 400_000
 """The most each subject's machine may spend, so that two subjects spend at most US$0.80."""
 MACHINE_MINIMUM_SECONDS = 25 * 60
@@ -103,6 +105,60 @@ def copied_subject(source: Path, folder: Path, step: str, runs: int) -> str:
         indent=2,
     ))
     return step
+
+
+def stand_in_subject(source: Path, folder: Path, step: str, runs: int) -> str:
+    """Write a Feedbax-only stand-in for the SISU Train ``step`` of the project at ``source`` into ``folder``; its step.
+
+    The stand-in is the supervised Train that ``step`` is based on, with the documents it reads, and trials
+    ``STAND_IN_LENGTH`` times as long. Its model, plant, noise, batch, replicates, optimizer and the Sets its trials use
+    are the SISU step's own. One SISU update (rlrmp3 ``sisu_step``, arm A, 4 search steps) rolls out a batch of
+    ``T``-step trials 7 times, all in sequence: once forward without the push, 4 times forward and back in the search,
+    and twice in the weight update, of which only the pushed rollout is differentiated. Counting a backward pass as
+    twice a forward, that is 17 forward passes in 12 sequential rollouts of ``T`` steps. One supervised update on
+    ``6T``-step trials is 18 forward passes in 12 sequential rollouts of ``T`` steps: the same sequential depth, and
+    about 6% more arithmetic (arms B and C differentiate both rollouts of the update, 19 passes, 5% more than the
+    stand-in). What differs:
+
+    - Memory. Its single backward pass holds the activations of ``6T`` steps. SISU's largest holds ``T`` in arm A
+      (``2T`` in arms B and C, which differentiate both rollouts of the update), so the stand-in needs about 6 times
+      the activation memory per run (3 times for B and C).
+    - Kernels. SISU's work is 7 separate rollout loops with the push search and its rescaling between them; the
+      stand-in's is one longer loop. The per-step kernels are the same size (the same batch through the same model).
+    - Small work. SISU draws a second, Set-free batch each update and evaluates its paired deviation and records;
+      these are small next to the rollouts and are absent here.
+    """
+    from feedbax.contracts.project import Project
+    from feedbax.contracts.project_io import load_text_project
+
+    authored = load_text_project(source).project.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    base = authored["steps"][step]["base"].get("step")
+    if base is None:
+        raise ValueError(f"{step} is not based on a step, so it has no supervised Train to stand in for it.")
+    supervised = authored["steps"][base]
+    documents = _reached(supervised, authored["documents"])
+    task = documents[supervised["base"]["inline"]["trial_documents"]["task"]["document"]]["payload"]
+    task["fixed_steps"] *= STAND_IN_LENGTH
+    write_project(folder, Project.model_validate({"documents": documents, "steps": {
+        base: measured_step(supervised, runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS),
+    }}))
+    return base
+
+
+def _reached(value: Any, documents: Mapping[str, Any]) -> dict[str, Any]:
+    """The documents that ``value`` names, and those they name in turn."""
+    reached: dict[str, Any] = {}
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, str) and item in documents and item not in reached:
+            reached[item] = documents[item]
+            pending.append(documents[item])
+    return reached
 
 
 @dataclass(frozen=True)
@@ -436,8 +492,13 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--workdir", type=Path, required=True, help="a new folder for the subjects' projects; Studio must be able to open it")
     parser.add_argument("--point-mass", metavar="MACHINE", help="measure the point-mass subject on runpod:MACHINE")
     parser.add_argument("--sisu", metavar="MACHINE", help="measure the SISU subject on runpod:MACHINE")
-    parser.add_argument("--sisu-project", type=Path, help="the project folder whose SISU Train step is measured, copied without its Store")
+    parser.add_argument("--sisu-project", type=Path, help="the project folder with the SISU Train step")
     parser.add_argument("--sisu-step", default=SISU_STEP, help="the SISU Train step")
+    parser.add_argument(
+        "--subject", choices=("stand-in", "copy"), default="stand-in",
+        help="stand-in: a Feedbax-only supervised Train of the same per-update compute (see stand_in_subject); "
+             "copy: the SISU step itself, in a copy of its project without its Store, which needs rlrmp3 on the machine",
+    )
     parser.add_argument("--commit", type=commit_argument, help="the commit the installed and running Studio must be; required unless --quote")
     parser.add_argument("--spend-limit", type=float, default=1.00, help="US$ that what Studio's budget has spent and holds, plus the ceilings still to open, may not exceed")
     parser.add_argument("--quote", action="store_true", help="print each subject's quote and stop")
@@ -466,9 +527,11 @@ def subjects(arguments: argparse.Namespace) -> list[Subject]:
         step = point_mass_subject(folder, POINT_MASS_LADDER[0])
         chosen.append(Subject("point-mass", folder, step, _target(arguments.point_mass), POINT_MASS_LADDER))
     if arguments.sisu is not None:
-        folder = arguments.workdir / "sisu"
-        step = copied_subject(arguments.sisu_project, folder, arguments.sisu_step, SISU_LADDER[0])
-        chosen.append(Subject("sisu", folder, step, _target(arguments.sisu), SISU_LADDER))
+        name = {"stand-in": "sisu-stand-in", "copy": "sisu"}[arguments.subject]
+        write = {"stand-in": stand_in_subject, "copy": copied_subject}[arguments.subject]
+        folder = arguments.workdir / name
+        step = write(arguments.sisu_project, folder, arguments.sisu_step, SISU_LADDER[0])
+        chosen.append(Subject(name, folder, step, _target(arguments.sisu), SISU_LADDER))
     return chosen
 
 
