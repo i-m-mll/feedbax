@@ -67,3 +67,37 @@ def _seeded(train: dict, seed: int) -> dict:
     seeded = deepcopy(train)
     seeded["base"]["inline"]["seed"] = seed
     return seeded
+
+
+def set_entries(entries: int, rows: int) -> Project:
+    """A Train and an Evaluate of its Model with a Set of `entries` entries in its trials, over `rows` seeds.
+
+    Each entry adds a windowed scale of its own factor to the Model's one output wire: the components it adds are its
+    own, and the rest of the Model is the base every entry and row shares.
+    """
+    from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+    from tests.test_document_train_pair import authored_documents, document_project
+    from tests.test_trial_set_fields import _intervention_fixture
+
+    functions, _, _, objective = authored_documents()
+    model, task = _intervention_fixture([], [])
+    raw = document_project((functions, model, task, objective), evaluation=True)
+    window = {"spans": [{
+        "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},
+        "end": {"offset": "2 st"},
+    }]}
+    raw["documents"]["bank"] = {"label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {
+        f"pulse-{index}": {"label": f"Pulse {index}", "differences": {"/interior/wires/out/attachments": {"value": {
+            "pulse": {
+                "kind": "intervention", "operation": "scale", "window": window,
+                "operands": {"factor": {"kind": "value", "value": index + 2}},
+            },
+        }}}}
+        for index in range(entries)
+    }}}
+    raw["steps"]["train"]["base"]["inline"]["trial_documents"]["input_bindings"] = {"drive": "drive"}
+    evaluate = raw["steps"]["baseline"]
+    evaluate["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
+    evaluate["set_fields"] = {"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}}}
+    evaluate["sweep"] = {"axes": {"seed": {"path": "params.seed", "values": list(range(rows))}}}
+    return Project.model_validate(raw)

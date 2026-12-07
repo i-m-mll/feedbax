@@ -52,6 +52,9 @@ TIMED = (
     "feedbax.tasks.document:compile_task",
     "feedbax.objectives.document:compile_objective",
     "feedbax.contracts.canonical_json:canonical_json_v2_bytes",
+    "feedbax.compiler.model_document:lower_model_document",
+    "feedbax.compiler.model_attachment:lower_evaluate_attachments",
+    f"{_PLAN}:_Compiler.evaluate_model_variation",
 )
 """Compiler functions timed, outermost call inclusive."""
 
@@ -73,6 +76,10 @@ COUNTED = (
     "feedbax.compiler.set_fields:lower_trial_sets",
     "feedbax.execution.trial_resolution:pair_trial_source",
     "feedbax.planner.project_analyze:lower_analyze",
+    "feedbax.compiler.model_document:lower_model_document",
+    "feedbax.compiler.model_attachment:lower_evaluate_attachments",
+    f"{_PLAN}:_Compiler.lower_evaluate_model",
+    f"{_PLAN}:_Compiler.evaluate_model_variation",
 )
 """Derivations whose calls and distinct inputs are counted."""
 

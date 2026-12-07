@@ -2832,9 +2832,7 @@ class _Compiler:
             )
 
     def plan(self) -> ProjectPlan:
-        from feedbax.compiler.model_document import share_model_lowering
-
-        with share_model_lowering(), collect_less_often():
+        with collect_less_often():
             plan = self._plan()
             self.trial_preparations.clear()
             return plan if self.retain_definitions else plan.with_definitions(self.wanted_sources)
