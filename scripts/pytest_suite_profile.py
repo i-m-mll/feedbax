@@ -7,12 +7,10 @@ Host and Studio server a test not marked `real_process` spawned is listed under 
 """
 
 from collections import Counter, defaultdict
-import ctypes
 import json
 import os
 from pathlib import Path
 import resource
-import sys
 import threading
 import time
 import uuid
@@ -21,31 +19,10 @@ import psutil
 import pytest
 
 from scripts.full_suite import PROFILE_SCHEMA_ID, PROFILE_SCHEMA_VERSION
+from scripts.process_memory import memory_reader
 
 TAG_ENV = "FEEDBAX_SUITE_PROFILE_TAG"
 POLL_SECONDS = 0.1
-
-
-def _memory_reader():
-    """A function of a pid that returns the memory it charges the machine, in bytes.
-
-    On macOS that is the physical footprint (what `/usr/bin/time -l` reports as memory footprint),
-    which keeps counting pages the kernel has compressed or swapped out; resident memory drops
-    them, so under memory pressure it misses most of a process that holds memory without touching it.
-    Elsewhere it is resident memory.
-    """
-    if sys.platform != "darwin":
-        return lambda pid: psutil.Process(pid).memory_info().rss
-    proc_pid_rusage = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pid_rusage
-    # `struct rusage_info_v2`: a 16-byte uuid, then `uint64_t` fields; `ri_phys_footprint` is the eighth.
-    buffer = (ctypes.c_uint64 * 20)()
-
-    def footprint(pid: int) -> int:
-        if proc_pid_rusage(pid, 2, buffer) != 0:
-            raise OSError(ctypes.get_errno(), f"proc_pid_rusage({pid})")
-        return buffer[2 + 7]
-
-    return footprint
 
 
 SERVER_MODULES = {
@@ -73,7 +50,7 @@ def _rusage_seconds(who: int) -> float:
 
 class TaggedProcesses:
     """Sampled CPU of the processes, other than this one, whose environment carries `tag` or a tag under it
-    or that descend from this process or one of those, and the peak memory (`_memory_reader`) of this
+    or that descend from this process or one of those, and the peak memory (`memory_reader`) of this
     process and those together.
 
     The environment read is the one a process was started with, so an xdist worker carries its
@@ -85,7 +62,7 @@ class TaggedProcesses:
     def __init__(self, tag: str):
         self.tag = tag
         self.me = os.getpid()
-        self.memory = _memory_reader()
+        self.memory = memory_reader()
         self.peak_memory = 0
         self.untagged: set[int] = set()
         self.tracked: dict[int, psutil.Process] = {}
@@ -257,6 +234,8 @@ class SuiteProfiler:
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(self, item, call):
         outcome = yield
+        if call.when == "teardown" and item.get_closest_marker("real_process") is not None:
+            outcome.get_result().feedbax_real_process = True
         if call.when == "teardown" and self.test_start is not None:
             report = outcome.get_result()
             report.feedbax_cpu = Meter.between(self.test_start, self.meter.read())
@@ -294,6 +273,8 @@ class SuiteProfiler:
             test.update(cpu)
         if servers := getattr(report, "feedbax_servers", None):
             test["servers"] = servers
+        if getattr(report, "feedbax_real_process", False):
+            test["real_process"] = True
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):
