@@ -65,6 +65,11 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def sent_json(record: BaseModel) -> str:
+    """``record`` as Studio sends it, in a reply or an event: fields under their aliases, unset ones left out."""
+    return record.model_dump_json(by_alias=True, exclude_unset=True)
+
+
 class SharedModel(StrictModel):
     """A record the compiler shares and keys by content: it never changes, so a change builds a new one.
 

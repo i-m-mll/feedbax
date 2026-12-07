@@ -4,9 +4,9 @@ import { withCheckFailed, withStepChecked } from '../../../src/features/projectF
 const waitMs = 120_000;
 
 /**
- * The revision's `train-runs` reply once every step holds the outcome of the check the request starts: the reply, with
- * each `plan_step_checked` or `plan_check_failed` event merged by the page's rule until no step is pending or holds an
- * outcome of an earlier check. Listens on the event connection before asking, so no step's event is
+ * The revision's `train-runs` reply once every step holds an outcome read after the request: the reply, with each
+ * `plan_step_checked` or `plan_check_failed` event merged by the page's rule until no step is pending or holds an
+ * outcome of a check before `started_check`. Listens on the event connection before asking, so no step's event is
  * missed. `projectPath` is the project's `/api/projects/…` path and `origin` the Service's, the `baseURL` fixture.
  */
 export async function checkedTrainRuns(origin: string, projectPath: string, revision: string): Promise<StudioSavedTrainRuns> {
@@ -20,11 +20,9 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
     const reply = await fetch(`${origin}${projectPath}/train-runs?${new URLSearchParams({ revision })}`, { signal });
     if (!reply.ok) throw new TrainRunsRefused(reply.status, await reply.text());
     let runs = await reply.json() as StudioSavedTrainRuns;
-    // A reply holds each step's latest outcome, a share or a failure, which can come from a check made before the
-    // request; the check the request starts has a larger number than any of them.
-    const outcomes = (held: StudioSavedTrainRuns) => [...held.step_checks ?? [], ...held.failed ?? []];
-    const since = Math.max(0, ...outcomes(runs).map(({ check }) => check));
-    while (runs.pending?.length || outcomes(runs).some(({ check }) => check <= since)) {
+    // A step's outcome numbered below the check the request started was read before the request arrived.
+    const started = runs.started_check!;
+    while (runs.pending?.length || [...runs.step_checks ?? [], ...runs.failed ?? []].some(({ check }) => check < started)) {
       const [kind, event] = await next(events, (kind, data) =>
         (kind === 'plan_step_checked' || kind === 'plan_check_failed') && (data as StudioPlanStepChecked).project_id === project);
       runs = kind === 'plan_check_failed'
