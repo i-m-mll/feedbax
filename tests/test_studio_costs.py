@@ -464,8 +464,8 @@ def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_
     }
 
 
-@pytest.mark.xfail(strict=True, reason="Expressions (9465634) and component resolution (b0fe7cb) still copy")
 def test_a_compile_deep_copies_nothing(first_compile):
     """Caught: a compile protecting a shared value by copying it, rather than never changing it."""
+    compile_project(shared_rows(1))  # Builds the application's registries, which a compile does not repeat.
     counts = _compile_cold(2, first_compile)
     assert (counts.deepcopies, counts.deep_model_copies) == (0, 0)

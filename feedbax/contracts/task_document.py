@@ -342,7 +342,6 @@ class StoredTaskAdditions(StrictModel):
         _check_expression_keys(self.task_variables)
         return self
 
-    @derived_once
     def lower(self) -> TaskAdditions:
         return project_member(self, TaskAdditions, {
             "task_variables": _lower_variables,

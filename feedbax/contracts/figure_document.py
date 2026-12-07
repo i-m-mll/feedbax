@@ -10,7 +10,7 @@ from typing import Annotated, Generic, Literal, TypeVar, get_args
 from pydantic import AfterValidator, Field, JsonValue, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
 from feedbax.contracts.identity import derived_once
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import CoordinateScalar, DatasetDescriptor, FieldDescriptor, Name
 from feedbax.contracts.figure_layout import AxisLabels, ComparisonGridParams, FigureView, PanelAxis
@@ -31,7 +31,7 @@ def is_figure_document_pin(payload: object) -> bool:
     return isinstance(payload, dict) and bool(payload.keys() & {"path", "sha256"})
 
 
-class IndexSelection(StrictModel):
+class IndexSelection(SharedModel):
     index: Annotated[StrictInt, Field(ge=0)]
 
 
@@ -42,7 +42,7 @@ def matches_coordinate_value(value: JsonValue, choice: CoordinateScalar) -> bool
     return value == choice and isinstance(value, bool) == isinstance(choice, bool)
 
 
-class VariableBinding(StrictModel):
+class VariableBinding(SharedModel):
     variable: Name
     select: dict[Name, Selection] = Field(default_factory=dict)
 
@@ -54,14 +54,14 @@ ContinuousPalette = Literal["viridis", "cividis", "plasma", "turbo"]
 OrdinalPalette = Literal["category10", "plotly", "dark24"]
 
 
-class ColorEncoding(StrictModel):
+class ColorEncoding(SharedModel):
     """One field value per plotted group, drawn on a named figure scale."""
 
     field: Encoding
     scale: Name
 
 
-class ContinuousColorScale(StrictModel):
+class ContinuousColorScale(SharedModel):
     kind: Literal["continuous"]
     palette: ContinuousPalette = "viridis"
     domain: tuple[PaletteNumber, PaletteNumber] | None = None
@@ -75,7 +75,7 @@ class ContinuousColorScale(StrictModel):
         return self
 
 
-class OrdinalColorScale(StrictModel):
+class OrdinalColorScale(SharedModel):
     kind: Literal["ordinal"]
     palette: OrdinalPalette = "category10"
     domain: Annotated[tuple[PaletteValue, ...], Field(min_length=1)] | None = None
@@ -97,7 +97,7 @@ def ordinal_key(value: PaletteValue) -> tuple[bool, PaletteValue]:
     return isinstance(value, bool), value
 
 
-class PositionEncodings(StrictModel):
+class PositionEncodings(SharedModel):
     x: Encoding
     y: Encoding
     color: ColorEncoding | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -116,7 +116,7 @@ class BandEncodings(PositionEncodings):
     upper: Encoding
 
 
-class ErrorBounds(StrictModel):
+class ErrorBounds(SharedModel):
     """Absolute bounds of the error bar around a point's y sample."""
 
     lower: Encoding
@@ -130,12 +130,12 @@ class PointsEncodings(PositionEncodings):
 ReferenceValue = Encoding | Annotated[StrictFloat, Field(allow_inf_nan=False)]
 
 
-class RuleEncodings(StrictModel):
+class RuleEncodings(SharedModel):
     axis: Literal["x", "y"]
     at: ReferenceValue
 
 
-class SpanEncodings(StrictModel):
+class SpanEncodings(SharedModel):
     axis: Literal["x", "y"]
     start: ReferenceValue
     end: ReferenceValue
@@ -145,7 +145,7 @@ LineDash = Literal["solid", "dash", "dot", "dashdot", "longdash", "longdashdot"]
 LINE_DASH_STYLES: tuple[LineDash, ...] = get_args(LineDash)
 
 
-class LineStyle(StrictModel):
+class LineStyle(SharedModel):
     label: str | None = None
     color: str | None = None
     line_dash: LineDash | None = None
@@ -165,7 +165,7 @@ class SpanStyle(LineStyle):
     fill_alpha: float = Field(default=0.15, ge=0, le=1, allow_inf_nan=False)
 
 
-class _Layer(StrictModel):
+class _Layer(SharedModel):
     role: Name
     panel: Name
     select: dict[Name, Selection] = Field(default_factory=dict)
@@ -173,7 +173,7 @@ class _Layer(StrictModel):
     """The grouping coordinates. Member grouping splits a dataset stack and leaves a single dataset whole."""
 
 
-class _NamedFigureMember(StrictModel):
+class _NamedFigureMember(SharedModel):
     name: Name
 
 
@@ -293,7 +293,7 @@ def _label_error(layer: FigureLayer) -> FigureBindingError | None:
     return None
 
 
-class StoredFigurePanel(StrictModel):
+class StoredFigurePanel(SharedModel):
     row: Annotated[StrictInt, Field(gt=0)]
     col: Annotated[StrictInt, Field(gt=0)]
     title: str | None = None
@@ -315,7 +315,7 @@ _Layout = TypeVar("_Layout")
 _Layers = TypeVar("_Layers")
 
 
-class _FigureFields(StrictModel, Generic[_Layout, _Layers]):
+class _FigureFields(SharedModel, Generic[_Layout, _Layers]):
     data: tuple[Name, ...] = Field(min_length=1)
     layout: _Layout = Field(min_length=1)
     layers: _Layers = Field(min_length=1)

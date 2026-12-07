@@ -65,6 +65,7 @@ _READS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(2048)
 
 def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> ModelT:
     """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read."""
+    _require_frozen(model)
     refuse_unspellable_text(payload)
     key = model, sha256(to_json(payload, inf_nan_mode="constants")).digest()
     if (value := _READS.get(key)) is None:
@@ -76,11 +77,18 @@ def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> 
 _DERIVED: dict[int, dict[tuple, object]] = {}
 
 
+def _require_frozen(model: type[BaseModel]) -> None:
+    """Refuse to share a value of ``model`` unless it cannot change."""
+    if not model.model_config.get("frozen", False):
+        raise TypeError(f"{model.__qualname__} is shared once read, so it must be frozen")
+
+
 def derived_once[**P, T](method: Callable[Concatenate[Any, P], T]) -> Callable[Concatenate[Any, P], T]:
     """Compute a method of an immutable value once per object and argument list; arguments compare by equality."""
 
     @wraps(method)
     def derived(self: Any, *args: P.args, **kwargs: P.kwargs) -> T:
+        _require_frozen(type(self))
         owner = id(self)
         results = _DERIVED.get(owner)
         if results is None:

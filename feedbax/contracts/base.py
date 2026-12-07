@@ -8,9 +8,9 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Mapping
-from typing import Annotated, Any, Literal, NamedTuple, Optional, Self
+from typing import Any, Literal, NamedTuple, Optional, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from feedbax._frozen_json import freeze_json
 
@@ -66,9 +66,17 @@ class StrictModel(BaseModel):
 
 
 class SharedModel(StrictModel):
-    """A record the compiler shares and keys by content: it never changes, so a change builds a new one."""
+    """A record the compiler shares and keys by content: it never changes, so a change builds a new one.
+
+    Its lists and dicts are read-only too.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    def model_post_init(self, context: Any, /) -> None:
+        for name, member in self.__dict__.items():
+            if type(member) is dict or type(member) is list:
+                object.__setattr__(self, name, freeze_json(member))
 
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
         """A copy with ``update``, its JSON read-only like the rest. A copy shares its members, which never change."""
@@ -76,10 +84,6 @@ class SharedModel(StrictModel):
         return super().model_copy(update=None if update is None else {
             name: freeze_json(value) for name, value in update.items()
         })
-
-
-type SharedJson = Annotated[JsonValue, AfterValidator(freeze_json)]
-"""A JSON value whose objects and arrays are read-only, so that holders of it may share it."""
 
 
 class ValidationFailure(NamedTuple):

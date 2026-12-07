@@ -6,6 +6,7 @@ import pytest
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanRead
+from tests.support.documents import editing
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_report_plan import _report_project
 
@@ -87,8 +88,8 @@ def test_split_and_merge_keep_a_broken_analyze_input_and_the_readable_operations
         ProjectPlanRead.without_history(folders.read_plan(project, revision=revision))
     ))
     project = _report_project()
-    analysis = project.documents["velocity-analysis"]
-    analysis.payload["views"]["profile"]["inputs"]["summary"] = {"input": "missing_role"}
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["views"]["profile"]["inputs"]["summary"] = {"input": "missing_role"}
     references = [StepReference(step="missing_evaluate")]
     project.steps["analyze"].inputs["missing_role"] = references
     _save_project(folders, PROJECT, project)

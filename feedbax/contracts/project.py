@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
-from pydantic import AfterValidator, Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
+from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax._frozen_json import freeze_json
-from feedbax.contracts.base import SharedJson, SharedModel, StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.loaded_model import ImportedModelSource, LoadedModelAsset
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.matrix_core import apply_value_patch_in_place, ensure_value_collection
@@ -185,7 +184,7 @@ class RootDocument(SharedModel):
 
     schema_id: NonemptyText = Field(alias="schema")
     label: NonemptyText
-    payload: SharedJson
+    payload: JsonValue
 
     @model_validator(mode="after")
     def _typed_payload(self) -> RootDocument:
@@ -194,7 +193,7 @@ class RootDocument(SharedModel):
 
 
 class SetDocumentValue(SharedModel):
-    value: SharedJson
+    value: JsonValue
 
 
 class RemoveDocumentValue(SharedModel):
@@ -202,7 +201,7 @@ class RemoveDocumentValue(SharedModel):
 
 
 class OrderDocumentMembers(SharedModel):
-    order: Annotated[list[str], AfterValidator(freeze_json)]
+    order: list[str]
 
 
 type DocumentDifference = SetDocumentValue | RemoveDocumentValue | OrderDocumentMembers
@@ -234,7 +233,7 @@ class BasedDocument(SharedModel):
     schema_id: NonemptyText = Field(alias="schema")
     label: NonemptyText
     base: DocumentBase
-    differences: Annotated[Differences, AfterValidator(freeze_json)] = Field(default_factory=dict)
+    differences: Differences = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _disjoint_differences(self) -> BasedDocument:

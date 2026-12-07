@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from feedbax.contracts.acausal import AcausalPhysicalDomain, EquationsDomain
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.expression_values import SignalSpace, UnresolvedValue
 from feedbax.contracts.model_address import ModelElementId, PhysicalEnd, SignalSource, SignalTarget
 from feedbax.contracts.request_identity_guard import IdentityAuthoredAlternative
@@ -23,7 +23,7 @@ PositivePeriod = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 FiniteNumber = Annotated[float, Field(allow_inf_nan=False)]
 
 
-class SignalType(StrictModel):
+class SignalType(SharedModel):
     base: str | None = None
     shape: tuple[int | str | None, ...] | None = None
     unit: str | None = None
@@ -48,12 +48,12 @@ class DelayInitialValue(StrictModel):
     value: Annotated[FiniteNumber | tuple[FiniteNumber, ...] | UnresolvedValue, IdentityAuthoredAlternative(UnresolvedValue)]
 
 
-class DelayInitialTask(StrictModel):
+class DelayInitialTask(SharedModel):
     kind: Literal["task"]
     variable: ModelName
 
 
-class DelayInitialWire(StrictModel):
+class DelayInitialWire(SharedModel):
     kind: Literal["wire"]
     source: SignalSource | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -99,7 +99,7 @@ SourceAttachment = Annotated[
 ]
 
 
-class InputDefault(StrictModel):
+class InputDefault(SharedModel):
     value: JsonValue
 
 
@@ -221,7 +221,7 @@ class PhysicalInterior(ModelInterior):
         return "mechanics"
 
 
-class ModelWorld(StrictModel):
+class ModelWorld(SharedModel):
     gravity: tuple[FiniteNumber, FiniteNumber, FiniteNumber]
 
 

@@ -20,7 +20,7 @@ from feedbax.contracts.training import TrialDocuments as TrialDocuments
 from feedbax.plugins.declarations import validate_declaration_key
 
 
-type SharedSettings = Annotated[dict[str, JsonValue], AfterValidator(freeze_json)]
+SharedSettings = Annotated[dict[str, JsonValue], AfterValidator(freeze_json)]
 """Method settings, read-only: a request spec is shared by every reader, and a change builds a new spec."""
 
 

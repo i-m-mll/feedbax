@@ -11,7 +11,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
-from pydantic import Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from feedbax._recent import Recent
@@ -690,6 +690,12 @@ class SourceSweep:
     inputs: dict[str, tuple[SweepInputMember, ...]] = field(default_factory=dict)
     integer_sites: dict[str, bool] = field(default_factory=dict)
     sets: dict[str, NamedAxis] = field(default_factory=dict)
+
+
+@cache
+def _json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """``model``'s JSON schema, made once: generating one copies the model's whole schema."""
+    return model.model_json_schema()
 
 
 @dataclass(frozen=True)
@@ -3145,7 +3151,7 @@ class _Compiler:
                         method = resolved.payload.get("method") if isinstance(resolved, ResolvedStep) else None
                         if isinstance(method, str):
                             try:
-                                schema = self.training_methods.resolve(method).settings_model.model_json_schema()
+                                schema = _json_schema(self.training_methods.resolve(method).settings_model)
                             except KeyError:
                                 return None
                             return setting_field_title(schema, parts[1:], resolved.payload.get("settings"))
@@ -3153,7 +3159,7 @@ class _Compiler:
                         resolved = resolved_definition()
                         if isinstance(resolved, ResolvedStep) and resolved.payload.get("evaluation_type") == ROLLOUT_TYPE:
                             return setting_field_title(
-                                RolloutSettings.model_json_schema(), parts[1:], resolved.payload.get("params"),
+                                _json_schema(RolloutSettings), parts[1:], resolved.payload.get("params"),
                             )
                     return None
                 labels = {
