@@ -98,8 +98,17 @@ def _version(value: str) -> tuple[int, ...]:
     return tuple(int(part) for part in value.split("."))
 
 
+def _cuda_at_least(value: object, minimum: str) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9]+\.[0-9]+", value) is not None and (
+        _version(value) >= _version(minimum)
+    )
+
+
 class RunPodPlatform(SessionModel):
-    """What a release runs on: its image by digest, the CUDA version and the oldest driver and GPU it supports."""
+    """What a release runs on: its image by digest and the oldest CUDA version, driver and GPU it supports.
+
+    ``cuda_version`` is a minimum: a host on a newer CUDA version runs the release's older CUDA runtime.
+    """
 
     image: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$")]
     cuda_version: MajorMinor
@@ -306,13 +315,16 @@ def _catalog_offer(row: object) -> RunPodMachineOffer | None:
         return None
     price = row.get("price")
     hourly = _microusd(price.get("secure")) if isinstance(price, Mapping) else None
-    gpu_id, name, memory, stock = row.get("id"), row.get("name"), row.get("memory"), row.get("availability", "NONE")
+    gpu_id, name, memory, stock = row.get("id"), row.get("name"), row.get("memory"), row.get("availability")
     if not (
         hourly is not None and isinstance(gpu_id, str) and gpu_id and isinstance(name, str) and name
-        and type(memory) is int and memory > 0 and stock in ("NONE", *_AVAILABLE_STOCK)
+        and type(memory) is int and memory > 0 and stock in (None, "NONE", *_AVAILABLE_STOCK)
     ):
         return None
-    return RunPodMachineOffer(gpu=gpu_id, name=name, memory_gb=memory, hourly_microusd=hourly, stock=stock.lower())
+    return RunPodMachineOffer(
+        gpu=gpu_id, name=name, memory_gb=memory, hourly_microusd=hourly,
+        stock="unreported" if stock is None else stock.lower(),
+    )
 
 
 class RunPodAcquisition:
@@ -347,10 +359,10 @@ class RunPodAcquisition:
     def hourly_microusd(self, request: SessionRequest) -> int:
         return RunPodResources.model_validate(request.resources).hourly_microusd
 
-    def catalog(self, cuda_version: str) -> tuple[RunPodMachineOffer, ...]:
-        """The GPU types a single-GPU Secure Cloud pod can be created with on ``cuda_version``, cheapest first."""
+    def catalog(self, min_cuda_version: str) -> tuple[RunPodMachineOffer, ...]:
+        """The GPU types a single-GPU Secure Cloud pod can be created with on ``min_cuda_version`` or newer, cheapest first."""
         reply = self._api("GET", "/v2/catalog/gpus", params={
-            "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "cudaVersions": cuda_version,
+            "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "minCudaVersion": min_cuda_version,
         })
         if reply.status in (401, 403, 408, 429) or reply.status >= 500:
             raise ProviderUnreachable(f"RunPod could not list its GPU types (HTTP {reply.status}).")
@@ -472,7 +484,7 @@ class RunPodAcquisition:
     def _verify_quote(self, config: RunPodResources, *, timeout_seconds: float) -> JsonObject:
         reply = self._api("GET", f"/v2/catalog/gpus/{quote(config.gpu_id, safe='')}", params={
             "include": "AVAILABILITY", "product": "POD", "cloud": "SECURE", "count": 1,
-            "cudaVersions": config.cuda_version,
+            "minCudaVersion": config.cuda_version,
         }, timeout_seconds=timeout_seconds)
         if reply.status in (401, 403, 408, 429) or reply.status >= 500:
             raise ProviderUnreachable(f"RunPod could not answer the quote request (HTTP {reply.status}).")
@@ -493,16 +505,29 @@ class RunPodAcquisition:
                     and isinstance(stock, str) and stock in (*_AVAILABLE_STOCK, "NONE")
                 ):
                     region_stock[region] = stock
-        if not (
-            reply.status == 200 and body.get("id") == config.gpu_id
-            and _rate_within_cap(hourly, config.hourly_microusd)
-            and isinstance(versions, list) and any(isinstance(row, Mapping) and row.get("available") is True
-                and row.get("version") == config.cuda_version for row in versions)
-            and isinstance(availability, str) and availability in _AVAILABLE_STOCK
-        ):
-            raise SessionError("RunPod quote did not establish the authorized GPU, rate, CUDA and stock.")
+        cuda_versions = sorted({
+            row["version"] for row in (versions if isinstance(versions, list) else ())
+            if isinstance(row, Mapping) and row.get("available") is True
+            and _cuda_at_least(row.get("version"), config.cuda_version)
+        }, key=_version)
+        failed: list[str] = []
+        if reply.status != 200 or body.get("id") != config.gpu_id:
+            failed.append("RunPod did not quote this GPU type")
+        else:
+            if type(hourly) not in (int, float):
+                failed.append("RunPod listed no price")
+            elif not _rate_within_cap(hourly, config.hourly_microusd):
+                failed.append("the hourly price is above the machine's hourly ceiling")
+            if not cuda_versions:
+                failed.append(f"no host on CUDA {config.cuda_version} or newer is free")
+            elif availability is None:
+                failed.append("RunPod did not report stock")
+            elif availability not in _AVAILABLE_STOCK:
+                failed.append("RunPod has no stock")
+        if failed:
+            raise SessionError(f"This machine cannot be quoted: {'; '.join(failed)}.")
         return {
-            "gpu_id": config.gpu_id, "cuda_version": config.cuda_version,
+            "gpu_id": config.gpu_id, "min_cuda_version": config.cuda_version, "cuda_versions": cuda_versions,
             "gpu_hourly_usd": hourly, "ephemeral_disk_gb": config.ephemeral_disk_gb,
             "authorized_total_hourly_microusd": config.hourly_microusd,
             "availability": availability,
@@ -515,7 +540,7 @@ class RunPodAcquisition:
         exact: JsonObject = {
             "name": state.launch.intent, "image": config.image, "cloud": "SECURE",
             "disk": config.ephemeral_disk_gb, "gpu": {
-                "id": config.gpu_id, "count": 1, "allowedCudaVersions": [config.cuda_version],
+                "id": config.gpu_id, "count": 1, "minCudaVersion": config.cuda_version,
             },
             "ports": ["22/tcp"], "startSsh": True,
             "env": {_BOOT_KEY: "{{ RUNPOD_SECRET_" + secret + " }}"},
@@ -869,18 +894,18 @@ class RunPodAcquisition:
         pod: Mapping[str, object], ip: str, port: int, seconds: float,
     ) -> RunPodEndpoint | None:
         gpu, mounts = pod.get("gpu"), pod.get("mounts")
-        region, hourly = pod.get("dataCenterId"), pod.get("cost")
+        region, hourly, cuda = pod.get("dataCenterId"), pod.get("cost"), pod.get("cudaVersion")
         if not (
             pod.get("image") == config.image and pod.get("cloud") == "SECURE"
             and isinstance(region, str) and _RESOURCE_ID.fullmatch(region)
-            and pod.get("cudaVersion") == config.cuda_version
+            and _cuda_at_least(cuda, config.cuda_version)
             and type(pod.get("disk")) is int and pod["disk"] == config.ephemeral_disk_gb
             and pod.get("ports") == ["22/tcp"] and isinstance(gpu, Mapping) and gpu.get("id") == config.gpu_id
             and type(gpu.get("count")) is int and gpu["count"] == 1 and isinstance(mounts, Mapping)
             and not any(mounts.get(kind) for kind in ("persistent", "network", "global"))
             and _rate_within_cap(hourly, config.hourly_microusd)
         ):
-            raise SessionOpeningFailed("RunPod venue differs from the authorized exact CUDA placement.")
+            raise SessionOpeningFailed("RunPod venue differs from the authorized placement.")
         transport = SubprocessRunPodTransport(
             ssh_host=ip, ssh_port=port, ssh_key_path=self._identity.private_key,
             strict_ssh_host_key=True, ssh_known_hosts_path=str(self.root / f"{resource.intent}.known-hosts"),
@@ -915,7 +940,7 @@ class RunPodAcquisition:
         return RunPodEndpoint(host, transport.pinned_ssh_argv(), {
             "pod_id": resource.id, "intent": resource.intent, "device": name, "device_uuid": device_id,
             "driver": driver, "compute_capability": capability, "region": region,
-            "cuda_version": config.cuda_version, "image": config.image, "ephemeral_disk_gb": config.ephemeral_disk_gb,
+            "cuda_version": cuda, "image": config.image, "ephemeral_disk_gb": config.ephemeral_disk_gb,
             "hourly_microusd": config.hourly_microusd, "realized_hourly_usd": hourly,
             "billing_started_at": facts["billing_started_at"],
         })

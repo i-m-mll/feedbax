@@ -1264,6 +1264,7 @@
       "code_expired": "This code has expired"
     },
     "stock": {
+      "unreported": "Not reported",
       "none": "None",
       "low": "Low",
       "medium": "Medium",

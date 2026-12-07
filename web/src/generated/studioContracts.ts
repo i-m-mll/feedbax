@@ -564,7 +564,7 @@ export interface RunPodMachineOffer {
   name: string;
   memory_gb: number;
   hourly_microusd: number;
-  stock: "none" | "low" | "medium" | "high";
+  stock: "unreported" | "none" | "low" | "medium" | "high";
 }
 
 export interface RunPodMachineOffers {
@@ -8701,7 +8701,7 @@ export const RunPodMachineOfferSchema: z.ZodType<RunPodMachineOffer> = z.lazy(()
       "name": z.string().min(1),
       "memory_gb": z.number().int().safe().gt(0),
       "hourly_microusd": z.number().int().safe().gt(0),
-      "stock": z.union([z.literal("none"), z.literal("low"), z.literal("medium"), z.literal("high")]),
+      "stock": z.union([z.literal("unreported"), z.literal("none"), z.literal("low"), z.literal("medium"), z.literal("high")]),
     })
     .strict()
 ) as unknown as z.ZodType<RunPodMachineOffer>;
