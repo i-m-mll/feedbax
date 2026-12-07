@@ -122,11 +122,13 @@ class Installed:
     seconds: float
 
 
-def _install(release: Release) -> Installed:
-    """Install with the release's own installer, from an unpacked copy that Launch Services never sees."""
+def _install(release: Release, installer: Release) -> Installed:
+    """Install with `installer`'s installer, from an unpacked copy that Launch Services never sees."""
     with tempfile.TemporaryDirectory(prefix="feedbax-acceptance-") as directory:
         unpack = Path(directory)
-        subprocess.run(["/usr/bin/ditto", "-x", "-k", release.archive, unpack], check=True, timeout=install.UNPACK_GUARD)
+        subprocess.run(
+            ["/usr/bin/ditto", "-x", "-k", installer.archive, unpack], check=True, timeout=install.UNPACK_GUARD,
+        )
         launcher = (unpack / seal.APP_NAME).rename(unpack / "Feedbax Studio") / "Contents" / seal.LAUNCHER
         started = time.monotonic()
         result = subprocess.run(
@@ -140,10 +142,11 @@ def _install(release: Release) -> Installed:
 
 
 @contextmanager
-def _first_installed(first: Release) -> Iterator[Installed]:
+def _first_installed(first: Release, second: Release) -> Iterator[Installed]:
+    """Install `first` with `second`'s installer, which waits for a start however long it takes."""
     _remove_fixture()
     try:
-        installed = _install(first)
+        installed = _install(first, second)
         assert installed.returncode == 0, installed.stderr
         yield installed
     finally:
@@ -247,10 +250,10 @@ def _start_idle_host(app: Path) -> int:
 def test_installing_a_fixture_release_over_another(releases):
     first, second = releases
 
-    with _first_installed(first) as initial:
+    with _first_installed(first, second) as initial:
         _report("first install", seconds=round(initial.seconds, 1), release=first.name)
         host = _start_idle_host(APP)
-        installed = _install(second)
+        installed = _install(second, second)
         assert installed.returncode == 0, installed.stderr
         _ready_as(second)
         _no_journal()
@@ -258,7 +261,7 @@ def test_installing_a_fixture_release_over_another(releases):
         assert not install._bundle_hosts(APP)
         _report("idle Host", seconds=round(installed.seconds, 1), release=second.name)
 
-    with _first_installed(first):
+    with _first_installed(first, second):
         continued = threading.Event()
 
         def hold(pid: int) -> None:
@@ -276,7 +279,7 @@ def test_installing_a_fixture_release_over_another(releases):
         watch = ServeWatch(_python_inode(APP), hold)
         with _watching(watch):
             started = time.monotonic()
-            installed = _install(second)
+            installed = _install(second, second)
             finished = time.monotonic()
         assert installed.returncode == 0, installed.stderr
         assert watch.acted, "no serve of the new release was seen"
@@ -290,11 +293,11 @@ def test_installing_a_fixture_release_over_another(releases):
             ready_after_continue=round(finished - stopped_at - HOLD_SECONDS, 1),
         )
 
-    with _first_installed(first):
+    with _first_installed(first, second):
         logs = Path(_service("paths")["logs"])
         watch = ServeWatch(_python_inode(APP), lambda pid: os.kill(pid, signal.SIGKILL))
         with _watching(watch):
-            installed = _install(second)
+            installed = _install(second, second)
         assert installed.returncode != 0
         assert watch.acted, "no serve of the new release was seen"
         assert "failed to install" in installed.stderr and "restored" in installed.stderr, installed.stderr
