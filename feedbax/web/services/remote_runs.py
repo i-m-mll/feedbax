@@ -30,7 +30,7 @@ from feedbax.contracts.jobs import (
     StudioMachineQuote, StudioMachineQuoteRow, StudioRemoteSession, StudioSavedMachineQuoteRequest, StudioVenueCursor,
     StudioSavedTrainKey, StudioSpending, StudioSpendingChange, StudioVenueStream,
     RunPodAccountCandidate, RunPodAccountOutcome, RunPodAccountProblem, RunPodConnectMethod, RunPodEmailCode,
-    RunPodEmailCodeSent,
+    RunPodEmailCodeSent, RunPodMachine, RunPodMachineAdded, RunPodMachineOffer, RunPodMachineOffers,
 )
 from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
@@ -70,6 +70,18 @@ class StudioVenue:
     authorization_seconds: int
     review_quote: Callable[[SessionRequest], StudioVenueQuote]
     seal_project: Callable[[Path], ProjectLock] | None = None
+    offers: Callable[[], Sequence[RunPodMachineOffer]] | None = None
+    """The machines a person may add on this venue, read from the provider when asked."""
+
+
+class MachineStore(Protocol):
+    """The machines a person added: their profiles, and adding one."""
+
+    def profiles(self) -> tuple[SessionTargetProfile, ...]: ...
+
+    def add(self, machine: RunPodMachine) -> str:
+        """Keep ``machine`` and return its target."""
+        ...
 
 
 def _project_lock(venue: StudioVenue, root: Path | None) -> ProjectLock | None:
@@ -165,6 +177,12 @@ class RemoteRunsOwner(Protocol):
     def disconnect_runpod_account(self) -> RunPodAccountOutcome:
         """Forget the RunPod key and drop its venue."""
         ...
+
+    def runpod_machine_offers(self) -> RunPodMachineOffers:
+        """The GPU types a person may add as RunPod machines, read from RunPod now."""
+        ...
+
+    def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded: ...
 
     def venue_history(
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
@@ -307,6 +325,7 @@ class _Composition:
     """The venues the owner runs on now, and what it derives from them; replaced whole when an account changes."""
 
     registry: TargetRegistry
+    labels: dict[str, str]
     venues: dict[str, StudioVenue]
     openings: dict[str, ApprovedSessionRuns]
     history: dict[str, VenueHistory]
@@ -318,7 +337,8 @@ class _Composition:
             raise ValueError("Machine approval requires a positive lifetime.")
         indexed = {venue.driver.provider.target: venue for venue in venues}
         return cls(
-            TargetRegistry(profiles, (venue.driver.provider for venue in venues)), indexed,
+            TargetRegistry(profiles, (venue.driver.provider for venue in venues)),
+            {profile.id: profile.label for profile in profiles}, indexed,
             {target: ApprovedSessionRuns(venue.driver, venue.jobs) for target, venue in indexed.items()},
             {target: VenueHistory(venue.driver) for target, venue in indexed.items()},
         )
@@ -338,17 +358,21 @@ class StudioRemoteRuns:
         self, profiles: Iterable[SessionTargetProfile], venues: Iterable[StudioVenue],
         *, attest: Callable[[StudioMachineQuote, SessionRequest], SessionAuthorization],
         spending: SpendingApproval | None = None, runpod: RunPodConnection | None = None,
+        machines: MachineStore | None = None,
         refresh_seconds: float = 0.75, provider_retry_seconds: float = 5,
     ) -> None:
         """``spending`` shows and changes how ``attest`` approves spending; without it, the window cannot change it.
 
         ``runpod`` connects the RunPod account and adds its venue to ``venues`` while it is connected.
+        ``machines`` adds its profiles to ``profiles`` and keeps the RunPod machines a person adds.
         ``refresh_seconds`` paces opening and observation; ``provider_retry_seconds`` paces outage probes.
         """
-        self._profiles = tuple(profiles)
+        self._fixed_profiles = tuple(profiles)
+        self._machines = machines
         self._fixed_venues = tuple(venues)
-        self._composed = _Composition.of(self._profiles, self._fixed_venues)
-        self._labels = {profile.id: profile.label for profile in self._profiles}
+        self._account_venues: tuple[StudioVenue, ...] = ()
+        self._compose_lock = Lock()
+        self._composed = _Composition.of(self._profiles(), self._fixed_venues)
         self._runpod = runpod
         self._attest = attest
         self._spending = spending
@@ -379,6 +403,13 @@ class StudioRemoteRuns:
         return self._composed.registry
 
     @property
+    def _labels(self) -> dict[str, str]:
+        return self._composed.labels
+
+    def _profiles(self) -> tuple[SessionTargetProfile, ...]:
+        return self._fixed_profiles + (self._machines.profiles() if self._machines is not None else ())
+
+    @property
     def _venues(self) -> dict[str, StudioVenue]:
         return self._composed.venues
 
@@ -392,19 +423,44 @@ class StudioRemoteRuns:
 
     def _compose_account(self, venues: tuple[StudioVenue, ...]) -> None:
         assert self._runpod is not None and all(venue.driver.provider.target == self._runpod.target for venue in venues)
-        composed = _Composition.of(self._profiles, (*self._fixed_venues, *venues))
         target = self._runpod.target
-        with self._lock:
-            self._composed = composed
-            self._reconciled_openings.discard(target)
-            self._unreachable.pop(target, None)
-            if target not in composed.venues:
-                self._observations = {
-                    session: observation for session, observation in self._observations.items()
-                    if observation.record.launch.request.target != target
-                }
-            self._catalog_version += 1
-            self._version += 1
+        with self._compose_lock:
+            self._account_venues = venues
+            composed = _Composition.of(self._profiles(), (*self._fixed_venues, *venues))
+            with self._lock:
+                self._composed = composed
+                self._reconciled_openings.discard(target)
+                self._unreachable.pop(target, None)
+                if target not in composed.venues:
+                    self._observations = {
+                        session: observation for session, observation in self._observations.items()
+                        if observation.record.launch.request.target != target
+                    }
+                self._catalog_version += 1
+                self._version += 1
+
+    def runpod_machine_offers(self) -> RunPodMachineOffers:
+        """The GPU types a person may add as RunPod machines, read from RunPod now."""
+        venue = self._venues.get(self._runpod.target) if self._runpod is not None else None
+        if venue is None or venue.offers is None or self._machines is None:
+            raise JobConflict("Connect a RunPod account to add machines.")
+        return RunPodMachineOffers(offers=list(venue.offers()))
+
+    def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded:
+        if self._machines is None:
+            raise JobConflict("Studio cannot add machines here.")
+        with self._compose_lock:
+            target = self._machines.add(machine)
+            profiles = self._profiles()
+            with self._lock:
+                # The venues are unchanged, so their openings and history carry over.
+                self._composed = replace(
+                    self._composed, registry=TargetRegistry(profiles, (venue.driver.provider for venue in self._composed.venues.values())),
+                    labels={profile.id: profile.label for profile in profiles},
+                )
+                self._catalog_version += 1
+                self._version += 1
+        return RunPodMachineAdded(machine=target)
 
     def _account_changed(self) -> None:
         with self._lock:
@@ -1265,3 +1321,9 @@ class ProjectRemoteRuns:
 
     def disconnect_runpod_account(self) -> RunPodAccountOutcome:
         return self.owner.disconnect_runpod_account()
+
+    def runpod_machine_offers(self) -> RunPodMachineOffers:
+        return self.owner.runpod_machine_offers()
+
+    def add_runpod_machine(self, machine: RunPodMachine) -> RunPodMachineAdded:
+        return self.owner.add_runpod_machine(machine)

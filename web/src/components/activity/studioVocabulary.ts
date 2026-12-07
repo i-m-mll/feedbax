@@ -273,6 +273,10 @@ export function studioMachineStatus(status: keyof typeof vocabulary.status.machi
   return vocabulary.status.machine[status];
 }
 
+export function studioStock(stock: keyof typeof vocabulary.status.stock) {
+  return vocabulary.status.stock[stock];
+}
+
 /** A RunPod account's Problem, or `none` for an account that is not connected. */
 export function studioRunPodProblem(problem: RunPodAccountProblem | 'none') {
   if (problem === 'none') return vocabulary.status.runpodProblem.none;

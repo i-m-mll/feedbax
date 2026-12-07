@@ -131,6 +131,23 @@ class RunPodTransport(Protocol):
         """Synchronize files between local and remote paths."""
 
 
+DOCKER_HUB_REGISTRY = "https://registry-1.docker.io"
+IMAGE_MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, "
+    "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json"
+)
+
+
+def docker_hub_pull_token(client: httpx.Client, repository: str) -> str | None:
+    """An anonymous Docker Hub token to read ``repository``; raises httpx errors on transport failure."""
+    token = client.get(
+        "https://auth.docker.io/token",
+        params={"service": "registry.docker.io", "scope": f"repository:{repository}:pull"},
+    ).raise_for_status().json()
+    bearer = token.get("token") if isinstance(token, dict) else None
+    return bearer if isinstance(bearer, str) and bearer else None
+
+
 @dataclass(frozen=True)
 class SubprocessRunPodTransport:
     """Subprocess-backed RunPod transport."""
@@ -220,24 +237,12 @@ class SubprocessRunPodTransport:
         repository, digest = match.groups()
         try:
             with httpx.Client(timeout=10, trust_env=False, transport=self.http_transport) as client:
-                token = client.get(
-                    "https://auth.docker.io/token",
-                    params={"service": "registry.docker.io", "scope": f"repository:{repository}:pull"},
-                ).raise_for_status().json()
-                bearer = token.get("token") if isinstance(token, dict) else None
-                if not isinstance(bearer, str) or not bearer:
+                bearer = docker_hub_pull_token(client, repository)
+                if bearer is None:
                     return False
                 manifest = client.head(
-                    f"https://registry-1.docker.io/v2/{repository}/manifests/{digest}",
-                    headers={
-                        "Authorization": f"Bearer {bearer}",
-                        "Accept": (
-                            "application/vnd.oci.image.manifest.v1+json, "
-                            "application/vnd.oci.image.index.v1+json, "
-                            "application/vnd.docker.distribution.manifest.v2+json, "
-                            "application/vnd.docker.distribution.manifest.list.v2+json"
-                        ),
-                    },
+                    f"{DOCKER_HUB_REGISTRY}/v2/{repository}/manifests/{digest}",
+                    headers={"Authorization": f"Bearer {bearer}", "Accept": IMAGE_MANIFEST_TYPES},
                 )
                 return manifest.status_code == 200 and manifest.headers.get(
                     "Docker-Content-Digest"

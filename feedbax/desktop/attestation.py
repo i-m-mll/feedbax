@@ -107,6 +107,9 @@ class DesktopApproval:
     ``spend`` reports what an admitted machine has spent; the app binds it to its owner of remote runs.
     """
 
+    quote_seconds = 300
+    """How long a machine quote may wait for approval, which can include the owner's Touch ID."""
+
     def __init__(
         self, key_path: Path, launcher: Path, *,
         native_proof: Callable[[Path, str, str], str] = _native_proof,

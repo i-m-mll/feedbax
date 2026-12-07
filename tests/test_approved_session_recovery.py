@@ -23,10 +23,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
-from feedbax.contracts.jobs import StudioJobSubmission
+from feedbax.contracts.jobs import RunPodMachine, StudioJobSubmission
 from feedbax.contracts.project import Project
 from feedbax.desktop.attestation import DesktopApproval
-from feedbax._private_json import write_private_json
+from feedbax.desktop.machines import SettingsMachines, read_machines
 from feedbax.desktop.release import AppPaths, Release
 from feedbax.desktop import remote_runs as installed_remote
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot
@@ -43,7 +43,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import _OPENING_STALLED as OPENING_STALLED
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support.git_fixtures import run_fixture_git
-from tests.support.runpod_session import FakeRunPod, MemoryCredentials, runpod_resources
+from tests.support.runpod_session import FakeRunPod, MemoryCredentials, runpod_platform, runpod_resources
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
 from tests.test_canonical_evaluate_admission import _save_project
@@ -308,6 +308,17 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
         assert wait_until(lambda: _approval_row(driver, quote_id)[1]) == REFUSED
 
 
+RUNPOD_MACHINE = "runpod-rtx-4090"
+
+
+def _install_runpod_machine(paths: AppPaths) -> None:
+    paths.settings.mkdir(mode=0o700, parents=True, exist_ok=True)
+    resources = runpod_resources()
+    machine = RunPodMachine(label="RTX 4090", gpu=resources.gpu_id, hourly_microusd=resources.hourly_microusd,
+                            maximum_microusd=90_000)
+    assert SettingsMachines(paths.settings, runpod_platform()).add(machine) == RUNPOD_MACHINE
+
+
 @pytest.fixture
 def installed_runpod(tmp_path, monkeypatch, local_host):
     folders, _ = _local_project(tmp_path, monkeypatch, local_host)
@@ -322,7 +333,7 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     snapshot = seal_repo_snapshot("feedbax", source, snapshot_parent=tmp_path / "snapshots")
     toolchain = b"isolated Linux uv fixture"
     environment = RunPodEnvironment(
-        workspace="/workspace", bootstrap_python="/usr/bin/python3", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
+        platform=runpod_platform(), workspace="/workspace", bootstrap_python="/usr/bin/python3", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
         uv_version="0.11.0", snapshot=snapshot.record, backend="gpu",
     )
     resources = runpod_resources()
@@ -361,15 +372,7 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     unconfigured = installed_remote.load_remote_runs(paths, release, credentials=MemoryCredentials())
     assert [option.profile.id for option in ProjectRemoteRuns(unconfigured).catalog(("train",)).targets] == ["local"]
     credentials = MemoryCredentials("fixture-key")
-    profile = SessionTargetProfile(
-        kind="session", id=PROFILE, label="RunPod test", driver="runpod",
-        resources=resources.model_dump(mode="json") | {"datacenter": "US-TEST-1"},
-        lifecycle=KeepOpen(), maximum_microusd=90_000,
-    )
-    write_private_json(paths.control / "runpod.json", {
-        "schema_id": "feedbax.desktop.runpod.v1", "profiles": [profile.model_dump(mode="json")],
-        "authorization_seconds": 120, "ssh_identity": "/owner/ssh/identity-of-an-earlier-file",
-    })
+    _install_runpod_machine(paths)
     return folders, paths, release, fake, credentials
 
 
@@ -385,25 +388,24 @@ def test_installed_runpod_composes_the_real_read_only_quote(installed_runpod):
     fake.requests.clear()
     with TestClient(create_app(projects_dir=folders.root, remote_runs=remote)) as client:
         quote = client.post(f"{API}/quote", json={
-            "revision": reviewed.revision, "target": PROFILE, "run_keys": [asdict(key) for key in RUNS],
+            "revision": reviewed.revision, "target": RUNPOD_MACHINE, "run_keys": [asdict(key) for key in RUNS],
         })
         quote.raise_for_status()
         assert quote.json()["hourly_microusd"] == resources.hourly_microusd
-        assert "datacenter" not in quote.json()["resources"]
         assert {key: quote.json()["resources"][key] for key in ("region", "stock", "cloud")} == {
             "region": "Any", "stock": "Low", "cloud": "Secure",
         }
         assert fake.requests == [("GET", f"/v2/catalog/gpus/{resources.gpu_id}")]
         fake.quoted_rate = 0.76
         refused = client.post(f"{API}/quote", json={
-            "revision": reviewed.revision, "target": PROFILE, "run_keys": [asdict(key) for key in RUNS],
+            "revision": reviewed.revision, "target": RUNPOD_MACHINE, "run_keys": [asdict(key) for key in RUNS],
         })
         assert refused.status_code == 409
         assert all(method == "GET" for method, _ in fake.requests)
         assert not fake.pods and not fake.secrets
     requests = len(fake.requests)
     unavailable = installed_remote.load_remote_runs(paths, release, credentials=MemoryCredentials())
-    configured = next(choice for choice in ProjectRemoteRuns(unavailable).catalog(("train",)).targets if choice.profile.id == PROFILE)
+    configured = next(choice for choice in ProjectRemoteRuns(unavailable).catalog(("train",)).targets if choice.profile.id == RUNPOD_MACHINE)
     assert configured.availability.state == "no_account"
     assert len(fake.requests) == requests
 
@@ -417,12 +419,12 @@ def runpod_surfaces(installed_runpod, monkeypatch):
     from feedbax.desktop.remote_control import RemoteRunsClient, register_remote_runs_control
     from tests.support.desktop_service import desktop_service
 
-    folders, fixture_paths, release, fake, _ = installed_runpod
+    folders, _, release, _, _ = installed_runpod
     keychain = MemoryCredentials()
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
         paths = AppPaths.resolve(instance_root=Path(short))
         paths.control.mkdir(mode=0o700, parents=True)
-        shutil.copy2(fixture_paths.control / "runpod.json", paths.control / "runpod.json")
+        _install_runpod_machine(paths)
         owner = installed_remote.load_remote_runs(paths, release, credentials=keychain)
         service = FastAPI()
         register_remote_runs_control(service, owner, lambda: None)
@@ -440,17 +442,17 @@ def runpod_surfaces(installed_runpod, monkeypatch):
             def shown(state: str):
                 snapshot = page.get("/api/jobs").json()
                 targets = page.get("/api/orchestration/targets", params={"kind": "train"}).json()["targets"]
-                machine = next(target for target in targets if target["profile"]["id"] == PROFILE)
+                machine = next(target for target in targets if target["profile"]["id"] == RUNPOD_MACHINE)
                 return snapshot["runpod"] if snapshot["runpod"]["state"] == state else None, machine["availability"]
 
-            yield page, cli, shown, keychain
+            yield page, cli, shown, keychain, paths
 
 
 def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_restart(
     installed_runpod, monkeypatch,
 ):
     fake = installed_runpod[3]
-    with runpod_surfaces(installed_runpod, monkeypatch) as (page, cli, shown, keychain):
+    with runpod_surfaces(installed_runpod, monkeypatch) as (page, cli, shown, keychain, paths):
         assert wait_until(lambda: shown("none")[0]) == {"state": "none"}
         assert shown("none")[1] == {"state": "no_account", "driver": "runpod"}
 
@@ -475,6 +477,29 @@ def test_runpod_connects_from_either_surface_and_the_other_sees_it_without_a_res
         assert keychain.secret == "fixture-key"
         assert cli("status") == (0, "Connected\nAccount  owner@example.com\nBalance  US$42.18\n")
 
+        code, listed = cli("machines")
+        assert code == 0 and [line.split()[:2] for line in listed.splitlines()] == [["A40", "48"], ["RTX", "4090"]]
+        assert cli("machines", "--add", "A40", "--hourly", "0.3") == (1, "")
+        assert cli("machines", "--add", "A40", "--maximum", "0.333333") == (0, "Added runpod-a40\n")
+        offers = page.get("/api/runpod-machines/offers").json()["offers"]
+        rtx = next(offer for offer in offers if offer["name"] == "RTX 4090")
+        added = page.post("/api/runpod-machines", json={
+            "label": "RTX 4090", "gpu": rtx["gpu"], "hourly_microusd": rtx["hourly_microusd"],
+        }).json()
+        assert added == {"machine": "runpod-rtx-4090-2"}
+        def machines_shown():
+            targets = page.get("/api/orchestration/targets", params={"kind": "train"}).json()["targets"]
+            shown = {target["profile"]["id"]: target for target in targets}
+            return shown if "runpod-rtx-4090-2" in shown else None
+
+        shown_machines = wait_until(machines_shown)
+        assert shown_machines["runpod-a40"]["availability"] == {"state": "ready"}
+        assert shown_machines["runpod-a40"]["profile"]["maximum_microusd"] == 333_333
+        assert shown_machines["runpod-rtx-4090-2"]["profile"]["maximum_microusd"] == rtx["hourly_microusd"]
+        assert read_machines(paths.settings).stored()["machines"]["runpod-a40"] == {
+            "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 400_000, "maximum_microusd": 333_333,
+        }
+
         fake.refused.add("/v2/billing/balance")
         assert page.post("/api/runpod-account/check", json={"method": "api_key", "key": "fixture-key"}).json() == {
             "problem": "refused", "route": "balance",
@@ -492,7 +517,7 @@ def test_runpod_connects_by_email_code_and_each_refusal_is_a_problem(installed_r
     signup = installed_runpod[3].signup
     code = signup.code
     wrong = "000000"
-    with runpod_surfaces(installed_runpod, monkeypatch) as (page, cli, shown, keychain):
+    with runpod_surfaces(installed_runpod, monkeypatch) as (page, cli, shown, keychain, _):
 
         def send(email: str) -> str:
             sent = page.post("/api/runpod-account/email-code", json={"email": email}).json()
@@ -563,7 +588,7 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
     remote = installed_remote.load_remote_runs(paths, release, credentials=credentials)
     with TestClient(create_app(projects_dir=folders.root, remote_runs=remote)) as client:
         quote = client.post(f"{API}/quote", json={
-            "revision": reviewed.revision, "target": PROFILE, "run_keys": [asdict(TRAIN)],
+            "revision": reviewed.revision, "target": RUNPOD_MACHINE, "run_keys": [asdict(TRAIN)],
         })
         quote.raise_for_status()
         session_id = quote.json()["id"]

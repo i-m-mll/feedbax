@@ -4,6 +4,7 @@ import {
   StudioRunRefusalSchema,
   type ContractName,
   type ContractTypeMap,
+  type RunPodMachine,
   type StudioJobEvent,
   type StudioMachineApproval,
   type StudioSavedEvaluationRead,
@@ -211,6 +212,15 @@ export function connectRunPodAccount(candidate: string) {
 
 export function disconnectRunPodAccount() {
   return readContract('/api/runpod-account/disconnect', 'RunPodAccountOutcome', { method: 'POST' });
+}
+
+/** The GPU types RunPod offers for a machine on the release's CUDA version, read from RunPod now. */
+export function fetchRunPodMachineOffers(signal?: AbortSignal) {
+  return readContract('/api/runpod-machines/offers', 'RunPodMachineOffers', { signal });
+}
+
+export function addRunPodMachine(machine: RunPodMachine) {
+  return readContract('/api/runpod-machines', 'RunPodMachineAdded', undefined, { contract: 'RunPodMachine', body: machine });
 }
 
 export async function fetchStudioJobHistory(

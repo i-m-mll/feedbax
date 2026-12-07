@@ -41,6 +41,7 @@ from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.examples import load_shipped_projects
 
 if TYPE_CHECKING:
+    from feedbax.contracts.jobs import RunPodMachine
     from feedbax.orchestration.session import ProviderResource, SessionRecord
 
 SUBJECT_STEP = "train"
@@ -547,23 +548,48 @@ class Smoke:
         self.log(f"No machine or secret remains of {len(self.sessions)} sessions.")
 
 
-def runpod_machines() -> Machines:
-    """The RunPod account and session records of the installed Studio."""
-    from feedbax.desktop.credentials import LauncherCredentials
+SMOKE_MAXIMUM_MICROUSD = 333_333
+"""The most each of the smoke's three machines may spend, so that the smoke spends at most US$1."""
+SMOKE_MINIMUM_SECONDS = 20 * 60
+"""The least time each machine needs: up to 8 minutes to install the venue, then its Train and collection. Issue
+8ef72c8 estimated the whole smoke at about 21 machine-minutes over three machines."""
+
+
+def check_smoke_machine(machine: RunPodMachine) -> None:
+    """Refuse a machine that could spend more than the smoke allows, or that it cannot afford long enough."""
+    maximum = machine.session_maximum_microusd
+    if maximum > SMOKE_MAXIMUM_MICROUSD:
+        raise SmokeFailed(
+            f"The machine may spend US${maximum / 1e6:.2f} per approval; the smoke allows "
+            f"US${SMOKE_MAXIMUM_MICROUSD / 1e6:.6f}. Add one with `feedbax runpod machines --add <GPU> --maximum 0.333333`."
+        )
+    seconds = maximum * 3600 // machine.hourly_microusd
+    if seconds < SMOKE_MINIMUM_SECONDS:
+        raise SmokeFailed(
+            f"At its hourly ceiling the machine runs {seconds // 60} minutes within its maximum; the smoke needs "
+            f"{SMOKE_MINIMUM_SECONDS // 60}. Choose a cheaper GPU."
+        )
+
+
+def runpod_machines(target: str) -> Machines:
+    """The RunPod account, the machine ``target`` and the session records of the installed Studio, read as Studio
+    reads them."""
+    from feedbax.desktop.machines import read_machines
     from feedbax.desktop.release import AppPaths, Release
-    from feedbax.desktop.remote_runs import desktop_runpod, studio_ssh_identity
+    from feedbax.desktop.remote_runs import runpod_credentials, runpod_root, studio_ssh_identity
     from feedbax.orchestration.runpod import SubprocessRunPodTransport
     from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
 
     paths = AppPaths.resolve()
-    config = desktop_runpod(paths)
-    if config is None:
-        raise SmokeFailed("Studio has no RunPod machines.")
+    machine = read_machines(paths.settings).machines.get(target)
+    if machine is None:
+        raise SmokeFailed(f"Studio has no machine {target}. Add one in Studio or with `feedbax runpod machines --add`.")
+    check_smoke_machine(machine)
     release = Release.load(Path.home() / "Applications" / "Feedbax Studio.app" / "Contents")
-    api_key = LauncherCredentials(release.resource("launcher"), "runpod").read()
+    api_key = runpod_credentials(release).read()
     if not api_key:
         raise SmokeFailed("Studio has no RunPod account. Connect one with `feedbax runpod connect`.")
-    root = paths.state / "jobs" / "runpod"
+    root = runpod_root(paths)
     acquisition = RunPodAcquisition(
         root / "provider", SubprocessRunPodTransport(), api_key=api_key, identity=studio_ssh_identity(paths),
     )
@@ -573,7 +599,7 @@ def runpod_machines() -> Machines:
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
-    parser.add_argument("--venue", required=True, help="runpod:<profile id>")
+    parser.add_argument("--venue", required=True, help="runpod:<machine>, a machine added in Studio or with `feedbax runpod machines --add`")
     parser.add_argument("--workdir", type=Path, required=True, help="a folder for the project copies and their Stores; Studio must be able to open them")
     parser.add_argument("--project", type=Path, help="a project folder to use instead of the default subject")
     parser.add_argument("--step", default=SUBJECT_STEP, help="the Train step of --project")
@@ -596,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = _arguments(argv)
     provider, _, target = arguments.venue.partition(":")
     if not provider or not target or (provider != "runpod" and not arguments.quote):
-        raise SystemExit("--venue must be runpod:<profile id>")
+        raise SystemExit("--venue must be runpod:<machine>")
     arguments.workdir.mkdir(parents=True, exist_ok=True)
     subject = _subject(arguments)
     control = arguments.control or _installed_control()
@@ -607,7 +633,7 @@ def main(argv: list[str] | None = None) -> int:
             copy_project(subject, folder)
             print(json.dumps(studio.quote(studio.open(folder), arguments.step, target), indent=2))
             return 0
-        smoke = Smoke(studio, runpod_machines(), arguments.workdir, target, subject, arguments.step, arguments.interval, sync_bound_seconds=arguments.sync_bound)
+        smoke = Smoke(studio, runpod_machines(target), arguments.workdir, target, subject, arguments.step, arguments.interval, sync_bound_seconds=arguments.sync_bound)
         try:
             checks = smoke.run()
         except Inconclusive as error:

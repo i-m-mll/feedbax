@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from decimal import Decimal, InvalidOperation
 from getpass import getpass
 from pathlib import Path
 import sys
@@ -13,7 +14,7 @@ from pydantic import SecretStr
 
 from feedbax.contracts.jobs import (
     RunPodAccount, RunPodAccountCandidate, RunPodAccountFacts, RunPodAccountProblem, RunPodEmailCode,
-    RunPodEmailCodeMethod, RunPodKeyMethod,
+    RunPodEmailCodeMethod, RunPodKeyMethod, RunPodMachine, RunPodMachineOffer,
 )
 
 if TYPE_CHECKING:
@@ -114,6 +115,57 @@ def _confirm() -> bool:
         return False
 
 
+def _dollars(text: str) -> int:
+    try:
+        value = Decimal(text.removeprefix("$"))
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError(f"{text} is not an amount in US dollars.") from None
+    microusd = value * 1_000_000
+    if not value.is_finite() or microusd <= 0 or microusd != microusd.to_integral_value():
+        raise argparse.ArgumentTypeError(f"{text} is not a positive amount in US dollars.")
+    return int(microusd)
+
+
+def _offer_lines(offers: Sequence[RunPodMachineOffer]) -> list[str]:
+    rows = [(offer.name, f"{offer.memory_gb} GB", f"{_usd(offer.hourly_microusd)}/h", offer.stock.title(), offer.gpu)
+            for offer in offers]
+    widths = [max(len(row[column]) for row in rows) for column in range(4)] if rows else []
+    return ["  ".join([*(cell.ljust(width) for cell, width in zip(row[:4], widths)), row[4]]) for row in rows]
+
+
+def _machines(client: RemoteRunsClient, args: argparse.Namespace) -> int:
+    from feedbax.jobs import JobConflict
+    from feedbax.orchestration.session import ProviderUnreachable
+
+    try:
+        offers = client.runpod_machine_offers().offers
+    except JobConflict as error:
+        print(error, file=sys.stderr)
+        return 1
+    except ProviderUnreachable:
+        print("RunPod did not answer. Try again.", file=sys.stderr)
+        return 1
+    if args.add is None:
+        if args.hourly is not None or args.maximum is not None or args.label is not None:
+            print("--hourly, --maximum and --label describe a machine to --add.", file=sys.stderr)
+            return 1
+        print("\n".join(_offer_lines(offers)) if offers else "RunPod offers no machine on this release's CUDA version.")
+        return 0
+    offer = next((offer for offer in offers if args.add in (offer.gpu, offer.name)), None)
+    if offer is None:
+        print(f"RunPod offers no {args.add} machine on this release's CUDA version.", file=sys.stderr)
+        return 1
+    if args.hourly is not None and args.hourly < offer.hourly_microusd:
+        print(f"RunPod lists {offer.name} at {_usd(offer.hourly_microusd)} an hour, above --hourly.", file=sys.stderr)
+        return 1
+    added = client.add_runpod_machine(RunPodMachine(
+        label=args.label or offer.name, gpu=offer.gpu, hourly_microusd=args.hourly or offer.hourly_microusd,
+        maximum_microusd=args.maximum,
+    ))
+    print(f"Added {added.machine}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="feedbax runpod", description=__doc__)
     instance = argparse.ArgumentParser(add_help=False)
@@ -130,6 +182,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     connect.add_argument("--email", help="sign in by a code RunPod emails to this address")
     connect.add_argument("--yes", action="store_true", help="keep the checked key without asking")
     commands.add_parser("disconnect", parents=[instance], help="Forget the key and stop offering RunPod machines.")
+    machines = commands.add_parser(
+        "machines", parents=[instance], help="List the GPU types RunPod offers for a machine, or add one.",
+        description="List the GPU types RunPod offers on the release's CUDA version, with memory, price and stock.",
+    )
+    machines.add_argument("--add", metavar="GPU", help="add a machine of this GPU type, by name or RunPod identifier")
+    machines.add_argument("--hourly", type=_dollars, metavar="USD", help="the most an hour may cost; the listed price by default")
+    machines.add_argument("--maximum", type=_dollars, metavar="USD", help="the most one approval may spend; one hour by default")
+    machines.add_argument("--label", help="the machine's name; the GPU's name by default")
     args = parser.parse_args(argv)
 
     from feedbax.desktop.release import AppPaths
@@ -147,6 +207,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             print("\n".join(_status_lines(account)))
             return 0
+        if args.command == "machines":
+            return _machines(client, args)
         if args.command == "disconnect":
             outcome = client.disconnect_runpod_account()
             if outcome.problem is not None:

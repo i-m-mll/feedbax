@@ -12,16 +12,19 @@ from typing import Any
 
 import httpx
 
-from feedbax.orchestration.runpod_session_provider import RunPodCutoffArm, RunPodResources
+from feedbax.orchestration.runpod_session_provider import RunPodCutoffArm, RunPodPlatform, RunPodResources
 from feedbax.orchestration.session import ProviderResource, SessionLaunch
 
 
-def runpod_resources() -> RunPodResources:
-    return RunPodResources(
-        image=f"runpod/pytorch@sha256:{'a' * 64}", gpu_id="NVIDIA GeForce RTX 4090",
-        cuda_version="12.8", compute_capability="8.9",
-        min_driver_major=570, ephemeral_disk_gb=40, hourly_microusd=750_000,
+def runpod_platform() -> RunPodPlatform:
+    return RunPodPlatform(
+        image=f"runpod/pytorch@sha256:{'a' * 64}", cuda_version="12.8", min_compute_capability="8.0",
+        min_driver_major=570, ephemeral_disk_gb=40,
     )
+
+
+def runpod_resources() -> RunPodResources:
+    return RunPodResources(**dict(runpod_platform()), gpu_id="NVIDIA GeForce RTX 4090", hourly_microusd=750_000)
 
 
 class FakeRunPodCutoff:
@@ -121,6 +124,15 @@ class FakeRunPod:
         self.realized_region = "EU-TEST-2"
         self.stock = "LOW"
         self.region_stock = {"US-TEST-1": "HIGH", self.realized_region: "LOW"}
+        self.catalog: list[dict[str, Any]] = [
+            {"id": resources.gpu_id, "name": "RTX 4090", "memory": 24, "secure": True, "community": True,
+             "price": {"secure": self.quoted_rate, "community": 0.31}, "availability": "LOW"},
+            {"id": "NVIDIA A40", "name": "A40", "memory": 48, "secure": True, "community": False,
+             "price": {"secure": 0.4, "community": 0}, "availability": "HIGH"},
+            {"id": "NVIDIA GeForce RTX 3090", "name": "RTX 3090", "memory": 24, "secure": False, "community": True,
+             "price": {"secure": 0, "community": 0.22}, "availability": "HIGH"},
+        ]
+        self.catalog_queries: list[dict[str, str]] = []
         self.email = "owner@example.com"
         self.balance = 42.18
         self.refused: set[str] = set()
@@ -138,6 +150,9 @@ class FakeRunPod:
         assert request.url.host == "api.runpod.io", request.url
         if path.startswith("/v2/signup/") and method == "POST":
             return self.signup.handle(request)
+        if (method, path) == ("GET", "/v2/catalog/gpus"):
+            self.catalog_queries.append(dict(request.url.params))
+            return httpx.Response(200, json={"gpus": self.catalog})
         if path in self.refused:
             return httpx.Response(403, json={"title": "Forbidden", "status": 403, "detail": "access denied"})
         if (method, path) == ("GET", "/v2/account"):

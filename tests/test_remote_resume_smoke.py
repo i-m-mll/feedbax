@@ -231,3 +231,15 @@ def test_smoke_rehearsal_on_loopback_machines(host, tmp_path, monkeypatch):
         status="awaiting_authorization", rows=[{"key": {"variant": "v", "step": SUBJECT_STEP, "row": "r"}, "label": "Train", "axes": {}}],
     ), request)
     assert len(prompts) == 2, "a quote past what is left of the budget asks for Touch ID"
+
+
+def test_the_smoke_refuses_a_machine_that_could_spend_past_its_dollar_or_stop_too_soon():
+    from feedbax.contracts.jobs import RunPodMachine
+    from scripts.remote_resume_smoke import SmokeFailed, check_smoke_machine
+
+    affordable = RunPodMachine(label="A40", gpu="NVIDIA A40", hourly_microusd=400_000, maximum_microusd=333_333)
+    check_smoke_machine(affordable)
+    with pytest.raises(SmokeFailed, match="per approval"):
+        check_smoke_machine(affordable.model_copy(update={"maximum_microusd": None}))
+    with pytest.raises(SmokeFailed, match="cheaper GPU"):
+        check_smoke_machine(affordable.model_copy(update={"hourly_microusd": 1_500_000}))

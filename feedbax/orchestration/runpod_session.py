@@ -28,7 +28,7 @@ from feedbax.orchestration.repo_snapshot import (
     RepoSnapshotError, RepoSnapshotRecord, SealedRepoSnapshot, repo_snapshot_path, verify_repo_snapshot,
 )
 from feedbax.orchestration.runpod_cutoff import NativeRunPodCutoff
-from feedbax.orchestration.runpod_session_provider import RunPodAcquisition
+from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, RunPodPlatform
 from feedbax.orchestration.session import (
     Digest, Positive, ProviderMachineObservation, ProviderResource, SessionDriver, SessionError, SessionLaunch, SessionModel,
     SessionOpeningFailed, SessionRealization, SessionRequest,
@@ -42,6 +42,7 @@ type DependencyName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$
 
 
 class RunPodEnvironment(SessionModel):
+    platform: RunPodPlatform
     workspace: str
     bootstrap_python: str
     uv: str | None = None
