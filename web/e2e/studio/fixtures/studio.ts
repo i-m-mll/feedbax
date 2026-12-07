@@ -24,7 +24,7 @@ export const pythonEnvironment = {
 };
 
 /** The Python application each Studio instance serves. */
-export type StudioBackend = 'app' | 'remote' | 'held';
+export type StudioBackend = 'app' | 'remote' | 'held' | 'conditions';
 
 /** The file whose folder a Studio's folder dialog chooses; with no file, the dialog is cancelled. */
 export function folderChoice(home: string) {
@@ -37,6 +37,7 @@ const backendModules: Record<StudioBackend, string> = {
   app: 'scripts.studio_dev',
   remote: 'web.e2e.studio.fixtures.remote_runs_backend',
   held: 'web.e2e.studio.fixtures.held_compile_backend',
+  conditions: 'web.e2e.studio.fixtures.step_conditions_backend',
 };
 
 /**
