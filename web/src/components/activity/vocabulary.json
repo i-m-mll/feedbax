@@ -653,7 +653,8 @@
     "openRunPodKeys": "Open RunPod",
     "checkAccount": "Check",
     "connectAccount": "Connect",
-    "disconnectAccount": "Disconnect"
+    "disconnectAccount": "Disconnect",
+    "budgetEnded": "Ended"
   },
   "help": {
     "accept": "Keeps the selected results despite code changes since they were made, with a reason you give.",
@@ -1113,7 +1114,8 @@
     "openRunPodKeys": "Opens RunPod's console, where API keys are created.",
     "checkAccount": "Reads the account this key belongs to, without keeping the key.",
     "connectAccount": "Keeps the key in the Keychain and offers this account's machines.",
-    "disconnectAccount": "Removes the key from the Keychain and stops offering RunPod machines."
+    "disconnectAccount": "Removes the key from the Keychain and stops offering RunPod machines.",
+    "budgetEnded": "The budget has ended; each machine quote needs Touch ID until a new budget is approved."
   },
   "unit": {
     "second": "s",

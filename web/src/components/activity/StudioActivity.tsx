@@ -251,7 +251,8 @@ function ActivitySpending({ spending }: { spending: StudioSpendingEveryRun | Stu
   const unchanged = change?.mode === 'every_run'
     ? spending.mode === 'every_run'
     : change !== undefined && granted !== undefined
-      && change.budget_microusd === granted.budget_microusd && change.expires_at_ms === granted.expires_at_ms;
+      && change.budget_microusd === granted.budget_microusd && ends === localInputTime(granted.expires_at_ms);
+  const ended = granted !== undefined && granted.expires_at_ms <= Date.now();
   async function apply() {
     if (!change) return;
     setError(undefined);
@@ -271,7 +272,7 @@ function ActivitySpending({ spending }: { spending: StudioSpendingEveryRun | Stu
       <dt><StudioName id="budget" /></dt><dd>{studioMoney(granted.budget_microusd)}</dd>
       <dt><StudioName id="spent" /></dt><dd>{studioMoney(granted.spent_microusd)}</dd>
       <dt><StudioName id="heldSpending" /></dt><dd>{studioMoney(granted.held_microusd)}</dd>
-      <dt><StudioName id="budgetEnds" /></dt><dd>{studioDateTime(granted.expires_at_ms)}</dd>
+      <dt><StudioName id={ended ? 'budgetEnded' : 'budgetEnds'} /></dt><dd>{studioDateTime(granted.expires_at_ms)}</dd>
     </dl>}
     <SegmentedControl
       aria-label={studioName('machineSpending')}
