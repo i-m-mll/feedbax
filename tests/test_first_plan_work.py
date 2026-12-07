@@ -12,7 +12,7 @@ from jax._src import core
 from feedbax.application.composition import load_application
 from feedbax.compiler.model_document import ResolvedModelInterface
 from feedbax.component_registry import ComponentRegistry
-from feedbax.contracts import request_identity
+from feedbax.contracts import _request_codec, request_identity
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import StoredModelDocument
@@ -93,10 +93,16 @@ def test_a_compile_pairs_each_model_and_task_once(monkeypatch, first_compile):
     assert counts[0] == counts[1] > 0
 
 
-def test_a_later_compile_pairs_and_prepares_only_what_no_compile_in_the_process_has(monkeypatch):
-    """Studio replans after every edit and each job compiles its project; pairing again is most of a compile's cost."""
+def test_a_later_compile_repeats_no_pairing_preparation_or_absent_projection_of_an_earlier_one(monkeypatch):
+    """Studio replans after every edit and each job compiles its project; pairing again is most of a compile's cost,
+    and projecting the request codec's absent values again builds a Pydantic validator for each."""
     counts = Counter()
     pair, prepare = trial_resolution.pair_trial_source, project_plan._Compiler._prepare_train_trial
+    project_absent = _request_codec._project_absent
+
+    def projected(*args, **kwargs):
+        counts["projected"] += 1
+        return project_absent(*args, **kwargs)
 
     def paired(*args, **kwargs):
         counts["paired"] += 1
@@ -108,6 +114,7 @@ def test_a_later_compile_pairs_and_prepares_only_what_no_compile_in_the_process_
 
     monkeypatch.setattr(trial_resolution, "pair_trial_source", paired)
     monkeypatch.setattr(project_plan._Compiler, "_prepare_train_trial", prepared)
+    monkeypatch.setattr(_request_codec, "_project_absent", projected)
     project = populated_project(SMALL)
     first = compile_project(project)
     assert counts["paired"] and counts["prepared"]
