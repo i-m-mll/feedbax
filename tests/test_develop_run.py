@@ -6,14 +6,14 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import time
 
 import pytest
 
 from scripts.develop_run import Commit, Origin, develop_run
+from scripts import post_merge
 from scripts.post_merge import Job, Run, trigger
 from tests.support.git_fixtures import run_fixture_git
-from tests.support.hang import HANG_SECONDS
+from tests.support.host import wait_until
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -114,10 +114,10 @@ def test_the_merge_that_breaks_a_real_process_test_is_named_once(repo: Path, tmp
 SERVE = """
 import subprocess
 import sys
-import time
 from pathlib import Path
 sys.path.insert(0, {repository!r})
 from scripts import develop_run, post_merge
+from tests.support.host import wait_until
 
 state, memo, events, gate = (Path(arg) for arg in sys.argv[1:5])
 
@@ -135,12 +135,11 @@ class Ledger:
 def prepare(checkout):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
     note(f"prepare {{checkout}} {{commit}}")
-    while not gate.exists():
-        time.sleep(0.02)
+    wait_until(gate.exists)
     return Path(sys.executable)
 
 
-job = post_merge.Job("Develop run", state, (sys.executable, *sys.argv), Ledger())
+job = post_merge.Job("Develop run", state, (sys.executable, *sys.argv), Ledger(), state / "hooks.jsonl")
 develop_run.serve(job, Path.cwd(), None, memo_dir=memo, prepare=prepare)
 """
 
@@ -153,31 +152,31 @@ def test_merges_to_develop_run_in_the_private_checkout_and_one_run_follows_those
 ) -> None:
     script, state, events, gate = tmp_path / "serve.py", tmp_path / "state", tmp_path / "events", tmp_path / "gate"
     script.write_text(SERVE.format(repository=str(REPOSITORY)))
-    job = Job("Develop run", state, (sys.executable, str(script), str(state), str(tmp_path / "memo"), str(events), str(gate)))
+    job = Job(
+        "Develop run", state, (sys.executable, str(script), str(state), str(tmp_path / "memo"), str(events), str(gate)),
+        hooks=state / "hooks.jsonl",
+    )
     root_before = run_fixture_git(repo, "status", "--porcelain")
 
     first = merge(repo, "feature/a", {"a.txt": "a\n"}, "Add a")
+    assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
-    _until(lambda: events.exists())
+    wait_until(lambda: events.exists())
     assert events.read_text().split() == ["prepare", str(state / "checkout"), first]
     second = merge(repo, "feature/b", {"b.txt": "b\n"}, "Add b")
+    assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
     third = merge(repo, "feature/c", {"c.txt": "c\n"}, "Add c")
+    assert post_merge.record(repo, job.hooks)
     assert trigger(job, repo)
     gate.touch()
 
     runs = state / "runs"
-    _until(lambda: len(list(runs.glob("*/record.json"))) == 2)
-    _until(lambda: subprocess.run(["pgrep", "-f", str(script)], capture_output=True).returncode == 1)
+    wait_until(lambda: len(list(runs.glob("*/record.json"))) == 2)
+    wait_until(lambda: subprocess.run(["pgrep", "-f", str(script)], capture_output=True).returncode == 1)
     assert [line.split()[-1] for line in events.read_text().splitlines()] == [first, third]
     heads = sorted(json.loads(path.read_text())["head"] for path in runs.glob("*/record.json"))
     assert heads == sorted([first, third]) and second not in heads
     assert run_fixture_git(state / "checkout", "rev-parse", "HEAD").strip() == third
     assert run_fixture_git(repo, "status", "--porcelain") == root_before
 
-
-def _until(condition) -> None:
-    deadline = time.monotonic() + HANG_SECONDS
-    while not condition():
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
