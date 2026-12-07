@@ -247,16 +247,20 @@ async function openTwoSteps() {
   const structure = held<StudioPlanStructure>();
   fetchPlanStructure.mockReturnValue(structure.promise);
   fetchSavedTrainRuns.mockReturnValue(new Promise(() => {}));
-  const editor = new ProjectEditController({
-    configuration: { project: 'reach', store: 'results' }, snapshot: { ...snapshot, project: twoSteps, variant_names: twoNames },
-  }, {} as ProjectEditTransport);
+  const opened = { ...snapshot, project: twoSteps, variant_names: twoNames };
+  /** The project as saved by an edit elsewhere, at revision 5. */
+  const edited = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...opened, revision: hex(5) } };
+  const editor = new ProjectEditController({ configuration: { project: 'reach', store: 'results' }, snapshot: opened }, {
+    read: async () => edited,
+  } as unknown as ProjectEditTransport);
   const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
   await waitFor(() => expect(client.getQueryState(lastSeenQuery('reach').queryKey)?.status).not.toBe('pending'));
   return {
     editor, plans: result, structure,
-    compile: (request: string) => act(() => editor.planStep({
-      project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(hex(1), 'second', request),
+    compile: (request: string, revision = hex(1)) => act(() => editor.planStep({
+      project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(revision, 'second', request),
     })),
+    edit: () => act(() => editor.observe({ project_id: 'reach', revision: hex(5), presentation_revision: hex(2) })),
     /** Each step the window draws, with the request of each of its runs. */
     steps: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps.map(({ id, runs }) =>
       [id, runs.map(({ id: run }) => result.current.drawn?.window_map?.requests
@@ -305,4 +309,21 @@ it('runs a gesture on a pending step once it compiles, and one on a compiled ste
   expect(made).toEqual(['first']);
   compile('request-second');
   await waitFor(() => expect(made).toEqual(['first', 'second']));
+});
+
+// Catches: every card of an edited project falling back to its files until its step compiles again.
+it('after an edit, draws a pending step with the runs the earlier revision gave it until it compiles', async () => {
+  const { plans, structure, compile, edit, steps } = await openTwoSteps();
+  act(() => structure.resolve(partial(hex(1))));
+  compile('request-before');
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+
+  fetchPlanStructure.mockResolvedValue(partial(hex(5)));
+  edit();
+  await waitFor(() => expect(plans.current.drawn?.revision).toBe(hex(5)));
+  expect(steps()).toEqual({ first: ['request-first'], second: ['request-before'] });
+  expect([...plans.current.pendingSteps]).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
+  compile('request-after', hex(5));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+  expect(steps()).toEqual({ first: ['request-first'], second: ['request-after'] });
 });
