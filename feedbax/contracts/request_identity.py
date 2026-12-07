@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable, Collection, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from functools import cache
 from importlib.resources import files
 from typing import Any
@@ -21,7 +22,9 @@ from feedbax.contracts._request_codec import (
     same_typed_value,
 )
 from feedbax.contracts.base import sha256_bytes
+from feedbax.contracts.identity import Identified, content_digest
 from feedbax.contracts.canonical_json import (
+    CanonicalJsonError,
     _dump_canonical_json_v2,
     canonical_json_v2_bytes,
     validate_canonical_json_v2,
@@ -45,7 +48,6 @@ from feedbax.contracts.request_specs import (
     ReportRequestSpec,
     RequestSpec,
     SynthesisRequestSpec,
-    TrialDocuments,
 )
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.task_document import PythonTaskSelection
@@ -119,22 +121,32 @@ class _FactoredDocument:
 
 
 @dataclass(frozen=True)
-class _InlineTrialDocuments:
+class _EncodedMember:
+    """A spec member's canonical bytes, and for a Train's `trial_documents` the Task projection captured from them."""
+
     data: bytes
-    task: EncodedTrainTask | None
+    task: EncodedTrainTask | None = None
 
 
 class RequestDocumentMemo:
-    """Reuse verified documents under one codec authority."""
+    """Reuse verified documents and encoded spec members under one codec authority."""
 
     def __init__(self) -> None:
         self._entries: dict[tuple[type[RequestSpec], str], _FactoredDocument] = {}
-        self._inline_trial: tuple[TrialDocuments, _InlineTrialDocuments] | None = None
+        self._members: dict[tuple[type[RequestSpec], str, str], _EncodedMember] = {}
+        self._previous_members: Mapping[tuple[type[RequestSpec], str, str], _EncodedMember] = {}
 
     def fork(self) -> RequestDocumentMemo:
+        """A memo for the next compile: it keeps the members this one encoded only while the next one uses them."""
         work = RequestDocumentMemo()
         work._entries.update(self._entries)
+        work._previous_members = self._members
         return work
+
+    def member(self, key: tuple[type[RequestSpec], str, str]) -> _EncodedMember | None:
+        if (found := self._members.get(key)) is None and (found := self._previous_members.get(key)) is not None:
+            self._members[key] = found
+        return found
 
     def lookup(self, spec: RequestSpec, name: str) -> _FactoredDocument | None:
         entry = self._entries.get((type(spec), name))
@@ -269,14 +281,17 @@ def _encoded_train_task(projection: dict[str, Any]) -> EncodedTrainTask | None:
     return EncodedTrainTask(_dump_canonical_json_v2(selection) if selection is not None else None)
 
 
-def _encode_spec_with_trial_documents(spec: dict[str, Any], trial: _InlineTrialDocuments) -> bytes:
-    # Place the inline member among the fixed ASCII Train spec keys.
-    name = "trial_documents"
-    before = {key: value for key, value in spec.items() if key < name}
-    after = {key: value for key, value in spec.items() if key > name}
-    prefix = _dump_canonical_json_v2(before)[:-1] + (b"," if before else b"")
-    suffix = b"," + _dump_canonical_json_v2(after)[1:] if after else b"}"
-    return prefix + b'"trial_documents":' + trial.data + suffix
+def _member_placeholder(path: str, digest: str) -> str:
+    """A string the canonical spec carries in place of a reused member, replaced by the member's bytes."""
+    return f"feedbax.encoded-member:{path}:{digest}"
+
+
+def _splice(data: bytes, members: Mapping[str, bytes]) -> bytes:
+    for placeholder, member in members.items():
+        spelled = _dump_canonical_json_v2(placeholder)
+        assert data.count(spelled) == 1
+        data = data.replace(spelled, member)
+    return data
 
 
 def decode_python_task_selection(selection: bytes) -> PythonTaskSelection:
@@ -300,9 +315,14 @@ def _trial_model_projections(spec: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 def encode_request(
     spec: RequestSpec, inputs: RequestInputs, *, document_memo: RequestDocumentMemo | None = None,
-    capture_train_task: bool = False,
+    capture_train_task: bool = False, params_from: Mapping[str, Identified] = MappingProxyType({}),
 ) -> EncodedRequest:
-    """Encode a typed, validated author request and compute its identity."""
+    """Encode a typed, validated author request and compute its identity.
+
+    With ``document_memo``, a spec member the memo has encoded is not encoded again: a Train's or Synthesize's
+    `trial_documents`, and each member of `params` named in ``params_from``, which maps it to the typed value it was
+    dumped from. Members are known by their content digest.
+    """
     match = next(
         ((kind, descriptor) for kind, descriptor in REQUEST_KINDS.items()
          if descriptor.spec_type is type(spec)),
@@ -311,6 +331,22 @@ def encode_request(
     if match is None:
         raise ValueError(f"Unknown request spec model: {type(spec).__name__}")
     kind, descriptor = match
+    keyed: dict[tuple[str, ...], tuple[type[RequestSpec], str, str]] = {}
+    refused = False
+
+    def key(path: tuple[str, ...], value: Identified) -> None:
+        nonlocal refused
+        try:
+            keyed[path] = type(spec), ".".join(path), content_digest(value)
+        except CanonicalJsonError:
+            # The codec refuses the same value below, with the error and path a request without a memo gets.
+            refused = True
+
+    if document_memo is not None:
+        if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
+            key(("trial_documents",), spec.trial_documents)
+        for name, value in params_from.items():
+            key(("params", name), value)
     if isinstance(spec, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
         canonical_trial = spec.trial_documents.without_task_labels()
         if canonical_trial is not spec.trial_documents:
@@ -318,21 +354,21 @@ def encode_request(
     inputs = _validated_inputs(inputs)
     pins = _pins()
     reused = {}
+    reused_members: dict[tuple[str, ...], _EncodedMember] = {}
     if document_memo is not None:
         reused = {
             name: entry
             for name in descriptor.documents
             if (entry := document_memo.lookup(spec, name)) is not None
         }
-    trial_documents = None
-    trial = None
+        reused_members = {path: entry for path, key in keyed.items() if (entry := document_memo.member(key)) is not None}
+    placeholders = {path: _member_placeholder(key[1], key[2]) for path, key in keyed.items()}
     projected_fields = {name: entry.projection for name, entry in reused.items()}
-    if capture_train_task and document_memo is not None and isinstance(spec, DocumentTrainingRequestSpec):
-        trial_documents = spec.trial_documents
-        if (previous := document_memo._inline_trial) is not None and same_typed_value(trial_documents, previous[0]):
-            trial = previous[1]
-            # The required field keeps its place in validation order.
-            projected_fields["trial_documents"] = None
+    trial = reused_members.get(("trial_documents",))
+    if trial is not None:
+        projected_fields["trial_documents"] = placeholders["trial_documents",]
+    if reused_params := {path[1]: placeholders[path] for path in reused_members if path[0] == "params"}:
+        spec = spec.model_copy(update={"params": spec.params | reused_params})  # type: ignore[union-attr]
     projection = encode(
         spec, descriptor.spec_type, pins, projected_fields=projected_fields,
     )
@@ -369,24 +405,29 @@ def encode_request(
         train_task = None
     preimage = _request_preimage(kind, projection, inputs, descriptor.storage_schema)
     validate_canonical_json_v2(preimage)
+    assert not refused, "the request codec accepted a value that content_digest refuses"
     del preimage["spec"]
     identity_fields = _dump_canonical_json_v2(preimage)
-    canonical_spec = (
-        _dump_canonical_json_v2(projection) if trial is None else _encode_spec_with_trial_documents(projection, trial)
-    )
-    encoded = EncodedRequest(
+    members = {}
+    for path, key in keyed.items():
+        if (entry := reused_members.get(path)) is None:
+            *parents, name = path
+            owner = projection
+            for parent in parents:
+                owner = owner[parent]
+            value, owner[name] = owner[name], placeholders[path]
+            entry = _EncodedMember(_dump_canonical_json_v2(value), _encoded_train_task({"trial_documents": value})
+                                   if path == ("trial_documents",) and descriptor is DOCUMENT_TRAIN_REQUEST else None)
+            assert document_memo is not None
+            document_memo._members[key] = entry
+        members[placeholders[path]] = entry.data
+    canonical_spec = _splice(_dump_canonical_json_v2(projection), members)
+    return EncodedRequest(
         id=kind + ":" + sha256_bytes(_append_spec(identity_fields, canonical_spec)),
         data=_append_spec(canonical_json_v2_bytes(envelope), canonical_spec),
         documents=documents,
         train_task=train_task,
     )
-    if trial_documents is not None and trial is None:
-        assert document_memo is not None
-        inline = projection["trial_documents"]
-        document_memo._inline_trial = trial_documents, _InlineTrialDocuments(
-            _dump_canonical_json_v2(inline), _encoded_train_task({"trial_documents": inline}),
-        )
-    return encoded
 
 
 def _read_object(data: bytes, *, nullable: bool = False) -> dict | None:

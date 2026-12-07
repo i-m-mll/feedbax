@@ -183,6 +183,7 @@ from feedbax.contracts.request_specs import (
     TrainContinuation,
     ReportPrintedNames,
     ReportRequestSpec,
+    RequestSpec,
     TrialDocuments,
     saved_updates,
 )
@@ -205,6 +206,7 @@ if TYPE_CHECKING:
     from feedbax.execution.evaluation_fields import KeptSize
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair, TrialPairs
+    from feedbax.planner.project_analyze import DatasetStepSource
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
     from feedbax.tasks.document import TrialSource
@@ -1247,6 +1249,17 @@ def _work[K, T](
     result = compute(read_document, entry.result if entry is not None else None)
     current[key] = _WorkEntry(stamp, tuple(dependencies.items()), result)
     return result
+
+
+def _analyze_model_identity(model: PlannedInput) -> Hashable:
+    """What `_Compiler.analyze_model_document` and the request it was evaluated under depend on, within one compile."""
+    reference = model.member.reference
+    if model.producer is not None:
+        return "producer", model.producer, reference.request_id if isinstance(reference, ProductRef) else None
+    if model.model_document is not None:
+        return "document", content_digest(model.model_document)
+    assert isinstance(reference, ContentRef)
+    return "content", reference.sha256
 
 
 @dataclass(frozen=True)
@@ -2306,8 +2319,10 @@ def _encode_row(
                         evaluation_problem=replace(evaluation, document=model_source.document)
                         if isinstance(evaluation, ProjectDiagnostic) else None,
                     )
+        params_from: dict[str, VariationEdits] = {}
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trial_set" in spec.params:
             settings = RolloutParameters.model_validate(spec.params)
+            params_from["variation"] = settings.variation
 
             def patch_value(edit: OverridePatch) -> Payload:
                 return edit.model_dump(mode="json", exclude={"value"} if edit.op == "remove" else None)
@@ -2350,6 +2365,7 @@ def _encode_row(
                 {role: (binding.request_member,) for role, binding in inputs.items()},
                 document_memo=document_memo,
                 capture_train_task=kind == "train",
+                params_from=params_from,
             )
             encoded_spec = spec if lowering_stamp is not None else None
     except ValidationError as error:
@@ -2599,7 +2615,10 @@ class _Compiler:
         self.runs: dict[tuple[str, str], tuple[_CompiledRun, ...]] = {}
         self.swept_step_axes: dict[tuple[str, str], tuple[str, ...]] = {}
         self.requests: dict[RequestId, bytes] = {}
-        self.evaluation_producers: dict[RequestId, DocumentTrainingRequestSpec | SynthesisRequestSpec] = {}
+        self.decoded_specs: dict[RequestId, RequestSpec] = {}
+        self.analyze_sources: dict[RunKey, DatasetStepSource] = {}
+        self.analyze_shared: dict[Hashable, tuple[object, tuple[str, ...]]] = {}
+        """Producer-dependent Analyze work, with the documents it read."""
         self.documents: dict[str, bytes] = {}
         self.diagnostics: list[ProjectDiagnostic] = []
         self.subsets: dict[tuple[str, str, str], PlannedSubset] = {}
@@ -4576,15 +4595,18 @@ class _Compiler:
     def evaluation_source_spec(self, reference: ProductRef) -> DocumentTrainingRequestSpec | SynthesisRequestSpec | None:
         if (terminal := self.terminal_sources.get(reference.request_id)) is not None:
             return terminal.train
-        if (producer := self.evaluation_producers.get(reference.request_id)) is not None:
-            return producer
-        if (source := self.requests.get(reference.request_id)) is None:
+        if reference.request_id not in self.requests:
             return None
-        producer = request_identity.restore_encoded_spec(source, self.documents.__getitem__)
-        if not isinstance(producer, (DocumentTrainingRequestSpec, SynthesisRequestSpec)):
-            return None
-        self.evaluation_producers[reference.request_id] = producer
-        return producer
+        producer = self.decoded_spec(reference.request_id)
+        return producer if isinstance(producer, (DocumentTrainingRequestSpec, SynthesisRequestSpec)) else None
+
+    def decoded_spec(self, request_id: RequestId) -> RequestSpec:
+        """The decoded form of a request this compile encoded, decoded once per request."""
+        if (spec := self.decoded_specs.get(request_id)) is None:
+            spec = self.decoded_specs[request_id] = request_identity.restore_encoded_spec(
+                self.requests[request_id], self.documents.__getitem__,
+            )
+        return spec
 
     def evaluate_model_variation(
         self, key: RunKey, payload: Payload, source: ModelDocument, evaluated: ModelDocument,
@@ -5516,6 +5538,57 @@ class _Compiler:
             runs.append(lowered.row)
         return tuple(runs)
 
+    def share_analyze[T](
+        self, key: Hashable, read_document: Callable[[str], Document | None],
+        compute: Callable[[Callable[[str], Document | None]], T],
+    ) -> T:
+        """Work that Analyze rows of this compile share under ``key``, computed once.
+
+        A row that reuses the work reads the documents its computation read, so the row's memo stamp stays exact.
+        """
+        if (entry := self.analyze_shared.get(key)) is not None:
+            result, reads = entry
+            for name in reads:
+                read_document(name)
+            return cast(T, result)
+        reads: dict[str, None] = {}
+
+        def read(name: str) -> Document | None:
+            reads[name] = None
+            return read_document(name)
+
+        result = compute(read)
+        self.analyze_shared[key] = result, tuple(reads)
+        return result
+
+    def analyze_source(self, producer: RunKey, request_id: RequestId) -> DatasetStepSource:
+        """What an Analyze row reads of a producer's request, shared by the rows that read it."""
+        from feedbax.planner.project_analyze import DatasetStepSource
+
+        if (known := self.analyze_sources.get(producer)) is not None:
+            return known
+        spec = self.decoded_spec(request_id)
+        row = cast(PlannedRun, self.rows[producer])
+        if isinstance(spec, SynthesisRequestSpec):
+            assert self.synthesis_methods is not None
+            ports = self.synthesis_methods.resolve(spec.method).declaration.outputs
+        elif isinstance(spec, DocumentTrainingRequestSpec):
+            _, method, settings = normalize_train_method(spec, self.training_methods)
+            ports = {"metrics": metric_dataset_port(
+                method.metric_descriptions(spec.trial_documents.objective, settings),
+                tuple(map(str, range(spec.training_config.replicates))),
+            )}
+        else:
+            ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
+        step_label = member_name(self.variants[row.key.variant].steps, row.key.step)
+        printed = row.label
+        if isinstance(spec, DocumentTrainingRequestSpec):
+            printed = step_label if row.key.row == DEFAULT_SWEEP_ROW else f"{step_label} · {row.label or 'Run'}"
+        source = self.analyze_sources[producer] = DatasetStepSource(
+            spec, LabelName(row.key.row, printed, kind="row"), ports, step_label,
+        )
+        return source
+
     def analyze_model_document(self, model: PlannedInput) -> ModelDocument:
         if model.producer is not None:
             if (producer := self.model_sources.get(model.producer)) is None:
@@ -5611,17 +5684,27 @@ class _Compiler:
         from feedbax.compiler.model_ports import ModelRegistryPorts
         from feedbax.compiler.model_signals import model_wire_paths
         from feedbax.planner.model_state import planned_state_field
-        from feedbax.planner.project_analyze import DatasetStepSource, lower_analyze
+        from feedbax.planner.project_analyze import lower_analyze
         from feedbax.trial_dataset_coordinates import planned_trial_variable_fields
 
-        pairs: dict[tuple[int, int, InputDriver | None], tuple[TrialPair, ModelDocument]] = {}
         authority = ModelRegistryPorts(self.components or _builtin_model_registry())
 
+        def shared[T](
+            kind: str, role: str, parts: tuple[Hashable, ...], compute: Callable[[Callable[[str], Document | None]], T],
+        ) -> T:
+            authored = optional_digest(resolved.input_documents.get(role))
+            return self.share_analyze((kind, key.variant, authored, *parts), read_document, compute)
+
+        def pair_key(task: PlannedInput, model: PlannedInput, driver: InputDriver | None) -> Hashable:
+            reference = task.member.reference
+            assert isinstance(reference, ContentRef)
+            return reference.sha256, _analyze_model_identity(model), driver
+
         def pair(task: PlannedInput, model: PlannedInput, driver: InputDriver | None) -> tuple[TrialPair, ModelDocument]:
-            identity = id(task), id(model), driver
-            if identity not in pairs:
-                pairs[identity] = self.analyze_pair(task, model, driver)
-            return pairs[identity]
+            return self.share_analyze(
+                ("pair", pair_key(task, model, driver)), read_document,
+                lambda _: self.analyze_pair(task, model, driver),
+            )
 
         def trial_fields(
             role: str, task: PlannedInput, model: PlannedInput, dimension: str, driver: InputDriver | None,
@@ -5629,32 +5712,34 @@ class _Compiler:
             authored = resolved.input_documents[role]
             if authored.schema_id != STORED_TASK_DOCUMENT_SCHEMA_ID:
                 return {}, {}
-            paired, _ = pair(task, model, driver)
-            task_document = paired.task_source
-            assert isinstance(task_document, TaskDocument)
-            authored_task = read_payload(StoredTaskDocument, authored.payload)
-            trials = paired.task.condition_ids
-            fields = planned_trial_variable_fields(
-                paired.task, (dimension,), task=task_document, trials=trials,
-                labels=_task_variable_labels(paired.task.interface.variables, authored_task),
-            )
-            members = trials or ("0",)
-            names = trial_coordinate_value_names(
-                authored_task, task_document, read_document,
-                dimension=dimension, ids=members, parts=trial_name_parts(authored_task, task_document, read_document),
-            )
-            return {
-                dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
-                **fields,
-            }, names
 
-        def display_model(role: str, display: ModelDocument) -> ModelDocument:
+            def compute(read: Callable[[str], Document | None]) -> tuple[dict[str, FieldDescriptor], TrialValueNames]:
+                paired, _ = pair(task, model, driver)
+                task_document = paired.task_source
+                assert isinstance(task_document, TaskDocument)
+                authored_task = read_payload(StoredTaskDocument, authored.payload)
+                trials = paired.task.condition_ids
+                fields = planned_trial_variable_fields(
+                    paired.task, (dimension,), task=task_document, trials=trials,
+                    labels=_task_variable_labels(paired.task.interface.variables, authored_task),
+                )
+                members = trials or ("0",)
+                names = trial_coordinate_value_names(
+                    authored_task, task_document, read,
+                    dimension=dimension, ids=members, parts=trial_name_parts(authored_task, task_document, read),
+                )
+                return {
+                    dimension: FieldDescriptor(dims=(dimension,), dtype="text", inline_values=members),
+                    **fields,
+                }, names
+
+            return shared("trial", role, (pair_key(task, model, driver), dimension), compute)
+
+        def display_model(role: str, display: ModelDocument, read: Callable[[str], Document | None]) -> ModelDocument:
             authored = resolved.input_documents.get(role)
             if authored is not None and authored.schema_id == LOADED_MODEL_SCHEMA_ID:
                 reference = LoadedModelDocument.model_validate(authored.payload).model
-                loaded = compose_document(
-                    read_document, reference.document, regions=self.regions,
-                )
+                loaded = compose_document(read, reference.document, regions=self.regions)
                 if not isinstance(loaded, ProjectDiagnostic):
                     authored = loaded
             if authored is not None and authored.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID:
@@ -5664,60 +5749,45 @@ class _Compiler:
         def state_field(
             role: str, task: PlannedInput, model: PlannedInput, dimension: str, driver: InputDriver | None,
         ) -> tuple[FieldDescriptor, dict[str, str]]:
-            paired, display = pair(task, model, driver)
-            return planned_state_field(paired.model.retained_state, display_model(role, display), dimension, authority)
+            def compute(read: Callable[[str], Document | None]) -> tuple[FieldDescriptor, dict[str, str]]:
+                paired, display = pair(task, model, driver)
+                return planned_state_field(paired.model.retained_state, display_model(role, display, read), dimension, authority)
+
+            return shared("state", role, (pair_key(task, model, driver), dimension), compute)
 
         def address_choices(
             role: str, task: PlannedInput | None, model: PlannedInput, operation: RegisteredOperation, setting: str,
             selector: ModelSelector, driver: InputDriver | None,
         ) -> tuple[tuple[JsonValue, str], ...]:
-            if task is None:
-                paired, resolved_model = None, self.analyze_model_document(model)
-            else:
-                paired, resolved_model = pair(task, model, driver)
-            display = display_model(role, resolved_model)
-            if selector == "model_wires":
-                lowered = paired.lowered if paired is not None else lower_model_document(
-                    resolved_model, authority.registry,
-                    supplied_inputs=frozenset(port.name for port in resolved_model.ports.inputs),
-                )
-                return tuple(
-                    (address.model_dump(mode="json"), label)
-                    for address, label in model_wire_paths(display, lowered.graph, authority)
-                )
-            table = paired.model.signals if paired is not None else inspect_model_signals(resolved_model, authority.registry)
-            return operation.signal_choices(setting, display, table, authority)
-
-        datasets: dict[RunKey, DatasetStepSource] = {}
-        for sources in inputs.values():
-            for source in sources:
-                reference = source.member.reference
-                if source.producer is None or source.producer in datasets or not isinstance(reference, ProductRef):
-                    continue
-                if reference.request_id.partition(":")[0] not in {"evaluate", "synthesize", "train"}:
-                    continue
-                spec = request_identity.restore_encoded_spec(
-                    self.requests[reference.request_id], self.documents.__getitem__,
-                )
-                row = cast(PlannedRun, self.rows[source.producer])
-                if isinstance(spec, SynthesisRequestSpec):
-                    assert self.synthesis_methods is not None
-                    ports = self.synthesis_methods.resolve(spec.method).declaration.outputs
-                elif isinstance(spec, DocumentTrainingRequestSpec):
-                    _, method, settings = normalize_train_method(spec, self.training_methods)
-                    ports = {"metrics": metric_dataset_port(
-                        method.metric_descriptions(spec.trial_documents.objective, settings),
-                        tuple(map(str, range(spec.training_config.replicates))),
-                    )}
+            def compute(read: Callable[[str], Document | None]) -> tuple[tuple[JsonValue, str], ...]:
+                if task is None:
+                    paired, resolved_model = None, self.analyze_model_document(model)
                 else:
-                    ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
-                step_label = member_name(self.variants[row.key.variant].steps, row.key.step)
-                printed = row.label
-                if isinstance(spec, DocumentTrainingRequestSpec):
-                    printed = step_label if row.key.row == DEFAULT_SWEEP_ROW else f"{step_label} · {row.label or 'Run'}"
-                datasets[source.producer] = DatasetStepSource(
-                    spec, LabelName(row.key.row, printed, kind="row"), ports, step_label,
-                )
+                    paired, resolved_model = pair(task, model, driver)
+                display = display_model(role, resolved_model, read)
+                if selector == "model_wires":
+                    lowered = paired.lowered if paired is not None else lower_model_document(
+                        resolved_model, authority.registry,
+                        supplied_inputs=frozenset(port.name for port in resolved_model.ports.inputs),
+                    )
+                    return tuple(
+                        (address.model_dump(mode="json"), label)
+                        for address, label in model_wire_paths(display, lowered.graph, authority)
+                    )
+                table = paired.model.signals if paired is not None else inspect_model_signals(resolved_model, authority.registry)
+                return operation.signal_choices(setting, display, table, authority)
+
+            paired_with = pair_key(task, model, driver) if task is not None else _analyze_model_identity(model)
+            # Of the operation, only the setting's predicate decides which signals it offers.
+            predicate = operation.signal_predicates.get(setting) if selector != "model_wires" else None
+            return shared("address", role, (paired_with, selector, predicate), compute)
+
+        datasets = {
+            source.producer: self.analyze_source(source.producer, reference.request_id)
+            for sources in inputs.values() for source in sources
+            if source.producer is not None and isinstance(reference := source.member.reference, ProductRef)
+            and reference.request_id.partition(":")[0] in {"evaluate", "synthesize", "train"}
+        }
         (elements, encoded, problems, figures, dataset_inputs, dataset_outputs,
          objective_required, model_selector_choices) = lower_analyze(
             key,

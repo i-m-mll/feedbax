@@ -11,6 +11,7 @@ from feedbax.contracts.canonical_json import (
     CanonicalJsonErrorCode,
     canonical_json_v2_bytes,
 )
+from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.request_identity import (
     REQUEST_KINDS,
     RequestDocumentMemo,
@@ -180,6 +181,19 @@ def test_inline_trial_memo_preserves_canonical_requests_and_window_facts():
 
     prior = compare(spec, inputs)
     assert compare(_with_bindings(spec, {"extra": "different"}), inputs).id != prior.id
+
+
+def test_a_reused_params_member_encodes_the_request_it_was_dumped_into():
+    def spec(edits):
+        return EvaluationRequestSpec(evaluation_type="feedbax.rollout", params={
+            "seed": 3, "variation": [edit.model_dump(mode="json") for edit in edits],
+        })
+
+    memo = RequestDocumentMemo()
+    gain = (OverridePatch(path="model.gain", value=[1.5, 2**52]), OverridePatch(path="task.noise", value={"scale": "ä"}))
+    for edits in (gain, (), gain, (OverridePatch(path="model.gain", value=2.0),), gain):
+        current = spec(edits)
+        assert encode_request(current, {}, document_memo=memo, params_from={"variation": edits}) == encode_request(current, {})
 
 
 def test_inline_trial_memo_keeps_canonical_error_precedence_and_paths():

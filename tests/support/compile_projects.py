@@ -1,10 +1,11 @@
-"""Projects for the compile's count tests: one whose rows share their inputs, and one whose steps branch.
+"""Projects for the compile's count tests: ones whose rows share their inputs, and one whose steps branch.
 
 Both compile without saved results and without diagnostics.
 """
 
 from copy import deepcopy
 
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project import Project
 from tests.support.populated_project import evaluate_step, parts
 
@@ -32,6 +33,41 @@ def shared_rows(rows: int) -> Project:
         ) | {"sweep": {"axes": {"seed": {"path": "params.seed", "values": list(range(rows))}}}},
         **{name: _analyze(document, "evaluate") | {"sweep": {"axes": {"model": {"input": "states"}}}}
            for name, document in (("velocity", "velocity-analysis"), ("wide", "wide-analysis"))},
+    }})
+
+
+def analyzed_model(rows: int) -> Project:
+    """A project whose Analyze step `gain` has `rows` rows, each reading the one Model that `train` makes.
+
+    `gain` sweeps a setting that no Model choice depends on, so every row offers the same choices of the Model's signals
+    and wires. Producer-dependent work that runs once per row grows with `rows`.
+    """
+    documents, train, _ = parts()
+    task = train["base"]["inline"]["trial_documents"]["task"]["document"]
+    target = {"composites": [], "element": {"kind": "port", "end": {"owner": "inputs", "port": "target_pos"}}}
+    position = {"composites": [], "element": {
+        "kind": "field", "parent": {"kind": "port", "end": {"owner": "outputs", "port": "effector"}}, "path": ["pos"],
+    }}
+    documents["gain-analysis"] = {"label": "Gain", "schema": ANALYSIS_SCHEMA, "payload": {
+        "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}},
+        "operations": {"gain": {
+            "label": "Gain", "operation": "feedbax.trial_gain",
+            "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
+            "params": {"inputs": [target], "outputs": [position]},
+        }},
+    }}
+    return Project.model_validate({"documents": documents, "steps": {
+        "train": train,
+        "gain": {
+            "label": "Gain", "kind": "analyze", "base": {"document": "gain-analysis"},
+            "inputs": {
+                "model": {"step": "train", "checkpoint": "last"},
+                "task": {"kind": "task", "source": {"document": task}},
+            },
+            "sweep": {"axes": {"iterations": {
+                "path": "operations.gain.params.max_iterations", "values": list(range(1, rows + 1)),
+            }}},
+        },
     }})
 
 
