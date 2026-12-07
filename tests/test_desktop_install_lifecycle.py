@@ -17,9 +17,10 @@ class Service:
 
     A release starts after `start_seconds[commit]` (0 by default), or never if it is in `crashing`, in
     which case each start writes to the service's stderr log and launchd relaunches it. A release's
-    launcher is the current one unless its commit is in `old_launchers`: the launcher of a release made
-    before service states, whose `health` cannot tell starting from absent and whose `stop` fails on a
-    service that is still starting.
+    launcher is the current one, whose `stop` requires a `--wait` deadline, unless its commit is in
+    `old_launchers`: the launcher of a release made before service states, whose `health` cannot tell
+    starting from absent and whose `stop` refuses `--wait` and fails on a service that is still starting,
+    with the texts it wrote at aab74387.
     """
 
     def __init__(self, installer, destination, control, logs):
@@ -58,10 +59,19 @@ class Service:
             return {"status": "unavailable" if old else self.state}
         if action == "stop":
             assert lock is not None and limit is not None
+            waits = args[1:] != ()
+            if old and waits:
+                raise self.installer.ServiceFailed(
+                    f"`service stop {' '.join(args)}` exited with 1: Unknown Studio service operation",
+                )
+            if not old and not waits:
+                raise self.installer.ServiceFailed(f"`service stop {args[0]}` exited with 1: stop requires --wait")
+            if waits:
+                assert args[1] == "--wait" and limit > float(args[2])
             if old and self.state == "starting":
                 raise self.installer.ServiceFailed(
-                    "`service stop defer` exited with 1: Studio retire-host failed: RuntimeError: "
-                    + self.installer.OWNER_LOCK_HELD,
+                    f"`service stop {args[0]}` exited with 1: Studio retire-host failed: Traceback (most recent call "
+                    "last):\nRuntimeError: another Studio service owns this instance",
                 )
             self.state = "unavailable"
             return {"status": "ready_to_stop"}

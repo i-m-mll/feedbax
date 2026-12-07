@@ -44,10 +44,13 @@ COMMAND_GUARD = 60.0
 # Outer limits, derived so that none can expire before a guard inside it.
 HEALTH_LIMIT = START_GUARD + COMMAND_GUARD
 """`service health --wait START_GUARD`."""
-STOP_LIMIT = START_GUARD + STOP_GUARD + COMMAND_GUARD
-"""`service stop`, which waits for a starting service before stopping it."""
-RETIRE_LIMIT = 2 * STOP_LIMIT + HEALTH_LIMIT + HOST_EXIT_GUARD + 3 * COMMAND_GUARD
-"""Stopping, awaiting the Hosts of, and unregistering a release (`_stop`)."""
+STOP_WAIT = START_GUARD + STOP_GUARD
+"""The deadline passed to `service stop --wait`, which may wait out a start before stopping."""
+STOP_LIMIT = STOP_WAIT + COMMAND_GUARD
+"""`service stop`; the launcher holds its loop to STOP_WAIT."""
+RETIRE_LIMIT = 2 * STOP_LIMIT + HEALTH_LIMIT + HOST_EXIT_GUARD + 4 * COMMAND_GUARD
+"""Stopping, awaiting the Hosts of, and unregistering a release (`_stop`), by the old launcher's procedure
+at worst: a refused `stop --wait`, a stop, a wait for its start and a second stop."""
 ACTIVATE_LIMIT = 3 * COMMAND_GUARD + HEALTH_LIMIT
 """Registering a release and awaiting its start (`_activate`)."""
 SWAP_LIMIT = RETIRE_LIMIT + ACTIVATE_LIMIT + 4 * COMMAND_GUARD
@@ -56,8 +59,6 @@ INSTALL_LIMIT = UNPACK_GUARD + 2 * COMMAND_GUARD + 3 * SWAP_LIMIT
 """`install`: unpack, resolve an interrupted installation, replace, and roll back a failed start."""
 UNINSTALL_LIMIT = COMMAND_GUARD + SWAP_LIMIT
 """`uninstall`."""
-
-OWNER_LOCK_HELD = "another Studio service owns this instance"
 
 
 def _launch_services(app: Path, *, register: bool) -> None:
@@ -158,14 +159,11 @@ def _stage_archive(archive: Path, expected: dict, directory: Path) -> Path:
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     """Stop and unregister a release's service; the outcome if its jobs defer the stop."""
     try:
-        outcome = _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+        outcome = _service(app, "stop", disposition, "--wait", f"{STOP_WAIT:g}", lock=lock, limit=STOP_LIMIT)
     except ServiceFailed as error:
-        # A launcher released before service states fails to stop a service that is still starting.
-        if OWNER_LOCK_HELD not in str(error):
+        if OLD_LAUNCHER_UNKNOWN not in str(error):
             raise
-        if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
-            raise
-        outcome = _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+        outcome = _stop_with_old_launcher(app, disposition, lock)
     if outcome["status"] == "deferred":
         return outcome
     if outcome["status"] != "ready_to_stop":
@@ -173,6 +171,26 @@ def _stop(app: Path, disposition: str, lock: int) -> dict | None:
     _await_bundle_hosts(app)
     _service(app, "unregister", lock=lock)
     return None
+
+
+# The launcher released before service states (develop at aab74387) wrote these to stderr; it cannot
+# change, and this path goes once no installed release predates it (issue 2c51d33).
+OLD_LAUNCHER_UNKNOWN = "Unknown Studio service operation"
+"""`service.rs` `cli`: its answer to `stop <disposition> --wait <seconds>`, before any lock or contact."""
+OLD_LAUNCHER_OWNER_HELD = "another Studio service owns this instance"
+"""`feedbax/desktop/__main__.py` `_service_lock`, via `retire-host`: its stop met a service still starting."""
+
+
+def _stop_with_old_launcher(app: Path, disposition: str, lock: int) -> dict:
+    """Stop a service through a launcher that has no stop deadline and cannot stop a starting service."""
+    try:
+        return _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
+    except ServiceFailed as error:
+        if OLD_LAUNCHER_OWNER_HELD not in str(error):
+            raise
+        if _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)["status"] != "ready":
+            raise
+    return _service(app, "stop", disposition, lock=lock, limit=STOP_LIMIT)
 
 
 def _bundle_hosts(app: Path) -> dict[int, str]:
