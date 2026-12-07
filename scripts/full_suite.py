@@ -33,12 +33,6 @@ NATIVE_THREAD_ENV_VARS = (
 )
 AUTO_WORKER_ENV = "FEEDBAX_TEST_AUTO_WORKERS"
 DEFAULT_AUTO_WORKERS = 12
-# Each real-process test can start a Host and job workers of its own; twelve at once exhausted memory.
-REAL_PROCESS_WORKERS = 4
-# What `admit` books for each real-process worker. `pytest -m round -n 4` on develop, 6 December 2026, measured
-# each xdist worker's peak physical footprint with the Hosts and job workers it starts at 3.16 to 4.45 GiB (the
-# session's peak 11.84 GiB). admit.toml books the in-process tests' workers.
-REAL_PROCESS_WORKER_MEMORY = "4.5GiB"
 SERIAL_FILE_LIMIT = 2
 DEFAULT_NATIVE_THREADS = 1
 TEMP_ROOT_MARKER = ".feedbax-full-suite-owner"
@@ -62,7 +56,7 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
 )
 # A whole profile runs every group: a command-line `-m` overrides the deselection in `addopts`.
 # An affected run never runs `distribution`. Every run except a profiled one runs its in-process and its
-# real-process tests as two invocations, the second on at most `REAL_PROCESS_WORKERS`.
+# real-process tests as two invocations; tests/conftest.py caps and books the second.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
     "mjx": "optional_mjx or not optional_mjx",
@@ -426,7 +420,7 @@ def write_green_memo(
     return path
 
 
-def xdist_args(workers: str | None = None) -> list[str]:
+def xdist_args() -> list[str]:
     if os.environ.get("FEEDBAX_FULL_SUITE_DISABLE_XDIST") == "1":
         # Explicitly force serial. The pyproject addopts default enables
         # `-n auto`, so an empty runner list would still run in parallel; a
@@ -435,8 +429,7 @@ def xdist_args(workers: str | None = None) -> list[str]:
         return ["-n", "0"]
     if distribution_version("pytest-xdist") is None:
         return []
-    workers = workers or os.environ.get("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "auto")
-    return ["-n", workers, "--dist=loadgroup"]
+    return ["-n", os.environ.get("FEEDBAX_FULL_SUITE_XDIST_WORKERS", "auto"), "--dist=loadgroup"]
 
 
 SIZE_UNITS = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}
@@ -449,43 +442,13 @@ def parse_size(text: str) -> int:
 
 
 def booked_worker_memory(group: Group, repo_root: Path) -> int:
-    """Bytes `admit` books for each worker of `group`: admit.toml's `mem_per_worker` for the in-process tests."""
+    """Bytes `admit` books for each worker of `group`: admit.toml's `mem_per_worker` for the in-process tests,
+    tests/conftest.py's answer to `pytest_admit_cost` for the real-process tests."""
     if group == "real-process":
-        return parse_size(REAL_PROCESS_WORKER_MEMORY)
+        from tests.conftest import REAL_PROCESS_COST
+
+        return parse_size(REAL_PROCESS_COST["mem_per_worker"])
     return parse_size(tomllib.loads((repo_root / "admit.toml").read_text(encoding="utf-8"))["mem_per_worker"])
-
-
-def admitted() -> bool:
-    """Whether this host admits test work through `admit` (its shell environment sets `ADMIT=1`)."""
-    return os.environ.get("ADMIT") == "1"
-
-
-def real_process_workers(collection_roots: Sequence[str], repo_root: Path) -> int:
-    """Workers of the real-process run: at most `REAL_PROCESS_WORKERS`, and none for one or two files."""
-    return min(REAL_PROCESS_WORKERS, auto_worker_count([repo_root / root for root in collection_roots]))
-
-
-def group_runner_args(group: Group | None, collection_roots: Sequence[str], repo_root: Path) -> list[str]:
-    """The xdist arguments of a group: the real-process tests run on `real_process_workers`.
-
-    Under `admit` a distributed real-process run takes its count from its own lease (see `group_command`).
-    """
-    if group != "real-process":
-        return xdist_args()
-    workers = real_process_workers(collection_roots, repo_root)
-    return xdist_args("auto" if admitted() and workers else str(workers))
-
-
-def group_command(group: Group | None, command: list[str], workers: int) -> list[str]:
-    """`command`, which a host that admits work runs under a real-process lease when `group` is the real-process one.
-
-    The lease books `REAL_PROCESS_WORKER_MEMORY` for each of `workers`, or for the pytest process when it runs
-    the tests itself.
-    """
-    if group != "real-process" or not admitted():
-        return command
-    lease = ["--want", str(max(workers, 1)), "--min", "1", "--mem", REAL_PROCESS_WORKER_MEMORY]
-    return ["admit", "run", *lease, "--", *command]
 
 
 def marker_expression(suite_profile: str, group: Group | None, *, affected: bool = False) -> str:
@@ -642,17 +605,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     # A profile describes one pytest session, so a profiled run is one invocation.
     groups: tuple[Group | None, ...] = (None,) if args.profile_json else GROUPS
     commands = [
-        group_command(
-            group,
-            pytest_command(
-                passthrough,
-                suite_profile=args.suite_profile,
-                runner_args=group_runner_args(group, collection_roots, repo_root),
-                collection_roots=collection_roots,
-                group=group,
-                affected=selection is not None,
-            ),
-            real_process_workers(collection_roots, repo_root),
+        pytest_command(
+            passthrough,
+            suite_profile=args.suite_profile,
+            collection_roots=collection_roots,
+            group=group,
+            affected=selection is not None,
         )
         for group in groups
     ]

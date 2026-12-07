@@ -469,61 +469,49 @@ def test_auto_workers_and_native_threads_have_explicit_budgets(monkeypatch) -> N
 
 REPORT_WORKERS = """def pytest_cmdline_main(config):
     print("WORKERS", len(config.option.tx or []))
+    print("COST", config.hook.pytest_admit_cost(config=config))
     return 0
 """
+REAL_PROCESS = "[{'mem_per_worker': '4.5GiB', 'min': 1}]"
 
 
 @pytest.mark.parametrize(
-    ("selection", "workers"),
+    ("selection", "workers", "cost"),
     [
-        (lambda files: [], 3),
-        (lambda files: ["tests"], 3),
-        (lambda files: [files[0]], 0),
-        (lambda files: [f"{files[0]}::test_x", files[1]], 0),
-        (lambda files: files[:3], 3),
-        (lambda files: ["--collect-only"], 0),
-        (lambda files: ["--collect-only", "tests"], 0),
+        (lambda files: [], 6, "[]"),
+        (lambda files: ["tests"], 6, "[]"),
+        (lambda files: [files[0]], 0, "[]"),
+        (lambda files: [f"{files[0]}::test_x", files[1]], 0, "[]"),
+        (lambda files: files[:3], 6, "[]"),
+        (lambda files: ["--collect-only"], 0, "[]"),
+        (lambda files: ["--collect-only", "tests"], 0, "[]"),
+        (lambda files: ["-m", "real_process"], 4, REAL_PROCESS),
+        (lambda files: ["-m", "(not optional_mjx and not distribution) and real_process"], 4, REAL_PROCESS),
+        (lambda files: ["-m", "real_process", files[0]], 0, REAL_PROCESS),
+        (lambda files: ["-m", "not real_process"], 6, "[]"),
+        (lambda files: ["-m", "optional_mjx or not optional_mjx"], 6, "[]"),
     ],
-    ids=["suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory"],
+    ids=[
+        "suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory",
+        "real-process", "real-process-group", "real-process-one-file", "in-process", "both",
+    ],
 )
-def test_session_worker_count_follows_what_it_runs(tmp_path, selection, workers) -> None:
+def test_session_worker_count_and_booking_follow_what_it_runs(tmp_path, selection, workers, cost) -> None:
     root = Path(__file__).resolve().parents[1]
     files = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))]
     (tmp_path / "report_workers.py").write_text(REPORT_WORKERS, encoding="utf-8")
-    # The conftest's own answer: a plugin the shell names in PYTEST_PLUGINS may wrap the hook.
+    # The conftest's own answers: a plugin the shell names in PYTEST_PLUGINS may wrap the hooks.
     environment = {name: value for name, value in os.environ.items() if name != "PYTEST_PLUGINS"}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "report_workers", *selection(files)],
         cwd=root,
-        env={**environment, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "3"},
+        env={**environment, "PYTHONPATH": str(tmp_path), "FEEDBAX_TEST_AUTO_WORKERS": "6"},
         capture_output=True,
         text=True,
         timeout=HANG_SECONDS,
         check=False,
     )
-    assert f"WORKERS {workers}\n" in result.stdout, result.stdout + result.stderr
-
-
-@pytest.mark.parametrize(
-    ("named", "runner", "want"),
-    [(3, ["-n", "auto"], "4"), (1, ["-n", "0"], "1")],
-    ids=["distributed", "in-the-pytest-process"],
-)
-def test_an_admitted_real_process_run_books_a_lease_for_what_it_runs(monkeypatch, named, runner, want) -> None:
-    module = load_full_suite_module()
-    monkeypatch.setenv("ADMIT", "1")
-    monkeypatch.setenv("FEEDBAX_TEST_AUTO_WORKERS", "12")
-    monkeypatch.delenv("FEEDBAX_FULL_SUITE_DISABLE_XDIST", raising=False)
-    root = Path(__file__).resolve().parents[1]
-    roots = [str(path.relative_to(root)) for path in sorted((root / "tests").glob("test_*.py"))[:named]]
-    workers = module.real_process_workers(roots, root)
-    runner_args = module.group_runner_args("real-process", roots, root)
-    command = module.group_command("real-process", ["pytest", *runner_args], workers)
-
-    assert runner_args[:2] == runner
-    assert command[:8] == [
-        "admit", "run", "--want", want, "--min", "1", "--mem", module.REAL_PROCESS_WORKER_MEMORY,
-    ]
+    assert f"WORKERS {workers}\nCOST {cost}\n" in result.stdout, result.stdout + result.stderr
 
 
 def test_worker_and_thread_budgets_are_part_of_memo_identity(monkeypatch, tmp_path) -> None:
