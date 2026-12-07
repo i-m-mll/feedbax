@@ -33,7 +33,7 @@ from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import RemoteStore, SSHStoreConnection as SSHStoreConnection
 from feedbax.persistence.train_job import (
-    TrainJobEntry, _closure, _entry_ref, _job_ref, _origins, _read_entry, _verify_added, _verify_entry,
+    TrainJobEntry, _entry_ref, _job_ref, _origins, _read_entry, _verify_added, _verify_entry,
     advance_train_job, extends, held_train_job_ref, hold_train_job,
 )
 
@@ -196,11 +196,11 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
             origins = _origins(entry)
             objects = receipts.walk(closure)
         else:
-            assert selection.held is not None
-            _verify_added(store, entry, entry.checkpoints[len(held.checkpoints):], held=held.recovery.metrics_prefix)
+            added = _verify_added(store, entry, held)
             origins = ()
-            known = {ref.sha256 for ref in receipts.walk(_closure(store, selection.held, held))}
-            objects = tuple(ref for ref in receipts.walk(closure) if ref.sha256 not in known)
+            objects = tuple(
+                ref for ref in receipts.walk(StoreClosureRef(roots=added.roots)) if ref.sha256 not in added.held
+            )
 
     by_digest = {ref.sha256: ref for ref in objects}
     times = {}
