@@ -17,7 +17,7 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
   try {
     await next(events, (kind) => kind === 'replay_complete');
     const reply = await fetch(`${origin}${projectPath}/train-runs?${new URLSearchParams({ revision })}`, { signal });
-    if (!reply.ok) throw new Error(`train-runs answered ${reply.status}: ${await reply.text()}`);
+    if (!reply.ok) throw new TrainRunsRefused(reply.status, await reply.text());
     let runs = await reply.json() as StudioSavedTrainRuns;
     while (runs.pending?.length) {
       const [kind, event] = await next(events, (kind, data) =>
@@ -29,6 +29,13 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
     return runs;
   } finally {
     await events.return(undefined);
+  }
+}
+
+/** `train-runs` refused the read, with the status and body of its reply. */
+export class TrainRunsRefused extends Error {
+  constructor(readonly status: number, readonly body: string) {
+    super(`train-runs answered ${status}: ${body}`);
   }
 }
 

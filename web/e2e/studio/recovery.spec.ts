@@ -1,10 +1,10 @@
 import { expect, jobTimeout } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import type { StudioJobSnapshot, StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioJobSnapshot, StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from './fixtures/canonicalTrain';
 import { isolatedTest as test, test as sharedTest } from './fixtures/studio';
 import { hostPid, processExists } from './fixtures/studioRecovery';
-import { submittedFor } from './fixtures/stored';
+import { submittedFor, trainPlan } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
 
 function lossCurve(page: Page) {
@@ -262,11 +262,7 @@ test('reopens the same live run and restores loss after backend and host restart
     await reopened.goto(mounted);
     await mapStep(reopened, 'train').click();
     await reopened.getByRole('tab', { name: 'Runs', exact: true }).click();
-    const savedRuns = await request.get(studio.origin + projectPath + '/train-runs', {
-      params: { revision: snapshot.revision },
-    });
-    expect(savedRuns.ok(), await savedRuns.text()).toBe(true);
-    const plan = await savedRuns.json() as StudioSavedTrainRuns;
+    const plan = await trainPlan(request, projectPath, snapshot.revision);
     const row = plan.rows.find(({ request_id, attempts }) =>
       request_id === live.request_id && attempts.some((attempt) => attempt.job_id === jobId),
     );

@@ -10,6 +10,7 @@ import { isPlan } from './fixtures/heldRequest';
 import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from './fixtures/seeds/projectWindow';
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -512,9 +513,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   expect(host.ok(), await host.text()).toBe(true);
   // The first plan of these multibody models compiles their MuJoCo and JAX kinematics in the
   // backend (about 5-8 s cold, 0.5 s warm), so this read waits on that real cost.
-  const read = await request.get(`${projectPath}/train-runs?revision=${snapshot.revision}&window_map=true`, { timeout: jobTimeout });
-  expect(read.ok(), await read.text()).toBe(true);
-  const { window_map } = await read.json() as StudioSavedTrainRuns;
+  const { window_map } = await trainPlan(request, projectPath, snapshot.revision);
   const problems = window_map!.problems;
   const brokenProblems = problems.filter(({ step }) => step === 'broken');
   expect(brokenProblems.length, JSON.stringify(window_map!.steps)).toBeGreaterThan(0);

@@ -58,6 +58,7 @@ from feedbax.studio.selection import StoredEdit, TrainSelection
 from feedbax.training.method_runtime import initialize_method
 from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
 from feedbax.web import app as studio_app
+from tests.support.checked_runs import whole_train_runs
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
 
 _SHA = "d" * 64
@@ -373,9 +374,7 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
             seeded["base"]["inline"]["settings"]["prices"][field] = invalid
             step.write_text(json.dumps(seeded))
             seeded_revision = client.get(route).json()["revision"]
-            response = client.get(f"{route}/train-runs", params={"revision": seeded_revision, "window_map": True})
-            assert response.status_code == 200, response.text
-            plan = response.json()["window_map"]
+            plan = whole_train_runs(client, "sequence-fixture", seeded_revision)["window_map"]
             assert not plan["requests"]
             problem, = (problem for problem in plan["problems"] if problem["step"] == "train")
             assert problem["place"]["part"] == "method"

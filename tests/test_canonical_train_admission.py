@@ -40,6 +40,7 @@ from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput, Sto
 from feedbax.persistence.evidence import receipt_evidence_objects
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
@@ -149,9 +150,7 @@ def test_completed_short_train_metrics_plot_exact_updates(host, tmp_path, monkey
         fresh_host = tmp_path / "fresh-host"
 
         def read(reader):
-            plan = reader.get(f"/api/projects/{project}/train-runs", params={"revision": snapshot.revision})
-            assert plan.status_code == 200, plan.text
-            (train,) = plan.json()["rows"]
+            (train,) = whole_train_runs(reader, project, snapshot.revision)["rows"]
             assert train["result"] is None and train["status"] == "corrupt" and train["reason"]
             return train["status"], train["reason"]
 

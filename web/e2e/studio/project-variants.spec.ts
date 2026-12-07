@@ -1,9 +1,9 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { modelField } from './fixtures/serviceViews';
-import { storedMembers } from './fixtures/stored';
+import { storedMembers, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -17,9 +17,7 @@ test('a Model value edit changes only its authored variant and keeps exact share
     return response.json();
   }
   async function rows(revision: string) {
-    const response = await request.get(`${trainPath}?revision=${revision}&window_map=true`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const plan = await response.json() as StudioSavedTrainRuns;
+    const plan = await trainPlan(request, projectPath, revision);
     expect(plan.window_map?.variants.map(({ id }) => id)).toEqual(['base', 'compare', 'control']);
     expect(plan.rows.map(({ key }) => key)).toEqual(['base', 'compare', 'control'].map((variant) =>
       ({ variant, step: 'train', row: 'default' })));

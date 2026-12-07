@@ -1,8 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import { analysisDocumentSchemaId, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { analysisDocumentSchemaId, type StudioProjectDocument, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { payloadOf, stepKeys, storedStep } from './fixtures/stored';
+import { payloadOf, stepKeys, storedStep, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -25,9 +25,7 @@ test('Rename labels a step and an operation and changes no key, reference or req
     return JSON.parse(await runProjectFixture(module, 'requests', studio.home, project, revision));
   }
   async function problems(revision: string) {
-    const response = await request.get(path + '/train-runs', { params: { revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!.problems.map(({ code, step }) => ({ code, step }));
+    return (await trainPlan(request, path, revision)).window_map!.problems.map(({ code, step }) => ({ code, step }));
   }
   /** Waits for the member command `action` sends and returns the project it leaves. */
   async function member(action: () => Promise<unknown>) {

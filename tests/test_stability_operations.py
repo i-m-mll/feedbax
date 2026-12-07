@@ -19,6 +19,7 @@ from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.linear import Linearization, StateCoordinates
+from tests.support.checked_runs import whole_train_runs
 from tests.test_linearize import _port
 
 
@@ -297,7 +298,7 @@ def test_loaded_replicas_keep_finite_candidates_with_different_acceptance(host, 
                 row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert result["state"] == "succeeded", result["outcome"]
-        window = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+        window = whole_train_runs(client, "stability", revision)["window_map"]
         assert not window["problems"], window["problems"]
         products = {
             element["name"]: element["requests"][0]["result"]["products"]

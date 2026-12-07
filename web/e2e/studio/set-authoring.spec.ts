@@ -1,9 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import { type Locator, type Page } from '@playwright/test';
-import { setDocumentSchemaId, type StudioJobSnapshot, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { setDocumentSchemaId, type StudioJobSnapshot, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { chooseSweepValue, enter, mapStep, runProjectFixture, sweepLabel } from './fixtures/canonicalTrain';
 import { applyTo, modelEdit, outlineRow, placeFromLibrary } from './fixtures/controls';
-import { baseOf, documentLabelled, payloadOf, storedStep } from './fixtures/stored';
+import { baseOf, documentLabelled, payloadOf, storedStep, trainPlan } from './fixtures/stored';
 
 /** The axis `axis` of step `step`'s sweep as stored. */
 const axisOf = (snapshot: StudioProjectSnapshot, step: string, axis: string) => storedStep(snapshot, step)?.sweep?.axes?.[axis];
@@ -38,9 +38,7 @@ test('authors a set across runs: Duplicate Run, Save Set, a set as a sweep, Inli
     return await response.json() as StudioProjectSnapshot;
   }
   async function plan() {
-    const response = await request.get(runPath, { params: { revision: (await snapshot()).revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, (await snapshot()).revision)).window_map!;
   }
   async function evaluations(step: string) {
     return Object.fromEntries((await plan()).evaluations!.filter(({ key }) => key.step === step)

@@ -42,6 +42,7 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote, remote_opening_rows
+from tests.support.checked_runs import whole_train_runs
 from tests.support.runpod_native import ACCOUNT_KEY, NativeLoopbackRunPod
 from tests.support.runpod_session import runpod_platform, runpod_resources
 from tests.support.session_venue import verify_authorization
@@ -216,11 +217,9 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
         assert not fake.pods and not fake.secrets
 
         def projected_stage(stage):
-            response = client.get(path, params={"revision": reviewed.revision, "window_map": "true"})
-            response.raise_for_status()
             return any(
                 row["key"] == asdict(TRAIN) and row["status"] == "starting" and row.get("opening_step") == stage
-                for row in response.json()["window_map"]["rows"]
+                for row in whole_train_runs(client, PROJECT, reviewed.revision)["window_map"]["rows"]
             )
 
         def activity_with_region():

@@ -22,6 +22,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_provenance
 from feedbax.project_folder import ProjectFolderLocation
+from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import (
     COMPONENT, OPERATION, PACKAGE_SOURCE, analysis_step, environment_project, trained_project,
 )
@@ -41,11 +42,15 @@ def _free_port() -> int:
 class _Studio:
     def __init__(self, port: int, project_id: str):
         self.base = f"http://127.0.0.1:{port}/api"
+        self.project_id = project_id
         self.project = f"{self.base}/projects/{project_id}"
 
     def get(self, url: str, **query):
         with urlopen(url + (f"?{urlencode(query)}" if query else ""), timeout=HANG_SECONDS) as response:
             return json.load(response)
+
+    def open(self, path: str):
+        return urlopen(self.base + path, timeout=HANG_SECONDS)
 
     def answering(self) -> bool:
         try:
@@ -55,7 +60,7 @@ class _Studio:
 
     def window(self) -> tuple[str, dict]:
         revision = self.get(self.project)["revision"]
-        return revision, self.get(f"{self.project}/train-runs", revision=revision, window_map="true")["window_map"]
+        return revision, checked_train_runs(self.open, self.project_id, revision)["window_map"]
 
     def status(self, steps: tuple[str, ...]) -> dict[str, set[str]]:
         status: dict[str, set[str]] = {step: set() for step in steps}

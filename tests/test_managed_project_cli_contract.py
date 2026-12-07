@@ -29,6 +29,7 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
+from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.store_damage import writable_store_object
 from tests.support.inline_host import deliveries_held
@@ -347,22 +348,15 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     with TestClient(app) as client:
         opened, _ = app.state.project_folders.open_native_document(declaration)
         assert opened.snapshot.project_id == submission.project_id
-        response = client.get(
-            f"/api/projects/{walkthrough.name}/train-runs",
-            params={"revision": read_text_project_snapshot(walkthrough).revision, "window_map": True},
+        studio_status = StudioSavedTrainRuns.model_validate(
+            whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),
         )
-        assert response.status_code == 200
-        studio_status = StudioSavedTrainRuns.model_validate(response.json())
         assert comparable_status(studio_status) == comparable_status(status)
         response = client.get(f"/api/submissions/{submission.id}")
         assert response.status_code == 200
         assert StudioJobSubmission.model_validate(response.json()) == submission
-        response = client.get(
-            f"/api/projects/{opened.snapshot.project_id}/train-runs",
-            params={"revision": opened.snapshot.revision, "window_map": True},
-        )
-        assert response.status_code == 200
-        assert comparable_status(StudioSavedTrainRuns.model_validate(response.json())) == comparable_status(external_status)
+        external = whole_train_runs(client, opened.snapshot.project_id, opened.snapshot.revision)
+        assert comparable_status(StudioSavedTrainRuns.model_validate(external)) == comparable_status(external_status)
         (attempt,) = external_status.rows[0].attempts
         assert attempt.job_id == submission.items[0].job_id
         response = client.get("/api/projects/authoring/catalog")

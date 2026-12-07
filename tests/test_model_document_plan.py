@@ -28,6 +28,7 @@ from feedbax.contracts.graph import StudioTaskBindingSpec
 from feedbax.examples import load_shipped_projects
 from feedbax.contracts.jobs import JobStatus
 from feedbax.component_registry import ComponentRegistry
+from tests.support.checked_runs import whole_train_runs
 from tests.support.trial_replay import trial_rows
 from tests.support.component_owners import register_owners
 from feedbax.contracts.model_document import ModelComponent, ModelDocument
@@ -583,9 +584,7 @@ def test_model_field_tau_keeps_units_and_allows_subsequent_leaf_edits(tmp_path, 
     with TestClient(app) as reopened:
         monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
         revision = reopened.get(url).json()["revision"]
-        response = reopened.get(url + "/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        window = whole_train_runs(reopened, "duration", revision)["window_map"]
         row = next(
             row for row in window["rows"] if row["key"]["step"] == "train"
             and (draw := row["coordinates"]["hidden-size"])["value_id"] != draw["axis_value"]
@@ -1064,8 +1063,8 @@ def test_a_class_without_a_swept_parameter_keeps_the_authored_axis(tmp_path):
         reopened = read.json()
         (field,) = [field for field in reopened["classes"] if field["id"] == schedule]
         assert "constant_schedule" in {value["value"] for value in field["sweep"]["members"]}
-        plan = client.get(url + "/train-runs", params={"revision": revision, "window_map": True})
-        assert any("peak_value" in problem["path"] for problem in plan.json()["window_map"]["problems"])
+        window = whole_train_runs(client, "peak", revision)["window_map"]
+        assert any("peak_value" in problem["path"] for problem in window["problems"])
 
 
 def test_a_sweep_turned_into_its_value_keeps_the_edits_made_for_that_value(tmp_path):
@@ -1447,9 +1446,7 @@ def test_window_map_labels_the_model_fields_in_an_exception(tmp_path, monkeypatc
     with TestClient(app) as client:
         monkeypatch.setattr(app.state.job_service.host, "jobs_snapshot", lambda **_: {"cursor": 0, "jobs": []})
         revision = client.get(url).json()["revision"]
-        response = client.get(url + "/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        (train,) = response.json()["window_map"]["steps"]
+        (train,) = whole_train_runs(client, "exceptions", revision)["window_map"]["steps"]
         (exception,) = train["exceptions"]
         assert exception["count"] == 1
         assert exception["field_labels"] == {field: "Hidden size"}
@@ -2593,7 +2590,5 @@ def test_a_listed_field_sweep_is_a_sweep_and_a_duplicate_run_axis_is_copies(tmp_
         assert edit.status_code == 200, edit.text
         saved = client.patch(url, json={"revision": train.revision, "files": edit.json()["files"]})
         assert saved.status_code == 200, saved.text
-        response = client.get(url + "/train-runs", params={"revision": train.revision, "window_map": True})
-        assert response.status_code == 200, response.text
-    (step,) = response.json()["window_map"]["steps"]
+        (step,) = whole_train_runs(client, "kinds", train.revision)["window_map"]["steps"]
     assert {axis["id"]: axis["kind"] for axis in step["axes"]} == {"seed": "sweep", "learning-rate": "sweep", "run": "copies"}

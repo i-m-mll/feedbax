@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFixtureRunner } from './python';
+import { checkedTrainRuns } from './checkedRuns';
 import { memberNames } from './stored';
 import {
   type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
@@ -353,23 +354,16 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
   let ports: Promise<Set<string>> | undefined;
   const reads: Promise<void>[] = [];
   const latest = new Map<string, { order: number; members: ReturnType<typeof memberNames> }>();
-  const plans = new Map<string, StudioSavedTrainRuns>();
+  /** The revision of each project's latest plan read, whose every step is read again when the page is checked. */
+  const planned = new Map<string, string>();
   /** The data role keys of the figures the plan lowers, template figures' among them, which no snapshot stores. */
   const roles = new Map<string, Set<string>>();
   const read = (response: Response) => {
-    const { origin, pathname } = new URL(response.url());
+    const { origin, pathname, searchParams } = new URL(response.url());
     if (origin !== studio.origin || !response.ok()) return;
     const plan = planRoute.exec(pathname);
     if (plan) {
-      const project = decodeURIComponent(plan[1]);
-      reads.push(response.json().catch(() => undefined).then((body) => {
-        const map = (body as StudioSavedTrainRuns | undefined)?.window_map;
-        if (!map) return;
-        plans.set(project, body);
-        const known = roles.get(project) ?? new Set();
-        for (const { data } of map.analysis_figures ?? []) for (const { id, name } of data) if (id !== name) known.add(id);
-        roles.set(project, known);
-      }));
+      if (response.request().method() === 'GET') planned.set(decodeURIComponent(plan[1]), searchParams.get('revision')!);
       return;
     }
     if (!snapshotRoute.test(pathname)) return;
@@ -391,11 +385,17 @@ async function checkMemberLabels({ context, studio }: { context: BrowserContext;
       const shown = url.searchParams.get('project');
       const members = url.origin === studio.origin && shown ? latest.get(shown)?.members : undefined;
       if (!members) continue;
+      // A test can leave its Studio stopped, or its project at a later revision than its last plan.
+      const revision = planned.get(shown!);
+      const plan = revision === undefined ? undefined
+        : await checkedTrainRuns(studio.origin, `/api/projects/${encodeURIComponent(shown!)}`, revision).catch(() => undefined);
+      const known = roles.get(shown!) ?? new Set();
+      for (const { data } of plan?.window_map?.analysis_figures ?? []) for (const { id, name } of data) if (id !== name) known.add(id);
+      roles.set(shown!, known);
       ports ??= registryPortIds(studio.origin);
       const keys = new Set([...members.keys, ...[...roles.get(shown!) ?? []].filter((id) => !members.labels.has(id))]);
       const portIds = [...await ports].filter((id) => !keys.has(id) && !members.labels.has(id));
       // A generated id that is also an authored key, such as a plain trial's, is held to the key's rule.
-      const plan = plans.get(shown!);
       const ids = (plan ? [...new Set(await generatedIds(studio.origin, shown!, plan))] : []).filter((id) => !keys.has(id) && !members.labels.has(id));
       if (!keys.size && !portIds.length && !ids.length) continue;
       const names = { keys: [...keys], ports: portIds, layerNames: members.layerNames, generated: ids };
