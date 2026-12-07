@@ -18,15 +18,14 @@ UV_SHA256 = "4a7607589912d9c20e86b860b032f7c7f2913c9a3e76f46aef136885387452b8"
 
 RUNPOD_IMAGE_TAG = "runpod/pytorch:1.0.3-cu1281-torch290-ubuntu2204"
 RUNPOD_IMAGE = "runpod/pytorch@sha256:fb935dcd4cba5f8d819e47bbd71dff77756b02c419a45224d1b954eb565700f7"
-RUNPOD_CUDA_VERSION = "12.8"
-RUNPOD_MIN_DRIVER_MAJOR = 570
+"""Written by ``scripts/pin_runpod_image.py``; the remote smoke run qualifies a new pin."""
 RUNPOD_PLATFORM = RunPodPlatform(
-    image=RUNPOD_IMAGE, cuda_version=RUNPOD_CUDA_VERSION, min_driver_major=RUNPOD_MIN_DRIVER_MAJOR,
-    min_compute_capability="5.2", ephemeral_disk_gb=40, startup_seconds=300,
+    image=RUNPOD_IMAGE, cuda_version="13.0", min_driver_major=580,
+    min_compute_capability="5.2", ephemeral_disk_gb=40, startup_seconds=600,
 )
-"""Written by ``scripts/pin_runpod_image.py``; the remote smoke run qualifies a new pin. JAX on CUDA 12 supports compute
-capability 5.2 and newer; CUDA 12.8 needs driver 570. A fresh host can take minutes to pull the image, so the opening gets
-the 300 s maximum until a measured opening sets it."""
+"""The venue runs the locked ``jax[cuda13]``, which brings its own CUDA 13 runtime and needs a host on CUDA 13.0 or
+newer with driver 580 or newer, whatever CUDA the image carries. JAX on CUDA supports compute capability 5.2 and newer.
+One measured opening took 221 s; a pod is allowed 600 s from creation to answering SSH."""
 
 
 def stage_runpod_venue(source: Path, destination: Path, revision: str, uv_linux: Path) -> None:
