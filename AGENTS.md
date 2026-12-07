@@ -30,8 +30,9 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 
 - A request's cost follows what it returns, not the size of the project. It compiles no step and reads no saved result that it does not return, and it does not repeat work whose inputs are unchanged.
 - The page requests nothing for an item until that item is shown. A window shows what is ready; starting an environment or a backend is a state of the window, not a wait before it.
-- A failed count test or a missed speed budget blocks a merge. A budget changes only with the owner's approval, by name. If you are iterating repeatedly trying to reduce towards the budget with only minor progress, stop and ask the planner to reorient, and if its next best idea also only gives minor progress, finish your work and talk to the user about it.
-- The speed targets the owner approved on 1 December 2026 for rlrmp3's 38-step project, recorded on issue 79dd339, are revisited after 8 December 2026.
+- Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
+- A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
+- A failed count test blocks a merge. Timed tests cover only a few high-overhead operations and record their measured floor. When one regresses, find the cause and fix it; do not raise the number. If repeated attempts give only minor progress, stop and ask the planner to reorient, and if its next best idea also gives only minor progress, finish your work and tell the owner what is still slow and why.
 
 ## Tests
 
