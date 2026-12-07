@@ -18,9 +18,11 @@ import pytest
 
 from feedbax.analysis.operations import RegisteredOperation
 from feedbax.application.project_writer import dump_text_project
+from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
 from feedbax.contracts.request_specs import TrialDocuments
+from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
@@ -314,6 +316,27 @@ def test_a_compile_parses_checks_and_compiles_each_expression_once_whatever_its_
         work[rows] = {name: count.calls for name, count in counts.derivations.items()}
     assert work[2] == work[5] and all(work[2].values()), work
     assert parse_stored_expression("a + 1").value is parse_stored_expression("a + 1").value
+
+
+def test_rows_that_share_a_model_walk_it_for_its_identity_once_whatever_their_number():
+    """Caught: the Model a row encodes or pairs is rebuilt for each row, or cannot keep its identity, so every row walks
+    its content again."""
+    def project(rows: int) -> Project:
+        project = shared_rows(rows)
+        return project.model_copy(update={"steps": {
+            name: step for name, step in project.steps.items() if name in ("train", "conditions")
+        }})
+
+    compile_project(project(1))
+    walks = {}
+    for rows in (2, 5):
+        COMPLETED.clear()
+        PAIRS.clear()
+        model_walks = Derivation("feedbax.contracts.identity:_intern", key=lambda arguments: arguments["content"][0])
+        with counting(model_walks) as counts:
+            compile_project(project(rows))
+        walks[rows] = counts["_intern"].inputs[ModelDocument]
+    assert walks[2] == walks[5], walks
 
 
 _STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"])

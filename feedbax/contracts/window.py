@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from feedbax.contracts.base import SharedModel, StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.expression_storage import StoredExpression, lower_expression, store_expression
 from feedbax.contracts.expression_text import print_field
 from feedbax.contracts.expression_units import UNITS
@@ -99,7 +99,7 @@ WindowSpan = Annotated[WindowEpoch | WindowInterval | WindowMoment, Field(discri
 StoredWindowSpan = Annotated[WindowEpoch | StoredWindowInterval | StoredWindowMoment, Field(discriminator="kind")]
 
 
-class Window(StrictModel):
+class Window(SharedModel):
     """The union of half-open intervals, whole epochs and individual samples."""
 
     spans: tuple[WindowSpan, ...]

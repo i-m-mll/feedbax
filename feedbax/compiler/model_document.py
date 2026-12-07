@@ -73,9 +73,20 @@ def split_model_field_context(declaration: DeclaredComponent, fields: Mapping) -
     return params, context
 
 
-def complete_model_fields(model: ModelDocument, registry: ComponentRegistry) -> ModelDocument:
-    """Complete leaf parameters for identity, leaving the authored projection alone."""
+COMPLETED: Recent[tuple, ModelDocument] = Recent(512)
+"""Models with completed leaf parameters, by the registry and the authored Model."""
 
+
+def complete_model_fields(model: ModelDocument, registry: ComponentRegistry) -> ModelDocument:
+    """Complete leaf parameters for identity, leaving the authored projection alone: once for each Model's content."""
+    key = (registry, content_key(model))
+    if (completed := COMPLETED.get(key)) is None:
+        completed = _complete_model_fields(model, registry)
+        COMPLETED.put(key, completed)
+    return completed
+
+
+def _complete_model_fields(model: ModelDocument, registry: ComponentRegistry) -> ModelDocument:
     def complete(interior):
         members = dict(interior.components)
         for key, member in members.items():

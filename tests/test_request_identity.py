@@ -90,12 +90,20 @@ def test_only_a_placing_train_carries_the_product_task_in_its_request():
     assert restored.trial_documents.task.condition_ids == task.condition_ids
     assert restored.trial_documents.product_documents().task.condition_ids == (member.id,)
 
-    renamed = deepcopy(with_placement)
-    product = renamed.trial_documents.unplaced
-    next(iter(product.model.interior.components.values())).name = "A renamed owner"
+    product = with_placement.trial_documents.unplaced
+    interior = product.model.interior
+    owner, component = next(iter(interior.components.items()))
     first, *others = product.task.variables
-    product.task = product.task.model_copy(update={
-        "variables": (first.model_copy(update={"name": "A renamed variable"}), *others),
+    renamed_product = product.model_copy(update={
+        "model": product.model.model_copy(update={"interior": interior.model_copy(update={
+            "components": interior.components | {owner: component.model_copy(update={"name": "A renamed owner"})},
+        })}),
+        "task": product.task.model_copy(update={
+            "variables": (first.model_copy(update={"name": "A renamed variable"}), *others),
+        }),
+    })
+    renamed = with_placement.model_copy(update={
+        "trial_documents": with_placement.trial_documents.model_copy(update={"unplaced": renamed_product}),
     })
     assert encode_request(renamed, {}).id == placing.id
 
