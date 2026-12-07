@@ -1379,7 +1379,7 @@ fn setup(app: &mut App) -> tauri::Result<()> {
 }
 
 const USAGE: &str = "usage: feedbax-studio [--activity]
-       feedbax-studio install --archive <zip> --receipt <json> [--jobs defer|checkpoint|force]
+       feedbax-studio install --release <staged release> [--jobs defer|checkpoint|force]
        feedbax-studio recover <app> --control <directory> [--rollback]
        feedbax-studio uninstall <app> [--jobs defer|checkpoint|force]
        feedbax-studio service <operation>";
