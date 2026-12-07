@@ -829,7 +829,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     wait_until(lambda: job_row(host, producer)["outcome"])
     stopped = job_row(host, producer)
     assert stopped["state"] == "stopped", stopped
-    assert stopped["outcome"]["store_job_entry"]
+    assert stopped["train_entry"]
     checkpoint = stopped["checkpoint"]
     assert checkpoint["completed_updates"] == 1
     producer_root = Path(checkpoint["checkpoint_root"])

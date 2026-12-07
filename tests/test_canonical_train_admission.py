@@ -485,11 +485,12 @@ def _checkpoint(job):
 _CHAIN_UPDATES = 4
 
 
-def _saved_chain(folders):
+def _saved_chain(folders, *, updates=_CHAIN_UPDATES, every=2):
+    """A saved prefix Train of ``updates`` updates with a checkpoint every ``every``, and a child continuing it."""
     snapshot = folders.new("saved-chain").snapshot
-    payload = managed_stored_train_payload(batches=_CHAIN_UPDATES)
+    payload = managed_stored_train_payload(batches=updates)
     payload["settings"]["optimizer"] = {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.002}}
-    payload["training_config"]["checkpoints"] = [{"every": 2}]
+    payload["training_config"]["checkpoints"] = [{"every": every}]
     snapshot = _saved_step(
         folders,
         snapshot,

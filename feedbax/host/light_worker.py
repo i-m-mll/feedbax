@@ -430,7 +430,7 @@ def main(_argv: list[str]) -> int:
         delivery.declaration.require_resolved(operation)
     try:
         with bind_managed_inputs(
-            view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings,
+            view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, held=delivery.held,
         ) as (_, bindings, _):
             products = _compute_products(store, request, bindings, attempt, role, operation, delivery.input_names)
     except OmittedDatasetField as error:

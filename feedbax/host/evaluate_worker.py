@@ -58,6 +58,7 @@ from feedbax.persistence.canonical_evaluate import (
     evaluation_checkpoint_coordinates,
     exact_evaluation_subject,
     evaluation_manifest_id,
+    held_train_provenance,
     evaluation_subject_provenance,
     initial_evaluation_provenance,
     initial_evaluation_references,
@@ -859,6 +860,20 @@ def main(argv: Sequence[str]) -> int:
                 objective_override=objective_override,
             )),)
             train, provenance = [], anchored.provenance(model_origin)
+        elif (held := launch.held) is not None:
+            from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
+
+            binding = {"held": held.model_dump(mode="json")}
+            pinned = []
+            for publication in held.checkpoints:
+                checkpoint, authored = read_retained_checkpoint(store, publication, held.producer)
+                coordinate = checkpoint.clock.completed_updates
+                pinned.append((coordinate, partial(
+                    _prepare_stored_rollout, store, model_product(checkpoint), authored, params, coordinate,
+                    registry=registry, objective_override=objective_override,
+                )))
+            members = tuple(pinned)
+            train, provenance = held_train_provenance(held)
         elif launch.terminal is not None or "terminal" in (binding := read_host_completion_binding()):
             if not isinstance(subject, ProductRef) or not isinstance(subject.select, LastMember):
                 raise ValueError("Store terminal subject requires an authored last checkpoint")

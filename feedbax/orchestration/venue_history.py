@@ -12,9 +12,13 @@ from feedbax.host.records import JobsSnapshot
 from feedbax.orchestration.session import SessionDriver, SessionError
 
 
+_LIVE = ("queued", "assigned", "running", "stopping")
+MACHINE_LOST = {"code": "machine_lost", "message": "The machine was lost while this run was training."}
+
+
 @dataclass(frozen=True)
 class HeldAttempt:
-    """A terminal attempt observed on a machine whose content ``store`` holds."""
+    """An ended attempt observed on a machine whose content ``store`` holds."""
 
     session: UUID
     store: Path
@@ -25,6 +29,10 @@ class HeldAttempt:
     @property
     def project(self) -> str:
         return str(self.attempt["project"])
+
+
+def _placeholders(values: Sequence[object]) -> str:
+    return ", ".join("?" for _ in values)
 
 
 class VenueHistory:
@@ -55,12 +63,17 @@ class VenueHistory:
         return (row[0], row[1], strict_json_loads(row[2])) if row is not None else None
 
     def record_custody(self, session: UUID | str, attempt: JsonObject, *, store: Path, sha256: str) -> None:
-        """Record that ``store`` holds this observed attempt's verified content, before the venue is acknowledged."""
+        """Record that ``store`` holds this observed attempt's verified content, before the venue is acknowledged.
+
+        Custody of an attempt last recorded live advances; an ended attempt's custody is final.
+        """
         row = (str(session), str(attempt["id"]), str(store), sha256, json.dumps(attempt, sort_keys=True))
         with self.driver.connection() as db:
             db.execute(
-                """INSERT INTO session_custody(session, attempt, store, sha256, observed) VALUES (?, ?, ?, ?, ?)
-                   ON CONFLICT(session, attempt) DO NOTHING""", row,
+                f"""INSERT INTO session_custody(session, attempt, store, sha256, observed) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(session, attempt) DO UPDATE SET sha256=excluded.sha256, observed=excluded.observed
+                    WHERE store=excluded.store AND json_extract(observed, '$.state') IN ({_placeholders(_LIVE)})""",
+                (*row, *_LIVE),
             )
             held = db.execute(
                 "SELECT store, sha256 FROM session_custody WHERE session=? AND attempt=?", row[:2],
@@ -68,15 +81,45 @@ class VenueHistory:
         if tuple(held) != row[2:4]:
             raise SessionError("This attempt is already held with different evidence.")
 
+    def custody(self, session: UUID | str) -> dict[str, str]:
+        """The digest of what a destination Store holds for each attempt of ``session``."""
+        with self.driver.connection() as db:
+            rows = db.execute("SELECT attempt, sha256 FROM session_custody WHERE session=?", (str(session),)).fetchall()
+        return dict(rows)
+
+    def lose(self, session: UUID | str, *, at_ms: int) -> bool:
+        """Record that ``session``'s machine is gone: each attempt held while live ends interrupted at its held entry.
+
+        Returns whether any attempt changed; a second call changes nothing.
+        """
+        with self.driver.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            live = db.execute(
+                f"""SELECT attempt, observed FROM session_custody
+                    WHERE session=? AND json_extract(observed, '$.state') IN ({_placeholders(_LIVE)})""",
+                (str(session), *_LIVE),
+            ).fetchall()
+            for attempt, observed in live:
+                ended = strict_json_loads(observed) | {
+                    "state": "interrupted", "ended_at_ms": at_ms,
+                    "outcome": {"outcome": "interrupted", "error": MACHINE_LOST},
+                }
+                db.execute(
+                    "UPDATE session_custody SET observed=? WHERE session=? AND attempt=?",
+                    (json.dumps(ended, sort_keys=True), str(session), attempt),
+                )
+        return bool(live)
+
     def held(self) -> tuple[HeldAttempt, ...]:
-        """Every attempt whose content a destination Store holds, in the order custody was taken."""
+        """Every ended attempt whose content a destination Store holds, in the order custody was taken."""
         with self.driver.connection() as db:
             rows = db.execute(
-                """SELECT c.session, c.store, c.observed, (
+                f"""SELECT c.session, c.store, c.observed, (
                        SELECT json_extract(d.request, '$.environment') FROM session_delegations d
                        WHERE d.session=c.session AND json_extract(d.request, '$.project')=json_extract(c.observed, '$.project')
                        LIMIT 1)
-                   FROM session_custody c ORDER BY c.rowid""",
+                   FROM session_custody c WHERE json_extract(c.observed, '$.state') NOT IN ({_placeholders(_LIVE)})
+                   ORDER BY c.rowid""", _LIVE,
             ).fetchall()
         return tuple(
             HeldAttempt(UUID(session), Path(store), strict_json_loads(observed), environment)

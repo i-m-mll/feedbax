@@ -50,13 +50,16 @@ def _read_node(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, comp
 
 def read_metric_prefix(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef | None, *,
-    completed: int | None = None, origin: int | None = None,
+    completed: int | None = None, origin: int | None = None, until: ContentObjectRef | None = None,
 ) -> MetricHistory:
+    """The chunks of the prefix at ``ref``, oldest first, after ``until`` when given."""
     reverse = []
-    while ref is not None:
+    while ref is not None and ref != until:
         node = _read_node(store, ref, completed)
         reverse.append((ref, node))
         completed, ref = node.start_exclusive, node.previous
+    if ref != until:
+        raise ValueError("Train metric prefix does not extend its held prefix")
     if origin is not None and origin != completed:
         raise ValueError("Train metric prefix does not cover its request's initial clock")
     return MetricHistory(tuple(reversed(reverse)))

@@ -3,6 +3,7 @@
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import (
+    HeldTrainSubject,
     EVALUATION_SUBJECT_MEDIA_TYPE, BestCandidateEvidence, BoundMember,
     EvaluationSubjectSource, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, success_content_ref,
 )
@@ -14,6 +15,7 @@ from feedbax.contracts.live_evaluate import (
 )
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.persistence.completion import completion_checkpoint
+from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
 from feedbax.persistence.checkpoint_selection import verify_dependency_files
 from feedbax.host.model_checkpoint_input import (
     checkpoint_producer, retain_checkpoint, retain_checkpoint_closure, retain_checkpoint_model, retain_train_receipt,
@@ -127,6 +129,16 @@ def publish_evaluate_success(
             terminal_checkpoint = train.continuation.provenance
             coordinates = (train.continuation.clock.completed_updates,)
             trees.append(success_content_ref(pin.model.content))
+        elif "held" in binding:
+            pin = HeldTrainSubject.model_validate(binding["held"])
+            if launch.canonical_request.held != pin:
+                raise ValueError("Evaluate held subject differs from its exact admitted pin")
+            producer = pin.producer
+            coordinates = tuple(source.pointer.completed_updates for source in pin.checkpoints)
+            for source in pin.checkpoints:
+                manifest_checkpoint, _ = read_retained_checkpoint(store, source, producer)
+                checkpoints.append(source)
+                trees.append(success_content_ref(model_product(manifest_checkpoint).content))
         elif (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
             selected = binding["checkpoint_selection"]
             publications = selected["members"]
@@ -139,7 +151,7 @@ def publish_evaluate_success(
             coordinates = (checkpoint.completed_updates,)
             publications = (completion,)
             selected = {}
-        if terminal_checkpoint is None:
+        if terminal_checkpoint is None and "held" not in binding:
             verify_dependency_files(root, binding)
             exact_evaluation_subject(subject, binding, root=root)
         value = EvaluationSubjectValue(
