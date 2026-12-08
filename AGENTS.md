@@ -4,16 +4,16 @@
 
 Projects saved by Studio before the rlrmp3 conversion are experiments. When a stored format changes, do not preserve, migrate or convert them, and write no conversion scripts for them. Tests and walkthroughs seed their own fixtures.
 
-## Accepting out-of-date results (until 6 December 2026)
+## Accepting out-of-date results (until 24 December 2026)
 
-During development, a saved result that reads out of date only because code changed may be accepted instead of rerun: Studio's Accept, or `POST /api/projects/{id}/result-validity/accept`. Start the reason with `dev-2026-12-06:` and name the commit. Never edit a receipt, a trace or a source list.
+During development, a saved result that reads out of date only because code changed may be accepted instead of rerun: Studio's Accept, or `POST /api/projects/{id}/result-validity/accept`. Start the reason with `dev-2026-12-24:` and name the commit. Never edit a receipt, a trace or a source list.
 
 - Use Check instead when it is offered.
 - Accept only differences that a known commit explains. Any other difference is a defect in source recording: file it.
 - Tests of validity, source recording or admission never accept, and build their own results.
 - Retrain before reporting any number from an accepted result.
 
-The owner reconsiders this rule on 6 December 2026. Uses are recorded on issue aaccaa6.
+The owner reconsiders this rule on 24 December 2026. Uses are recorded on issue aaccaa6.
 
 ## Documents
 
