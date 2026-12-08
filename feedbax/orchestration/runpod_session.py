@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal, cast
@@ -112,16 +113,16 @@ class RunPodSessionProvider:
             raise ValueError("RunPod environment installation timeout must be positive.")
         self._lock_uv = lock_uv
         """This Mac's uv, which checks a project's lock before it is sealed."""
-        self._uv_binary: bytes | None = None
+        self._uv_binary: Path | None = None
         if uv_binary is not None:
             if environment.uv_sha256 is None:
                 raise SessionError("A local uv binary requires a staged uv SHA-256.")
             if not uv_binary.is_file():
                 raise SessionError("RunPod staged uv requires a regular local binary.")
-            binary = uv_binary.read_bytes()
-            if hashlib.sha256(binary).hexdigest() != environment.uv_sha256:
-                raise SessionError("Local uv binary differs from the authorized SHA-256.")
-            self._uv_binary = binary
+            with uv_binary.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != environment.uv_sha256:
+                    raise SessionError("Local uv binary differs from the authorized SHA-256.")
+            self._uv_binary = uv_binary.resolve()
         cutoff = acquisition.running_cutoff
         self._native_cutoff = cutoff if isinstance(cutoff, NativeRunPodCutoff) else None
         if self._native_cutoff is not None and (
@@ -310,17 +311,18 @@ class RunPodSessionProvider:
             if prepared["send_uv"]:
                 digest, binary = self.environment.uv_sha256, self._uv_binary
                 assert digest is not None and binary is not None
+                self._send(connection, binary, layout.root / runpod_bootstrap.UV_INCOMING, remaining)
                 bounded().run([
                     self.environment.bootstrap_python, "-I", "-c", self._bootstrap,
                     "stage-uv", str(layout.root), digest,
-                ], binary)
+                ], b"")
             if prepared["send"]:
                 record = self.snapshot.record if project is None else project.snapshot
                 local = self.snapshot.staging_root if project is None else repo_snapshot_path(
                     self._project_cache, "project", record.content_sha256,
                 )
                 verify_repo_snapshot(local, content_sha256=record.content_sha256, file_count=record.file_count)
-                bounded().copy_tree(local, layout.root / "incoming")
+                self._send(connection, local, layout.root / "incoming", remaining)
             opening("installing")
             install_seconds = remaining()
             probe = self._call(replace(connection, timeout_seconds=install_seconds), layout, "install", {
@@ -378,6 +380,16 @@ class RunPodSessionProvider:
                 if error.code != "disconnected":
                     raise
                 time.sleep(min(.05, remaining(), max(0, ping_deadline - time.monotonic())))
+
+    @staticmethod
+    def _send(
+        connection: SSHStoreConnection, source: Path, destination: PurePosixPath, remaining: Callable[[], float],
+    ) -> None:
+        """Copy bytes to the machine, failing on a stall or at the opening deadline."""
+        try:
+            connection.send(source, destination, limit_seconds=remaining())
+        except TimeoutError as error:
+            raise SessionOpeningFailed("RunPod realization exceeded its opening deadline.") from error
 
     @staticmethod
     def _client(connection: SSHStoreConnection, layout: _Layout, access: SessionAccess | None) -> HostClient:

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -61,6 +63,45 @@ def test_snapshot_contains_only_tracked_working_tree_bytes(tmp_path: Path) -> No
     assert snapshot.record.source_state_sha256 != snapshot.record.content_sha256
     assert snapshot.staging_root.stat().st_mode & 0o222 == 0
     assert snapshot.staging_root.joinpath("tracked.txt").stat().st_mode & 0o222 == 0
+
+
+def test_snapshot_holds_exactly_what_git_archive_exports(tmp_path: Path) -> None:
+    root = tmp_path / "export"
+    files = {
+        ".gitattributes": "/* export-ignore\n/src -export-ignore\n/keep -export-ignore\n"
+        "/pyproject.toml -export-ignore\n*.log export-ignore\nkeep/data export-ignore\n",
+        "pyproject.toml": "[project]\n",
+        "README.md": "readme\n",
+        "tests/reference/large.dat": "reference\n",
+        "src/.gitattributes": "fixtures export-ignore\n*.bin export-ignore\n",
+        "src/pkg/__init__.py": "",
+        "src/pkg/run.log": "log\n",
+        "src/pkg/data.bin": "bin\n",
+        "src/pkg/fixtures/case.txt": "case\n",
+        "keep/data/x.txt": "x\n",
+        "keep/y.txt": "y\n",
+    }
+    for relative, text in files.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text(text, encoding="utf-8")
+    run_fixture_git(root, "init")
+    run_fixture_git(root, "add", ".")
+    run_fixture_git(root, "commit", "-m", "fixture")
+    archive = subprocess.run(
+        ["git", "-C", str(root), "-c", "core.attributesFile=/dev/null", "archive", "HEAD"],
+        env={**os.environ, "GIT_ATTR_NOSYSTEM": "1"}, check=True, capture_output=True, timeout=HANG_SECONDS,
+    ).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        exported = {member.name for member in tar.getmembers() if not member.isdir()}
+
+    snapshot = seal_repo_snapshot("repo", root, snapshot_parent=tmp_path / "snapshots", require_clean=True)
+
+    sealed = {
+        path.relative_to(snapshot.staging_root).as_posix()
+        for path in snapshot.staging_root.rglob("*") if not path.is_dir()
+    }
+    assert sealed == exported
+    assert snapshot.record.file_count == len(exported)
 
 
 def test_feedbax_snapshot_carries_verified_distribution_provenance(tmp_path: Path) -> None:

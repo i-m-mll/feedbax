@@ -15,6 +15,10 @@ from collections.abc import Callable
 from typing import Protocol
 
 
+UV_INCOMING = "uv.incoming"
+"""Where the uv binary is copied under the session root before `stage-uv` verifies it."""
+
+
 class _JsonReader(Protocol):
     def __call__(self, data: bytes, *, ref: str) -> dict: ...
 
@@ -79,11 +83,18 @@ def _stage_uv(root: Path, digest: str) -> None:
     else:
         return
     path = _uv_path(root)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+    incoming = root / UV_INCOMING
+    try:
+        source = os.fdopen(os.open(incoming, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    except FileNotFoundError:
+        raise ValueError("The uv copy did not arrive.") from None
+    with source, tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         staged = Path(stream.name)
         try:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError("Transferred uv is not a regular file.")
             received = hashlib.sha256()
-            while chunk := sys.stdin.buffer.read(1024 * 1024):
+            while chunk := source.read(1024 * 1024):
                 received.update(chunk)
                 stream.write(chunk)
             if received.hexdigest() != digest:
@@ -94,6 +105,7 @@ def _stage_uv(root: Path, digest: str) -> None:
             _link_staged(staged, path)
         finally:
             staged.unlink()
+            incoming.unlink()
 
 
 def _prepare(root: Path, settings: dict) -> None:

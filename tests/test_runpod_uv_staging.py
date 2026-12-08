@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
 import sys
@@ -19,6 +19,7 @@ from feedbax.orchestration.runpod_session_provider import RunPodAcquisition, Ssh
 from feedbax.orchestration.session import SessionError
 from tests.support.hang import HANG_SECONDS
 from tests.support.runpod_session import runpod_platform
+from tests.support.store_transport import loopback_store
 
 
 def _environment(root: Path, **uv_source) -> RunPodEnvironment:
@@ -73,13 +74,22 @@ def test_venue_stages_and_runs_exact_uv_offline(tmp_path):
             input=payload, check=check, capture_output=True, env=env, timeout=HANG_SECONDS,
         )
 
+    connection = loopback_store(root, tmp_path / "connection").endpoint.connection
+
+    def copy(source: Path) -> None:
+        connection.send(source, PurePosixPath(root / runpod_bootstrap.UV_INCOMING), limit_seconds=HANG_SECONDS)
+
     prepare = json.dumps({"uv_sha256": digest}).encode()
     assert json.loads(call("prepare", prepare).stdout)["send_uv"]
-    truncated = call("stage-uv", binary[:32], digest, check=False)
-    assert b"Transferred uv differs from the authorized SHA-256" in truncated.stderr
+    truncated = tmp_path / "truncated-uv"
+    truncated.write_bytes(binary[:32])
+    copy(truncated)
+    refused = call("stage-uv", b"", digest, check=False)
+    assert b"Transferred uv differs from the authorized SHA-256" in refused.stderr
     staged = root / "tools" / "uv"
     assert not staged.exists()
-    call("stage-uv", binary, digest)
+    copy(Path(executable).resolve())
+    call("stage-uv", b"", digest)
     assert staged.stat().st_mode & 0o777 == 0o500
     assert not json.loads(call("prepare", prepare).stdout)["send_uv"]
 
@@ -105,7 +115,8 @@ def test_venue_stages_and_runs_exact_uv_offline(tmp_path):
     assert not (root / "venv").exists()
 
     staged.unlink()
-    call("stage-uv", binary, digest)
+    copy(Path(executable).resolve())
+    call("stage-uv", b"", digest)
     assert call("install", install).stdout.strip() == b"{}"
     assert (root / "venv" / "bin" / "python").exists()
 
