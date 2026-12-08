@@ -38,4 +38,4 @@ test-record:
 	uv run python -m scripts.suite_record $(ARGS)
 
 compile-profile:
-	uv run --no-sync python scripts/compile_profile.py $(PROJECT)
+	uv run --no-sync python scripts/compile_profile.py $(PROJECT) $(if $(STEP),--step $(STEP))
