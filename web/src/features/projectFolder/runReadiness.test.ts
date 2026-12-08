@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { PlanRunView, PlanStepView, PlanView } from '@/features/pipeline/planView';
-import { runBlockReason, runExpansion, runReadiness } from './runReadiness';
+import { runBlockReason, runExpansion, runHold, runReadiness } from './runReadiness';
 
 type Kind = PlanStepView['kind'];
 type Written = [Kind, PlanRunView['onRun'], PlanRunView['status'], Partial<PlanRunView>?];
@@ -120,4 +120,12 @@ it('puts a waiting quote, then an unready machine, first', () => {
   const planned = runExpansion(chain(['train', 'train', 'cannot', 'cannot_run']), [{ stepId: 'train', runId: 'train-run' }]);
   expect(runReadiness({ planned, quoted: true, unreadyMachine: 'Cloud', machineLabel }).block).toEqual({ kind: 'approval' });
   expect(runReadiness({ planned, quoted: false, unreadyMachine: 'Cloud', machineLabel }).block).toEqual({ kind: 'machine', machine: 'Cloud' });
+});
+
+// Catches a Run dropped while the statuses it reads are still to be checked, one made at once before they are, and one
+// kept waiting for a check that failed.
+it('holds a Run until every status it reads is checked, and drops it when a check fails', () => {
+  expect(runHold(['checked', 'pending'])).toBe('wait');
+  expect(runHold(['checked', 'checked'])).toBeUndefined();
+  expect(runHold(['pending', 'failed'])).toBe('never');
 });

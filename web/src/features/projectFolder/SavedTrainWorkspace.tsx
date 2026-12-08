@@ -87,7 +87,7 @@ import {
 import { createCheckpointTrain } from './createCheckpointTrain';
 import { analyzeInput, createAnalyze, createReport, isReportViewSource, type ReportViewSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
-import { runBlockReason, runExpansion, runReadiness } from './runReadiness';
+import { runBlockReason, runExpansion, runHold, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, objectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
@@ -737,7 +737,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const machinePending = !!remoteMachine && machineCatalog.isFetching;
   const machineLabel = (id: string) =>
     machineCatalog.data?.targets.find(({ profile }) => profile.id === id)?.profile.label ?? studioName('machine');
-  const readiness = shown && plans.complete ? runReadiness({
+  /**
+   * The checks of the statuses Run reads: those of its target steps, compiled or not, and of every step their runs
+   * expand to. A Run made before they are checked waits for them, and is dropped only when one's check fails.
+   */
+  const targetSteps = runTarget.kind === 'steps' ? runTarget.stepIds : [runTarget.stepId];
+  const readChecks = variant === null ? [plans.complete ? 'checked' as const : 'pending' as const]
+    : [...new Set([...targetSteps, ...plannedRuns.map(({ step: read }) => read.id)])].map((id) => plans.stepCheck(variant, id));
+  const runChecked = readChecks.every((check) => check === 'checked');
+  const readiness = shown && runChecked ? runReadiness({
     planned: plannedRuns, rented: remoteMachine, quoted: !!machineQuote,
     unreadyMachine: remoteMachine && !machinePending && !machineReady ? machineLabel(remoteMachine) : undefined,
     machineLabel,
@@ -1102,7 +1110,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   /** Run on its targets; `confirmed` are the upstream Trains the user agreed to start. */
   function run(confirmed?: readonly string[]) {
-    if (!ready || !shown || !plans.complete || !readiness || readiness.block || machineQuote || !machineReady) return;
+    if (!ready || !shown || !runChecked || !readiness || readiness.block || machineQuote || !machineReady) return;
     if (!confirmed && readiness.confirm.length) {
       setTrainConfirmation(readiness.confirm.map(({ run }) => run.id));
       return;
@@ -2114,11 +2122,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const problemCommand = bindStudioCommand('problems', () => openProjectProblems());
   const retryCommand = bindStudioCommand('retry', retry);
   const block = applies ? readiness?.block : undefined;
-  /** After an edit, a Run waits for the results of the revision it made, which say what it would do. */
-  const runWaits = plans.opened && !plans.complete;
+  /** A Run waits for the checked statuses it reads, which say what it would do. */
+  const runHeld = runHold(readChecks);
   const runCommand = bindStudioCommand('run', () => run(), {
-    enabled: applies && !machineQuote && (runWaits || !!readiness && !readiness.block),
-    hold: plans.complete ? undefined : !plans.opened ? 'never' : applies && !machineQuote ? 'wait' : undefined,
+    enabled: applies && !machineQuote && (runHeld === 'wait' || !!readiness && !readiness.block),
+    hold: runHeld === 'wait' && !(applies && !machineQuote) ? undefined : runHeld,
     reason: block && runBlockReason(block),
     name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
       ? 'rerun' : 'run',

@@ -14,6 +14,7 @@ import {
 } from './planSteps';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
 import { studioName, studioReason } from '@/components/activity/studioVocabulary';
+import type { StepCheck } from './runReadiness';
 
 const planKey = (project: string, revision: string) => ['saved-train-runs', project, revision] as const;
 const structureKey = (project: string, revision: string) => ['saved-plan-structure', project, revision] as const;
@@ -100,6 +101,8 @@ export interface SavedPlan {
   readonly pendingSteps: ReadonlyMap<string, RegionPending>;
   /** Whether `shown` is the shown revision's full reply, with every step checked. */
   readonly complete: boolean;
+  /** Where `step` of `variant` is in the saved revision's check: before that revision's reply is read, pending. */
+  stepCheck(variant: string, step: string): StepCheck;
   /** Whether a reply of any revision with every step checked is held, so commands that need results can apply. */
   readonly opened: boolean;
   /** Whether the shown revision's plan is still to be read, so a gesture waits: until it is current or has failed. */
@@ -212,6 +215,12 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   if (full && full.revision !== revision) other.current = full;
   const checked = full?.revision === revision ? full : undefined;
   const complete = !!checked && checkedWhole(checked);
+  const stepCheck = useCallback((variant: string, step: string): StepCheck => {
+    const id = stepAddressId(variant, step);
+    if (!checked) return 'pending';
+    if (failedSteps(checked).has(id)) return 'failed';
+    return checked.pending?.some((address) => stepAddressId(address.variant, address.step_id) === id) ? 'pending' : 'checked';
+  }, [checked]);
   const pending = complete ? noSteps : planned?.pending ?? noSteps;
   const now = useMemo(() => {
     if (complete) return full;
@@ -299,7 +308,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
+    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, stepCheck, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
     waiting: !current && !error,
   };
 }
