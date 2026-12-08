@@ -134,7 +134,7 @@ def test_a_copy_that_keeps_moving_outlasts_its_stall_limit(tmp_path, rsync):
     destination.parent.mkdir()
     started = time.monotonic()
     connection.send(source, PurePosixPath(destination), limit_seconds=HANG_SECONDS)
-    assert time.monotonic() - started > connection.timeout_seconds
+    assert time.monotonic() - started > connection.timeout_seconds  # real clock: the paced copy outlasts the stall limit
     assert (destination / "data").read_bytes() == (source / "data").read_bytes()
 
 
@@ -145,7 +145,7 @@ def test_a_copy_whose_transport_stops_fails_as_a_stall(tmp_path, rsync):
     started = time.monotonic()
     with pytest.raises(TransferStalled):
         connection.send(source, PurePosixPath(destination), limit_seconds=HANG_SECONDS)
-    assert time.monotonic() - started < 3 * connection.timeout_seconds
+    assert time.monotonic() - started < 3 * connection.timeout_seconds  # real clock: a stall ends near its limit
 
 
 @pytest.mark.real_process("A copy that is still moving must be ended by its deadline on the real clock.")
@@ -156,4 +156,4 @@ def test_a_copy_still_moving_at_its_deadline_fails_as_out_of_time(tmp_path, rsyn
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         connection.send(source, PurePosixPath(destination), limit_seconds=3)
-    assert time.monotonic() - started < 3 * connection.timeout_seconds
+    assert time.monotonic() - started < 3 * connection.timeout_seconds  # real clock: the deadline ends the copy
