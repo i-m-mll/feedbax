@@ -26,6 +26,13 @@ Every project document and every file in the Store states each fact once, in the
 
 Compactness does not move work into a rollout, a training step or a keystroke. A new document kind registers a fixture with the harness.
 
+## Processes
+
+- For each project environment, two kinds of process import the project's packages: the project's backend, which answers every read, plan, check and admission, and the Host's job workers, which compute. The Service alone prepares an environment and starts a backend.
+- Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend and makes the calls a window makes. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
+- A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits.
+- A new command or entry adds a call to the backend, never a second way to load a project.
+
 ## Speed
 
 - A request's cost follows what it returns, not the size of the project. It compiles no step and reads no saved result that it does not return, and it does not repeat work whose inputs are unchanged.
