@@ -1,10 +1,10 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { captureStudioWindow, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { mapLegibleZoom } from '../../src/components/pipeline/pipelineMapPlacement';
 import { pipelineMapCanvasSeeds } from './fixtures/seeds/pipelineMapCanvas';
 import { scanStudio } from './fixtures/studioAccessibility';
-import { submittedFor } from './fixtures/stored';
+import { submittedFor, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -16,11 +16,7 @@ test('navigates and resizes the saved pipeline canvas without changing zoom', { 
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(edge).toHaveCount(1);
 
-  const planResponse = await request.get(`${projectPath}/train-runs`, {
-    params: { revision: snapshot.revision, window_map: 'true' },
-  });
-  expect(planResponse.ok(), await planResponse.text()).toBe(true);
-  const { window_map: plan } = await planResponse.json() as StudioSavedTrainRuns;
+  const { window_map: plan } = await trainPlan(request, projectPath, snapshot.revision);
   const edges = plan?.edges.filter(({ from_key, to_key }) => from_key.step === 'train' && to_key.step === 'successor');
   expect(edges).toHaveLength(2);
   const runs = plan!.rows.filter(({ key }) => key.step === 'train');

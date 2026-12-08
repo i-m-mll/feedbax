@@ -2,14 +2,13 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page, Request } from '@playwright/test';
 import {
   analysisDocumentSchemaId, type StudioJobSnapshot, type StudioProjectDocument, type StudioProjectSnapshot,
-  type StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+  } from '../../src/generated/studioContracts';
 import { appendManagedFiles, enter, mapStep, runProjectFixture, mapCard } from './fixtures/canonicalTrain';
 import { pick, popupListbox } from './fixtures/controls';
 import { chooseStepKind, tabTo } from './fixtures/studioKeyboard';
 import { managedAnalyzeSpeedLibrary } from './fixtures/seeds/managedAnalyze';
 import { analyzeCatalog, choiceLabel } from './fixtures/serviceViews';
-import { payloadOf } from './fixtures/stored';
+import { payloadOf, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -113,9 +112,7 @@ test('authors a managed Analyze graph from one saved Evaluate run', { tag: '@job
     return (await response.json() as StudioProjectDocument).snapshot;
   }
   async function plan(revision: string) {
-    const response = await request.get(runPath, { params: { revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, revision)).window_map!;
   }
   async function edit(action: () => Promise<unknown>) {
     const saving = mutation('PATCH', path);

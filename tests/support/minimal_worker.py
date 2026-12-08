@@ -4,7 +4,7 @@ Each delivery of `launch(control)` publishes `checkpoint:1` with `CHECKPOINT`, w
 job_id)` or the Host's stop file, and reports `succeeded`, or `stopped` at `CHECKPOINT`. With `fail=True` it
 reports the typed failure `update_failed` at once. With `leave_thread=True` it first starts a thread that outlives
 the delivery, and with `load=path` it first imports the Python file at `path`. `train_with(monkeypatch, control)` makes every
-`JobService` launch its Trains with it, so Studio admits, warms, stops and resumes them as it does real ones.
+`JobService` launch its Trains with it (with `fail=True`, failing), so Studio admits, warms, stops and resumes them as it does real ones.
 """
 
 from dataclasses import replace
@@ -42,14 +42,14 @@ def release(control: Path, job_id: str) -> None:
     (control / job_id).touch()
 
 
-def train_with(monkeypatch, control: Path) -> None:
+def train_with(monkeypatch, control: Path, *, fail: bool = False) -> None:
     from feedbax.jobs import JobService
 
     init = JobService.__init__
 
     def minimal(self, *args, **kwargs):
         init(self, *args, **kwargs)
-        self._training_worker = replace(launch(control), env=self._training_worker.env)
+        self._training_worker = replace(launch(control, fail=fail), env=self._training_worker.env)
 
     monkeypatch.setattr(JobService, "__init__", minimal)
 

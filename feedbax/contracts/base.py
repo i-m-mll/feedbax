@@ -7,9 +7,12 @@ import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, Optional
+from collections.abc import Mapping
+from typing import Any, Literal, NamedTuple, Optional, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from feedbax._frozen_json import freeze_json
 
 from feedbax.contracts.canonical_json import canonical_json_v1_bytes
 
@@ -60,6 +63,32 @@ class StrictModel(BaseModel):
     """Base model for provider-contract records."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+def sent_json(record: BaseModel) -> str:
+    """``record`` as Studio sends it, in a reply or an event: fields under their aliases, unset ones left out."""
+    return record.model_dump_json(by_alias=True, exclude_unset=True)
+
+
+class SharedModel(StrictModel):
+    """A record the compiler shares and keys by content: it never changes, so a change builds a new one.
+
+    Its lists and dicts are read-only too.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    def model_post_init(self, context: Any, /) -> None:
+        for name, member in self.__dict__.items():
+            if type(member) is dict or type(member) is list:
+                object.__setattr__(self, name, freeze_json(member))
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        """A copy with ``update``, its JSON read-only like the rest. A copy shares its members, which never change."""
+        del deep
+        return super().model_copy(update=None if update is None else {
+            name: freeze_json(value) for name, value in update.items()
+        })
 
 
 class ValidationFailure(NamedTuple):

@@ -571,6 +571,17 @@ def _evaluate_constant(code: Compiled) -> np.ndarray | None:
     return sample
 
 
+_TIME_TYPE = ValueType(base=ValueBase.REAL, dimensions=TIME)
+_TIME = ScopedValue(id="time", name="time", type=_TIME_TYPE, level=Level.STEP)
+_INTEGER = ValueType(base=ValueBase.INTEGER)
+_REPEAT_INDEX = ScopedValue(id="i", name="i", type=_INTEGER, level=Level.TRIAL)
+_AXES = tuple(
+    ScopedValue(id=name, name=name, type=value_type, level=Level.STEP)
+    for name, value_type in (("t", _TIME_TYPE), ("T", _TIME_TYPE), ("u", ValueType(base=ValueBase.REAL)))
+)
+"""The names every Task scope has, one value for every compile, so that a Site's names are keyed by identity."""
+
+
 def compile_task(
     document: TaskDocument,
     functions: FunctionRegistry,
@@ -654,10 +665,7 @@ def compile_task(
         problems.extend(marks if isinstance(code, Compiled) else (*code, *marks))
         return _Field(address, code, list_count) if isinstance(code, Compiled) and not marks else None
 
-    time_type = ValueType(base=ValueBase.REAL, dimensions=TIME)
-    time = ScopedValue(id="time", name="time", type=time_type, level=Level.STEP)
-    integer = ValueType(base=ValueBase.INTEGER)
-    repeat_index = ScopedValue(id="i", name="i", type=integer, level=Level.TRIAL)
+    time_type, time, integer, repeat_index, axes = _TIME_TYPE, _TIME, _INTEGER, _REPEAT_INDEX, _AXES
     count_scope = tuple(
         ScopedValue(id=key, name=item.name, type=item.type, level=Level.RUN)
         for key, item in variables.items()
@@ -789,14 +797,6 @@ def compile_task(
             continue
         repeat_spans.update({index: (first, last, count) for index in span})
 
-    axes = tuple(
-        ScopedValue(id=name, name=name, type=value_type, level=Level.STEP)
-        for name, value_type in (
-            ("t", time_type),
-            ("T", time_type),
-            ("u", ValueType(base=ValueBase.REAL)),
-        )
-    )
     lengths = []
     conditions = []
     unread = set()

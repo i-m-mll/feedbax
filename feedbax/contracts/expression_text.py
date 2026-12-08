@@ -454,14 +454,17 @@ def _parsed_stored_text(text: str) -> ParsedField[FieldValue] | tuple[Problem, .
 
 
 def parse_stored_expression(value: Scalar | str) -> ParsedField[Expression] | tuple[Problem, ...]:
-    """Parse one authored expression with names as stable reference spellings."""
+    """Parse one authored expression with names as stable reference spellings.
+
+    Equal texts share one parse: an expression tree is never changed in place.
+    """
     if not isinstance(value, str):
         return ParsedField(LiteralValue(value=_stored_number(value)), {})
     parsed = _parsed_stored_text(value)
     if isinstance(parsed, tuple):
         return parsed
     assert not isinstance(parsed.value, (SweepList, SweepSample))
-    return ParsedField(parsed.value.model_copy(deep=True), parsed.spans)
+    return parsed  # type: ignore[return-value]
 
 
 def parse_sequence_rule(text: str) -> ParsedField[SequenceValue] | tuple[Problem, ...]:

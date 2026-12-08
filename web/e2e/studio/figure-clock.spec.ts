@@ -1,10 +1,10 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import { type StudioJobSubmission, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture, stepTrials } from './fixtures/canonicalTrain';
 import { speedByTrial } from './fixtures/seeds/figureClock';
 import { pickRecordedTrial, showTrials, trialPicker } from './fixtures/controls';
-import { submittedFor } from './fixtures/stored';
+import { submittedFor, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -49,9 +49,7 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
   await run('train');
   await run('baseline');
   await run('analyze');
-  const projected = await request.get(path + '/train-runs', { params: { revision: seeded.revision, window_map: 'true' } });
-  expect(projected.ok(), await projected.text()).toBe(true);
-  const { window_map } = await projected.json() as StudioSavedTrainRuns;
+  const { window_map } = await trainPlan(request, path, seeded.revision);
   const { key, result } = window_map!.evaluations!.find(({ key }) => key.step === 'baseline')!;
   const { recorded, results } = await stepTrials(request, path, seeded.revision, key);
   const trials = recorded[results[result!.job_id]].map(({ id }) => id);

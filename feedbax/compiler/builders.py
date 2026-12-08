@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from feedbax._frozen_json import thaw_json
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 from feedbax.runtime.graph import GraphNode
 
@@ -87,7 +88,7 @@ def build_component(
         return (
             meta.params.build_resolved(params, config=config)
             if params_resolved
-            else meta.builder(params)
+            else meta.builder(thaw_json(params))
         )
     except ValueError as exc:
         if node_type == "feedbax.PenzaiAdapter" and "builder_name" in str(exc):

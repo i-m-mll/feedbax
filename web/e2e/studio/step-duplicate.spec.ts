@@ -1,8 +1,8 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { documentKeys, stepKeys, storedStep } from './fixtures/stored';
+import { documentKeys, stepKeys, storedStep, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -20,9 +20,7 @@ test('a duplicated Train step reads its source\'s results until it differs, and 
   }
   async function rows() {
     const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return Object.fromEntries((await response.json() as StudioSavedTrainRuns).rows.map((row) => [row.key.step, row]));
+    return Object.fromEntries((await trainPlan(request, projectPath, revision)).rows.map((row) => [row.key.step, row]));
   }
   async function command(name: string) {
     await page.getByRole('button', { name: 'Command Palette', exact: true }).click();

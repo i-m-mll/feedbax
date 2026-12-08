@@ -32,6 +32,7 @@ from feedbax.tasks.document import TaskParameters
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
 from feedbax.host.method_checkpoint import validate_method_extra
 from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
+from tests.support.documents import editing
 
 
 _VALIDATION_COUNTS = {"simple-reaches": 28, "delayed-reaches": 28, "stabilization": 4}
@@ -316,9 +317,10 @@ def test_shipped_kick_report_binds_one_table_to_the_four_command_pulses():
     assert report.inputs["peaks"].member.reference.request_id == table.request_id
     assert report.inputs["peaks"].member.reference.role == "table"
 
-    authored_table = project.documents["kick-analysis"].payload["views"]["peak-by-kick"]["table"]
-    authored_table["rows"] = ["condition"]
-    authored_table["columns"] = [column for column in authored_table["columns"] if column["value"] != "kick"]
+    with editing(project, "kick-analysis") as analysis:
+        authored_table = analysis["views"]["peak-by-kick"]["table"]
+        authored_table["rows"] = ["condition"]
+        authored_table["columns"] = [column for column in authored_table["columns"] if column["value"] != "kick"]
     refused = compile_campaign()
     problem = next(problem for problem in refused.diagnostics if problem.element == table.key.name)
     assert problem.path == "payload.views.peak-by-kick.table.columns.0.value"

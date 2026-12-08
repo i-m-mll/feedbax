@@ -4,7 +4,7 @@ import { modelDocumentSchemaId, taskDocumentSchemaId, type StudioProjectDocument
 import { appendManagedFiles, mapStep, runProjectFixture, stepTrials } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { referenceAnalysis } from './fixtures/seeds/referenceField';
-import { documentKeys, mappedStep, storedDocument } from './fixtures/stored';
+import { documentKeys, mappedStep, storedDocument, trainPlan } from './fixtures/stored';
 import { analyzeInputNames } from './fixtures/serviceViews';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -105,8 +105,7 @@ test('Evaluate edits that remove runs ask first and keep the other results', { t
   await runStep(page, project, 'trials');
   const plan = async () => {
     const { revision } = await open(page, project);
-    const response = await page.request.get(`/api/projects/${project}/train-runs`, { params: { revision, window_map: 'true' } });
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(page.request, `/api/projects/${project}`, revision);
   };
   const requests = (runs: StudioSavedTrainRuns) => Object.fromEntries([
     ...runs.rows.map(({ key, request_id }) => [key.step + '/' + key.row, request_id]),

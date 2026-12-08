@@ -79,6 +79,25 @@ export function seenStatus(status: ResultStatus): StudioSeenRun['status'] | unde
   return status in seenStatuses ? status as StudioSeenRun['status'] : undefined;
 }
 
+/**
+ * `plan` with each unread run of the steps `unchecked` accepts marked with the status it had in `earlier`, the plan the
+ * window drew before, as last seen at `at`: a step whose check failed keeps what was drawn, unchecked.
+ */
+export function planWithUnchecked(
+  plan: ShownPlan, unchecked: (variant: string, step: string) => boolean, earlier: ShownPlan | undefined, at: number,
+): ShownPlan {
+  const { window_map: map } = plan;
+  const drawn = byKey(earlier?.window_map?.rows);
+  if (!map || !drawn.size) return plan;
+  const kept = keptRuns(earlier?.window_map, map);
+  return { ...plan, window_map: { ...map, rows: map.rows.map((row): ShownMapRow => {
+    const was = drawn.get(keyId(row.key));
+    if (row.status !== undefined || !was || !kept(row.key) || !unchecked(row.key.variant, row.key.step)) return row;
+    const status = was.status === undefined ? was.seen?.status : seenStatus(was.status);
+    return status ? { ...row, seen: was.status === undefined && was.seen ? was.seen : { status, at } } : row;
+  }) } };
+}
+
 /** `plan` with the status `record` has for each run that is unread and makes the same requests in both. */
 export function planWithLastSeen(plan: ShownPlan, record: StudioLastSeen): ShownPlan {
   const { window_map: map } = plan;

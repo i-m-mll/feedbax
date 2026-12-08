@@ -558,12 +558,14 @@ def test_saved_raw_state_refuses_undeclared_registered_owner(tmp_path):
     )
     assert isinstance(prepared, PreparedTrialExecution), prepared
     graph = prepared.executable.resolved.graph
-    graph.nodes["passthrough"] = ComponentSpec(
-        type="feedbax.Activation", params={"activation": "identity"}, input_ports=["input"], output_ports=["output"],
-    )
-    graph.wires.append(WireSpec(
-        source_node="wrapper", source_port="force", target_node="passthrough", target_port="input",
-    ))
+    graph = graph.model_copy(update={
+        "nodes": graph.nodes | {"passthrough": ComponentSpec(
+            type="feedbax.Activation", params={"activation": "identity"}, input_ports=["input"], output_ports=["output"],
+        )},
+        "wires": [*graph.wires, WireSpec(
+            source_node="wrapper", source_port="force", target_node="passthrough", target_port="input",
+        )],
+    })
     compiled = compile_graph(
         GraphDocument(graph=graph), registry.components,
         input_prototypes={graph.input_bindings["task-input"]: jax.ShapeDtypeStruct((2,), np.float32)},

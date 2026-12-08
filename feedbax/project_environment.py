@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
 import time
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -25,6 +26,8 @@ from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.host.source import HostSource, host_source
 from feedbax.plugins.bootstrap import PackageLoadFailure
 from feedbax.plugins.declarations import DistributionSource, declaration_package
+from feedbax.validity.environment import EnvironmentSnapshot, installed_versions
+from feedbax.validity.source import SourceCatalog, source_catalog
 
 ENVIRONMENT_VARIABLE = "FEEDBAX_STUDIO_ENVIRONMENT"
 """Names the uv project whose environment a Studio backend was started in; unset in Studio's own runtime."""
@@ -254,6 +257,56 @@ def project_environment(
             "bytecode": _BYTECODE_RULE,
         })
     return _matching_environment(root, interpreter, package, version, feedbax)
+
+
+class CompileCode:
+    """The key of the code that compiles a project, which names the compile work kept for it.
+
+    The key is the digest of every first-party source file (Feedbax and each plug-in package, under `source_catalog`'s
+    roots), the installed distributions and the project's lock (an `EnvironmentSnapshot`), the Python version and the
+    x64 setting. The source digest is taken once, at the first key, as the code the process loaded: a file edited later
+    changes the key of later processes only. A module first imported after that digest, from a file edited in between,
+    is not seen; neither is an editable third-party package edited in place, as for receipts.
+    """
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._sources: str | None = None
+
+    def key(self, project: Path) -> str:
+        """The key for the project at ``project``."""
+        import jax
+
+        with self._lock:
+            if self._sources is None:
+                self._sources = _source_digest(source_catalog(None))
+        environment = EnvironmentSnapshot(installed_versions(), _lock_digest(project))
+        return sha256(repr((
+            self._sources, sorted(environment.versions.items()), environment.lock_sha256, sys.version,
+            jax.config.jax_enable_x64,
+        )).encode()).hexdigest()
+
+
+def _source_digest(catalog: SourceCatalog) -> str:
+    """The digest of every file under the catalog's roots but bytecode."""
+    hasher = sha256()
+    for scope, root in sorted(catalog.roots.items()):
+        for folder, folders, files in os.walk(root):
+            folders[:] = sorted(name for name in folders if name != "__pycache__")
+            for name in sorted(files):
+                path = Path(folder, name)
+                source = catalog.locate(path)
+                digest = catalog.file_digest(source) if source is not None else None
+                hasher.update(f"{scope}\0{path.relative_to(root).as_posix()}\0{digest}\n".encode())
+    return hasher.hexdigest()
+
+
+def _lock_digest(project: Path) -> str | None:
+    root = environment_root(project)
+    try:
+        return sha256((root / "uv.lock").read_bytes()).hexdigest() if root is not None else None
+    except FileNotFoundError:
+        return None
 
 
 def running_environment() -> Path | None:

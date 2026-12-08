@@ -123,6 +123,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     family = raw["documents"]["objective"]["payload"]["terms"]["effort"]
     family["over"] = {"k": "0..1"}
     jobs = Mock(spec=JobService)
+    jobs.registries = new_application_registry_bundle()
     result = Mock(spec=EvaluationResult)
     jobs.read_evaluation_objective_attempt.return_value = result
     service = ProjectPlanService(folders, jobs)

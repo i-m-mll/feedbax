@@ -51,7 +51,8 @@ it('skips a held gesture that no longer applies and still runs the next', () => 
   expect(log).toEqual(['undo', 'run']);
 });
 
-// Catches: a Run made after an edit that acts on results of the revision before it, or that a later gesture passes.
+// Catches: a Run made before the statuses it reads are checked that is dropped, run twice, or passed by a later gesture,
+// and a Run kept although the check it waits for failed.
 it('keeps a gesture that waits, and those after it, once settled, and drops one whose command takes none', () => {
   const log: string[] = [];
   let commands: Record<string, StudioCommand> = {};
@@ -63,12 +64,16 @@ it('keeps a gesture that waits, and those after it, once settled, and drops one 
     };
     return null;
   }
-  const view = render(<Workspace settled={false} hold="never" />);
+  const view = render(<Workspace settled={false} hold="wait" />);
   const update = (settled: boolean, hold?: 'wait' | 'never') => act(() => view.rerender(<Workspace settled={settled} hold={hold} />));
   const invoke = (id: string) => act(() => commands[id].run());
   invoke('run');
-  update(true);
+  update(true, 'wait');
   expect(log).toEqual([]);
+  update(true);
+  update(true);
+  expect(log).toEqual(['run']);
+  log.length = 0;
 
   update(false, 'wait');
   invoke('run');

@@ -10,8 +10,9 @@ from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 from pydantic import Field, TypeAdapter, field_validator
 
 from feedbax.contracts.authored_canonical import canonical_sha256
-from feedbax.contracts.base import StrictModel, sha256_bytes
+from feedbax.contracts.base import SharedModel, StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import Sha256
@@ -114,9 +115,11 @@ def resolve_trial_ids(
 
 
 def authored_rollout_settings(raw: object) -> RolloutSettings:
+    """The rollout settings of an Evaluate's parameters, read once for each distinct payload, so that rows with equal
+    settings share them and their variation is keyed by identity."""
     if not isinstance(raw, dict):
         return RolloutSettings.model_validate(raw)
-    return RolloutSettings.model_validate({name: value for name, value in raw.items() if name not in {"trial_set", "trials"}})
+    return read_payload(RolloutSettings, {name: value for name, value in raw.items() if name not in {"trial_set", "trials"}})
 
 
 def authored_variation(edits: VariationEdits) -> Iterator[tuple[str, OverridePatch]]:
@@ -125,7 +128,16 @@ def authored_variation(edits: VariationEdits) -> Iterator[tuple[str, OverridePat
         yield pointer(("params", "variation", str(name))), edit
 
 
-class RolloutSettings(StrictModel):
+def _shared_edit(edit: object) -> object:
+    if not isinstance(edit, dict):
+        return edit
+    try:
+        return read_payload(OverridePatch, edit)
+    except ValueError:
+        return edit  # Validation of the settings refuses it, at its own place.
+
+
+class RolloutSettings(SharedModel):
     seed: int = Field(strict=True, ge=0, lt=2**32)
     trial_policy: Literal["paired"] = "paired"
     retention: Literal["raw_states", "observations"] | tuple[Annotated[str, Field(min_length=1)], ...] = Field(
@@ -141,6 +153,16 @@ class RolloutSettings(StrictModel):
     def _distinct_fields(cls, value):
         if not isinstance(value, str) and len(set(value)) != len(value):
             raise ValueError("Each kept field is listed once.")
+        return value
+
+    @field_validator("variation", mode="before")
+    @classmethod
+    def _shared_edits(cls, value):
+        """Read each edit once for each distinct content, so settings that differ elsewhere share their edits."""
+        if isinstance(value, dict):
+            return {name: _shared_edit(edit) for name, edit in value.items()}
+        if isinstance(value, (list, tuple)):
+            return tuple(map(_shared_edit, value))
         return value
 
     @field_validator("variation")

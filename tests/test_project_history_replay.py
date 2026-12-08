@@ -1,5 +1,6 @@
 """Guarded replay of exact authored project snapshots."""
 
+import asyncio
 from base64 import b64decode, b64encode
 import json
 from pathlib import Path
@@ -9,14 +10,13 @@ import pytest
 
 from feedbax import project_folder
 from feedbax.contracts.base import sha256_bytes
-from feedbax.contracts.jobs import StudioJobEventHistory
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project_io import STUDIO_PATCH_JOURNAL_FILENAME, load_text_project
 from feedbax.contracts.studio_project import StudioProjectReplay
-from feedbax.host import HostError
 from feedbax.persistence.reachability import DEFAULT_SUPERSEDED_DAYS
 from feedbax.web.api import jobs
 from feedbax.web.app import create_app
+from tests.support.event_stream import frames_until
 
 
 URL = "/api/projects/study"
@@ -241,30 +241,20 @@ def test_replay_restores_exact_model_bytes_and_emits_one_revision(study, monkeyp
     })
     assert patch.status_code == 422
 
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0)
+    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
     body = _replay_body(client, outside, before, MODEL)
 
-    class JobsStream:
-        calls = 0
+    def until(frames):
+        revisions = [frame for frame in frames if frame.event == "project_revision"]
+        if len(revisions) == 1 and frames[-1] is revisions[0]:
+            restored = project_folder.ProjectFolder(root.parent).replay(
+                root.name, StudioProjectReplay.model_validate(body),
+            )
+            assert restored.revision == before["revision"]
+        return len(revisions) == 2
 
-        def events(self, *, after, projects, wait, machine):
-            self.calls += 1
-            if self.calls == 2:
-                restored = project_folder.ProjectFolder(root.parent).replay(
-                    root.name, StudioProjectReplay.model_validate(body),
-                )
-                assert restored.revision == before["revision"]
-            if self.calls > 2:
-                raise HostError("unavailable", "Stream ended")
-            return 0, StudioJobEventHistory(cursor=0, oldest_cursor=0, events=[])
-
-    client.app.state.job_activity = JobsStream()
-    response = client.get("/api/events?folder=study")
-    assert response.status_code == 200
-    notices = [
-        json.loads(frame.split("\ndata: ", 1)[1])
-        for frame in response.text.split("\n\n") if frame.startswith("event: project_revision\n")
-    ]
+    frames = asyncio.run(frames_until(client.app, "folder=study", until))
+    notices = [frame.data for frame in frames if frame.event == "project_revision"]
     assert [notice["revision"] for notice in notices] == [outside["revision"], before["revision"]]
     assert path.read_bytes() == original
     redo = _replay(client, before, outside, MODEL)

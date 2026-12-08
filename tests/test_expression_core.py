@@ -824,3 +824,30 @@ def test_projected_replacements_agree_with_whole_expression_check(functions, tex
         assert part.names == tuple(
             name.id for name in scope.names if eligible(path, NameValue(reference=name.id))
         )
+
+
+def test_shared_compiles_lower_to_the_program_of_compiles_made_for_each_use():
+    """Caught: two uses of one shared compile share an array, which JAX lowers as one constant, so a recorded program
+    differs from the one recorded before compiles were shared."""
+    from feedbax.expression_builtins import builtin_functions
+
+    unshared = FunctionRegistry()
+    register_builtins(unshared)
+    real = ValueType(base=ValueBase.REAL)
+    site = Site(expected=real, finest=Level.STEP, names=(ScopedValue(id="x", name="x", type=real, level=Level.STEP),))
+    tree = TypeAdapter(StoredExpression).validate_python("lag(x, 3) * 2.5 + 1")
+
+    def program(functions):
+        uses = [compile_expression(tree, site, functions, field_address=("task", "field")) for _ in range(2)]
+
+        def run(x):
+            total = 0.0
+            for code in uses:
+                inputs = Inputs(code.parameters, {"x": x}, None, None)
+                value, _ = code.evaluate_step(inputs, code.with_trial(inputs, code.evaluate_run(inputs)))
+                total = total + value.value
+            return total
+
+        return jax.jit(run).lower(jnp.float32(1.0)).as_text()
+
+    assert program(builtin_functions()) == program(unshared)

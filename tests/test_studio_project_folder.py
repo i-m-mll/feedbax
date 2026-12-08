@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -23,7 +24,6 @@ from feedbax import project_folder
 from feedbax.contracts import request_identity
 from feedbax.contracts.base import sha256_bytes
 from feedbax.planner import project_plan
-from feedbax.contracts.jobs import StudioJobEventHistory
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import InlineBase, Project, StepBase, member_name
@@ -37,7 +37,6 @@ from feedbax.contracts.studio_authoring import StudioAuthoringChange
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
-from feedbax.host import HostError
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.training.methods import TrainingMethodDeclaration, TrainingMethodRegistry
@@ -49,6 +48,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
 
 
@@ -167,92 +167,91 @@ def _read_plan(client, root, snapshot, *source_runs):
 
 def test_plan_reads_an_incomplete_named_train_at_each_settled_revision(tmp_path):
     app = create_app(projects_dir=tmp_path)
-    client = TestClient(app)
-    response = client.post("/api/projects", json={"name": "incomplete-train"})
-    assert response.status_code == 201
-    document = response.json()
-    snapshot = document["snapshot"]
-    root = tmp_path / document["configuration"]["project"]
-    url = f"/api/projects/{snapshot['project_id']}"
-    example = managed_train_project()
-    step = example.steps["train"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    trial = step["base"]["inline"]["trial_documents"]
-    model, task, objective = [
-        {"kind": "document", "id": name, "document": example.documents[name].model_dump(
-            mode="json", by_alias=True, exclude_unset=True,
-        )}
-        for name in (trial[slot]["document"] for slot in ("model", "task", "objective"))
-    ]
-    model["document"]["payload"]["interior"]["components"]["plant"]["fields"]["mass"] = 1.5
-    for entry in (
-        model, task, objective,
-        {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}},
-    ):
-        response = client.post(
-            f"{url}/files", json={"revision": snapshot["revision"], "files": [entry]}
+    with TestClient(app) as client:
+        response = client.post("/api/projects", json={"name": "incomplete-train"})
+        assert response.status_code == 201
+        document = response.json()
+        snapshot = document["snapshot"]
+        root = tmp_path / document["configuration"]["project"]
+        url = f"/api/projects/{snapshot['project_id']}"
+        example = managed_train_project()
+        step = example.steps["train"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+        trial = step["base"]["inline"]["trial_documents"]
+        model, task, objective = [
+            {"kind": "document", "id": name, "document": example.documents[name].model_dump(
+                mode="json", by_alias=True, exclude_unset=True,
+            )}
+            for name in (trial[slot]["document"] for slot in ("model", "task", "objective"))
+        ]
+        model["document"]["payload"]["interior"]["components"]["plant"]["fields"]["mass"] = 1.5
+        for entry in (
+            model, task, objective,
+            {"kind": "step", "id": "train", "step": {"label": "Step", "kind": "train", "base": {"inline": {}}}},
+        ):
+            response = client.post(
+                f"{url}/files", json={"revision": snapshot["revision"], "files": [entry]}
+            )
+            assert response.status_code == 201, response.text
+            snapshot = response.json()["snapshot"]
+        response = client.patch(
+            url,
+            json={
+                "revision": snapshot["revision"],
+                "address": {"kind": "step", "id": "train"},
+                "patches": [
+                    {
+                        "op": "replace",
+                        "path": "/base/inline",
+                        "value": {"trial_documents": trial},
+                    }
+                ],
+            },
         )
-        assert response.status_code == 201, response.text
-        snapshot = response.json()["snapshot"]
-    response = client.patch(
-        url,
-        json={
-            "revision": snapshot["revision"],
-            "address": {"kind": "step", "id": "train"},
-            "patches": [
-                {
-                    "op": "replace",
-                    "path": "/base/inline",
-                    "value": {"trial_documents": trial},
-                }
-            ],
-        },
-    )
-    assert response.status_code == 200, response.text
-    snapshot = response.json()
-    selected = RunKey("default", "train", "default")
-    mass = "/payload/trial_documents/model/interior/components/plant/fields/mass"
-    before = _read_plan(client, root, snapshot, selected)
-    assert before.variants == ("default",)
-    assert [row.key for row in before.rows] == [selected]
-    assert not before.runs and not before.requests
-    assert {item.path for item in before.diagnostics} == {
-        "payload.method",
-        "payload.settings",
-        "payload.training_config",
-    }
-    assert {(item.code, item.variant, item.step, item.row) for item in before.diagnostics} == {
-        (ResolutionCode.INVALID_PAYLOAD, selected.variant, selected.step, selected.row)
-    }
-    assert set(before.selected_definitions) == {selected}
-    definition = before.selected_definitions[selected]
-    assert definition.payload["trial_documents"]["model"] == snapshot["project"]["documents"][model["id"]]["payload"]
-    assert definition.payload["trial_documents"]["task"] == snapshot["project"]["documents"][task["id"]]["payload"]
-    assert (
-        definition.sources[mass].kind,
-        definition.sources[mass].name,
-        definition.sources[mass].path,
-    ) == ("document", _MODEL, "/interior/components/plant/fields/mass")
-    assert definition.sources["/payload/trial_documents/task/id"].name == task["id"]
-    assert not _read_plan(client, root, snapshot).selected_definitions
+        assert response.status_code == 200, response.text
+        snapshot = response.json()
+        selected = RunKey("default", "train", "default")
+        mass = "/payload/trial_documents/model/interior/components/plant/fields/mass"
+        before = _read_plan(client, root, snapshot, selected)
+        assert before.variants == ("default",)
+        assert [row.key for row in before.rows] == [selected]
+        assert not before.runs and not before.requests
+        assert {item.path for item in before.diagnostics} == {
+            "payload.method",
+            "payload.settings",
+            "payload.training_config",
+        }
+        assert {(item.code, item.variant, item.step, item.row) for item in before.diagnostics} == {
+            (ResolutionCode.INVALID_PAYLOAD, selected.variant, selected.step, selected.row)
+        }
+        assert set(before.selected_definitions) == {selected}
+        definition = before.selected_definitions[selected]
+        assert definition.payload["trial_documents"]["model"] == snapshot["project"]["documents"][model["id"]]["payload"]
+        assert definition.payload["trial_documents"]["task"] == snapshot["project"]["documents"][task["id"]]["payload"]
+        assert (
+            definition.sources[mass].kind,
+            definition.sources[mass].name,
+            definition.sources[mass].path,
+        ) == ("document", _MODEL, "/interior/components/plant/fields/mass")
+        assert definition.sources["/payload/trial_documents/task/id"].name == task["id"]
+        assert not _read_plan(client, root, snapshot).selected_definitions
 
-    with client:
         current = _edit_mass(client, url, snapshot, 2.0)
-    assert current["revision"] != snapshot["revision"]
-    plan = _read_plan(client, root, current, selected)
-    assert plan.rows == before.rows and plan.diagnostics == before.diagnostics
-    assert plan.sources[selected][mass] == before.sources[selected][mass]
-    assert plan.selected_definitions[selected].document_ids == definition.document_ids
-    assert (
-        plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
-        == 2.0
-    )
-    assert definition.payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"] == 1.5
-    files = _folder_state(root)
-    with pytest.raises(project_folder.ProjectRevisionConflict) as conflict:
-        app.state.project_folders.read_plan(snapshot["project_id"], revision=snapshot["revision"])
-    assert (conflict.value.resource, conflict.value.current) == ("project", current["revision"])
-    assert _folder_state(root) == files
-    assert not (root / "results").exists()
+        assert current["revision"] != snapshot["revision"]
+        plan = _read_plan(client, root, current, selected)
+        assert plan.rows == before.rows and plan.diagnostics == before.diagnostics
+        assert plan.sources[selected][mass] == before.sources[selected][mass]
+        assert plan.selected_definitions[selected].document_ids == definition.document_ids
+        assert (
+            plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
+            == 2.0
+        )
+        assert definition.payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"] == 1.5
+        files = _folder_state(root)
+        with pytest.raises(project_folder.ProjectRevisionConflict) as conflict:
+            app.state.project_folders.read_plan(snapshot["project_id"], revision=snapshot["revision"])
+        assert (conflict.value.resource, conflict.value.current) == ("project", current["revision"])
+        assert _folder_state(root) == files
+        assert not (root / "results").exists()
 
 
 def test_train_authoring_keeps_composed_steps_and_incompatible_documents_intact(study):
@@ -770,44 +769,45 @@ def test_plan_preserves_full_variant_lineage_and_named_subset_after_edit(study):
 
 def test_in_flight_plan_keeps_the_revision_it_loaded(study, monkeypatch):
     root, client = study
-    opened = _read(client)
     with client:
+        opened = _read(client)
         opened = _edit_mass(client, _URL, opened, 1.5)
-    service = client.app.state.project_folders
-    selected = RunKey("default", "fit", "seed=10")
-    entered = Event()
-    release = Event()
+        service = client.app.state.project_folders
+        selected = RunKey("default", "fit", "seed=10")
+        entered = Event()
+        release = Event()
 
-    def pause_old_compile(project, **kwargs):
-        if project.documents[_MODEL].payload["interior"]["components"]["plant"]["fields"]["mass"] == 1.5:
-            entered.set()
-            assert release.wait(HANG_SECONDS)
-        return compile_project(project, **kwargs)
+        open_compiler = project_folder.open_compiler
 
-    monkeypatch.setattr(project_folder, "compile_project", pause_old_compile)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        previous = pool.submit(
-            service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
-        )
-        try:
-            assert entered.wait(HANG_SECONDS)
-            with client:
+        def pause_old_compile(project, *args, **kwargs):
+            if project.documents[_MODEL].payload["interior"]["components"]["plant"]["fields"]["mass"] == 1.5:
+                entered.set()
+                assert release.wait(HANG_SECONDS)
+            return open_compiler(project, *args, **kwargs)
+
+        monkeypatch.setattr(project_folder, "open_compiler", pause_old_compile)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            previous = pool.submit(
+                service.read_plan, "reach", revision=opened["revision"], source_runs=(selected,)
+            )
+            try:
+                assert entered.wait(HANG_SECONDS)
                 changed = _edit_mass(client, _URL, opened, 4)
-            current = _read_plan(client, root, changed, selected)
-        finally:
-            release.set()
-        old = previous.result(timeout=HANG_SECONDS)
+                current = _read_plan(client, root, changed, selected)
+            finally:
+                release.set()
+            old = previous.result(timeout=HANG_SECONDS)
 
-    assert (old.revision, old.semantic_root) == (opened["revision"], opened["semantic_root"])
-    assert (
-        old.plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
-        == 1.5
-    )
-    assert (
-        current.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
-        == 4
-    )
-    assert _read_plan(client, root, changed, selected) == current
+        assert (old.revision, old.semantic_root) == (opened["revision"], opened["semantic_root"])
+        assert (
+            old.plan.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
+            == 1.5
+        )
+        assert (
+            current.selected_definitions[selected].payload["trial_documents"]["model"]["interior"]["components"]["plant"]["fields"]["mass"]
+            == 4
+        )
+        assert _read_plan(client, root, changed, selected) == current
 
 
 @pytest.mark.parametrize("source_first", [False, True])
@@ -830,7 +830,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
     snapshot = folders.open_native_folder(root)[0].snapshot
 
     compiles = 0
-    original = project_folder.compile_project
+    original = project_folder.open_compiler
 
     @wraps(original)
     def counted(*args, **kwargs):
@@ -838,7 +838,7 @@ def test_in_place_plan_reuses_both_read_modes_and_checks_external_pins(tmp_path,
         compiles += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(project_folder, "compile_project", counted)
+    monkeypatch.setattr(project_folder, "open_compiler", counted)
     run = RunKey("default", "train", "default")
     modes = [frozenset({run}), frozenset()]
     if not source_first:
@@ -1601,39 +1601,31 @@ def test_project_and_authored_paths_cannot_point_outside_the_root(study, tmp_pat
 def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, through_core):
     root, client = study
     before = load_text_project(root).revision
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0)
+    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
 
-    class JobsStream:
-        calls = 0
+    def edit() -> None:
+        if through_core:
+            from feedbax.contracts.studio_project import StudioProjectPatch
 
-        def events(self, *, after, projects, wait, machine):
-            self.calls += 1
-            if self.calls == 2:
-                if through_core:
-                    from feedbax.contracts.studio_project import StudioProjectPatch
+            project_folder.ProjectFolder(root.parent).patch(root.name, StudioProjectPatch.model_validate({
+                "revision": before,
+                "address": {"kind": "document", "id": _SETTINGS},
+                "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
+            }))
+        else:
+            path = root / "documents/settings.json"
+            document = json.loads(path.read_bytes())
+            document["payload"]["training_config"]["n_batches"] = 11
+            write_bytes_atomic(path, json.dumps(document).encode())
 
-                    project_folder.ProjectFolder(root.parent).patch(root.name, StudioProjectPatch.model_validate({
-                        "revision": before,
-                        "address": {"kind": "document", "id": _SETTINGS},
-                        "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
-                    }))
-                else:
-                    path = root / "documents/settings.json"
-                    document = json.loads(path.read_bytes())
-                    document["payload"]["training_config"]["n_batches"] = 11
-                    write_bytes_atomic(path, json.dumps(document).encode())
-            if self.calls > 2:
-                raise HostError("unavailable", "Stream ended")
-            return 0, StudioJobEventHistory(cursor=0, oldest_cursor=0, events=[])
+    def until(frames):
+        revisions = [frame for frame in frames if frame.event == "project_revision"]
+        if len(revisions) == 1 and frames[-1] is revisions[0]:
+            edit()
+        return len(revisions) == 2
 
-    client.app.state.job_activity = JobsStream()
-    response = client.get("/api/events?folder=reach")
-    assert response.status_code == 200
-    observations = [
-        json.loads(frame.split("\ndata: ", 1)[1])
-        for frame in response.text.split("\n\n")
-        if frame.startswith("event: project_revision\n")
-    ]
+    frames = asyncio.run(frames_until(client.app, "folder=reach", until))
+    observations = [frame.data for frame in frames if frame.event == "project_revision"]
     assert [notice["revision"] for notice in observations] == [
         before,
         load_text_project(root).revision,

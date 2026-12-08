@@ -5,12 +5,13 @@ from __future__ import annotations
 from functools import cache
 from typing import get_args
 
+from pydantic_core import to_json
+
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent
 from feedbax.compiler.graph_schema import _component_port_dimension
 from feedbax.contracts.acausal import EquationsDomain
 from feedbax.contracts.acausal_interface import is_acausal_type
-from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.component import derive_dynamic_port_count, derive_dynamic_port_layout
 from feedbax.contracts.model_document import ModelDocument, SignalType
 from feedbax.contracts.strict_json import strict_json_loads
@@ -85,10 +86,7 @@ class ModelRegistryPorts:
         return model_graph_problems(document, ports=self.port, component_problem=self.placement_problem)
 
     def layout(self, component: Record) -> dict[tuple[Direction, str], Port]:
-        return self._layout(
-            component["type"], canonical_json_v2_bytes(component["fields"]),
-            canonical_json_v2_bytes(component["port_counts"]),
-        )
+        return self._layout(component["type"], to_json(component["fields"]), to_json(component["port_counts"]))
 
     def next_input(self, component: Record) -> tuple[str, str, int] | None:
         if component["kind"] != "leaf":

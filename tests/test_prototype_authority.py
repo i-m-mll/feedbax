@@ -732,3 +732,34 @@ def test_invalid_derived_rules_reject_in_compilation_and_studio(rule_patch, shap
     issue = next(issue for issue in issues if issue.type == "derived_dimension_unresolved")
     assert reason in issue.message
     assert issue.location["path"] == f"/graph/derived_dimensions/{len(rules) - 1}"
+
+
+def test_resolving_a_chain_visits_each_node_a_bounded_number_of_times():
+    """Caught: every round of resolution visits every node, so a chain of n nodes, which takes n rounds, costs n²."""
+    from feedbax.planner.compile_counts import counting
+
+    def visits(length: int) -> int:
+        names = [f"linear{index:03d}" for index in range(length)]
+        graph = GraphSpec(
+            nodes={
+                name: ComponentSpec(
+                    type="feedbax.Linear", params={"output_size": 2}, input_ports=["input"], output_ports=["output"]
+                )
+                for name in names
+            },
+            wires=[
+                {"source_node": source, "source_port": "output", "target_node": target, "target_port": "input"}
+                for source, target in zip(names, names[1:])
+            ],
+            input_ports=["input"],
+            input_bindings={"input": (names[0], "input")},
+            output_ports=["output"],
+            output_bindings={"output": (names[-1], "output")},
+            derived_dimensions=[{"node": name, "param": "input_size", "port": "input"} for name in names],
+        )
+        with counting("feedbax.compiler.resolution:_Completion.complete") as counts:
+            resolution = resolve_graph_parameters(graph, {("__graph__", "input"): jnp.zeros(3)}, ComponentRegistry())
+        assert resolution.graph_outputs["output"].shape == (2,)
+        return counts["_Completion.complete"].calls
+
+    assert [visits(length) for length in (10, 40)] == [19, 79]

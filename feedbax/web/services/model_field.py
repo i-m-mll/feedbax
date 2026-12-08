@@ -469,7 +469,9 @@ def model_fields(
     if body.evaluate_scope is not None and body.run is not None:
         evaluate = EvaluateModelRequest(revision=body.revision, run=body.run, scope=body.evaluate_scope)
         key = RunKey(body.run.variant, body.run.step, body.run.row)
-        plan = folders.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+        plan = folders.read_plan(
+            project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
+        ).plan
         reading = read_evaluate_model(
             folders, project_id, evaluate, components, selected=plan, model_document=body.document,
         )
@@ -483,7 +485,9 @@ def model_fields(
     elif body.run is not None:
         key = RunKey(body.run.variant, body.run.step, body.run.row)
         scoped = tuple(RunKey(key.variant, key.step, row) for row in body.rows)
-        plan = folders.read_plan(project_id, revision=body.revision, source_runs=(key, *scoped)).plan
+        plan = folders.read_plan(
+            project_id, revision=body.revision, source_runs=(key, *scoped), steps={(key.variant, key.step)},
+        ).plan
         definitions = tuple((item, plan.selected_definitions[item]) for item in (scoped or (key,))
                             if item in plan.selected_definitions)
         if definitions:
@@ -500,7 +504,9 @@ def model_fields(
                     picked = scoped or tuple(
                         row.key for row in plan.rows if (row.key.variant, row.key.step) == (key.variant, key.step)
                     )
-                    plan = folders.read_plan(project_id, revision=body.revision, source_runs=(key, *picked)).plan
+                    plan = folders.read_plan(
+                        project_id, revision=body.revision, source_runs=(key, *picked), steps={(key.variant, key.step)},
+                    ).plan
                     runs = tuple(row.coordinates for row in plan.rows if row.key in picked)
                     held = _held_values(plan, picked, body.document, body.owner, components)
                 elif key.variant != plan.variants[0] and project.sweep.rows.get(key.variant) is not None:

@@ -43,6 +43,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.remote_runs import _OPENING_STALLED as OPENING_STALLED
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, StudioRemoteRuns, StudioVenue, StudioVenueQuote
+from tests.support.checked_runs import whole_train_runs
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.runpod_session import FakeRunPod, MemoryCredentials, runpod_platform, runpod_resources
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
@@ -600,9 +601,8 @@ def test_plain_text_runpod_rejection_becomes_a_failed_saved_run(installed_runpod
         assert client.post(f"{API}/approve", json={"quote": session_id}).status_code == 202
 
         def failed_row():
-            plan = client.get(API, params={"revision": reviewed.revision, "window_map": "true"})
-            plan.raise_for_status()
-            row = next(row for row in plan.json()["window_map"]["rows"] if row["key"] == asdict(TRAIN))
+            plan = whole_train_runs(client, PROJECT, reviewed.revision)
+            row = next(row for row in plan["window_map"]["rows"] if row["key"] == asdict(TRAIN))
             return row if row["status"] == "failed" else None
 
         row = wait_until(failed_row)

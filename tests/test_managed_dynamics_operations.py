@@ -22,6 +22,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 
@@ -138,7 +139,7 @@ def test_analyze_saved_activity_and_fixed_points_of_trained_example(host, tmp_pa
         revision = expect(client.get(url))["revision"]
 
         def window():
-            return expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+            return whole_train_runs(client, "dynamics", revision)["window_map"]
 
         def run(*steps):
             selected = {plan_attempt_key(RunKey("default", step, "default")) for step in steps}
@@ -250,7 +251,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
         assert _COMPONENT_STATE in choices
         assert "Controller" in choices[_DELAY_STATE]
         assert _LONG_DELAY_STATE not in choices and _TARGET_SIGNAL not in choices
-        problems = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]["problems"]
+        problems = whole_train_runs(client, name, revision)["window_map"]["problems"]
         assert [(problem["place"]["element"], problem["place"]["field"]) for problem in problems] == [
             ("history", "/params/state"), ("target", "/params/state"),
         ]
@@ -267,7 +268,7 @@ def test_pca_accepts_a_delayed_state_and_offers_only_vector_states(host, tmp_pat
                 row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
             ))
             assert job["state"] == "succeeded", job["outcome"]
-        window = expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+        window = whole_train_runs(client, name, revision)["window_map"]
         pca, = [entry for entry in window["analysis_elements"] if entry["name"] == "pca"]
         request, = pca["requests"]
         product = request["result"]["products"]["pca"]

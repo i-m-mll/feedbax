@@ -1,8 +1,9 @@
 import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type CDPSession, type Locator, type Page } from '@playwright/test';
-import type { ModelEditResponse, ModelFieldResponse, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { ModelEditResponse, ModelFieldResponse } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { storedModelDragChain } from './fixtures/seeds/storedModelDrag';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -134,8 +135,7 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   const settled = page.waitForResponse(async (response) => {
     const url = new URL(response.url());
     return response.ok() && response.request().method() === 'GET' &&
-      url.pathname === `${projectPath}/train-runs` && url.searchParams.get('window_map') === 'true' &&
-      url.searchParams.get('revision') === (await savedEdit).snapshot.revision;
+      url.pathname === `${projectPath}/train-runs` && url.searchParams.get('revision') === (await savedEdit).snapshot.revision;
   }, { timeout: 12_000 });
   void savedEdit.catch(() => {});
   void settled.catch(() => {});
@@ -172,7 +172,8 @@ async function measureField(page: Page, context: CDPSession, projectPath: string
   expect(fields.problems).toHaveLength(0);
   expect(fields.command?.operation.op).toBe('set_field');
   const { snapshot, acknowledgedAt } = await savedEdit;
-  const plan = await (await settled).json() as StudioSavedTrainRuns;
+  await settled;
+  const plan = await trainPlan(page.request, projectPath, snapshot.revision);
   expect(plan.revision).toBe(snapshot.revision);
   expect(plan.window_map?.rows).toHaveLength(1);
   const cannotRun = plan.window_map?.steps.find(({ step_id }) => step_id === 'train')?.status_counts.cannot_run;
@@ -198,13 +199,13 @@ async function measureScroll(page: Page, request: APIRequestContext, context: CD
   const projected = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return response.request().method() === 'GET' && url.pathname === `${projectPath}/train-runs` &&
-      url.searchParams.get('revision') === snapshot.revision && url.searchParams.get('window_map') === 'true';
+      url.searchParams.get('revision') === snapshot.revision;
   }, { timeout: 60_000 });
   void projected.catch(() => {});
   await page.goto(`/?project=${snapshot.project_id}`);
   const plan = await projected;
   expect(plan.ok(), plan.ok() ? undefined : await plan.text()).toBe(true);
-  const { rows: planned } = await plan.json() as StudioSavedTrainRuns;
+  const { rows: planned } = await trainPlan(request, projectPath, snapshot.revision);
   expect(planned).toHaveLength(rowCount);
   expect(planned.every((row) => row.status === 'not_run' && row.request_id)).toBe(true);
   expect(new Set(planned.map((row) => row.request_id)).size).toBe(rowCount);

@@ -1,8 +1,8 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page } from '@playwright/test';
-import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { replacingStep, stepKeys, storedStep, submittedFor } from './fixtures/stored';
+import { replacingStep, stepKeys, storedStep, submittedFor, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -20,9 +20,7 @@ test('renaming a Train step labels it, keeps its runs and its Evaluate reader Do
   }
   async function statuses() {
     const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?window_map=true&revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const plan = (await response.json() as StudioSavedTrainRuns).window_map!;
+    const plan = (await trainPlan(request, projectPath, revision)).window_map!;
     return Object.fromEntries(plan.rows.map(({ key, status }) => [key.step, status]));
   }
   async function run(step: string) {

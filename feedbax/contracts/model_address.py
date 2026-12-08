@@ -264,11 +264,16 @@ class ModelAddress(_AddressRecord):
         return self
 
     def to_text(self) -> str:
-        """Encode the relative address with the shared canonical JSON codec."""
-        return canonical_json_v2_bytes(self.model_dump(mode="json")).decode("utf-8")
+        """Encode the relative address with the shared canonical JSON codec, once per distinct address."""
+        return _address_text(self)  # pyright: ignore[reportArgumentType]  A frozen record hashes by value.
 
     @classmethod
     def from_text(cls, text: str) -> ModelAddress:
+        """Read canonical address text, once per distinct text."""
+        return _text_address(text) if cls is ModelAddress else cls._read_text(text)
+
+    @classmethod
+    def _read_text(cls, text: str) -> ModelAddress:
         address = strict_model_validate_json(cls, text)
         if address.to_text() != text:
             raise ValueError("Model address text must be canonical JSON")
@@ -346,6 +351,16 @@ class ModelAddress(_AddressRecord):
         if address.to_authored_text() != text:
             raise ValueError("Model address must use canonical authored text")
         return address
+
+
+@lru_cache(maxsize=8192)
+def _address_text(address: ModelAddress) -> str:
+    return canonical_json_v2_bytes(address.model_dump(mode="json")).decode("utf-8")
+
+
+@lru_cache(maxsize=8192)
+def _text_address(text: str) -> ModelAddress:
+    return ModelAddress._read_text(text)
 
 
 def _authored_tokens(text: str) -> deque[str]:

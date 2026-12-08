@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Hashable
 from hashlib import sha256
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import Field, TypeAdapter
 
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_key, read_payload
 from feedbax.contracts.artifact_custody import ArtifactBlobProvider, ContentObjectRef, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, LOADED_MODEL_SCHEMA_ID, ImportedModelSource
@@ -107,7 +110,7 @@ def authored_document_input(
         if document.schema_id != STORED_MODEL_DOCUMENT_SCHEMA_ID:
             raise ValueError("Initial model input requires a Model document")
         return InitialModelSource(
-            document=StoredModelDocument.model_validate(document.payload).lower(components), seed=reference.seed,
+            document=read_payload(StoredModelDocument, document.payload).lower(components), seed=reference.seed,
         )
     if isinstance(reference, LoadedModelReference):
         from feedbax.contracts.project import LoadedModelDocument
@@ -118,9 +121,9 @@ def authored_document_input(
     if isinstance(reference, ObjectiveDocumentReference):
         if document.schema_id != STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
             raise ValueError("Objective input requires an Objective document")
-        return StoredObjectiveDocument.model_validate(document.payload).lower()
+        return read_payload(StoredObjectiveDocument, document.payload).lower()
     if document.schema_id == STORED_TASK_DOCUMENT_SCHEMA_ID:
-        return StoredTaskDocument.model_validate(document.payload).lower()
+        return read_payload(StoredTaskDocument, document.payload).lower()
     if document.schema_id == PYTHON_TASK_SCHEMA_ID:
         from feedbax.tasks.registry import resolve_python_task_instance
 
@@ -134,7 +137,19 @@ def authored_document_input(
     raise ValueError("Task input requires a Task document or Python task selection")
 
 
+ENCODED_INPUTS: Recent[Hashable, tuple[ContentRef, bytes]] = Recent(1024)
+
+
 def encode_document_input(value: DocumentInput) -> tuple[ContentRef, bytes]:
+    """The content reference and canonical bytes of a document input, encoded once per distinct content."""
+    key = content_key(value)
+    if (encoded := ENCODED_INPUTS.get(key)) is None:
+        encoded = _encode_document_input(value)
+        ENCODED_INPUTS.put(key, encoded)
+    return encoded
+
+
+def _encode_document_input(value: DocumentInput) -> tuple[ContentRef, bytes]:
     if isinstance(value, InitialModelSource):
         media_type, raw = INITIAL_MODEL_MEDIA_TYPE, value.encode()
     elif isinstance(value, ImportedModelSource):

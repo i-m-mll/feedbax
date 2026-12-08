@@ -1,8 +1,9 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixtures/canonicalTrain';
 import { metricPlot } from './fixtures/metricPlot';
 import { sequencePrices } from './fixtures/seeds/sharedTrainField';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -47,7 +48,7 @@ test('a metric the method does not declare is a Problem on the method and has no
   await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 20_000 });
 
   const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-  const runs = await (await request.get(`${projectPath}/train-runs?window_map=true&revision=${revision}`)).json() as StudioSavedTrainRuns;
+  const runs = await trainPlan(request, projectPath, revision);
   const undeclared = runs.window_map?.problems.filter(({ code }) => code === 'undeclared_metric') ?? [];
   expect(undeclared.map(({ step, place }) => [step, place?.part])).toEqual([['train', 'method']]);
 

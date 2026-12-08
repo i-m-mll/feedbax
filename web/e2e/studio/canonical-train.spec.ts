@@ -14,7 +14,7 @@ import type {
   StudioTrainMetricHistory,
 } from '../../src/generated/studioContracts';
 import { pick } from './fixtures/controls';
-import { mappedStep, storedStep, submittedFor } from './fixtures/stored';
+import { mappedStep, storedStep, submittedFor, trainPlan } from './fixtures/stored';
 import { palette } from './fixtures/studioKeyboard';
 import { pointedIntervals, metricPlot } from './fixtures/metricPlot';
 
@@ -100,9 +100,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
   await page.reload();
   await mapStep(page, 'train').click();
   await table.getByRole('button').first().click();
-  const initial = await request.get(`${path}?revision=${snapshot.revision}`);
-  expect(initial.ok(), await initial.text()).toBe(true);
-  const reviewed = await initial.json() as StudioSavedTrainRuns;
+  const reviewed = await trainPlan(request, projectPath, snapshot.revision);
   const original = reviewed.rows.find(({ key }) => key.step === 'train')!;
   expect(original.attempts).toEqual([]);
   const admission = submitted(page, path);
@@ -118,8 +116,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
   await page.reload();
   await mapStep(page, 'train').click();
   await expect(table.getByText('Done', { exact: true })).toBeVisible();
-  const reopened = await request.get(`${path}?revision=${snapshot.revision}`);
-  const current = await reopened.json() as StudioSavedTrainRuns;
+  const current = await trainPlan(request, projectPath, snapshot.revision);
   const finished = current.rows.find(({ key }) => key.step === 'train')!;
   expect(finished.request_id).toBe(original.request_id);
   expect(finished.attempts).toEqual([expect.objectContaining({
@@ -240,9 +237,7 @@ test('Saved Train compares authenticated receipts after a partial run and stoppe
     const saved = await request.get(projectPath);
     expect(saved.ok(), await saved.text()).toBe(true);
     snapshot = await saved.json() as StudioProjectSnapshot;
-    const response = await request.get(`${path}?revision=${snapshot.revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).rows;
+    return (await trainPlan(request, projectPath, snapshot.revision)).rows;
   }
   async function trainRow() {
     return (await rows()).find(({ key }) => key.step === 'train')!;
@@ -379,9 +374,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
   const filesPath = `${projectPath}/files`;
   const runsPath = `${projectPath}/train-runs`;
   const plan = async () => {
-    const response = await request.get(`${runsPath}?revision=${snapshot.revision}&window_map=true`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, snapshot.revision);
   };
   const map = page.getByRole('region', { name: 'Pipeline Map' });
   const source = mapCard(map, 'train');

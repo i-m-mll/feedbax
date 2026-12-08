@@ -11,6 +11,7 @@ from feedbax.contracts.canonical_json import (
     CanonicalJsonErrorCode,
     canonical_json_v2_bytes,
 )
+from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.request_identity import (
     REQUEST_KINDS,
     RequestDocumentMemo,
@@ -89,19 +90,39 @@ def test_only_a_placing_train_carries_the_product_task_in_its_request():
     assert restored.trial_documents.task.condition_ids == task.condition_ids
     assert restored.trial_documents.product_documents().task.condition_ids == (member.id,)
 
-    renamed = deepcopy(with_placement)
-    product = renamed.trial_documents.unplaced
-    next(iter(product.model.interior.components.values())).name = "A renamed owner"
+    product = with_placement.trial_documents.unplaced
+    interior = product.model.interior
+    owner, component = next(iter(interior.components.items()))
     first, *others = product.task.variables
-    product.task = product.task.model_copy(update={
-        "variables": (first.model_copy(update={"name": "A renamed variable"}), *others),
+    renamed_product = product.model_copy(update={
+        "model": product.model.model_copy(update={"interior": interior.model_copy(update={
+            "components": interior.components | {owner: component.model_copy(update={"name": "A renamed owner"})},
+        })}),
+        "task": product.task.model_copy(update={
+            "variables": (first.model_copy(update={"name": "A renamed variable"}), *others),
+        }),
+    })
+    renamed = with_placement.model_copy(update={
+        "trial_documents": with_placement.trial_documents.model_copy(update={"unplaced": renamed_product}),
     })
     assert encode_request(renamed, {}).id == placing.id
 
 
+def _with_settings(spec, **changes):
+    """A new spec whose settings are ``spec``'s with ``changes``: a spec is shared, so its settings never change."""
+    return type(spec).model_validate(spec.model_dump(round_trip=True) | {"settings": {**spec.settings, **changes}})
+
+
+def _with_bindings(spec, bindings):
+    """A new spec whose Trial documents bind ``bindings`` beside ``spec``'s own."""
+    documents = spec.trial_documents
+    return spec.model_copy(update={"trial_documents": documents.model_copy(
+        update={"input_bindings": {**documents.input_bindings, **bindings}},
+    )})
+
+
 def test_factored_document_reuse_keeps_current_values_and_input_bindings():
-    spec = _managed_train()
-    spec.settings["typed_value"] = True
+    spec = _with_settings(_managed_train(), typed_value=True)
     memo = RequestDocumentMemo()
     first = encode_request(spec, {}, document_memo=memo)
     assert first == encode_request(spec, {})
@@ -121,7 +142,7 @@ def test_factored_document_reuse_keeps_current_values_and_input_bindings():
     assert bound == encode_request(spec, inputs)
     assert bound.id != seeded.id and bound.documents == seeded.documents
 
-    spec.settings["typed_value"] = 1
+    spec = _with_settings(spec, typed_value=1)
     changed = encode_request(spec, inputs, document_memo=memo)
     assert changed == encode_request(spec, inputs)
     assert changed.id != bound.id and len(changed.documents.keys() - bound.documents.keys()) == 1
@@ -143,14 +164,16 @@ def test_inline_trial_memo_preserves_canonical_requests_and_window_facts():
     inputs = {"checkpoint": (
         InputMember(key="first", reference=ProductRef(request_id=first.id, role="checkpoint")),
     )}
-    spec.settings["optimizer"]["learning_rate"]["value"] = 0.007
+    optimizer = spec.settings["optimizer"]
+    spec = _with_settings(spec, optimizer=optimizer | {"learning_rate": optimizer["learning_rate"] | {"value": 0.007}})
     assert compare(spec, inputs).id != first.id
-    spec.settings["wide"] = 1e20
+    narrow = spec
+    spec = _with_settings(spec, wide=1e20)
     wide = compare(spec, inputs)
     assert wide.train_task is None
     with pytest.raises(CanonicalJsonError, match="unsafe_integer"):
         decode_request(wide.data, wide.documents.__getitem__)
-    del spec.settings["wide"]
+    spec = narrow
     assert compare(spec, inputs).train_task == first.train_task
 
     for document in ("model", "task", "objective"):
@@ -165,8 +188,20 @@ def test_inline_trial_memo_preserves_canonical_requests_and_window_facts():
         assert compare(spec, inputs).id != prior.id
 
     prior = compare(spec, inputs)
-    spec.trial_documents.input_bindings["extra"] = "different"
-    assert compare(spec, inputs).id != prior.id
+    assert compare(_with_bindings(spec, {"extra": "different"}), inputs).id != prior.id
+
+
+def test_a_reused_params_member_encodes_the_request_it_was_dumped_into():
+    def spec(edits):
+        return EvaluationRequestSpec(evaluation_type="feedbax.rollout", params={
+            "seed": 3, "variation": [edit.model_dump(mode="json") for edit in edits],
+        })
+
+    memo = RequestDocumentMemo()
+    gain = (OverridePatch(path="model.gain", value=[1.5, 2**52]), OverridePatch(path="task.noise", value={"scale": "ä"}))
+    for edits in (gain, (), gain, (OverridePatch(path="model.gain", value=2.0),), gain):
+        current = spec(edits)
+        assert encode_request(current, {}, document_memo=memo, params_from={"variation": edits}) == encode_request(current, {})
 
 
 def test_inline_trial_memo_keeps_canonical_error_precedence_and_paths():
@@ -191,9 +226,9 @@ def test_inline_trial_memo_keeps_canonical_error_precedence_and_paths():
         assert raised.value.code == CanonicalJsonErrorCode.LONE_SURROGATE
     assert encode_request(spec, {}, document_memo=memo, capture_train_task=True) == first
 
-    spec.trial_documents.input_bindings["1"] = "target"
-    encode_request(spec, {}, document_memo=memo, capture_train_task=True)
-    spec.trial_documents.input_bindings[1] = spec.trial_documents.input_bindings.pop("1")
+    numbered = _with_bindings(spec, {"1": "target"})
+    encode_request(numbered, {}, document_memo=memo, capture_train_task=True)
+    spec = _with_bindings(spec, {1: "target"})
     with pytest.raises(CanonicalJsonError) as raised:
         encode_request(spec, {}, document_memo=memo, capture_train_task=True)
     assert raised.value.code == CanonicalJsonErrorCode.NON_STRING_KEY

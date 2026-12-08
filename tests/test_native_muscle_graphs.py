@@ -118,10 +118,13 @@ def test_registry_muscle_template_executes_rewired_interior(registry, name, coun
         subgraphs={"generator": template},
     )
     original = spec_to_graph(spec, registry)
-    edited = spec.model_copy(deep=True)
-    for wire in edited.subgraphs["generator"].wires:
-        if wire.source_node == "excitation" and wire.source_port in {"out_0", "out_1"}:
-            wire.source_port = "out_1" if wire.source_port == "out_0" else "out_0"
+    swapped = {"out_0": "out_1", "out_1": "out_0"}
+    generator = spec.subgraphs["generator"]
+    edited = spec.model_copy(update={"subgraphs": {"generator": generator.model_copy(update={"wires": [
+        wire.model_copy(update={"source_port": swapped[wire.source_port]})
+        if wire.source_node == "excitation" and wire.source_port in swapped else wire
+        for wire in generator.wires
+    ]})}})
     rewired = spec_to_graph(edited, registry)
     restored_spec = GraphSpec.model_validate_json(
         graph_to_spec(rewired, registry).model_dump_json()

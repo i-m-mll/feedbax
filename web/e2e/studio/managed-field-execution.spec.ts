@@ -1,9 +1,8 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type {
-  StudioJobSubmission, StudioProjectDocument, StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+  StudioJobSubmission, StudioProjectDocument, } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
-import { submittedFor } from './fixtures/stored';
+import { submittedFor, trainPlan } from './fixtures/stored';
 import { written } from './fixtures/studioKeyboard';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -20,9 +19,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
     return ((await response.json()) as StudioProjectDocument).snapshot;
   };
   const plan = async (revision: string) => {
-    const response = await request.get(runsPath + '?window_map=true&revision=' + revision);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, revision);
   };
   await page.goto(url);
   await mapStep(page, 'train').click();

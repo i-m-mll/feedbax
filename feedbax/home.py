@@ -11,6 +11,8 @@ from pathlib import Path
 WEB_DATA_VARIABLE = "FEEDBAX_WEB_DATA"
 TRAJECTORIES_VARIABLE = "FEEDBAX_TRAJECTORIES_DIR"
 HOST_ROOT_VARIABLE = "FEEDBAX_HOST_ROOT"
+COMPILE_CACHE_VARIABLE = "FEEDBAX_COMPILE_CACHE"
+"""Where Studio keeps compile work for later processes. A process that names none keeps none."""
 
 
 def home_directory(variable: str) -> Path:

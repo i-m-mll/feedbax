@@ -1,7 +1,7 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Locator, Page, Request, Response } from '@playwright/test';
 import type {
-  StudioJobSubmission, StudioProjectSnapshot, StudioSavedEvaluationReplayRequest, StudioSavedTrainRuns, TrialMean,
+  StudioJobSubmission, StudioProjectSnapshot, StudioSavedEvaluationReplayRequest, TrialMean,
 } from '../../src/generated/studioContracts';
 import type { TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';

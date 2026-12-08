@@ -4,7 +4,7 @@ import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/gene
 import {
   authorLearningRateSweep, enter, fixture, mapStep, openResultsSlot, seedManagedProject, sweepLabel, mapCard } from './fixtures/canonicalTrain';
 import { trainSettings } from './fixtures/serviceViews';
-import { mappedStep } from './fixtures/stored';
+import { mappedStep, trainPlan } from './fixtures/stored';
 import { readSaved } from './fixtures/studioKeyboard';
 import { metricPlot } from './fixtures/metricPlot';
 
@@ -14,11 +14,9 @@ async function readPlan(request: APIRequestContext, path: string): Promise<{ sna
   const response = await request.get(path);
   expect(response.ok(), await response.text()).toBe(true);
   const snapshot: StudioProjectSnapshot = await response.json();
-  const result = await request.get(`${path}/train-runs?revision=${snapshot.revision}&window_map=true`);
+  const plan = await trainPlan(request, path, snapshot.revision);
   // A save that lands between the two reads moves the revision on; read the newer one.
-  if (result.status() === 409 && (await result.json()).detail?.current) return await readPlan(request, path);
-  expect(result.ok(), await result.text()).toBe(true);
-  const plan: StudioSavedTrainRuns = await result.json();
+  if (plan.revision !== snapshot.revision) return await readPlan(request, path);
   expect(plan.window_map?.problems).toEqual([]);
   return { snapshot, plan };
 }

@@ -255,7 +255,6 @@ class PlanJobAttempt:
     checkpoint_source: StudioTrainCheckpointSource | None = None
     output_size_bytes: int | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
-    stopped_checkpoint: int | None = None
     checkpoint_gaps: tuple[StudioEvaluationCheckpointGap, ...] | None = None
     evaluation_placement: Literal["ordinary", "live"] | None = None
     bound_subject: StudioBoundBestSubject | None = None
@@ -295,6 +294,41 @@ class PlanJobAttempts:
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
     validity_checks: tuple[dict[str, Any], ...] = ()
+
+    def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
+        """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s."""
+        return PlanJobAttempts(
+            later.cursor, MappingProxyType({**self.by_request, **later.by_request}),
+            self.host_answered and later.host_answered, later.plan_ref,
+            self.checkpoint_producers | later.checkpoint_producers,
+            MappingProxyType({**self.checkpoint_catalogs, **later.checkpoint_catalogs}),
+            MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
+            MappingProxyType({**self.retained_checkpoints, **later.retained_checkpoints}),
+            MappingProxyType({**self.by_address, **later.by_address}),
+            later.validity_checks,
+        )
+
+
+@dataclass(frozen=True)
+class AutomaticRuns:
+    """Rows whose out-of-date results are quick to compute again, with the receipts and reasons that made them so."""
+
+    keys: tuple[RunKey, ...] = ()
+    receipts: Mapping[RequestId, str] = field(default_factory=dict)
+    reasons: Mapping[RequestId, Any] = field(default_factory=dict)
+
+    def __or__(self, other: AutomaticRuns) -> AutomaticRuns:
+        return AutomaticRuns(
+            (*self.keys, *other.keys), MappingProxyType({**self.receipts, **other.receipts}),
+            MappingProxyType({**self.reasons, **other.reasons}),
+        )
+
+
+@dataclass(frozen=True)
+class PlanValidityMaintained:
+    settled: bool
+    """Whether a check settled with a decision other than the one read, so the statuses read are out of date."""
+    automatic: AutomaticRuns = AutomaticRuns()
 
 
 def host_absent(error: HostError) -> bool:
@@ -356,10 +390,9 @@ class PlanJobReader:
     @inspect_without_recording()
     def read_plan_attempts(
         self, *, project: str, store: Path, requests: Collection[RequestId],
-        stopped_checkpoint_jobs: Sequence[str] = (),
         addresses: Collection[str] = (), project_root: Path | None = None, reads: StoreReads | None = None,
     ) -> PlanJobAttempts:
-        """Read saved Plan attempts and authenticate any selected stopped checkpoints."""
+        """Read saved Plan attempts."""
         from feedbax.persistence.effective_success import PublishedSuccess
 
         reads = reads or self.open_store(store, project_root)
@@ -388,10 +421,11 @@ class PlanJobReader:
         plan_ref = cast(AuthoredTrainPlanRef | None, snapshot.get("records", {}).get(key))
         wanted = set(requests)
         if plan_ref is not None and any(request.startswith("train:") for request in requests):
-            for row in plan_ref["rows"].values():
+            for address, row in plan_ref["rows"].items():
+                if addresses and address not in addresses:
+                    continue
                 wanted.add(row["request_id"])
                 wanted.update(result["request_id"] for result in (row["last"], row["prior"]) if result)
-        stopped_jobs = set(stopped_checkpoint_jobs)
         attempts: dict[RequestId, list[PlanJobAttempt]] = {}
         addressed_attempts: dict[str, list[PlanJobAttempt]] = {}
         by_id = {
@@ -455,11 +489,6 @@ class PlanJobReader:
             )
             if damage is not None:
                 reason = damage
-            stopped_checkpoint = (
-                self.host.stopped_checkpoint(job["id"], project=project, manifest_root=manifest_root)
-                if request_id.startswith("train:") and status == JobStatus.STOPPED and job["id"] in stopped_jobs
-                else None
-            )
             attempt = PlanJobAttempt(
                 job["id"], status, (job.get("phase") or {}).get("phase"),
                 progress, reason, receipt, binding_sha256,
@@ -467,7 +496,6 @@ class PlanJobReader:
                 checkpoint_source=checkpoint_source,
                 output_size_bytes=result.states.content.size if result is not None else None,
                 checkpoint_sources=result.checkpoint_sources if result is not None else (),
-                stopped_checkpoint=stopped_checkpoint,
                 checkpoint_gaps=result.checkpoint_gaps if result is not None else None,
                 evaluation_placement=result.placement if result is not None else None,
                 bound_subject=result.bound_subject if result is not None else (
@@ -1486,7 +1514,10 @@ class JobService(PlanJobReader):
 
     def maintain_plan_validity(
         self, folders: SavedProjectPlans, plan: SettledProjectPlan, attempts: PlanJobAttempts, reads: StoreReads,
-    ) -> bool:
+        steps: Collection[tuple[str, str]] | None = None,
+    ) -> PlanValidityMaintained:
+        """Settle the finished checks of the results ``attempts`` read, then start the checks and choose the quick
+        automatic runs of the rows of ``steps``, or of every row. Admits none of them: see `admit_automatic`."""
         from feedbax.persistence.effective_success import PublishedSuccess
         from feedbax.host.validity_checks import settle_check
         from feedbax.validity.project_admission import is_quick
@@ -1506,7 +1537,7 @@ class JobService(PlanJobReader):
                 decided = settle_check(view, observer, row, current_checkpoints=partial(self._result_checkpoints, plan))
                 checked |= decided is not None and decided != attempt.validity
         if checked or self._automatic_run == "off":
-            return checked
+            return PlanValidityMaintained(checked)
 
         holds = plan.configuration.settings.get("run_only_on_request", [])
         held_steps = set(holds) if isinstance(holds, list) and all(isinstance(name, str) for name in holds) else set()
@@ -1522,6 +1553,8 @@ class JobService(PlanJobReader):
             return PublishedSuccess(ref, view.read_receipt(ref))
 
         for row in plan.plan.rows:
+            if steps is not None and (row.key.variant, row.key.step) not in steps:
+                continue
             requests = _selected_requests(plan.plan, {row.key})
             step = plan.plan.steps[row.key.variant, row.key.step]
             allow_run = row.key.step not in held_steps and (row.kind != "train" or self._automatic_run != "no_train")
@@ -1557,17 +1590,21 @@ class JobService(PlanJobReader):
                     sources.update({
                         request: results[request].validity.receipt.sha256 for request in needed
                     })
-        if automatic:
-            identity = sha256(canonical_json_v2_bytes({
-                "revision": plan.revision, "receipts": sources,
-                "reasons": {
-                    request: results[request].validity.model_dump(mode="json") for request in sources
-                },
-            })).hexdigest()
-            self.admit_plan(
-                folders, plan, run_keys=automatic, token=f"automatic:{identity}", reuse_completed=True, automatic=True,
-            )
-        return False
+        return PlanValidityMaintained(False, AutomaticRuns(
+            tuple(automatic), MappingProxyType(sources),
+            MappingProxyType({request: results[request].validity.model_dump(mode="json") for request in sources}),
+        ))
+
+    def admit_automatic(self, folders: SavedProjectPlans, plan: SettledProjectPlan, runs: AutomaticRuns) -> None:
+        """Admit the quick automatic runs that maintenance chose, of the whole plan ``plan``."""
+        if not runs.keys:
+            return
+        identity = sha256(canonical_json_v2_bytes({
+            "revision": plan.revision, "receipts": dict(runs.receipts), "reasons": dict(runs.reasons),
+        })).hexdigest()
+        self.admit_plan(
+            folders, plan, run_keys=list(runs.keys), token=f"automatic:{identity}", reuse_completed=True, automatic=True,
+        )
 
     def _admit_with_reuse(
         self,

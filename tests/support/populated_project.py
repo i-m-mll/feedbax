@@ -31,13 +31,11 @@ _BUILD_SECONDS = 600
 _FAST_SIZES = (SMALL, 2 * SMALL)
 
 
-def populated_project(steps: int) -> Project:
-    """A project of `steps` steps: for every five, a Train, an Evaluate, two Analyzes and a Report."""
+def parts() -> tuple[dict, dict, dict]:
+    """The documents of a short point-mass Train, its Evaluate's two Analyses and a Report, with the Train step and
+    the Report step that reads the Analysis `velocity-analysis`."""
     from tests.test_project_report_plan import _report_project
 
-    groups, rest = divmod(steps, 5)
-    if rest or not groups:
-        raise ValueError(f"The project grows by five steps at a time, not to {steps}.")
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     source = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     train = shipped["steps"]["simple-reaches"]
@@ -55,6 +53,32 @@ def populated_project(steps: int) -> Project:
         "base": {"document": "velocity-analysis"},
         "differences": {"/operations/summarize/params/bounds_scale": {"value": 2.0}},
     }
+    return documents, train, source["steps"]["report"]
+
+
+def evaluate_step(label: str, seed: int, subject: dict, task: str | None = None) -> dict:
+    """An Evaluate of `subject` on every condition of the Task document `task`, or else of the Task its Train used."""
+    inputs = {"subject": subject}
+    if task is not None:
+        inputs["task"] = {"kind": "task", "source": {"document": task}}
+    return {
+        "label": label,
+        "kind": "evaluate",
+        "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
+            "seed": seed, "trial_policy": "paired", "variation": [],
+            "trial_set": {"kind": "every_condition"}, "input_bindings": {"target_pos": "target_pos"},
+        }}},
+        "inputs": inputs,
+    }
+
+
+def populated_project(steps: int) -> Project:
+    """A project of `steps` steps: for every five, a Train, an Evaluate, two Analyzes and a Report."""
+    groups, rest = divmod(steps, 5)
+    if rest or not groups:
+        raise ValueError(f"The project grows by five steps at a time, not to {steps}.")
+    documents, train, report = parts()
+    trial = train["base"]["inline"]["trial_documents"]
 
     authored = {}
     for group in range(groups):
@@ -63,23 +87,15 @@ def populated_project(steps: int) -> Project:
         evaluate = f"evaluate-{group}"
         authored |= {
             f"train-{group}": fit,
-            evaluate: {
-                "label": f"Evaluate {group}",
-                "kind": "evaluate",
-                "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {
-                    "seed": group, "trial_policy": "paired", "variation": [],
-                    "trial_set": {"kind": "every_condition"}, "input_bindings": {"target_pos": "target_pos"},
-                }}},
-                "inputs": {
-                    "subject": {"kind": "initial_model", "source": {"document": trial["model"]["document"]}},
-                    "task": {"kind": "task", "source": {"document": trial["task"]["document"]}},
-                },
-            },
+            evaluate: evaluate_step(
+                f"Evaluate {group}", group,
+                {"kind": "initial_model", "source": {"document": trial["model"]["document"]}}, trial["task"]["document"],
+            ),
             **{f"{document}-{group}": {
                 "label": f"{document} {group}", "kind": "analyze", "base": {"document": document},
                 "inputs": {"states": {"step": evaluate}},
             } for document in ("velocity-analysis", "wide-analysis")},
-            f"report-{group}": source["steps"]["report"] | {
+            f"report-{group}": report | {
                 "label": f"Report {group}",
                 "inputs": {"velocity_summary": {
                     "step": f"velocity-analysis-{group}", "element": "profile", "product": "figure",

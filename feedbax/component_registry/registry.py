@@ -270,7 +270,7 @@ class ComponentRegistry:
             type_id=resolved_type,
             params={**effective, **context},
             revision=meta.revision,
-            meta=deepcopy(meta),
+            meta=meta,
             migrations=tuple(self._migration_info(edge) for edge in chain),
         )
 

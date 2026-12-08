@@ -1,12 +1,11 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
 import type {
-  StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+  StudioJobSubmission, StudioProjectSnapshot, } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { chooseStepKind, palette } from './fixtures/studioKeyboard';
 import { danglingObjective, sharedTraining as sharedTrainingFiles } from './fixtures/seeds/documentPicker';
-import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument, submittedFor } from './fixtures/stored';
+import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument, submittedFor, trainPlan } from './fixtures/stored';
 import { applyTo } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
 import { trialView } from './fixtures/trialFields';
@@ -40,9 +39,7 @@ test('the slot header switches, creates, duplicates, and renames a step\'s docum
   }
   async function rows() {
     const { revision } = await saved();
-    const response = await request.get(`${runsPath}?window_map=true&revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, revision);
   }
   const uses = async (step: string) => stepDocuments(request, projectPath, (await saved()).revision, step);
   const status = async (step: string) => (await rows()).rows.find(({ key }) => key.step === step)?.status;
@@ -182,9 +179,7 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
   }
   async function trainProblems() {
     const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?window_map=true&revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const runs = await response.json() as StudioSavedTrainRuns;
+    const runs = await trainPlan(request, projectPath, revision);
     return {
       status: runs.window_map!.rows.find(({ key }) => key.step === 'train')?.status,
       details: runs.window_map!.problems.filter(({ step }) => step === 'train').map(({ detail }) => detail),
@@ -300,9 +295,7 @@ async function sharedTraining(request: APIRequestContext, continued = false) {
   }
   async function requests() {
     const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const { rows } = await response.json() as StudioSavedTrainRuns;
+    const { rows } = await trainPlan(request, projectPath, revision);
     return Object.fromEntries(rows.map(({ key, request_id }) => [key.step, request_id]));
   }
   return { snapshot, saved, requests };
@@ -427,9 +420,7 @@ test('a narrowed edit in the Model view makes a document based on the shown one,
   }
   async function requests() {
     const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?revision=${revision}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const { rows } = await response.json() as StudioSavedTrainRuns;
+    const { rows } = await trainPlan(request, projectPath, revision);
     return Object.fromEntries(rows.map(({ key, request_id }) => [key.step, request_id]));
   }
 

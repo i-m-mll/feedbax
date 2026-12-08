@@ -1,11 +1,10 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Page } from '@playwright/test';
 import type {
-  StudioJobSnapshot, StudioProjectSnapshot, StudioProjectWindowMap, StudioSavedTrainRuns,
-} from '../../src/generated/studioContracts';
+  StudioJobSnapshot, StudioProjectSnapshot, StudioProjectWindowMap, } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
-import { windowMap } from './fixtures/stored';
+import { windowMap, trainPlan } from './fixtures/stored';
 import { activate, openView } from './fixtures/studioKeyboard';
 import { analyzeInputNames } from './fixtures/serviceViews';
 
@@ -44,9 +43,7 @@ test('binds lists of selections to an Evaluate subject and an Analyze dataset ro
     return await response.json() as StudioProjectSnapshot;
   }
   async function plan() {
-    const response = await request.get(runPath, { params: { revision: (await snapshot()).revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, (await snapshot()).revision)).window_map!;
   }
   async function requests(step: string) {
     return Object.fromEntries((await plan()).evaluations!.filter(({ key }) => key.step === step)

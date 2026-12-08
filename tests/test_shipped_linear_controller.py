@@ -21,6 +21,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import PlannedRun, RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.documents import editing
 from tests.support.host import job_row, token, wait_until
 from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
@@ -291,13 +292,14 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
 def test_an_evaluate_plans_over_a_model_holding_an_identity():
     bundle = load_application().bundle
     project = load_shipped_projects()["point-mass-reaching"]
-    interior = project.documents["point-mass-controller"].payload["interior"]["components"]["controller"]["interior"]
-    interior["components"]["relay"] = {"kind": "leaf", "label": "Relay", "type": "feedbax.Identity"}
-    write = interior["wires"]["write-command"]
-    interior["wires"]["relay-command"] = {
-        "source": {"owner": "component", "component": "relay", "port": "output"}, "target": write["target"],
-    }
-    write["target"] = {"owner": "component", "component": "relay", "port": "input"}
+    with editing(project, "point-mass-controller") as model:
+        interior = model["interior"]["components"]["controller"]["interior"]
+        interior["components"]["relay"] = {"kind": "leaf", "label": "Relay", "type": "feedbax.Identity"}
+        write = interior["wires"]["write-command"]
+        interior["wires"]["relay-command"] = {
+            "source": {"owner": "component", "component": "relay", "port": "output"}, "target": write["target"],
+        }
+        write["target"] = {"owner": "component", "component": "relay", "port": "input"}
     plan = compile_project(
         project, source_runs=(_EVALUATE,), components=bundle.components, functions=bundle.expression_functions,
         python_tasks=bundle.python_tasks, synthesis_methods=bundle.synthesis_methods,

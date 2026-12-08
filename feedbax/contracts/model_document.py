@@ -8,8 +8,9 @@ from typing import Annotated, Any, Literal
 from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from feedbax.contracts.acausal import AcausalPhysicalDomain, EquationsDomain
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.expression_values import SignalSpace, UnresolvedValue
+from feedbax.contracts.identity import derived_once
 from feedbax.contracts.model_address import ModelElementId, PhysicalEnd, SignalSource, SignalTarget
 from feedbax.contracts.request_identity_guard import IdentityAuthoredAlternative
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
@@ -23,7 +24,7 @@ PositivePeriod = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 FiniteNumber = Annotated[float, Field(allow_inf_nan=False)]
 
 
-class SignalType(StrictModel):
+class SignalType(SharedModel):
     base: str | None = None
     shape: tuple[int | str | None, ...] | None = None
     unit: str | None = None
@@ -43,17 +44,17 @@ ComponentRevision = Annotated[int, Field(strict=True, ge=1)]
 ComponentPortCount = Annotated[int, Field(ge=0)]
 
 
-class DelayInitialValue(StrictModel):
+class DelayInitialValue(SharedModel):
     kind: Literal["value"]
     value: Annotated[FiniteNumber | tuple[FiniteNumber, ...] | UnresolvedValue, IdentityAuthoredAlternative(UnresolvedValue)]
 
 
-class DelayInitialTask(StrictModel):
+class DelayInitialTask(SharedModel):
     kind: Literal["task"]
     variable: ModelName
 
 
-class DelayInitialWire(StrictModel):
+class DelayInitialWire(SharedModel):
     kind: Literal["wire"]
     source: SignalSource | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -65,19 +66,19 @@ def default_delay_initial_source() -> DelayInitialValue:
     return DelayInitialValue(kind="value", value=0.0)
 
 
-class DelayAttachment(StrictModel):
+class DelayAttachment(SharedModel):
     kind: Literal["delay"]
     id: ModelElementId
     delay: ModelDelay
     initial_source: ModelSignalSource = Field(default_factory=default_delay_initial_source)
 
 
-class HoldAttachment(StrictModel):
+class HoldAttachment(SharedModel):
     kind: Literal["hold"]
     id: ModelElementId
 
 
-class InterventionAttachment(StrictModel):
+class InterventionAttachment(SharedModel):
     kind: Literal["intervention"]
     id: ModelElementId
     operation: str
@@ -85,7 +86,7 @@ class InterventionAttachment(StrictModel):
     window: Window | None = None
 
 
-class ProbeAttachment(StrictModel):
+class ProbeAttachment(SharedModel):
     kind: Literal["probe"]
     id: ModelElementId
     name: ModelName
@@ -99,18 +100,18 @@ SourceAttachment = Annotated[
 ]
 
 
-class InputDefault(StrictModel):
+class InputDefault(SharedModel):
     value: JsonValue
 
 
-class SignalInput(StrictModel):
+class SignalInput(SharedModel):
     id: ModelElementId
     name: ModelName
     type: SignalType
     default: InputDefault | None = None
 
 
-class SignalOutput(StrictModel):
+class SignalOutput(SharedModel):
     id: ModelElementId
     name: ModelName
     type: SignalType
@@ -119,13 +120,13 @@ class SignalOutput(StrictModel):
 PhysicalPortType = Literal[EquationsDomain, "frame"]
 
 
-class PhysicalPort(StrictModel):
+class PhysicalPort(SharedModel):
     id: ModelElementId
     name: ModelName
     type: PhysicalPortType
 
 
-class ModelPorts(StrictModel):
+class ModelPorts(SharedModel):
     inputs: tuple[SignalInput, ...] = ()
     outputs: tuple[SignalOutput, ...] = ()
     physical: tuple[PhysicalPort, ...] = ()
@@ -136,18 +137,18 @@ class ModelPorts(StrictModel):
         return self
 
 
-class ModelPortAttachments(StrictModel):
+class ModelPortAttachments(SharedModel):
     sources: dict[ModelElementId, tuple[SourceAttachment, ...]] = Field(default_factory=dict)
     sinks: dict[ModelElementId, tuple[ProbeAttachment, ...]] = Field(default_factory=dict)
 
 
-class ModelWire(StrictModel):
+class ModelWire(SharedModel):
     source: SignalSource
     target: SignalTarget
     attachments: tuple[WireAttachment, ...] = ()
 
 
-class ModelPhysicalConnection(StrictModel):
+class ModelPhysicalConnection(SharedModel):
     a: PhysicalEnd
     b: PhysicalEnd
 
@@ -157,7 +158,7 @@ type MemberExposed = Annotated[bool, Field(
 )]
 
 
-class LeafComponent(StrictModel):
+class LeafComponent(SharedModel):
     kind: Literal["leaf"]
     name: ModelName
     type: ModelName
@@ -168,7 +169,7 @@ class LeafComponent(StrictModel):
     exposed: MemberExposed = False
 
 
-class CompositeComponent(StrictModel):
+class CompositeComponent(SharedModel):
     kind: Literal["composite"]
     name: ModelName
     ports: ModelPorts
@@ -186,7 +187,7 @@ class CompositeComponent(StrictModel):
 ModelComponent = Annotated[LeafComponent | CompositeComponent, Field(discriminator="kind")]
 
 
-class ModelInterior(StrictModel):
+class ModelInterior(SharedModel):
     components: dict[ModelElementId, ModelComponent] = Field(default_factory=dict)
     wires: dict[ModelElementId, ModelWire] = Field(default_factory=dict)
     attachments: ModelPortAttachments = Field(default_factory=ModelPortAttachments)
@@ -221,11 +222,11 @@ class PhysicalInterior(ModelInterior):
         return "mechanics"
 
 
-class ModelWorld(StrictModel):
+class ModelWorld(SharedModel):
     gravity: tuple[FiniteNumber, FiniteNumber, FiniteNumber]
 
 
-class ModelDocument(StrictModel):
+class ModelDocument(SharedModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     schema_version: Literal[MODEL_DOCUMENT_SCHEMA_VERSION] = MODEL_DOCUMENT_SCHEMA_VERSION
@@ -239,6 +240,7 @@ class ModelDocument(StrictModel):
         validate_cross_field_refinements("ModelDocument", self)
         return self
 
+    @derived_once
     def with_keyed_root_ports(self) -> ModelDocument:
         """Use stable port keys for the external names of a managed graph."""
         updated = {}

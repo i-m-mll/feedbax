@@ -43,7 +43,7 @@ def project_member[ModelT: BaseModel](
         if name in source.model_fields_set or field.is_required() or field.default_factory_takes_validated_data:
             authored = True
         else:
-            default = field.get_default(call_default_factory=True)
+            default = field.default if field.default_factory is None else field.default_factory()  # type: ignore[call-arg]
             authored = type(value) is not type(default) or value != default
         if authored:
             values[name] = transforms[name](value) if name in transforms else value

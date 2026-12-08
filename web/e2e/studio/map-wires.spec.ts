@@ -8,13 +8,22 @@ import { storedStep } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-/** Clicks a wire near its reader's end, where no other wire crosses it, with `button`. */
+/** Clicks a wire near its reader's end, where no other wire crosses it, with `button`, once the map has drawn the saved plan and its cards have stopped moving. */
 async function clickWire(wire: Locator, button: 'left' | 'right' = 'left') {
-  const point = await wire.evaluate((path: SVGPathElement) => {
-    const { x, y } = path.getPointAtLength(path.getTotalLength() * 0.9).matrixTransform(path.getScreenCTM()!);
-    return { x, y };
-  });
-  await wire.page().mouse.click(point.x, point.y, { button });
+  const page = wire.page();
+  await expect(page.getByRole('region', { name: 'Pipeline Map', exact: true }).last()).not.toHaveAttribute('aria-busy', 'true');
+  const at = () => wire.evaluate((path: SVGPathElement) => new Promise<{ x: number; y: number }>((resolve) =>
+    requestAnimationFrame(() => {
+      const { x, y } = path.getPointAtLength(path.getTotalLength() * 0.9).matrixTransform(path.getScreenCTM()!);
+      resolve({ x, y });
+    })));
+  let point = await at();
+  await expect.poll(async () => {
+    const prior = point;
+    point = await at();
+    return prior.x === point.x && prior.y === point.y;
+  }).toBe(true);
+  await page.mouse.click(point.x, point.y, { button });
 }
 
 /** Drags a wire from a card's output handle to another card, once the map draws the saved revision's plan. */

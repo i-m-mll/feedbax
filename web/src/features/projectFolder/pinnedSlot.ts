@@ -49,7 +49,7 @@ export function usePinnedSubject({ editor, plan, shown, variant, pin, selectedSt
   const scoredBy = authored?.kind === 'evaluate' ? evaluateSubject(authored) : undefined;
   const trialStep = step?.kind === 'train' || step?.kind === 'synthesize' || step?.kind === 'evaluate';
   const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, namedRun, clocked && trialStep && namedRow?.resolved !== false,
-    false, () => undefined, async () => false, async () => undefined);
+    undefined, () => undefined, async () => false, async () => undefined);
   const offered = step ? viewOffer({
     step, trainingForm: false, planRead: planHolds(shown, step.id), run: !namedRow ? 'none' : namedRow.resolved === false ? 'unresolved' : 'resolved',
     objective: authored?.kind !== 'evaluate' || scoredBy?.kind === 'steps' || scoredBy?.kind === 'document' && !!scoredBy.objective,

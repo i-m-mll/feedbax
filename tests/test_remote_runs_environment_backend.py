@@ -36,6 +36,7 @@ from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services.remote_runs import StudioRemoteRuns, StudioVenue, StudioVenueQuote
 from tests.support import external_method_witness
+from tests.support.checked_runs import checked_train_runs
 from tests.support.git_fixtures import run_fixture_git
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import private_host as host_fixture, until_exists, wait_until
@@ -160,7 +161,13 @@ def _project_backend(root: Path, interpreter: Path, environment: Path, location:
             with browser.open(request, timeout=HANG_SECONDS) as response:
                 return response.status, (json.loads(data) if (data := response.read()) else None)
 
-        yield call
+        def checked(revision: str) -> dict:
+            return checked_train_runs(
+                lambda path: browser.open(Request(f"{origin}/api{path}", headers={"Origin": origin}), timeout=HANG_SECONDS),
+                location.project_id, revision,
+            )
+
+        yield call, checked
     finally:
         end_group(process)
 
@@ -228,10 +235,10 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
     rsyncs = lambda: transfer.rsync_calls()  # noqa: E731
     try:
         with _owner(app, address):
-            with _project_backend(backend, interpreter, repository, location, address) as call:
+            with _project_backend(backend, interpreter, repository, location, address) as (call, checked):
                 _, read = call(f"/projects/{location.project_id}")
                 revision = read["revision"]
-                _, plan = call(f"/projects/{location.project_id}/train-runs?revision={revision}&window_map=true")
+                plan = checked(revision)
                 keys = [row["key"] for row in plan["window_map"]["rows"] if row["key"]["step"] in ("train", "second")]
                 assert len(keys) == 2
                 _, quote = call(f"/projects/{location.project_id}/train-runs/quote", {
@@ -255,8 +262,7 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
                 rows = {row["stage_id"]: row for row in wait_until(running)}
                 machine = next(item for item in _owner_get(address, "/api/sessions") if item["id"] == quote["id"])
                 assert set(machine["job_ids"]) == {row["job_id"] for row in rows.values()}
-                _, window = call(f"/projects/{location.project_id}/train-runs?revision={revision}&window_map=true")
-                shown = {row["key"]["step"]: row["status"] for row in window["window_map"]["rows"] if row["key"] in keys}
+                shown = {row["key"]["step"]: row["status"] for row in checked(revision)["window_map"]["rows"] if row["key"] in keys}
                 assert shown.keys() == {"train", "second"} and set(shown.values()) <= live, shown
 
                 stopped = rows["second"]["job_id"]
@@ -272,15 +278,14 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
             assert not host.jobs(job_id=trained)
             transfers = len(rsyncs())
 
-            with _project_backend(backend, interpreter, repository, location, address) as call:
+            with _project_backend(backend, interpreter, repository, location, address) as (call, checked):
                 (mirrored,) = wait_until(lambda: host.jobs(job_id=trained))
                 assert mirrored["state"] == "succeeded"
                 assert Path(mirrored["data"]["runtime"]) == interpreter
                 assert len(rsyncs()) == transfers
 
                 def result_shown():
-                    _, window = call(f"/projects/{location.project_id}/train-runs?revision={revision}&window_map=true")
-                    statuses = {row["key"]["step"]: row["status"] for row in window["window_map"]["rows"] if row["key"] in keys}
+                    statuses = {row["key"]["step"]: row["status"] for row in checked(revision)["window_map"]["rows"] if row["key"] in keys}
                     return statuses if statuses.get("train") == "succeeded" else None
 
                 wait_until(result_shown)

@@ -203,14 +203,14 @@ def same_typed_value(left: Any, right: Any) -> bool:
             if not same_typed_value(getattr(left, name), getattr(right, name)):
                 return False
         return True
-    if value_type is dict:
+    if isinstance(left, dict):
         if left.keys() != right.keys():
             return False
         for key, value in left.items():
             if type(key) is not str or not same_typed_value(value, right[key]):
                 return False
         return True
-    if value_type is list or value_type is tuple:
+    if isinstance(left, (list, tuple)):
         if len(left) != len(right):
             return False
         for a, b in zip(left, right):

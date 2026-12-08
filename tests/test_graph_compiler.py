@@ -131,19 +131,20 @@ def test_compile_graph_is_deterministic_and_records_runtime_key_order() -> None:
 def test_compile_rejects_competing_drivers_before_realization(
     driver, competing_owners, path, occupied_by
 ):
-    graph = _document().graph
+    raw = _document().graph.model_dump(mode="json")
     if driver == "wire":
-        graph.nodes["second"] = graph.nodes["source"].model_copy(update={"params": {"value": 5.0}})
-        graph.wires.append(graph.wires[0].model_copy(update={"source_node": "second"}))
+        raw["nodes"]["second"] = raw["nodes"]["source"] | {"params": {"value": 5.0}}
+        raw["wires"].append(raw["wires"][0] | {"source_node": "second"})
     elif driver == "repeated_wire":
-        graph.wires.append(graph.wires[0])
+        raw["wires"].append(raw["wires"][0])
     else:
-        graph.input_ports.append("command")
-        graph.input_bindings["command"] = ("gain", "input")
+        raw["input_ports"].append("command")
+        raw["input_bindings"]["command"] = ("gain", "input")
         if driver == "two_bindings":
-            graph.wires.clear()
-            graph.input_ports.append("override")
-            graph.input_bindings["override"] = ("gain", "input")
+            raw["wires"].clear()
+            raw["input_ports"].append("override")
+            raw["input_bindings"]["override"] = ("gain", "input")
+    graph = GraphSpec.model_validate(raw)
 
     with pytest.raises(GraphCompilationError) as caught:
         compile_graph(GraphDocument(graph=graph), ComponentRegistry())

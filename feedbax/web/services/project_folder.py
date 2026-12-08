@@ -14,6 +14,7 @@ from secrets import token_bytes
 from threading import Lock
 from typing import TYPE_CHECKING
 
+from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.model_address import ModelAddress
@@ -80,15 +81,18 @@ class ProjectFolderService(ProjectFolder):
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
         opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
+        compile_cache: Path | None = None,
     ) -> None:
         super().__init__(
             root, operations=operations, components=components, functions=functions,
             python_tasks=python_tasks, figure_templates=figure_templates, training_methods=training_methods,
             synthesis_methods=synthesis_methods,
-            load_examples=load_examples, packages=packages,
+            load_examples=load_examples, packages=packages, compile_cache=compile_cache,
         )
         self._model_undo_key = token_bytes(32)
         self.trial_views = TrialViews()
+        self.step_events = PlanStepEvents()
+        """Each compiled step's share of its plan structure, for the event connections."""
         self._task_choice_problems: OrderedDict[tuple[object, ...], tuple[Problem, ...]] = OrderedDict()
         self._task_choice_lock = Lock()
         self._opened_location = opened_location
@@ -213,7 +217,9 @@ class ProjectFolderService(ProjectFolder):
                     if body.evaluate_scope is not None:
                         raise ProjectFolderInvalid("Choose an Evaluate run for this Model selection.")
                     key = RunKey(run.variant, run.step, run.row)
-                    plan = self.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+                    plan = self.read_plan(
+                        project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
+                    ).plan
                     if body.rows or body.axes:
                         selection_scope(snapshot.project, plan, key, tuple(body.rows), body.axes or None)
                     definition = plan.selected_definitions.get(key)
