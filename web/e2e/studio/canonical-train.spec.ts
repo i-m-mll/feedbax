@@ -120,7 +120,7 @@ test('Mounted saved Train runs a canonical successor through Jobs', { tag: '@job
   const finished = current.rows.find(({ key }) => key.step === 'train')!;
   expect(finished.request_id).toBe(original.request_id);
   expect(finished.attempts).toEqual([expect.objectContaining({
-    job_id: job, status: 'succeeded', progress: { completed_updates: 2, total_updates: 2 },
+    job_id: job, status: 'succeeded', progress: { fraction: 1, completed: 2, total: 2 },
     successful_receipt: expect.objectContaining({ manifest_sha256: expect.any(String) }),
   })]);
 
@@ -487,7 +487,7 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
     expect(compiled.window_map?.edges).toContainEqual({ from_key: producer.key, to_key: row.key });
     expect(row.attempts).toEqual([expect.objectContaining({
       job_id: jobFor(successors, row.key),
-      progress: { completed_updates: 6, total_updates: 6 },
+      progress: { fraction: 1, completed: 6, total: 6 },
       checkpoint_source: {
         job_id: jobFor(prefix, producer.key), request_id: producer.request_id, completed_updates: 2,
       },

@@ -143,7 +143,7 @@ test('Machine approval reviews the saved selection and collects the remote resul
   const events = (await retained.json() as StudioJobEventHistory).events;
   expect(events.map(({ cursor }) => cursor)).toEqual([...new Set(events.map(({ cursor }) => cursor))].sort((a, b) => a - b));
   expect(events.some(({ job_id, kind, data }) =>
-    job_id === attempt.job_id && kind === 'progress' && data.completed_updates === 2)).toBe(true);
+    job_id === attempt.job_id && kind === 'progress' && data.completed === 2)).toBe(true);
   expect(events.every(({ venue }) => venue?.stream_id === source!.stream_id)).toBe(true);
   await page.reload();
   await mapStep(page, 'train').click();

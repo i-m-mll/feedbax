@@ -57,7 +57,7 @@ from feedbax.contracts.acausal import (
 )
 from feedbax.contracts.artifact_custody import ContentObjectRef, PortableContentObjectRef, StoreTransferProgress
 from feedbax.contracts.execution_target import (
-    CloseWhenIdle, ExecutionTargets, HostRuntime, KeepOpen, LocalTarget, LocalTargetProfile, OffTarget, OpeningObservation, ReadyTarget, VenueObservation,
+    CloseWhenIdle, ExecutionTargets, HostRuntime, KeepOpen, RunMemory, RunMemoryChange, LocalTarget, LocalTargetProfile, OffTarget, OpeningObservation, ReadyTarget, VenueObservation,
     SessionTarget, SessionTargetProfile, TargetOption, TargetRealization, UnreachableTarget,
     NoAccountTarget,
 )
@@ -559,7 +559,7 @@ NONE_TYPE = type(None)
 
 
 JOB_MODELS = (
-    KeepOpen, CloseWhenIdle, HostRuntime, LocalTargetProfile, SessionTargetProfile, LocalTarget, TargetRealization, SessionTarget,
+    KeepOpen, CloseWhenIdle, HostRuntime, RunMemory, RunMemoryChange, LocalTargetProfile, SessionTargetProfile, LocalTarget, TargetRealization, SessionTarget,
     ReadyTarget, OffTarget, UnreachableTarget, NoAccountTarget, TargetOption, ExecutionTargets, VenueObservation, OpeningObservation,
     JobError,
     JobOutcome,

@@ -34,6 +34,7 @@ from feedbax.persistence.completion import (
     train_source_slots, verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions
+from feedbax.host import memory
 from feedbax.host.plan_history import advance_plan, plan_ref_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
 from feedbax.host.records import TerminalReuse
@@ -122,6 +123,20 @@ CREATE TABLE IF NOT EXISTS policy (
     capacity INTEGER NOT NULL CHECK (capacity > 0)
 );
 INSERT OR IGNORE INTO policy VALUES ('compute', 4), ('light', 1);
+CREATE TABLE IF NOT EXISTS memory_limit (
+    singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    bytes INTEGER NOT NULL CHECK (bytes > 0)
+);
+CREATE TABLE IF NOT EXISTS memory_claims (
+    asked INTEGER PRIMARY KEY AUTOINCREMENT,
+    job TEXT NOT NULL UNIQUE REFERENCES jobs(id),
+    delivery INTEGER NOT NULL,
+    claim INTEGER NOT NULL,
+    need INTEGER NOT NULL,
+    least INTEGER NOT NULL,
+    device_limit INTEGER,
+    granted INTEGER
+);
 """
 
 LIVE = "('queued','assigned','running','stopping')"
@@ -213,7 +228,7 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
         progress = json.loads(attempt["progress"] or "{}")
         latest = json.loads(attempt["checkpoint"] or "{}")
         published = max(published, latest.get("completed_updates", -1))
-        completed = max(published, progress.get("completed_updates", 0))
+        completed = max(published, progress.get("completed", 0))
     payload = json.loads(attempt["launch"])["payload"]
     spec = DocumentTrainingRequestSpec.model_validate(payload["spec"])
     saved = set(spec.saved_updates(payload.get("checkpoint_catalog", ())))
@@ -239,6 +254,7 @@ class Store:
         self.db.executescript(SCHEMA + live_evaluate.SCHEMA + DEFERRED_REUSE_SCHEMA)
         self._upgrade_job_keys()
         self._upgrade_train_entries()
+        self._upgrade_progress()
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -252,6 +268,23 @@ class Store:
         self.event_head = self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[
             0
         ]
+
+    def _upgrade_progress(self) -> None:
+        """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
+        def old(column: str) -> str:
+            return f"json_type({column}, '$.completed_updates') IS NOT NULL AND json_type({column}, '$.fraction') IS NULL"
+
+        def rewritten(column: str) -> str:
+            done, total = f"json_extract({column}, '$.completed_updates')", f"json_extract({column}, '$.total_updates')"
+            return f"""json_set(json_remove({column}, '$.completed_updates', '$.total_updates'),
+                '$.fraction', CASE WHEN {total} > 0 THEN min(1.0, 1.0 * {done} / {total}) ELSE 0.0 END,
+                '$.completed', {done}, '$.total', {total})"""
+
+        if self.db.execute(f"SELECT 1 FROM jobs WHERE {old('progress')} LIMIT 1").fetchone() is None:
+            return
+        with self.db:
+            self.db.execute(f"UPDATE jobs SET progress={rewritten('progress')} WHERE {old('progress')}")
+            self.db.execute(f"UPDATE events SET data={rewritten('data')} WHERE kind='progress' AND {old('data')}")
 
     def _upgrade_train_entries(self) -> None:
         if "train_entry" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
@@ -384,6 +417,13 @@ class Store:
             data = {}
         elif kind in ("progress", "phase"):
             self.db.execute(f"UPDATE jobs SET {kind}=? WHERE id=?", (dump(data), job_id))
+        elif kind == memory.CLAIM_EVENT:
+            self.db.execute("DELETE FROM memory_claims WHERE job=?", (job_id,))
+            self.db.execute(
+                """INSERT INTO memory_claims(job, delivery, claim, need, least, device_limit)
+                   SELECT id, delivery, ?, ?, ?, ? FROM jobs WHERE id=?""",
+                (data["claim"], data["need"], data["least"], data.get("device_limit"), job_id),
+            )
         elif kind == "publication":
             if self.get(job_id)["state"] in TERMINAL_STATES:
                 return
@@ -2178,6 +2218,45 @@ class Store:
                     raise HostError("invalid_request", "Slot capacity must be from 1 to 64.")
                 self.db.execute("UPDATE policy SET capacity=? WHERE slot=?", (value, slot))
         return dict(self.db.execute("SELECT slot, capacity FROM policy"))
+
+    def memory(self, *, limit: int | None = None, default: bool = False) -> dict[str, int]:
+        """The bytes runs on this Host may use, after setting them to `limit` or, with `default`, back to the
+        default; with the default and the machine's memory."""
+        if limit is not None and (type(limit) is not int or limit <= 0 or default):
+            raise HostError("invalid_request", "Memory for runs must be a positive number of bytes.")
+        with self.db:
+            if default:
+                self.db.execute("DELETE FROM memory_limit")
+            elif limit is not None:
+                self.db.execute("INSERT OR REPLACE INTO memory_limit VALUES (1, ?)", (limit,))
+        chosen = self.memory_limit()
+        fallback = memory.default_limit()
+        return {
+            "limit": fallback if chosen is None else chosen, "default": fallback, "total": memory.machine_bytes(),
+        }
+
+    def memory_limit(self) -> int | None:
+        row = self.db.execute("SELECT bytes FROM memory_limit").fetchone()
+        return None if row is None else row[0]
+
+    def memory_claims(self) -> list[sqlite3.Row]:
+        """The claims of live attempts, in the order they were asked; a claim of an ended attempt is released."""
+        rows = self.db.execute(
+            f"""SELECT memory_claims.*, jobs.state IN {ACTIVE} AND jobs.delivery=memory_claims.delivery AS live
+                FROM memory_claims LEFT JOIN jobs ON jobs.id=memory_claims.job ORDER BY asked"""
+        ).fetchall()
+        if released := [(row["job"],) for row in rows if not row["live"]]:
+            with self.db:
+                self.db.executemany("DELETE FROM memory_claims WHERE job=?", released)
+        return [row for row in rows if row["live"]]
+
+    def answer_claim(self, job_id: str, granted: int | None) -> None:
+        """Record a grant, or with None drop a refused claim."""
+        with self.db:
+            if granted is None:
+                self.db.execute("DELETE FROM memory_claims WHERE job=?", (job_id,))
+            else:
+                self.db.execute("UPDATE memory_claims SET granted=? WHERE job=?", (granted, job_id))
 
     def stop(self, job_ids: list[str], mode: str, *, service: bool = False) -> list[dict]:
         if mode not in ("checkpoint", "force") and not (service and mode == "interrupt"):

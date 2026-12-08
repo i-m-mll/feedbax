@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
@@ -69,9 +69,12 @@ from feedbax.persistence.canonical_evaluate import (
 from feedbax.persistence.model_input import read_synthesized_model
 from feedbax.contracts.rollout import CannotRun
 from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_input_driver
-from feedbax.host.training_worker import _Events, _Result, _error
+from feedbax.contracts.live_evaluate import block_sizes, block_slot
+from feedbax.host import progress
+from feedbax.host.io import append
+from feedbax.host.training_worker import MemoryRefused, _Events, _Result, _error
 from feedbax.host.job_completion import read_host_completion_binding
-from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables, drive_replicas
+from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables
 from feedbax.validity.recording import numerical_work, record_computation, set_execution_prefix
 
 
@@ -89,7 +92,8 @@ if TYPE_CHECKING:
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.training.evaluation_variant import EvaluationVariant
     from feedbax.host.model_checkpoint import SemanticModelSlot
-    from feedbax.host.rollout_scoring import LoweredRollout, RolloutKernel, RolloutScorer
+    from feedbax.host.rollout_scoring import RolloutKernel, RolloutScorer
+    from feedbax.mapped_call import Admission
 
 
 @dataclass(frozen=True)
@@ -535,42 +539,73 @@ def _kept_observations(
     )
 
 
-def _lower_rollouts[T](
-    prepared: PreparedRollout, stopped: Callable[[], bool], *,
-    consume: Callable[[Graph, LoweredRollout], T], kernel: RolloutKernel | None = None,
-) -> tuple[T, ...] | None:
-    replicas = prepared.replicas or (("0", prepared.graph),)
-    if kernel is None:
-        with numerical_work():
-            kernel = prepared.scorer.kernel(capture_state=prepared.layout.capture)
-    coordinate = prepared.member.coordinate if isinstance(prepared.member, ResolvedRolloutMember) else None
+def _record_rollouts(
+    prepared: PreparedRollout, computation: EvaluationComputation, block: Mapping[str, int] | None,
+) -> None:
+    """Record, without compiling or running them, the calls of a rollout run in blocks of `block` elements of each
+    dimension, or whole."""
+    from feedbax.mapped_call import prepare
 
-    def lower(slot, graph, seed):
-        with numerical_work():
-            lowered = kernel.lower(graph, slot=slot, seed=seed)
-        return consume(graph, lowered)
-
-    return drive_replicas(coordinate, replicas, seed=prepared.scorer.seed, call=lower, stopped=stopped)
+    kernel = prepared.scorer.kernel(capture_state=prepared.layout.capture)
+    with numerical_work():
+        call = kernel.call(_replica_graphs(prepared))
+        mapped = prepare(call)
+        static = kernel.static(call)
+        coordinate = _coordinate(prepared)
+        reads = []
+        for planned in mapped.blocks(block or mapped.sizes):
+            computation.observe(coordinate, planned, static)
+            reads.append(block_slot(coordinate, planned.elements))
+        computation.observe_reductions(coordinate, mapped, tuple(reads))
 
 
 def _rollouts(
     prepared: PreparedRollout, params: RolloutParameters, stopped: Callable[[], bool],
     *, update_axis: str | None, computation: EvaluationComputation, executables: RolloutExecutables,
-    kernel: RolloutKernel | None = None,
+    kernel: RolloutKernel | None = None, admission: Admission | None = None,
 ):
-    def run(graph: Graph, lowered: LoweredRollout):
-        with numerical_work():
-            evaluated = executables.run(lowered)
-        if stopped():
-            return None
-        computation.observe(lowered)
-        computation.observe_output(lowered.slot, evaluated)
-        return _replica_product(prepared, graph, evaluated, params, update_axis)
+    """Evaluate every replicate and trial of one checkpoint in as few calls as `admission`'s memory allows, or in one
+    call when there is no admission; None when stopped."""
+    from feedbax.mapped_call import Ran, Refused, prepare
 
-    results = _lower_rollouts(prepared, stopped, consume=run, kernel=kernel)
-    if results is None or any(result is None for result in results):
+    if kernel is None:
+        kernel = prepared.scorer.kernel(capture_state=prepared.layout.capture)
+    graphs = _replica_graphs(prepared)
+    coordinate = _coordinate(prepared)
+    reads = []
+    with numerical_work():
+        call = kernel.call(graphs)
+        mapped = prepare(call, compile=executables.compile)
+        static = kernel.static(call)
+
+        def observe(block):
+            computation.observe(coordinate, block, static)
+            reads.append(block_slot(coordinate, block.elements))
+
+        ran = (
+            admission.run(mapped, observe=observe, stopped=stopped) if admission is not None
+            else mapped.run(mapped.need, observe=observe, stopped=stopped)
+        )
+    if isinstance(ran, Refused):
+        raise MemoryRefused(ran)
+    if not isinstance(ran, Ran) or stopped():
         return None
+    computation.observe_reductions(coordinate, mapped, tuple(reads))
+    if admission is not None:
+        append(current_delivery().event_log, "memory_use", {"predicted": ran.predicted, "measured": ran.measured})
+    results = tuple(
+        _replica_product(prepared, graph, evaluated, params, update_axis)
+        for graph, evaluated in zip(graphs, kernel.evaluations(ran, len(graphs)), strict=True)
+    )
     return _rollout_product(prepared, results, update_axis)
+
+
+def _replica_graphs(prepared: PreparedRollout) -> tuple[Graph, ...]:
+    return tuple(graph for _, graph in prepared.replicas) or (prepared.graph,)
+
+
+def _coordinate(prepared: PreparedRollout) -> int | None:
+    return prepared.member.coordinate if isinstance(prepared.member, ResolvedRolloutMember) else None
 
 
 def _replica_product(prepared, graph, evaluated, params, update_axis):
@@ -655,39 +690,44 @@ def _series_dataset(
                 raise ValueError("Live Evaluate point differs from its settled checkpoint binding.")
             points[point.checkpoint.completed_updates] = point
 
-    datasets, summaries, resolved_members, objectives = [], [], [], set()
-    executables = RolloutExecutables()
-    for coordinate, prepare in members:
-        if stop.exists():
-            return None
-        with numerical_work():
-            prepared = prepare()
-        delivery = points.get(coordinate)
-        if delivery is not None and isinstance(point := delivery.result, ScoredEvaluationPoint):
-            from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
+    from feedbax.mapped_call import Admission
 
-            if point.member != prepared.member or point.objective != prepared.objective:
-                raise ValueError("Live Evaluate point differs from its resolved scientific binding.")
-            evidence = read_live_evaluation_evidence(store, delivery)
-            recorded = evidence.trace.computation or evidence.trace.computation_unavailable
-            assert recorded is not None
-            computation.inherit(recorded)
-            set_execution_prefix(point.evidence)
-            dataset, summary = _scored_product(opened, store, point, coordinate, params)
-            member, objective = point.member, point.objective
-        else:
-            result = _rollouts(
-                prepared, params, stop.exists, update_axis=update_axis,
-                computation=computation, executables=executables,
-            )
-            if result is None:
+    datasets, summaries, resolved_members, objectives = [], [], [], set()
+    executables, admission = RolloutExecutables(), Admission()
+    with progress.counting(len(members)) if len(members) > 1 else nullcontext() as checkpoints:
+        for coordinate, prepare in members:
+            if stop.exists():
                 return None
-            dataset, summary, member, objective = result
-        datasets.append(dataset)
-        if summary is not None:
-            summaries.append(summary)
-        resolved_members.append(member)
-        objectives.add(objective)
+            with numerical_work():
+                prepared = prepare()
+            delivery = points.get(coordinate)
+            if delivery is not None and isinstance(point := delivery.result, ScoredEvaluationPoint):
+                from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
+
+                if point.member != prepared.member or point.objective != prepared.objective:
+                    raise ValueError("Live Evaluate point differs from its resolved scientific binding.")
+                evidence = read_live_evaluation_evidence(store, delivery)
+                recorded = evidence.trace.computation or evidence.trace.computation_unavailable
+                assert recorded is not None
+                computation.inherit(recorded)
+                set_execution_prefix(point.evidence)
+                dataset, summary = _scored_product(opened, store, point, coordinate, params)
+                member, objective = point.member, point.objective
+            else:
+                result = _rollouts(
+                    prepared, params, stop.exists, update_axis=update_axis,
+                    computation=computation, executables=executables, admission=admission,
+                )
+                if result is None:
+                    return None
+                dataset, summary, member, objective = result
+            datasets.append(dataset)
+            if summary is not None:
+                summaries.append(summary)
+            resolved_members.append(member)
+            objectives.add(objective)
+            if checkpoints is not None:
+                checkpoints.advance()
     if stop.exists():
         return None
     return _series_product(datasets, summaries, resolved_members, objectives, params, update_axis)
@@ -775,7 +815,7 @@ def _replay_preparations(
 
 def check_evaluate(replay: ResultReplay) -> ValidityCheckEvidence:
     """Re-lower the successful receipt's exact frozen rollout inputs."""
-    from feedbax.contracts.computation_validity import ComputationDifferent, ComputationUnconfirmable
+    from feedbax.contracts.computation_validity import ComputationDifferent, ComputationTrace, ComputationUnconfirmable
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.evidence import read_result_evidence
@@ -792,7 +832,10 @@ def check_evaluate(replay: ResultReplay) -> ValidityCheckEvidence:
         present = EvaluationComputation()
         try:
             for prepared in _replay_preparations(receipt, store):
-                _lower_rollouts(prepared, lambda: False, consume=lambda _, call: present.observe(call))
+                _record_rollouts(
+                    prepared, present,
+                    block_sizes(former, _coordinate(prepared)) if isinstance(former, ComputationTrace) else None,
+                )
         except CannotRun as error:
             code = CheckOutcome(outcome="different", detail=str(error))
         except UnrecordableArguments as error:

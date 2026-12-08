@@ -5,6 +5,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from feedbax.analysis.operations import computed
 from feedbax.analysis.operation_inputs import sample_operation_task
 from feedbax.application.composition import load_application
 from feedbax.builtins.dynamics_operations import FixedPointParameters, fixed_points
@@ -165,9 +166,9 @@ def test_equilibrium_operations_remove_model_noise_from_the_candidates_and_the_m
             assert isinstance(pair, PreparedTrialExecution), pair
             model = pair.executable.graph
             task = sample_operation_task(pair, seed=seed)
-            roots = fixed_points(model, task, FixedPointParameters(
+            roots = computed(fixed_points(model, task, FixedPointParameters(
                 transition=4, seed=seed, loss_tolerance=1e-12,
-            ))
+            )))
             assert roots.data("accepted")[0, 0]
             linear = linearize_fixed_points(model, task, roots, LinearizeFixedPointsParameters(
                 inputs=(_port("inputs", "command", "input"),),
@@ -257,7 +258,7 @@ def test_linearization_dataset_preserves_the_closed_loop_and_objective_weights()
     with jax.enable_x64(True):
         pairing = _pair(True, objective=objective)
         assert isinstance(pairing, PreparedTrialExecution), pairing
-        product = analyze_linearize(pairing.executable.graph, sample_operation_task(pairing), params)
+        product = computed(analyze_linearize(pairing.executable.graph, sample_operation_task(pairing), params))
 
     transition = np.zeros((16, 16))
     transition[:4, :4] = A

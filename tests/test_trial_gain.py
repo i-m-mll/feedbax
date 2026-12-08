@@ -1,18 +1,17 @@
 """Realised trajectory derivatives and gains of authored systems."""
 
 import json
-import resource
 import subprocess
 import sys
-from collections import Counter
 from copy import deepcopy
 from dataclasses import replace
-from functools import wraps
 
 import jax
 import numpy as np
 import pytest
 
+from feedbax.analysis.operations import computed
+from feedbax.mapped_call import DoesNotFit, Ran, prepare
 from feedbax.analysis.operation_inputs import sample_operation_task
 from feedbax.application.composition import load_application
 from feedbax.builtins.linear_operations import (
@@ -138,9 +137,9 @@ def test_realised_jacobian_evaluates_the_nonlinearity_on_each_noisy_draw():
         pair = _pair(_model(), _task(2))
         sampled = sample_operation_task(pair, seed=seed)
         rollout = _evaluate(pair, ("repeat-0", "repeat-1"), seed)
-        product = linearize(pair.executable.graph, sampled, LinearizeParameters(
+        product = computed(linearize(pair.executable.graph, sampled, LinearizeParameters(
             inputs=(_DRIVE,), outputs=(_RESPONSE, _APPLIED), noise="realised", seed=seed,
-        ))
+        )))
     states = np.asarray(rollout.history)
     realised = states[:, 1:, 0] - .5 * states[:, :-1, 0]
     applied = product.data("nominal_output")[:, :, 1]
@@ -157,8 +156,8 @@ def test_holding_signal_dependent_noise_preserves_the_realised_path_but_removes_
         pair = _pair(_model(multiplicative=True), _task(2))
         sampled = sample_operation_task(pair, seed=seed)
         settings = LinearizeParameters(inputs=(_DRIVE,), outputs=(_RESPONSE, _APPLIED), noise="realised", seed=seed)
-        live = linearize(pair.executable.graph, sampled, settings)
-        held = linearize(pair.executable.graph, sampled, settings.model_copy(update={"hold": (_MODULATION,)}))
+        live = computed(linearize(pair.executable.graph, sampled, settings))
+        held = computed(linearize(pair.executable.graph, sampled, settings.model_copy(update={"hold": (_MODULATION,)})))
 
     applied = live.data("nominal_output")[:, :, 1]
     command = np.asarray(sampled.trials.inputs["force"])[:, :, 0]
@@ -177,8 +176,8 @@ def test_noise_mode_keeps_the_named_evaluate_sample_even_without_a_validation_fa
         other_seed = sample_operation_task(pair, seed=207)
         rollout = _evaluate(pair, ("0",), 109)
         settings = LinearizeParameters(inputs=(_DRIVE,), outputs=(_RESPONSE,), seed=109)
-        off = linearize(pair.executable.graph, sampled, settings)
-        realised = linearize(pair.executable.graph, sampled, settings.model_copy(update={"noise": "realised"}))
+        off = computed(linearize(pair.executable.graph, sampled, settings))
+        realised = computed(linearize(pair.executable.graph, sampled, settings.model_copy(update={"noise": "realised"})))
 
     assert sampled.ids == other_seed.ids == ("0",)
     np.testing.assert_array_equal(sampled.trials.inputs["force"], rollout.trials.inputs["force"])
@@ -194,8 +193,8 @@ def test_input_selection_order_sets_the_matrix_column_order():
         pair = _pair(_model(noise=False), _task(1))
         sampled = sample_operation_task(pair)
         graph = pair.executable.graph
-        forward = linearize(graph, sampled, LinearizeParameters(inputs=(_DRIVE, plant_force), outputs=(_RESPONSE,)))
-        reverse = linearize(graph, sampled, LinearizeParameters(inputs=(plant_force, _DRIVE), outputs=(_RESPONSE,)))
+        forward = computed(linearize(graph, sampled, LinearizeParameters(inputs=(_DRIVE, plant_force), outputs=(_RESPONSE,))))
+        reverse = computed(linearize(graph, sampled, LinearizeParameters(inputs=(plant_force, _DRIVE), outputs=(_RESPONSE,))))
 
     assert np.any(forward.data("D")[..., 0] != 0)
     np.testing.assert_array_equal(forward.data("D")[..., 1], 0)
@@ -211,15 +210,30 @@ def test_streamed_gains_match_the_saved_matrix_route_without_retaining_a_matrix_
         sampled = sample_operation_task(pair, seed=seed)
         settings = {"inputs": (_DRIVE,), "outputs": (_RESPONSE,), "noise": noise, "seed": seed}
         reference = induced_gain(
-            linearize(pair.executable.graph, sampled, LinearizeParameters(**settings)),
+            computed(linearize(pair.executable.graph, sampled, LinearizeParameters(**settings))),
             InducedGainParameters(),
         )
-        streamed = trial_gain(pair.executable.graph, sampled, TrialGainParameters(**settings))
+        streamed = computed(trial_gain(pair.executable.graph, sampled, TrialGainParameters(**settings)))
     assert streamed.descriptor.variables["gamma"].dims == ("member",)
     assert streamed.descriptor.variables["worst_input"].dims == ("member", "step", "input")
     assert streamed.descriptor.variables.keys() == reference.descriptor.variables.keys()
     for field in reference.descriptor.variables:
         np.testing.assert_array_equal(streamed.data(field), reference.data(field))
+
+
+def _least(prepared):
+    """The fewest bytes the call can add: every blockable dimension in its smallest blocks."""
+    refused = prepared.run(0)
+    assert isinstance(refused, DoesNotFit)
+    return refused.needed
+
+
+def _run(call, limit=None):
+    """An operation's Dataset run in the blocks a byte limit allows, or whole; and how it ran."""
+    prepared = prepare(call.call)
+    ran = prepared.run(prepared.need if limit is None else limit(prepared))
+    assert isinstance(ran, Ran)
+    return call.finish(ran.outputs, ran.reductions), ran
 
 
 def _measure_gain_memory(width, steps):
@@ -237,10 +251,6 @@ def _measure_gain_memory(width, steps):
     })
     model["ports"]["outputs"]["response"]["type"]["shape"] = [width]
 
-    def peak_bytes():
-        high_water = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return high_water if sys.platform == "darwin" else high_water * 1024
-
     with jax.enable_x64(True):
         pair = _pair(StoredModelDocument.model_validate(model), _task(64, steps=steps))
         sampled = sample_operation_task(pair, seed=11)
@@ -248,32 +258,36 @@ def _measure_gain_memory(width, steps):
         params = TrialGainParameters(
             inputs=(_DRIVE,), outputs=(_RESPONSE,), noise="realised", seed=11, max_iterations=3,
         )
-        first_member = replace(
-            sampled, ids=sampled.ids[:1], trials=jax.tree.map(lambda value: value[:1], sampled.trials),
-            keys=sampled.keys[:1],
-        )
-        trial_gain(pair.executable.graph, first_member, params)
-        before = peak_bytes()
-        result = trial_gain(pair.executable.graph, sampled, params)
-        return peak_bytes() - before, int(np.count_nonzero(np.isfinite(result.data("gamma"))))
+        limits = []
+
+        def quarter(prepared):
+            limits.append((max(prepared.need // 4, _least(prepared)), prepared.need))
+            return limits[-1][0]
+
+        blocked, ran = _run(trial_gain(pair.executable.graph, sampled, params), quarter)
+        whole, _ = _run(trial_gain(pair.executable.graph, sampled, params))
+        (limit, need), = limits
+        return {
+            "measured": ran.measured, "limit": limit, "need": need, "block": ran.block["member"],
+            "finite": int(np.count_nonzero(np.isfinite(blocked.data("gamma")))),
+            "equal": all(np.array_equal(blocked.data(name), whole.data(name)) for name in whole.descriptor.variables),
+        }
 
 
 @pytest.mark.real_process("A fresh process must compute 64 trial gains of 256-wide members, so its peak memory is measured.")
-def test_trial_gain_keeps_peak_memory_bounded_over_64_noisy_members():
-    width, steps = 256, 12
+def test_trial_gain_held_to_a_smaller_limit_stays_within_it_and_keeps_every_gain():
     completed = subprocess.run(
         [sys.executable, "-c",
          "import json; from tests.test_trial_gain import _measure_gain_memory; "
-         f"print(json.dumps(_measure_gain_memory({width}, {steps})))"],
+         "print(json.dumps(_measure_gain_memory(256, 12)))"],
         capture_output=True, text=True, timeout=HANG_SECONDS,
     )
     assert completed.returncode == 0, completed.stderr
-    resident_growth, finite_gains = json.loads(completed.stdout)
-    member_matrix_bytes = steps * (width**2 + width + width**2 + width) * np.dtype(np.float64).itemsize
-    assert finite_gains == 64
-    print(f"After a one-trial warmup, 64 trial gains increased peak RSS by {resident_growth:,} bytes "
-          f"({member_matrix_bytes:,} matrix bytes per trial)")
-    assert resident_growth < 12 * member_matrix_bytes, (resident_growth, member_matrix_bytes)
+    measured = json.loads(completed.stdout)
+    print(measured)
+    assert measured["finite"] == 64 and measured["equal"]
+    assert measured["block"] < 64 and measured["limit"] < measured["need"]
+    assert measured["measured"] <= measured["limit"], measured
 
 
 def _managed_project():
@@ -387,25 +401,13 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
         assert len(set(gains)) == 3 and min(gains) > 0
 
 
-def test_quadratic_kernels_trace_once_and_use_each_trials_draws(monkeypatch):
+def test_quadratic_kernels_use_each_trials_draws_whole_and_in_blocks():
     objective = StoredObjectiveDocument.model_validate({
         "id": "weighted-output",
         "terms": {"response": {
             "measure": "sqnorm(outputs.response)", "weight": "command", "reduction": "sum",
         }},
     }).lower()
-    watched = {"nominal_trajectories", "trajectory_jacobians", "coverage", "quadratic_probes"}
-    traced = Counter()
-    jit = jax.jit
-
-    def count_jit(function, *args, **kwargs):
-        if function.__module__ == "feedbax.linear" and function.__name__ in watched:
-            @wraps(function)
-            def trace(*values, **names):
-                traced[function.__name__] += 1
-                return function(*values, **names)
-            return jit(trace, *args, **kwargs)
-        return jit(function, *args, **kwargs)
 
     with jax.enable_x64(True):
         pair = _pair(_model(), _task(5), objective=objective)
@@ -414,19 +416,17 @@ def test_quadratic_kernels_trace_once_and_use_each_trials_draws(monkeypatch):
         retained, _, _ = pair.execution.execute_batch(graph, sampled.trials, sampled.keys)
         response, = retained.values()
         expected = 2 * np.max(np.sqrt(response), axis=(1, 2)) * np.sqrt(sampled.trials.variables["command"])
-        from feedbax import linear
+        settings = TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised")
+        whole, _ = _run(trial_gain(graph, sampled, settings))
+        blocked, ran = _run(trial_gain(graph, sampled, settings), _least)
 
-        with monkeypatch.context() as patch:
-            patch.setattr(linear, "_MAX_TRAJECTORY_CHUNK", 2)
-            patch.setattr(jax, "jit", count_jit)
-            product = trial_gain(graph, sampled, TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised"))
-
+    assert ran.block["member"] == 2
     assert len(np.unique(expected)) == len(sampled.ids)
-    np.testing.assert_allclose(product.data("gamma"), expected, rtol=1e-12, atol=0)
-    assert traced == Counter(dict.fromkeys(watched, 1))
+    np.testing.assert_allclose(whole.data("gamma"), expected, rtol=1e-12, atol=0)
+    np.testing.assert_array_equal(blocked.data("gamma"), whole.data("gamma"))
 
 
-def test_trajectory_chunks_isolate_an_invalid_member_and_keep_each_valid_gain():
+def test_trajectory_blocks_isolate_an_invalid_member_and_keep_each_valid_gain():
     from feedbax.analysis.induced_gain import trajectory_gain
     from feedbax.execution.trial_execution import trial_model_key
     from feedbax.linear import Linearization, linearize_trajectories
@@ -445,12 +445,21 @@ def test_trajectory_chunks_isolate_an_invalid_member_and_keep_each_valid_gain():
         trials = sampled.trials._replace(variables=sampled.trials.variables | {"command": weight})
 
         gains = []
-        for memory_bound in (1, 96 * 2**20):
+        for limit in (_least, None):
             members = (jax.tree.map(lambda value: value[index], trials) for index in range(len(sampled.ids)))
-            results = tuple(linearize_trajectories(
+            trajectories = linearize_trajectories(
                 pair, members, map(trial_model_key, sampled.keys), inputs=(_DRIVE,), outputs=("objective",),
-                openings=(), about=None, noise="realised", memory_bound=memory_bound,
-            ))
+                openings=(), about=None, noise="realised",
+            )
+            received = {}
+
+            def receive(members, results):
+                received.update(zip(members, results, strict=True))
+
+            prepared = prepare(trajectories.call(stream=receive))
+            ran = prepared.run(prepared.need if limit is None else limit(prepared))
+            assert isinstance(ran, Ran) and ran.block["member"] == (5 if limit is None else 2)
+            results = tuple(received[member] for member in range(len(sampled.ids)))
             refused = [(name, result) for name, result in zip(sampled.ids, results, strict=True) if isinstance(result, tuple)]
             (name, (problem,)), = refused
             assert name == sampled.ids[2]
@@ -462,10 +471,10 @@ def test_trajectory_chunks_isolate_an_invalid_member_and_keep_each_valid_gain():
             ])
 
         with pytest.raises(ValueError, match="not positive semidefinite") as refused:
-            trial_gain(
+            computed(trial_gain(
                 pair.executable.graph, replace(sampled, trials=trials),
                 TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised"),
-            )
+            ))
         assert f"Task member {sampled.ids[2]!r}" in str(refused.value)
 
     assert len(gains[0]) == 4

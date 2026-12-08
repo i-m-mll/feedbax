@@ -17,7 +17,7 @@ from pathlib import Path
 from feedbax._secure_fs import directory_operation
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import HostRuntime
-from feedbax.host import jax_cache, live_evaluate
+from feedbax.host import jax_cache, live_evaluate, memory
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
 from feedbax.persistence.completion import CompletionFileError
 from feedbax.host.io import OWNER_ENV, encode, private_directory, socket_path, write_json
@@ -781,6 +781,7 @@ class Host:
         active = self.store.active()
         for row in active:
             self._observe(row, self._paths(row), recovering=recovering)
+        self._answer_claims()
         live = {row["id"] for row in self.store.active()}
         idle: dict[str, list[Worker]] = {}
         for worker in self.workers.values():
@@ -831,6 +832,25 @@ class Host:
                         row, "host_resumed", {"seconds": delta - self.last_clock_delta}
                     )
         self.last_clock_delta = delta
+
+    def _answer_claims(self) -> None:
+        """Answer the memory claims that can be answered now, in the order they were asked."""
+        rows = self.store.memory_claims()
+        claims = [
+            memory.Claim(row["job"], row["need"], row["least"], row["granted"], row["device_limit"]) for row in rows
+        ]
+        answers = memory.decide(memory.pool(self.store.memory_limit(), claims), claims)
+        for row in rows:
+            if (answer := answers.get(row["job"])) is None:
+                continue
+            job = self.store.get(row["job"])
+            reply: JsonObject = {"claim": row["claim"]}
+            if isinstance(answer, memory.Refused):
+                reply["refused"] = {"needed": answer.needed, "budget": answer.budget}
+            else:
+                reply["bytes"] = answer
+            write_json(self._paths(job)["directory"] / memory.GRANT_FILE, reply)
+            self.store.answer_claim(row["job"], None if isinstance(answer, memory.Refused) else answer)
 
     async def _schedule(self) -> None:
         recovering = True
@@ -961,7 +981,9 @@ class Host:
                 return self._session_status(fence)
             if op == "claim_session_close":
                 return self._claim_session_close(fence)
-            policy_read = op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))
+            policy_read = (op == "policy" and all(message.get(slot) is None for slot in ("compute", "light"))) or (
+                op == "memory" and message.get("limit") is None and not message.get("default")
+            )
             if op not in _SESSION_READS and not policy_read:
                 fence.require_open()
             if op == "acknowledge_collection":
@@ -1012,6 +1034,7 @@ class Host:
                 "jobs"
                 | "submissions"
                 | "policy"
+                | "memory"
                 | "stop"
                 | "mark_satisfied"
                 | "record_get"

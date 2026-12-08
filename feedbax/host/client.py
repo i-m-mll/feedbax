@@ -541,3 +541,8 @@ class HostClient:
 
     def policy(self, *, compute: int | None = None, light: int | None = None) -> dict[str, int]:
         return cast(dict[str, int], self._call("policy", compute=compute, light=light))
+
+    def memory(self, *, limit: int | None = None, default: bool = False) -> dict[str, int]:
+        """The bytes runs may use (`limit`), its `default` and the machine's `total`, after setting the limit to
+        `limit` bytes or, with `default`, back to the default."""
+        return cast(dict[str, int], self._call("memory", limit=limit, default=default))

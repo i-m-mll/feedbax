@@ -54,6 +54,16 @@ export interface HostRuntime {
   devices: string[];
 }
 
+export interface RunMemory {
+  limit: number;
+  default: number;
+  total: number;
+}
+
+export interface RunMemoryChange {
+  limit: number | null;
+}
+
 export interface LocalTargetProfile {
   kind: "local";
   id: "local";
@@ -147,8 +157,10 @@ export interface JobOutcome {
 }
 
 export interface JobProgress {
-  completed_updates: number;
-  total_updates: number;
+  fraction: number;
+  completed: number;
+  total: number;
+  remaining_seconds?: number | null;
 }
 
 export interface JobReceipt {
@@ -180,7 +192,7 @@ export interface StudioActivityJob {
   allowed_actions: Array<"checkpoint" | "force" | "resume">;
   continues?: string | null;
   progress?: JobProgress | null;
-  eta_seconds?: number | null;
+  running_since_ms?: number | null;
   outcome?: JobOutcome | null;
   earlier_definition?: boolean;
   seen?: boolean;
@@ -6316,6 +6328,9 @@ export type StudioProjectWindowMapRow = {
   "live_target"?: string | null;
   "reason"?: string | null;
   "opening_step"?: "acquiring" | "connecting" | "copying" | "installing" | "starting_host" | null;
+  "phase"?: string | null;
+  "progress"?: JobProgress | null;
+  "running_since_ms"?: number | null;
   "collection_progress"?: StoreTransferProgress | null;
   "light"?: StudioSavedLightHistory | null;
 };
@@ -7862,6 +7877,24 @@ export const HostRuntimeSchema: z.ZodType<HostRuntime> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<HostRuntime>;
 
+export const RunMemorySchema: z.ZodType<RunMemory> = z.lazy(() =>
+  z
+    .object({
+      "limit": z.number().int().safe().gt(0),
+      "default": z.number().int().safe().gt(0),
+      "total": z.number().int().safe().gt(0),
+    })
+    .strict()
+) as unknown as z.ZodType<RunMemory>;
+
+export const RunMemoryChangeSchema: z.ZodType<RunMemoryChange> = z.lazy(() =>
+  z
+    .object({
+      "limit": z.number().int().safe().gt(0).nullable(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunMemoryChange>;
+
 export const LocalTargetProfileSchema: z.ZodType<LocalTargetProfile> = z.lazy(() =>
   z
     .object({
@@ -8033,8 +8066,10 @@ export const JobOutcomeSchema: z.ZodType<JobOutcome> = z.lazy(() =>
 export const JobProgressSchema: z.ZodType<JobProgress> = z.lazy(() =>
   z
     .object({
-      "completed_updates": z.number().int().safe().gte(0),
-      "total_updates": z.number().int().safe().gte(0),
+      "fraction": z.number().finite().gte(0).lte(1),
+      "completed": z.number().int().safe().gte(0),
+      "total": z.number().int().safe().gte(0),
+      "remaining_seconds": z.number().finite().gte(0).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<JobProgress>;
@@ -8078,7 +8113,7 @@ export const StudioActivityJobSchema: z.ZodType<StudioActivityJob> = z.lazy(() =
       "allowed_actions": z.array(z.union([z.literal("checkpoint"), z.literal("force"), z.literal("resume")])),
       "continues": z.string().nullable().optional(),
       "progress": JobProgressSchema.nullable().optional(),
-      "eta_seconds": z.number().finite().nullable().optional(),
+      "running_since_ms": z.number().int().safe().gte(0).nullable().optional(),
       "outcome": JobOutcomeSchema.nullable().optional(),
       "earlier_definition": z.boolean().optional(),
       "seen": z.boolean().optional(),
@@ -17497,6 +17532,9 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
     "live_target": z.union([z.string().min(1).regex(new RegExp("^\\S+$")), z.null()]).optional(),
     "reason": z.union([z.string(), z.null()]).optional(),
     "opening_step": z.union([z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]), z.null()]).optional(),
+    "phase": z.union([z.string(), z.null()]).optional(),
+    "progress": z.union([JobProgressSchema, z.null()]).optional(),
+    "running_since_ms": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),
     "light": z.union([StudioSavedLightHistorySchema, z.null()]).optional(),
   }).strict()
@@ -18810,6 +18848,8 @@ export const contractSchemas = {
   KeepOpen: KeepOpenSchema,
   CloseWhenIdle: CloseWhenIdleSchema,
   HostRuntime: HostRuntimeSchema,
+  RunMemory: RunMemorySchema,
+  RunMemoryChange: RunMemoryChangeSchema,
   LocalTargetProfile: LocalTargetProfileSchema,
   SessionTargetProfile: SessionTargetProfileSchema,
   LocalTarget: LocalTargetSchema,
@@ -19073,6 +19113,8 @@ export interface ContractTypeMap {
   KeepOpen: KeepOpen;
   CloseWhenIdle: CloseWhenIdle;
   HostRuntime: HostRuntime;
+  RunMemory: RunMemory;
+  RunMemoryChange: RunMemoryChange;
   LocalTargetProfile: LocalTargetProfile;
   SessionTargetProfile: SessionTargetProfile;
   LocalTarget: LocalTarget;

@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from feedbax.contracts.base import sent_json
 from feedbax.contracts.dataset import DatasetDescriptor
-from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, TargetRunKind
+from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, RunMemory, RunMemoryChange, TargetRunKind
 from feedbax.contracts.jobs import (
     MAX_TRAIN_METRIC_INTERVALS,
     StudioActivityJob,
@@ -579,6 +579,24 @@ def list_targets(
             for target in catalog.targets
         ),
     })
+
+
+@router.get("/run-memory")
+def run_memory(request: Request) -> RunMemory:
+    try:
+        return RunMemory.model_validate(_jobs(request).host.memory())
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.put("/run-memory")
+def change_run_memory(body: RunMemoryChange, request: Request) -> RunMemory:
+    try:
+        return RunMemory.model_validate(
+            _jobs(request).host.memory(limit=body.limit, default=body.limit is None),
+        )
+    except HostError as exc:
+        raise _host_error(exc) from exc
 
 
 @router.get("/events/history")

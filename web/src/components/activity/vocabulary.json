@@ -163,6 +163,7 @@
     "remove": "Remove",
     "removeException": "Remove Exception",
     "removalThreshold": "Removal Threshold",
+    "memoryForRuns": "Memory for Runs",
     "rename": "Rename",
     "group": "Group",
     "ungroup": "Ungroup",
@@ -755,6 +756,7 @@
     "reason": "Why the result is out of date, or what made it differently.",
     "removeException": "Removes the exception, so its runs take the step's values again.",
     "removalThreshold": "An edit that removes runs whose results took at least this many seconds asks first; Train results always ask.",
+    "memoryForRuns": "How much memory the runs on This Mac may use together. A run that does not fit what is left waits, or runs in smaller parts.",
     "group": "Puts the selected steps in a group.",
     "ungroup": "Takes the steps out of their group.",
     "newGroup": "Puts the selected steps in a group of their own.",
@@ -1146,7 +1148,8 @@
     "minute": "min",
     "meter": "m",
     "centimeter": "cm",
-    "steps": "st"
+    "steps": "st",
+    "gibibyte": "GiB"
   },
   "status": {
     "run": {
@@ -1231,7 +1234,8 @@
       "building": "Building",
       "compiling": "Compiling",
       "restoring": "Restoring",
-      "finalizing": "Finishing"
+      "finalizing": "Finishing",
+      "waiting_for_memory": "Waiting for memory"
     },
     "runpodProblem": {
       "none": "Not connected",
@@ -1302,6 +1306,7 @@
   },
   "format": {
     "readOnly": "Read-only",
+    "ofTotal": "of {total}",
     "showOn": "Show on {name}",
     "numberedGroup": "Group {count}",
     "readOnlyIn": "Read-only · edited in {step}",

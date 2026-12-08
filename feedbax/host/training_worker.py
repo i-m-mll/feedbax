@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from feedbax._secure_fs import directory_operation
+from feedbax.host import memory, progress
 from feedbax.host.delivery import current_delivery
 
 if TYPE_CHECKING:
@@ -128,7 +129,7 @@ class _Events:
 
     def phase(self, phase: str) -> None:
         self.current_phase = phase
-        self.append("phase", {"phase": phase, "elapsed_seconds": self.elapsed()})
+        progress.phase(phase)
 
     def result(self, result: _Result) -> int:
         data: dict[str, Any] = {
@@ -152,6 +153,67 @@ class _Events:
         return int(result.outcome == "failed")
 
 
+class _FrameRollout:
+    """The compiled rollout of one sampled trial that a running Train publishes as its frame."""
+
+    def __init__(self, execution, observation_key) -> None:
+        import equinox as eqx
+
+        from feedbax.execution.trial_execution import sample_trial
+        from feedbax.runtime._graph_key_schedule import derive_key
+        from feedbax.tasks.document import TaskParameters
+
+        def rollout(model, completed):
+            key = derive_key(observation_key, "trajectory", index=completed)
+            return execution.rollout(model, sample_trial(execution.task, TaskParameters(), key, key), key)[0]
+
+        self._rollout = eqx.filter_jit(rollout)
+        self._compiled = None
+
+    def _compile(self, model):
+        import jax.numpy as jnp
+
+        if self._compiled is None:
+            self._compiled = self._rollout.lower(model, jnp.uint32(0)).compile()
+        return self._compiled
+
+    def bytes(self, model) -> int:
+        """The bytes the rollout adds when it runs, beside the Model the process holds."""
+        return memory.compiled_bytes(self._compile(model).compiled, arguments=False)
+
+    def __call__(self, model, completed: int):
+        import jax.numpy as jnp
+
+        return self._compile(model)(model, jnp.uint32(completed))
+
+
+class MemoryRefused(Exception):
+    """The Train's update program needs more memory than runs may use."""
+
+    def __init__(self, refused: memory.Refused) -> None:
+        super().__init__(refused.error()["message"])
+        self.refused = refused
+
+
+def _claim_memory(
+    loop: TrainingLoop, state: TrainingState, schedule: TrainSchedule, frame: Callable[[], int],
+) -> int | None:
+    """Claim the bytes of the largest program the Train runs, and return them: its first update block, its minibatch
+    whole (the blocks after it differ only in how many updates' metrics they return), or its frame rollout, whose
+    bytes `frame` gives. None when there is no block to run."""
+    from feedbax.validity.recording import numerical_work
+
+    first = next(schedule.blocks(), None)
+    if first is None:
+        return None
+    with numerical_work():
+        need = max(loop.block_bytes(state, completed=first.completed, count=first.count), frame())
+    granted = memory.claim(need, need, stopped=lambda: False)
+    if isinstance(granted, memory.Refused):
+        raise MemoryRefused(granted)
+    return need
+
+
 def _error(exc: Exception, phase: str) -> dict[str, str]:
     path = getattr(exc, "path", None)
     diagnostics = getattr(getattr(exc, "record", None), "diagnostics", ())
@@ -161,6 +223,8 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
         path = (diagnostics[0].location or {}).get("path")
     from feedbax.persistence.completion import CompletionFileError
 
+    if isinstance(exc, MemoryRefused):
+        return exc.refused.error()
     if isinstance(exc, CompletionFileError):
         code = "dependency_corrupt"
     elif isinstance(exc, FloatingPointError):
@@ -494,8 +558,6 @@ def _run(
         BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
     )
-    from feedbax.execution.trial_execution import sample_trial
-    from feedbax.tasks.document import TaskParameters
     from feedbax.host.method_checkpoint import write_method_checkpoint
     from feedbax.training.method_runtime import replica_value
     from feedbax.training.train_driver import drive_train
@@ -702,11 +764,8 @@ def _run(
         events.completed_updates = completed
         if resume is not None and launch.collected_resume is None:
             events.checkpoint = resume
+        frame_rollout = _FrameRollout(execution, observation_key)
         events.phase("running")
-        events.append("progress", {
-            "completed_updates": completed, "total_updates": target, "elapsed_seconds": events.elapsed(),
-            "metrics": shown_summary(latest_metric_arrays),
-        })
         evaluate_checkpoint = None
         if current_delivery().live_evaluate is not None:
             from feedbax.host.live_evaluate_worker import live_evaluation_callback
@@ -720,16 +779,15 @@ def _run(
 
         reduction_start = start_boundary
         pending: list[MetricArrays] = []
-        last_progress = float("-inf")
         last_frame = -1
         labels = method.metric_labels(spec.trial_documents.objective)
         shown = {path for path, _ in labels}
         metric_problem: str | None = None
 
-        def publish_progress() -> None:
-            nonlocal last_progress, reduction_start, metric_problem
+        def progress_detail() -> dict[str, Any]:
+            nonlocal reduction_start, metric_problem
+            detail: dict[str, Any] = {"metrics": shown_summary(latest_metric_arrays)}
             if pending:
-                last_progress = events.elapsed()
                 reductions = {}
                 for arrays in pending:
                     for path, array in arrays.items():
@@ -746,20 +804,18 @@ def _run(
                         f"{method.label or method.key} reports {', '.join('.'.join(path) for path in undeclared)}, "
                         "which it does not declare."
                     )
-                events.append("progress", {
-                    "completed_updates": completed, "total_updates": target,
-                    "elapsed_seconds": last_progress, "metrics": shown_summary(latest_metric_arrays),
-                    "metric_interval": {
-                        "start_exclusive": reduction_start, "end_inclusive": completed,
-                        "series": [
-                            {"path": list(path), "label": label, "reduction": _serialize_reduction(value)}
-                            for path, label, value in labelled_metrics(labels, reductions)
-                        ],
-                    },
-                    **({"metric_problem": metric_problem} if metric_problem is not None else {}),
-                })
+                detail["metric_interval"] = {
+                    "start_exclusive": reduction_start, "end_inclusive": completed,
+                    "series": [
+                        {"path": list(path), "label": label, "reduction": _serialize_reduction(value)}
+                        for path, label, value in labelled_metrics(labels, reductions)
+                    ],
+                }
                 pending.clear()
                 reduction_start = completed
+            if metric_problem is not None:
+                detail["metric_problem"] = metric_problem
+            return detail
 
         def publish_checkpoint(delta: MetricDelta, *, final: bool) -> None:
             nonlocal inherited_refs, metric_prefix
@@ -801,9 +857,7 @@ def _run(
             nonlocal last_frame
             if completed == last_frame or completed == start_boundary:
                 return
-            frame_key = derive_key(observation_key, "trajectory", index=completed)
-            trial_sample = sample_trial(execution.task, TaskParameters(), frame_key, frame_key)
-            retained, _ = execution.rollout(replica_value(state.model, 0), trial_sample, frame_key)
+            retained = frame_rollout(replica_value(state.model, 0), completed)
             events.append("frame", {"completed_updates": completed, "trajectory": {
                 "n_steps": execution.task.n_steps, "outputs": {name: value.tolist() for name, value in retained.items()},
             }})
@@ -816,14 +870,14 @@ def _run(
 
         def record_block(block, batch) -> None:
             nonlocal state, completed, latest_metric_arrays
+            previous = completed
             state, completed = batch.state, batch.completed
             events.completed_updates = completed
             capture.prefix.record(block, batch)
             if completed > block.completed:
                 latest_metric_arrays = delta.write(block.completed, completed, batch.metrics, replicas=config.replicates)
                 pending.append(latest_metric_arrays)
-                if events.elapsed() - last_progress >= 0.4:
-                    publish_progress()
+                updates.advance(completed - previous)
 
         def commit_checkpoint(final: bool) -> None:
             publish_checkpoint(delta, final=final)
@@ -835,17 +889,25 @@ def _run(
 
         if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
             commit_checkpoint(False)
-        progress = drive_train(
-            prepared.schedule, state,
-            step=run_numerical_block,
-            record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
+        # Claimed after the first checkpoint, whose writing the process keeps, so that what it holds includes that.
+        predicted = _claim_memory(
+            loop, state, prepared.schedule, lambda: frame_rollout.bytes(replica_value(state.model, 0)),
         )
+        held = memory.resident_bytes()
+        with progress.counting(target, completed=completed, detail=progress_detail) as updates:
+            driven = drive_train(
+                prepared.schedule, state,
+                step=run_numerical_block,
+                record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
+            )
 
+        if predicted is not None:
+            # The running phase's rise in peak memory, against the bytes its claim predicted.
+            events.append("memory_use", {"predicted": predicted, "measured": memory.peak_bytes() - held})
         events.phase("finalizing")
-        publish_progress()
-        if progress.rejected:
+        if driven.rejected:
             raise FloatingPointError("A training update produced non-finite state and was not committed.")
-        if progress.stopped:
+        if driven.stopped:
             return _Result("stopped", receipt=finish_manifest("cancelled"))
 
         receipt = finish_manifest("completed")

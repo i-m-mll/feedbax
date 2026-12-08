@@ -103,7 +103,7 @@ test('saves and runs managed optimizer and attachment sweeps', { tag: '@jobs' },
   const completed = (await plan(saved.revision)).rows.find(({ request_id }) => request_id === first.request_id)!;
   expect(completed.attempts).toEqual([expect.objectContaining({
     job_id: items[0].job_id, status: 'succeeded',
-    progress: { completed_updates: 2, total_updates: 2 },
+    progress: { fraction: 1, completed: 2, total: 2 },
     successful_receipt: expect.objectContaining({ manifest_sha256: expect.any(String) }),
   })]);
   console.info('Managed Field execution', JSON.stringify({

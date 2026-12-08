@@ -13,8 +13,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax._secure_fs import directory_operation
+from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
-from feedbax.host.operation_runtime import run_operation
+from feedbax.host.operation_runtime import OperationRefused, OperationStopped, run_operation
+from feedbax.mapped_call import Admission
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.analysis.table_document import evaluate_table
 from feedbax.contracts.artifact_custody import ContentRootRecord
@@ -293,8 +295,11 @@ def _compute(
             series = next((
                 (name, bound) for name, (bound, *_) in bindings.items() if bound.checkpoint_series is not None
             ), None)
+            admission = Admission()
             if series is None:
-                dataset = run_operation(operation, parameters, bindings, datasets, registry=registry, artifacts=store)
+                dataset = run_operation(
+                    operation, parameters, bindings, datasets, registry=registry, artifacts=store, admission=admission,
+                )
             else:
                 name, bound = series
                 members = checkpoint_series_members(store, bound)
@@ -303,9 +308,9 @@ def _compute(
                 dataset = stack_updates([
                     (update, run_operation(
                         operation, parameters, bindings | {name: (member,)}, datasets,
-                        registry=registry, artifacts=store,
+                        registry=registry, artifacts=store, admission=admission,
                     ))
-                    for update, member in members
+                    for update, member in progress.track(members)
                 ])
             with store._exclusive_lock():
                 ref = publish_dataset(store, dataset)
@@ -415,6 +420,7 @@ def _compute_products(
 @directory_operation()
 def main(_argv: list[str]) -> int:
     current = current_delivery()
+    progress.phase("binding")
     attempt = current.job_id
     log = current.event_log
     payload = current.input.read_bytes()
@@ -435,7 +441,14 @@ def main(_argv: list[str]) -> int:
         with bind_managed_inputs(
             view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, held=delivery.held,
         ) as (_, bindings, _):
+            progress.phase("running")
             products = _compute_products(store, request, bindings, attempt, role, operation, delivery.input_names)
+    except OperationStopped:
+        append(log, "result", {"outcome": "stopped"}, sync=True)
+        return 0
+    except OperationRefused as error:
+        append(log, "result", {"outcome": "failed", "error": error.refused.error()}, sync=True)
+        return 1
     except OmittedDatasetField as error:
         append(log, "result", {"outcome": "failed", "error": {
             "code": "omitted_dataset_field", "path": error.path, "message": str(error),

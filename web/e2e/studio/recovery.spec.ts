@@ -282,7 +282,7 @@ test('reopens the same live run and restores loss after backend and host restart
       job_id: jobId,
       request_id: live.request_id,
       run_key: live.run_key,
-      progress: { completed_updates: batches, total_updates: batches },
+      progress: { fraction: 1, completed: batches, total: batches },
     });
   } finally {
     await reopened.close();

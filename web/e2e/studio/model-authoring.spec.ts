@@ -206,6 +206,6 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
   expect(items).toEqual([expect.objectContaining({ disposition: 'admitted', job_id: expect.any(String) })]);
   await expect.poll(async () => (await reviewed()).rows[0]?.attempts[0]?.status, { timeout: jobTimeout }).toBe('succeeded');
   expect((await reviewed()).rows[0].attempts[0]).toMatchObject({
-    job_id: items[0].job_id, progress: { completed_updates: 2, total_updates: 2 },
+    job_id: items[0].job_id, progress: { fraction: 1, completed: 2, total: 2 },
   });
 });

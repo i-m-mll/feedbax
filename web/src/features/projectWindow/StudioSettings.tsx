@@ -1,8 +1,8 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { SettingRow, SettingsPage, type SettingsSection } from '@/components/ui/SettingsPage';
-import { fetchExecutionTargets } from '@/api/jobs';
-import { studioName, studioUnit, type StudioNameId } from '@/components/activity/studioVocabulary';
+import { changeRunMemory, fetchExecutionTargets, fetchRunMemory } from '@/api/jobs';
+import { studioFormat, studioName, studioUnit, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { StepCard } from '@/components/pipeline/StudioPipelineMap';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldRow } from '@/components/ui/FieldRow';
@@ -138,6 +138,34 @@ function ThresholdRow() {
   );
 }
 
+const GIB = 2 ** 30;
+const gibibytes = (bytes: number) => Math.round(bytes / GIB * 10) / 10;
+
+/** The memory runs on This Mac may use together, in GiB, beside the machine's memory. */
+function RunMemoryRow() {
+  const queries = useQueryClient();
+  const memory = useQuery({ queryKey: ['run-memory'], queryFn: ({ signal }) => fetchRunMemory(signal) });
+  const [draft, setDraft] = useState<number | null>();
+  const shown = memory.data && gibibytes(memory.data.limit);
+  const commit = async (next: number | null) => {
+    setDraft(undefined);
+    if (next === null || !memory.data || next === shown) return;
+    const limit = next === gibibytes(memory.data.default) ? null : Math.round(next * GIB);
+    queries.setQueryData(['run-memory'], await changeRunMemory(limit));
+  };
+  return (
+    <SettingRow {...studioLabel('memoryForRuns')}>
+      <NumberField aria-label={studioName('memoryForRuns')} className="w-20" min={0.1} step={1}
+        value={draft === undefined ? shown ?? null : draft} disabled={!memory.data}
+        onValueChange={setDraft} onValueCommitted={(next) => void commit(next)} />
+      <span className="text-shell-muted">{studioUnit('gibibyte')}</span>
+      {memory.data && <span data-machine-memory className="text-shell-muted">
+        {studioFormat('ofTotal', { total: `${gibibytes(memory.data.total)} ${studioUnit('gibibyte')}` })}
+      </span>}
+    </SettingRow>
+  );
+}
+
 /** Each machine a run can be started on, with the devices it reports. */
 function Machines() {
   const targets = useQuery({ queryKey: ['execution-targets', []], queryFn: ({ signal }) => fetchExecutionTargets([], signal) });
@@ -167,7 +195,7 @@ export function StudioSettings({ project }: { project?: ReactNode }) {
         </div>
       ),
     },
-    { id: 'runs', title: studioName('runs'), help: 'runs', rows: <div className="shell-settings__rows"><ThresholdRow /></div> },
+    { id: 'runs', title: studioName('runs'), help: 'runs', rows: <div className="shell-settings__rows"><ThresholdRow /><RunMemoryRow /></div> },
     {
       id: 'shortcuts', title: studioName('shortcuts'), help: 'shortcuts', rows: (
         <div className="shell-settings__rows">
