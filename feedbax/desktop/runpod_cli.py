@@ -217,7 +217,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from feedbax.jobs import JobConflict
     from feedbax.orchestration.session import SessionError
 
-    paths = addressed_home(args.home)
+    paths = addressed_home(args.home).paths
     client = RemoteRunsClient(paths.control / "service.sock")
     try:
         if args.command == "status":

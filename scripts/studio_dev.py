@@ -417,7 +417,7 @@ def serve(home: Path, args: argparse.Namespace, scope: ExitStack, backend_app: s
         claim_test_home(home, paths, args, scope)
     folders = FolderLauncher(args.folder_picker)
     channel = folders.serve(scope)
-    paths.configure_studio(desktop=False)
+    paths.configure_studio()
     os.environ.update(
         {HELP_PENDING: str(paths.state / HELP_PENDING_FILE)},
         FEEDBAX_REPO_SNAPSHOT_CACHE_DIR=str(paths.cache / "snapshots"),

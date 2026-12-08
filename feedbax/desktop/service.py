@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from feedbax.desktop.control import call_control
-from feedbax.desktop.release import AppPaths, addressed_home
+from feedbax.desktop.release import AddressedHome
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.python import python_argv
 
@@ -36,27 +36,23 @@ def _answers(control: Path) -> bool:
     return True
 
 
-def _home(paths: AppPaths) -> Path:
-    return paths.state.parent
-
-
 @contextmanager
-def service_at(home: Path | None) -> Iterator[Path]:
-    """The control socket of the Service at ``home``, the installed home when None.
+def service_at(home: AddressedHome) -> Iterator[Path]:
+    """The control socket of the Service at ``home``.
 
     A Service that answers is used and left running. At a home other than the installed one, a Service is otherwise
     started with this interpreter, owned by this process, and ended when the context exits. At the installed home
     only launchd starts the Service, so a silent one raises `StudioNotRunning`.
     """
-    installed = addressed_home(None)
-    paths = addressed_home(home)
+    paths = home.paths
     control = paths.control / "service.sock"
     if _answers(control):
         yield control
         return
-    if paths.state.resolve() == installed.state.resolve():
-        raise StudioNotRunning(installed.state)
-    root = _home(paths)
+    if home.installed:
+        raise StudioNotRunning(paths.state)
+    root = paths.instance_root
+    assert root is not None
     paths.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
     log = paths.logs / "service.log"
     ready, signalled = os.pipe()

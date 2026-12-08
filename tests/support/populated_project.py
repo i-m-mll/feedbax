@@ -180,7 +180,7 @@ def _run_everything(root: Path, steps: int) -> None:
     write_project(root / NAME, steps)
     with tempfile.TemporaryDirectory(prefix="feedbax-populated-") as home:
         paths = AppPaths.resolve(instance_root=Path(home).resolve())
-        paths.configure_studio(desktop=False)
+        paths.configure_studio()
         inline = InlineHost(paths.host)
         host = HostClient(paths.host, interpreter=None)
         # Studio closes the Host client it is given when it stops, so it gets its own.

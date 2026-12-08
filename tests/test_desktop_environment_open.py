@@ -22,7 +22,7 @@ from feedbax.backends import end_group
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends
 from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
-from feedbax.desktop.release import AppPaths, ServiceRuntime
+from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
@@ -364,7 +364,7 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
         except (OSError, TimeoutError):
             return None
 
-    with service_at(studio_root) as control:
+    with service_at(addressed_home(studio_root)) as control:
         try:
             ticket = call_ticket(control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
             origin = ticket["origin"]
@@ -422,3 +422,4 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
             assert host.ping()["pid"] == host_pid
         finally:
             host.shutdown()
+    assert health() is None, "the Service a caller started ends with its context"

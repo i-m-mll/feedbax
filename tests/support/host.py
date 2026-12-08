@@ -34,6 +34,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 from typing import TYPE_CHECKING, TypeVar
@@ -42,6 +43,8 @@ import pytest
 
 from feedbax.host import AdmissionItem, HostClient, HostError, Job, Launch
 from feedbax.host import client as _client_module
+from feedbax.desktop.release import AppPaths
+from feedbax.home import HOME_VARIABLE
 from feedbax.host.io import OWNER_ENV
 from tests.support.hang import HANG_SECONDS
 
@@ -284,6 +287,13 @@ def _live_jobs(client: HostClient | None) -> str:
     return f"Live jobs: {', '.join(live) or 'none'}."
 
 
+def host_home(host: HostClient) -> Path:
+    """The Studio home whose Host is ``host``, which a command addresses to reach it."""
+    home = host.root.parents[1]
+    assert AppPaths.resolve(instance_root=home).host == host.root, f"The Host at {host.root} belongs to no home."
+    return home
+
+
 def token(name: str) -> str:
     """A submission token of the current test, distinct from every other test's on a shared Host."""
     return f"{_namespace}{name}"
@@ -342,7 +352,7 @@ class _Served:
     policy: dict[str, int] | None = None
 
     def start(self) -> _Started:
-        self.started = _launch(self.base / f"host-{next(self.roots)}", self.env)
+        self.started = _launch(AppPaths.resolve(instance_root=self.base / f"home-{next(self.roots)}").host, self.env)
         if self.policy is None:
             self.policy = _client(self.started.root).policy()
         return self.started
@@ -374,11 +384,15 @@ class _Served:
 
 @pytest.fixture(scope="session", autouse=True)
 def _default_root_is_a_file(tmp_path_factory) -> Iterator[None]:
-    """Make the default Host root a file, so that a Host no fixture gave a root fails at once, here or in a child."""
+    """Make the default Host root and the default home files, so that a Host no fixture gave a root, or a command
+    given no home, fails at once, here or in a child."""
     root = tmp_path_factory.getbasetemp() / "default-host-root"
     root.touch()
+    home = tmp_path_factory.getbasetemp() / "default-home"
+    home.touch()
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("FEEDBAX_HOST_ROOT", str(root))
+        patch.setenv(HOME_VARIABLE, str(home))
         yield
 
 
@@ -388,13 +402,15 @@ def _host_environment() -> dict[str, str]:
 
 
 @pytest.fixture(scope="session")
-def _shared_host(tmp_path_factory, _host_environment) -> Iterator[_Served]:
-    shared = _Served(tmp_path_factory.mktemp("shared-host"), _host_environment, itertools.count())
-    shared.start()
-    try:
-        yield shared
-    finally:
-        shared.stop()
+def _shared_host(_host_environment) -> Iterator[_Served]:
+    # Under /tmp, so that the sockets of a Service at the home fit in a socket address.
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as base:
+        shared = _Served(Path(base).resolve(), _host_environment, itertools.count())
+        shared.start()
+        try:
+            yield shared
+        finally:
+            shared.stop()
 
 
 @pytest.fixture
@@ -423,7 +439,7 @@ def _serve(served: _Served, namespace: str) -> Iterator[HostClient]:
 def _shared_inline_host(tmp_path_factory) -> Iterator["InlineHost"]:
     from tests.support.inline_host import InlineHost
 
-    inline = InlineHost(tmp_path_factory.mktemp("inline-host"))
+    inline = InlineHost(AppPaths.resolve(instance_root=tmp_path_factory.mktemp("inline-home")).host)
     try:
         yield inline
     finally:
@@ -469,7 +485,7 @@ def local_host(tmp_path) -> Iterator[HostClient]:
     """
     from tests.support.inline_host import inline_host_at
 
-    with inline_host_at(tmp_path / "local-host", executor=None) as client, _following(client.root, ""):
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "local-home").host, executor=None) as client, _following(client.root, ""):
         yield client
 
 
@@ -488,7 +504,7 @@ def private_hosts(tmp_path) -> Iterator[Path]:
 @pytest.fixture
 def private_host(private_hosts) -> Iterator[HostClient]:
     """A Host of the test's own under `private_hosts`, started with the environment of the moment."""
-    client = HostClient(private_hosts / "host", interpreter=Path(sys.executable))
+    client = HostClient(AppPaths.resolve(instance_root=private_hosts / "home").host, interpreter=Path(sys.executable))
     client.ping()
     with _following(client.root, ""):
         yield client

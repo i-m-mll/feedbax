@@ -19,7 +19,7 @@ from time import perf_counter, process_time
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.desktop.release import AppPaths
+from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
 from feedbax.home import WEB_DATA_VARIABLE
@@ -137,7 +137,7 @@ def test_a_cold_backend_gives_its_window_a_ticket_within_budget(tmp_path):
         try:
             # The first open makes the environment and starts the Host, which the second finds as they are.
             for _ in range(2):
-                with service_at(root) as control:
+                with service_at(addressed_home(root)) as control:
                     elapsed, ready = _ticket(control, folder)
                     assert "ticket" in ready, (ready, log.read_text())
         finally:

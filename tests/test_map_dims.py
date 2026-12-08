@@ -22,7 +22,7 @@ from feedbax.project_members import merge_cards, split_card
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support import map_probe
-from tests.support.host import wait_until
+from tests.support.host import host_home, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_list_inputs import _two_model_definition
 
@@ -210,6 +210,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     Evaluate steps on one role."""
     host = inline_host
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     host.policy(compute=2, light=2)
     direct = _two_model_definition(MASSES)
     definition = _two_cards()

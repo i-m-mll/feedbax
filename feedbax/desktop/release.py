@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from feedbax.home import (
-    COMPILE_CACHE_VARIABLE, HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE, home_directory,
+    COMPILE_CACHE_VARIABLE, HOME_VARIABLE, HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE,
 )
 
 RELEASE_SCHEMA = "feedbax.desktop.release.v2"
@@ -94,6 +94,8 @@ class ServiceRuntime:
 @dataclass(frozen=True)
 class AppPaths:
     state: Path
+    instance_root: Path | None
+    """The root an isolated home was made from; None for the installed home."""
     config: Path
     settings: Path
     cache: Path
@@ -119,6 +121,7 @@ class AppPaths:
             cache = cache_home / "feedbax"
         return cls(
             state=state,
+            instance_root=instance_root,
             config=state / "config",
             settings=state / "settings",
             cache=cache,
@@ -142,7 +145,7 @@ class AppPaths:
     def host(self) -> Path:
         return self.state / "host"
 
-    def configure_studio(self, *, desktop: bool = True) -> None:
+    def configure_studio(self) -> None:
         """Bind the existing Studio authorities before loading its Python modules."""
         os.environ.update(
             **{
@@ -157,10 +160,10 @@ class AppPaths:
             TMPDIR=str(self.cache / "tmp"),
             PYTHONDONTWRITEBYTECODE="1",
         )
-        if desktop:
-            os.environ["FEEDBAX_DESKTOP_STATE"] = str(self.state)
+        if self.instance_root is not None:
+            os.environ[HOME_VARIABLE] = str(self.instance_root)
         else:
-            os.environ.pop("FEEDBAX_DESKTOP_STATE", None)
+            os.environ.pop(HOME_VARIABLE, None)
         for directory in (self.control, self.settings, self.workspace, self.cache / "tmp"):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         control_stat = self.control.stat(follow_symlinks=False)
@@ -172,30 +175,22 @@ class AppPaths:
             raise PermissionError(f"desktop control directory must be owner-only: {self.control}")
 
 
-def addressed_home(home: Path | None) -> AppPaths:
-    """The Studio home a command addresses: the one ``home`` names, else the installed Studio's."""
-    return AppPaths.resolve(instance_root=home.expanduser().resolve() if home is not None else None)
-
-
 @dataclass(frozen=True)
-class AddressedHost:
-    """The Host root a command addresses, and whether it is the installed Studio's, where only the service starts
-    a Host."""
+class AddressedHome:
+    """The Studio home a command addresses, and whether it is the installed one, where only launchd starts a
+    Service."""
 
-    root: Path
+    paths: AppPaths
     installed: bool
 
 
-def addressed_host(home: Path | None) -> AddressedHost:
-    """The Host root of the home ``home`` names, else of the home the environment names, else the installed one."""
-    installed = addressed_home(None).host
-    if home is not None:
-        root = addressed_home(home).host
-    elif os.environ.get(HOST_ROOT_VARIABLE):
-        root = home_directory(HOST_ROOT_VARIABLE)
-    else:
-        root = installed
-    return AddressedHost(root, root.resolve() == installed.resolve())
+def addressed_home(home: Path | None) -> AddressedHome:
+    """The home ``home`` names, else the one ``FEEDBAX_HOME`` names, else the installed Studio's."""
+    if home is None and (named := os.environ.get(HOME_VARIABLE)):
+        home = Path(named)
+    if home is None:
+        return AddressedHome(AppPaths.resolve(), installed=True)
+    return AddressedHome(AppPaths.resolve(instance_root=home.expanduser().resolve()), installed=False)
 
 
 def _windows_local_app_data() -> Path:

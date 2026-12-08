@@ -23,7 +23,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import host_home, job_row, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.test_portable_loaded_model import _check_plan, _expect, _load, _loaded, _seed, archive_bundle as archive_bundle
 from tests.test_text_project_plan_cli import _edit, _files, _write_walkthrough
@@ -65,6 +65,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch
     _, _, _, _, archive, _ = archive_bundle
     # `feedbax run` reaches its Host before admitting.
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         _seed(folders, "loaded")
@@ -127,13 +128,13 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     snapshot, plan_key = _retain_train(host, folders, reviewed, registries, key)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     receipt = store.object_path(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]))
-    absent_host = tmp_path / "absent-host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(absent_host))
+    absent_home = tmp_path / "absent-home"
+    monkeypatch.setenv("FEEDBAX_HOME", str(absent_home))
     before = _files(root)
     assert main(["status", str(root)]) == 0
     without_host = capsys.readouterr()
     assert without_host.err and _status_table(without_host.out)["train"][1] == "succeeded"
-    assert _files(root) == before and not absent_host.exists()
+    assert _files(root) == before and not absent_home.exists()
 
     def snapshot_rpc(
         self, *, project, start_host, record_keys, include_launch, checkpoint_progress_root, checkpoint_admission,
@@ -161,7 +162,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
         assert main(["status", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["host_answered"] is True
         assert _files(root) == before
-        assert not absent_host.exists()
+        assert not absent_home.exists()
         saved = read_text_project_snapshot(root)
         studio = service.read(root.name, revision=saved.revision)
         history = studio.history[key]
@@ -281,8 +282,8 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
 def test_status_does_not_start_a_missing_host(tmp_path, monkeypatch, capsys):
     root = tmp_path / "saved"
     _, files = _write_walkthrough(root)
-    host_root = tmp_path / "host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host_root))
+    home = tmp_path / "home"
+    monkeypatch.setenv("FEEDBAX_HOME", str(home))
     assert main(["status", str(root)]) == 0
     output = capsys.readouterr()
     assert output.err
@@ -290,5 +291,5 @@ def test_status_does_not_start_a_missing_host(tmp_path, monkeypatch, capsys):
     assert main(["status", str(root), "--json"]) == 0
     output = capsys.readouterr()
     assert not output.err and json.loads(output.out)["host_answered"] is False
-    assert not host_root.exists()
+    assert not home.exists()
     assert _files(root) == files
