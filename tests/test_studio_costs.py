@@ -424,7 +424,7 @@ def _held_steps(monkeypatch) -> Iterator[Callable[[], None]]:
     step = CompileSession._step
 
     def held(self, at):
-        assert released.wait(60)
+        assert released.wait(HANG_SECONDS)
         return step(self, at)
 
     monkeypatch.setattr(CompileSession, "_step", held)
