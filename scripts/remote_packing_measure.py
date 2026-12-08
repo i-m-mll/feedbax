@@ -44,13 +44,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import statistics
 import subprocess
 import sys
 import threading
 import time
-import tomllib
 import traceback
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -99,34 +97,24 @@ def _training_layer(layer: str, updates: int, every: int) -> dict[str, Any]:
 
 def measured_step(step: Mapping[str, Any], *, runs: int, updates: int, every: int) -> dict[str, Any]:
     """``step`` with ``runs`` runs that differ only in ``seed``, ``updates`` updates and a checkpoint every
-    ``every``. A step with its own sweep is fixed at the first of its listed combinations: each value's patches
-    become part of the step and each input it sweeps reads only that value's source, so ``seed`` is the one axis.
-
-    Seed as the one axis keeps run labels ASCII: Studio joins the names of several axes' values with " · ", and a
-    quote with a non-ASCII label is refused until [issue:3b265e8] is deployed. Once it is, keep the step's own axes."""
+    ``every``. A step with its own sweep keeps its axes and is measured at the first of its listed combinations, each
+    run that combination with its own seed."""
     seeds = {
         f"seed-{index}": {"label": str(SEED + index), "patches": {"seed": {"value": SEED + index, "op": "add"}}}
         for index in range(runs)
     }
-    axes = (step.get("sweep") or {}).get("axes") or {}
-    combination = (step.get("sweep") or {}).get("combination")
+    sweep = step.get("sweep") or {}
+    axes = sweep.get("axes") or {}
+    combination = sweep.get("combination")
     manual = combination.get("manual") if isinstance(combination, dict) else None
     if axes and not manual:
         raise ValueError("A swept step is measured at the first of its listed combinations, and this one lists none.")
-    first = manual[0] if manual else {}
-    layer = _training_layer("packing", updates, every)
-    inputs = dict(step.get("inputs", {}))
-    for axis, value in first.items():
-        if (name := axes[axis].get("input")) is not None:
-            inputs[name] = [item for item in inputs[name] if item["step"] == value.split("/", 1)[0]]
-            continue
-        for path, patch in axes[axis]["values"][value].get("patches", {}).items():
-            layer["patches"].append({"path": path, **patch})
-            layer["acknowledges_ancestor_paths"].append(path)
-    measured = dict(step) | {
-        "deltas": [*step.get("deltas", []), layer], "sweep": {"axes": {"seed": {"label": "Seed", "values": seeds}}},
+    measured: dict[str, Any] = {"axes": {**axes, "seed": {"label": "Seed", "values": seeds}}}
+    if manual:
+        measured["combination"] = {"manual": [manual[0] | {"seed": seed} for seed in seeds]}
+    return dict(step) | {
+        "deltas": [*step.get("deltas", []), _training_layer("packing", updates, every)], "sweep": measured,
     }
-    return measured | {"inputs": inputs} if inputs else measured
 
 
 def _git(directory: Path, *arguments: str) -> str:
@@ -141,13 +129,13 @@ def shortened(step: Mapping[str, Any], updates: int) -> dict[str, Any]:
 
 
 def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: str) -> Path:
-    """A throwaway copy of the project at ``project`` in which ``step`` is measured with ``runs`` runs, its lock naming
-    the Feedbax commit ``feedbax``; the copy's project folder.
+    """A throwaway copy of the project at ``project`` in which ``step`` is measured with ``runs`` runs, made for Studio's
+    Feedbax commit ``feedbax``; the copy's project folder.
 
     The copy clones the project's committed repository, so uncommitted changes there are not measured. Every other
     Train step is cut to ``UPSTREAM_UPDATES`` updates, so that the results ``step`` reads can be made on This Mac in
-    minutes (``prepare``). The machine installs the Feedbax the lock names from its Git source, so ``feedbax`` must be
-    pushed there.
+    minutes (``prepare``). The project's lock names ``feedbax`` for its ``remote`` group, pushed, or Studio refuses
+    the quote.
 
     A copy already in ``workdir`` is reused when it is this one: made from the project's current commit, for the
     same step, runs and Feedbax, with a clean checkout. Any other content of ``workdir`` is refused."""
@@ -162,7 +150,6 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
         raise StudioFailed(f"{workdir} holds something other than a copy of {top.name}.")
     workdir.mkdir(parents=True, exist_ok=True)
     _git(workdir, "clone", "--quiet", str(top), str(clone))
-    _lock_feedbax(clone / "pyproject.toml", feedbax)
     for path in (folder / "steps").glob("*.json"):
         document = json.loads(path.read_text())
         if path.stem == step:
@@ -175,26 +162,6 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
     _git(clone, "add", "--all")
     _git(clone, "commit", "--quiet", "--message", _copy_message(step, runs, feedbax))
     return folder
-
-
-def _lock_feedbax(pyproject: Path, feedbax: str) -> None:
-    """Source Feedbax for every group from the Git source of the ``remote`` group, at ``feedbax``, and relock.
-
-    A machine syncs with ``--locked``, which reads the metadata of every source the lock names, including a path
-    source of a group it does not install; a checkout on this Mac is absent there, so the copy names none."""
-    text = pyproject.read_text()
-    sources = tomllib.loads(text)["tool"]["uv"]["sources"]["feedbax"]
-    (git,) = [source["git"] for source in sources if source.get("group") == "remote"]
-    written = re.search(r"^feedbax = \[\n(?:    \{.*\},\n)+\]\n", text, flags=re.MULTILINE)
-    if written is None:
-        raise StudioFailed(f"{pyproject} lists its Feedbax sources in a form this script does not rewrite.")
-    pyproject.write_text(text.replace(written.group(0), f'feedbax = {{ git = "{git}", rev = "{feedbax}" }}\n'))
-    subprocess.run(["uv", "lock", "--quiet"], cwd=pyproject.parent, check=True, timeout=300)
-    # Studio's service builds Feedbax from Git without this shell's PATH, where Git cannot reach git-lfs for
-    # Feedbax's submodule; syncing here builds it into uv's cache first ([issue:0db40e1]).
-    subprocess.run(["uv", "sync", "--locked", "--quiet"], cwd=pyproject.parent, check=True, timeout=600)
-    if "editable+" in (lock := (pyproject.parent / "uv.lock").read_text()) or 'path = "' in lock:
-        raise StudioFailed(f"{pyproject.parent / 'uv.lock'} still names a path source.")
 
 
 def _copy_message(step: str, runs: int, feedbax: str) -> str:
@@ -213,15 +180,13 @@ def _reusable(clone: Path, folder: Path, top: Path, step: str, runs: int, feedba
         json.loads((top / folder.relative_to(clone) / "steps" / f"{step}.json").read_text()),
         runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS,
     )
-    if "editable+" in (clone / "uv.lock").read_text():
-        raise StudioFailed(f"The copy at {clone} locks Feedbax from a path, which a machine cannot sync.")
     if json.loads((folder / "steps" / f"{step}.json").read_text()) != expected:
         raise StudioFailed(f"The copy at {clone} was made by another version of this script.")
 
 
 def upstream(folder: Path, step: str) -> list[tuple[str, str]]:
     """The input rows, as (step, row), that the first listed combination of ``step`` in the project at ``folder``
-    reads; read from the project, since the copy's step no longer lists combinations."""
+    reads."""
     document = json.loads((folder / "steps" / f"{step}.json").read_text())
     axes = document["sweep"]["axes"]
     first = document["sweep"]["combination"]["manual"][0]

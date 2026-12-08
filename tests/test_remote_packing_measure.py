@@ -73,6 +73,21 @@ class _FakeStudio:
         raise StudioFailed(f"Timed out waiting for {what}.")
 
 
+def test_a_swept_step_keeps_its_axes_and_runs_its_first_combination_once_per_seed():
+    step = {
+        "kind": "train",
+        "sweep": {
+            "axes": {"calibration": {"input": "budget"}, "arm": {"values": {"a": {}, "b": {}}}},
+            "combination": {"manual": [{"calibration": "random/default", "arm": "a"}, {"calibration": "full/default", "arm": "b"}]},
+        },
+    }
+    measured = measured_step(step, runs=3, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS)
+    assert set(measured["sweep"]["axes"]) == {"calibration", "arm", "seed"}
+    assert measured["sweep"]["combination"]["manual"] == [
+        {"calibration": "random/default", "arm": "a", "seed": f"seed-{index}"} for index in range(3)
+    ]
+
+
 def test_a_failed_run_is_recorded_and_the_ladder_continues_with_the_runs_left():
     seeds = ["20261207", "20261208", "20261209", "20261210"]
     studio = _FakeStudio(seeds, fails="20261208", at=80)
