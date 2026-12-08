@@ -66,6 +66,8 @@ Tests are grouped by what they exercise. An in-process test has no mark. A test 
 - An item shown only on hover takes no layout space.
 - The Inspector is never blank.
 - A status remembered from an earlier session never looks like one Studio has checked.
+- Every action is a command: an id, and a name that is a verb and the thing it acts on. A command can be invoked from the keyboard (its shortcut, or the palette, on the current selection), from the pointer, and from outside the window by a `feedbax` command. A button, a context menu and a menu-bar item draw a command; none is the only way to it.
+- A command asks the user only for what it cannot know. What the system can record itself (what changed, which commit, who, when) it records without asking.
 
 ## Words
 
