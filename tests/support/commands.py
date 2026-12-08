@@ -39,10 +39,20 @@ def backend_at() -> Iterator[Callable[..., State]]:
 
 def command(state: State, *argv: str | Path, cwd: Path | None = None) -> tuple[int, str, str]:
     """The exit code, stdout and stderr of ``feedbax <argv>`` run in the backend ``state`` from ``cwd``."""
-    from feedbax.bin.project_commands import run_project_command
+    from feedbax.bin.project_commands import client_environment, run_project_command
 
     stdout, stderr = StringIO(), StringIO()
     code = run_project_command(
-        state, [str(each) for each in argv], cwd=cwd if cwd is not None else Path.cwd(), stdout=stdout, stderr=stderr,
+        state, [str(each) for each in argv], cwd=cwd if cwd is not None else Path.cwd(),
+        environment=client_environment(), stdout=stdout, stderr=stderr,
     )
     return code, stdout.getvalue(), stderr.getvalue()
+
+
+def command_on(host: HostClient, projects: Path, *argv: str | Path, cwd: Path | None = None) -> tuple[int, str, str]:
+    """`command` in a backend of its own whose projects folder is ``projects``, on its own client of ``host``'s Host,
+    which the backend closes when it ends."""
+    from feedbax.host import HostClient
+
+    with backend(projects, host=HostClient(host.root, interpreter=None)) as state:
+        return command(state, *argv, cwd=cwd)

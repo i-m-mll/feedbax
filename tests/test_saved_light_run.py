@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.figure_templates import SpeedByTrial, SpeedByTrialSettings
-from feedbax.cli import main
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
@@ -47,7 +46,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import host_home, INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
+from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
 from tests.support.inline_host import InlineHost
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_project_analyze_plan import _operations
@@ -65,7 +64,6 @@ _TRIALS = ["0", "1"]
 
 def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     project = "signal-rename"
@@ -239,7 +237,6 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(host, tmp_path, monkeypatch):
     """A relabel must not make results out of date, and saving a result must not change the names in the pickers."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     definition = report_task_names_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -354,7 +351,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             name: (item["request_id"], item["result"]["job_id"]) for name, item in before.items()
         }
 
-        assert main(["run", str(tmp_path / "stack"), "plot"]) == 0
+        assert command(client.app.state, "run", tmp_path / "stack", "plot")[0] == 0
         started = {job["id"] for job in host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
         succeeded(started)
         _, _, rerun = current()
@@ -448,7 +445,6 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
 
 def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     folders = ProjectFolderService(tmp_path)
     definition = _saved_light_definition()
     definition["steps"]["broken-train"] = broken = deepcopy(definition["steps"]["train"])
@@ -511,7 +507,6 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
 
 def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     host.policy(compute=1)
     folders = ProjectFolderService(tmp_path)
     project = Project.model_validate(_saved_light_definition())
@@ -566,7 +561,6 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
 
 def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path)
@@ -732,7 +726,6 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
 
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -832,12 +825,9 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         assert expect(client.get(previous["products"]["summary"])) == descriptor
 
 
-def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(
-    host, tmp_path, monkeypatch, capsys,
-):
+def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(host, tmp_path, monkeypatch):
     """One Train → Evaluate → Analyze → Report chain, from confirmation through reuse, edits and a moved Store."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -872,14 +862,14 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         return jobs
 
     def cli_json(*arguments, code=0):
-        assert main(["run", folder, *arguments, "--json"]) == code
-        output = capsys.readouterr()
+        exit_code, out, err = command(client.app.state, "run", folder, *arguments, "--json")
+        assert exit_code == code
         if code:
-            assert output.out == ""
-            (line,) = output.err.splitlines()
+            assert out == ""
+            (line,) = err.splitlines()
             return json.loads(line)
-        assert not output.err
-        return json.loads(output.out)["items"]
+        assert not err
+        return json.loads(out)["items"]
 
     with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
         def revision():
@@ -1049,15 +1039,15 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         step_subject = definition["steps"]["baseline"]["inputs"]["subject"]
         definition["steps"]["baseline"]["inputs"]["subject"] = {"run": by_kind["train"]["request"]}
         _save_project(folders, project, Project.model_validate(definition))
-        assert main(["run", folder]) == 0
-        assert capsys.readouterr().out.count(" reused ") == 6
+        code, out, _ = command(client.app.state, "run", folder)
+        assert code == 0 and out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
 
-        assert main(["run", folder, "train"]) == 0
-        assert " admitted " in capsys.readouterr().out
+        code, out, _ = command(client.app.state, "run", folder, "train")
+        assert code == 0 and " admitted " in out
         (new_train,) = [job for job in terminal(13) if job["id"] not in rerun_jobs]
         assert new_train["request"] == by_kind["train"]["request"]
-        assert main(["run", folder, "baseline"]) == 0
+        assert command(client.app.state, "run", folder, "baseline")[0] == 0
         (new_evaluate,) = [
             job for job in terminal(14)
             if job["request"] == by_kind["evaluate"]["request"] and job["id"] not in rerun_jobs
@@ -1136,7 +1126,6 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
 def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1337,7 +1326,6 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
 @pytest.mark.real_process("One Train and five distinct rollout requests exercise real Store-backed Analyze and Report jobs.")
 def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1382,7 +1370,6 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
 
 def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1635,7 +1622,6 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
 def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(host, tmp_path, monkeypatch):
     """A hand-written `states: {step: conditions}` is authored over both saved mass rows, not refused as empty."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)

@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 import sys
 
-from feedbax.bin.project_commands import CommandOutput
+from feedbax.bin.project_commands import CommandOutput, client_environment
 
 COMMAND_ROUTE = "/api/commands"
 _TICKET_SECONDS = 600
@@ -21,7 +21,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     from feedbax.desktop.connection import SessionRefused, open_window
     from feedbax.desktop.control import TicketRefused, call_control
     from feedbax.desktop.release import SERVICE_PROTOCOL, addressed_home
-    from feedbax.desktop.service import StudioNotRunning, service_at
+    from feedbax.desktop.service import ServiceFailed, StudioNotRunning, service_at
 
     output = CommandOutput(name, json=json)
     cwd = Path.cwd()
@@ -47,11 +47,13 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
                 control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS, on_state=relay,
             ) as window:
                 response = window.client.post(
-                    COMMAND_ROUTE, json={"argv": [name, *argv], "cwd": str(cwd)},
+                    COMMAND_ROUTE, json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
                     timeout=httpx.Timeout(60, read=None),
                 )
     except StudioNotRunning as error:
         return refuse("studio_not_running", str(error))
+    except ServiceFailed as error:
+        return refuse("service_failed", str(error))
     except TicketRefused as error:
         return refuse(f"ticket_{error.fault}", f"Studio refused the project: {error.fault}.")
     except (SessionRefused, httpx.HTTPError, OSError) as error:

@@ -25,7 +25,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.commands import backend, command
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.host import host_home, job_row, token, wait_until
+from tests.support.host import job_row, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.test_portable_loaded_model import _check_plan, _expect, _load, _loaded, _seed, archive_bundle as archive_bundle
 from tests.test_text_project_plan_cli import _edit, _files as _all_files, _write_walkthrough
@@ -68,11 +68,8 @@ def _retain_train(host, folders, reviewed, registries, key):
     return snapshot, plan_key
 
 
-def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch, capsys, archive_bundle):
+def test_cli_reads_and_plans_a_portable_loaded_model(tmp_path, monkeypatch, capsys, archive_bundle):
     _, _, _, _, archive, _ = archive_bundle
-    # `feedbax run` reaches its Host before admitting.
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
         _seed(folders, "loaded")
@@ -110,9 +107,9 @@ def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch
         return StudioJobSubmission(id="checked", token=token, project_id=reviewed.project_id, items=[])
 
     monkeypatch.setattr(JobService, "admit_plan", review_admission)
-    assert main(["run", str(root), "evaluate", "--json"]) == 0
-    submitted = capsys.readouterr()
-    assert not submitted.err and StudioJobSubmission.model_validate_json(submitted.out).id == "checked"
+    with backend(tmp_path) as state:
+        code, out, err = command(state, "run", root, "evaluate", "--json")
+    assert code == 0 and not err and StudioJobSubmission.model_validate_json(out).id == "checked"
     assert _files(root) == before
 
 

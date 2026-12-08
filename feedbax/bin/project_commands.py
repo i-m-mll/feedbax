@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+import os
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.jobs import StudioProjectWindowMapProblem
     from feedbax.contracts.model_address import ModelAddress
     from feedbax.contracts.project_resolution import ProjectDiagnostic
+    from feedbax.web.services.project_plan import ProjectPlanRead
 
 EXIT_CODES = (
     "Exit codes:\n"
@@ -49,19 +51,39 @@ PROJECT_COMMANDS = {
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
-        execute="run_saved_project", delegated=True,
+        configure="configure_run_parser", execute="run_saved_project", delegated=True, backend=True,
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
     "store": ProjectCommand("store", "Inspect the project Store or transfer a local receipt packet."),
 }
 
 
+CLIENT_VARIABLES = ("FEEDBAX_ACTOR_LABEL",)
+"""The environment variables of the client that a command run in the backend reads."""
+
+
+def client_environment() -> dict[str, str]:
+    return {name: os.environ[name] for name in CLIENT_VARIABLES if name in os.environ}
+
+
 @dataclass(frozen=True)
 class CommandBackend:
-    """What a command run in the project's backend reads: the backend's state, and the client's working directory."""
+    """What a command run in the project's backend reads: the backend's state, and the client's working directory
+    and environment."""
 
     state: State
     cwd: Path
+    environment: Mapping[str, str]
+
+    def read_project(self, project_dir: Path) -> ProjectPlanRead:
+        """The settled plan of the project at or above ``project_dir``, opened in this backend."""
+        from feedbax.contracts.project_io import locate_text_project
+
+        folders = self.state.project_folders
+        root, declaration = locate_text_project(self.cwd / project_dir)
+        location = folders.select_native_folder(root)
+        folders.open_native_selection(location, declaration=declaration)
+        return self.state.project_plan.read(location.project_id, revision=None)
 
 
 class CommandOutput:
@@ -215,6 +237,17 @@ def configure_status_parser(parser: argparse.ArgumentParser) -> None:
     add_home_argument(parser)
 
 
+def configure_run_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir", nargs="?", type=Path, default=Path("."),
+        help="Project declaration file or directory. Use . before selectors for the current project.",
+    )
+    parser.add_argument("runs", nargs="*", metavar="step[@row][:axis=value,...]")
+    parser.add_argument("--start-trains", action="store_true", help="Confirm starting upstream Trains.")
+    parser.add_argument("--label", help="Label the submission (default: FEEDBAX_ACTOR_LABEL).")
+    add_home_argument(parser)
+
+
 def _configure(parser: argparse.ArgumentParser, command: ProjectCommand) -> None:
     parser.add_argument("--json", action="store_true", help="Write the shared response contract as JSON.")
     configure = globals()[command.configure] if command.backend else getattr(_module(command), command.configure)
@@ -273,8 +306,12 @@ def invoke(name: str, argv: Sequence[str]) -> int:
     return getattr(_module(command), command.execute)(args, CommandOutput(name, json=args.json))
 
 
-def run_project_command(state: State, argv: Sequence[str], *, cwd: Path, stdout: TextIO, stderr: TextIO) -> int:
-    """Run a client's command line ``argv`` in the backend whose state is ``state``, writing to the given streams."""
+def run_project_command(
+    state: State, argv: Sequence[str], *, cwd: Path, environment: Mapping[str, str], stdout: TextIO, stderr: TextIO,
+) -> int:
+    """Run a client's command line ``argv`` in the backend whose state is ``state``, writing to the given streams.
+
+    ``environment`` holds the client's values of `CLIENT_VARIABLES`."""
     name = argv[0] if argv else ""
     command = PROJECT_COMMANDS.get(name)
     if command is None or not command.backend:
@@ -285,7 +322,7 @@ def run_project_command(state: State, argv: Sequence[str], *, cwd: Path, stdout:
     if isinstance(args, int):
         return args
     output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
-    return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd))
+    return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd, environment))
 
 
 def _usage_error(

@@ -23,5 +23,5 @@ def test_the_route_runs_argv_from_the_clients_directory_and_returns_its_streams_
         assert result["stdout"].splitlines()[0].split("\t") == ["ADDRESS", "ROW", "STATE", "REASON"]
         assert "Only results in the Store are shown" in result["stderr"]
 
-        unknown = client.post(COMMAND_ROUTE, json={"argv": ["run", "."], "cwd": str(root)}).json()
+        unknown = client.post(COMMAND_ROUTE, json={"argv": ["plan", "."], "cwd": str(root)}).json()
         assert unknown["exit_code"] == 2 and "unknown command" in unknown["stderr"]

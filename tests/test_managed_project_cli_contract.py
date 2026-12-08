@@ -29,7 +29,6 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectRevisionConflict, resave_project_declaration
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
-from tests.support.host import host_home
 from feedbax.host import HostClient
 from tests.support.checked_runs import whole_train_runs
 from tests.support.commands import command
@@ -253,7 +252,6 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
 def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, monkeypatch, capsys, backend_at):
     monkeypatch.setenv("FEEDBAX_ACTOR_LABEL", "environment actor")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     projects = tmp_path / "projects"
     walkthrough = projects / "reaching"
     _, files = _write_walkthrough(walkthrough)

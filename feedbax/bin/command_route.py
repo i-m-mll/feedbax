@@ -20,6 +20,8 @@ class CommandRequest(StrictModel):
     """The command's name, then its arguments, as the client was given them."""
     cwd: Path
     """The client's working directory, against which relative paths in ``argv`` resolve."""
+    environment: dict[str, str] = {}
+    """The client's values of the variables a command reads (`CLIENT_VARIABLES`)."""
 
 
 class CommandResult(StrictModel):
@@ -36,5 +38,7 @@ def register_command_route(app: "FastAPI") -> None:
         if not body.cwd.is_absolute():
             raise HTTPException(422, "The working directory must be absolute.")
         stdout, stderr = StringIO(), StringIO()
-        code = run_project_command(request.app.state, body.argv, cwd=body.cwd, stdout=stdout, stderr=stderr)
+        code = run_project_command(
+            request.app.state, body.argv, cwd=body.cwd, environment=body.environment, stdout=stdout, stderr=stderr,
+        )
         return CommandResult(stdout=stdout.getvalue(), stderr=stderr.getvalue(), exit_code=code)

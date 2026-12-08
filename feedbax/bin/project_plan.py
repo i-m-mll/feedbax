@@ -382,15 +382,12 @@ def run_status(args: argparse.Namespace, output: CommandOutput, backend: Command
     from feedbax.project_folder import ProjectFolderInvalid
     from feedbax.web.services.project_plan import TrainRowHistory
 
-    folders, jobs = backend.state.project_folders, backend.state.job_service
+    jobs = backend.state.job_service
     try:
-        root, declaration = locate_text_project(backend.cwd / args.project_dir)
-        location = folders.select_native_folder(root)
-        folders.open_native_selection(location, declaration=declaration)
-        view = backend.state.project_plan.read(location.project_id, revision=None)
+        view = backend.read_project(args.project_dir)
         plan = view.settled.plan
         variants = _variants(args.variant)
-        _validate_variants(root, variants, set(plan.variants))
+        _validate_variants(view.settled.project_root, variants, set(plan.variants))
         targets = _targets(output, plan, args.addresses, variants)
         if isinstance(targets, int):
             return targets

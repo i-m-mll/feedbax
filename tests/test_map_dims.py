@@ -6,7 +6,7 @@ from functools import cache
 from fastapi.testclient import TestClient
 import numpy as np
 
-from feedbax.cli import main
+from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import ElementKey, PlannedAnalyzeRun, compile_project
@@ -22,7 +22,7 @@ from feedbax.project_members import merge_cards, split_card
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support import map_probe
-from tests.support.host import host_home, wait_until
+from tests.support.host import wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_list_inputs import _two_model_definition
 
@@ -209,8 +209,6 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     """One run of the two Evaluate steps of two Train steps, read by the two cards and by an analyze that lists both
     Evaluate steps on one role."""
     host = inline_host
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     host.policy(compute=2, light=2)
     direct = _two_model_definition(MASSES)
     definition = _two_cards()
@@ -244,7 +242,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     assert not plan.diagnostics, plan.diagnostics
     assert sum(run.key.step in {"conditions", "conditions_b"} for run in plan.runs) == 8
 
-    assert main(["run", str(projects / "mapped")]) == 0
+    assert command_on(host, projects, "run", projects / "mapped")[0] == 0
     jobs = wait_until(lambda: (
         jobs if (jobs := host.jobs(project=review.project_id)) and all(job["outcome"] for job in jobs) else None
     ))

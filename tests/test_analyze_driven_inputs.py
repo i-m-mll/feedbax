@@ -5,7 +5,7 @@ import numpy as np
 
 from feedbax.analysis.operations import OperationRegistry
 from feedbax.application.composition import load_application
-from feedbax.cli import main
+from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import BoundMember
 from feedbax.contracts.model_input import encode_document_input
@@ -20,7 +20,7 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support import driven_probe
-from tests.support.host import host_home, wait_until
+from tests.support.host import wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_managed_dynamics_operations import _dynamics_project
 
@@ -66,7 +66,6 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host = request.getfixturevalue("inline_host")
-    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, operations=bundle.operations, training_methods=bundle.training_methods)
@@ -74,7 +73,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     review = folders.read_plan("driven", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
 
-    assert main(["run", str(projects / "driven")]) == 0
+    assert command_on(host, projects, "run", projects / "driven")[0] == 0
     jobs = wait_until(lambda: (
         jobs if (jobs := host.jobs(project=review.project_id)) and all(job["outcome"] for job in jobs) else None
     ))
