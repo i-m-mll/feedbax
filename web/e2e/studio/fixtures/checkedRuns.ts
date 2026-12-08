@@ -16,7 +16,7 @@ export async function checkedTrainRuns(origin: string, projectPath: string, revi
   if (!connection.ok || !connection.body) throw new Error(`The event connection was refused: ${connection.status}`);
   const events = serverSentEvents(connection.body);
   try {
-    await next(events, (kind) => kind === 'replay_complete');
+    await next(events, (kind) => kind === 'folders_ready');
     const reply = await fetch(`${origin}${projectPath}/train-runs?${new URLSearchParams({ revision })}`, { signal });
     if (!reply.ok) throw new TrainRunsRefused(reply.status, await reply.text());
     let runs = await reply.json() as StudioSavedTrainRuns;

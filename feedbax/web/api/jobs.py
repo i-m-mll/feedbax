@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import nullcontext
 from time import monotonic
 from typing import Annotated
 from uuid import UUID
@@ -82,6 +81,7 @@ from feedbax.web.services.remote_runs import ProjectRemoteRuns
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 _FOLDER_OBSERVATION_INTERVAL = 0.5
+_JOB_RETRY_INTERVAL = 0.5
 _PLAN_JOB_EVENTS = frozenset({
     "activity", "queued", "assigned", "accepted", "phase", "progress", "publication",
     "stopping", "blocked", "terminal", "reused",
@@ -658,137 +658,169 @@ async def job_events(
     machine: bool = False,
     folder: Annotated[list[ProjectName] | None, Query()] = None,
 ) -> StreamingResponse:
-    service = _activity(request)
+    """Folder and plan events from the start; job events once the Host's job log has loaded.
+
+    A connection that names only folders follows no jobs, so it never starts the Host.
+    """
     remote = request.app.state.remote_runs if machine else None
     projects = tuple(dict.fromkeys(project or ()))
     folders = tuple(dict.fromkeys(folder or ()))
-    watch = ProjectRevisionWatch(request.app.state.project_folders, folders) if folders else None
+    follows_jobs = bool(projects) or machine or not folders
     start = last_event_id if last_event_id is not None else after
-    try:
-        boundary, initial_page = await run_in_threadpool(
-            service.events,
-            after=start,
-            projects=projects,
-            wait=0,
-            machine=machine,
-        )
-    except FollowerStopped as exc:
-        raise _activity_error(exc) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    observed: set[str] = set()
+    resynced: set[str] = set()
+    replayed = False
 
-    venue_positions = {
-        (cursor.session_id, cursor.stream_id): cursor.cursor
-        for cursor in await run_in_threadpool(remote.venue_cursors)
-    } if remote is not None and projects else {}
+    def resync() -> list[str]:
+        """Each observed folder not yet told, since job replay completed, that its plan may have changed."""
+        if not replayed:
+            return []
+        due = sorted(observed - resynced)
+        resynced.update(due)
+        return due
 
-    step_events = request.app.state.project_folders.step_events if folders else None
-
-    async def stream() -> AsyncIterator[str]:
-        loop = asyncio.get_running_loop()
-        stepped = asyncio.Event()
-        subscription = nullcontext(list) if step_events is None else step_events.subscribed(
-            folders, lambda: loop.call_soon_threadsafe(stepped.set),
-        )
-        with subscription as compiled_steps:
-            async for chunk in events(compiled_steps, stepped):
-                yield chunk
-
-    async def events(
-        compiled_steps: Callable[[], list[PlanStepEvent]], stepped: asyncio.Event,
-    ) -> AsyncIterator[str]:
-        head = boundary
-        page = initial_page
+    async def job_frames() -> AsyncIterator[str]:
+        nonlocal replayed
+        service = _activity(request)
+        venue_positions = {
+            (cursor.session_id, cursor.stream_id): cursor.cursor
+            for cursor in await run_in_threadpool(remote.venue_cursors)
+        } if remote is not None and projects else {}
+        boundary: int | None = None
         cursor = start
-        replay_complete = False
-        next_observation = monotonic()
         last_remote_version = 0
-        observed_folders: set[str] = set()
+        wait = 0.0
         while True:
+            try:
+                head, page = await run_in_threadpool(
+                    service.events, after=cursor, projects=projects, wait=wait, machine=machine,
+                )
+            except HostError:
+                await asyncio.sleep(_JOB_RETRY_INTERVAL)
+                continue
+            except FollowerStopped:
+                return
+            wait = 5 if remote is None else 0.75
+            if boundary is None:
+                boundary = head
             if cursor < page.oldest_cursor or cursor > head:
                 reset = StudioEventReset(oldest_cursor=page.oldest_cursor, cursor=head)
                 yield f"event: reset\ndata: {reset.model_dump_json()}\n\n"
                 return
             changed_plans: set[str] = set()
             for event in page.events:
-                if not replay_complete and event.cursor > boundary:
-                    replay_complete = True
+                if not replayed and event.cursor > boundary:
+                    replayed = True
                     yield _watermark_event("replay_complete", boundary)
                 yield f"id: {event.cursor}\ndata: {event.model_dump_json()}\n\n"
-                if replay_complete and event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
+                if replayed and event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
                     changed_plans.add(event.project_id)
             cursor = page.cursor
-            if not replay_complete and cursor >= boundary:
-                replay_complete = True
+            if not replayed and cursor >= boundary:
+                replayed = True
                 yield _watermark_event("replay_complete", boundary)
             if not page.events:
                 yield _watermark_event("heartbeat", cursor)
-            if remote is not None and replay_complete and remote.version != last_remote_version:
+            if remote is not None and replayed and remote.version != last_remote_version:
                 last_remote_version = remote.version
                 yield f'event: machines_changed\ndata: {{"version":{last_remote_version}}}\n\n'
-                changed_plans.update(observed_folders)
-            if remote is not None and replay_complete and projects:
+                changed_plans.update(observed)
+            if remote is not None and replayed and projects:
                 for source in await run_in_threadpool(remote.venue_cursors):
                     key = (source.session_id, source.stream_id)
                     position = venue_positions.get(key, 0)
                     if position == source.cursor:
                         continue
-                    events = await run_in_threadpool(
+                    history = await run_in_threadpool(
                         remote.venue_history, StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
                         after=position, through=source.cursor, projects=projects,
                     )
-                    venue_positions[key] = events.cursor
-                    for event in events.events:
+                    venue_positions[key] = history.cursor
+                    for event in history.events:
                         yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
                         if event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
                             changed_plans.add(event.project_id)
-            if watch is not None and replay_complete and monotonic() >= next_observation:
-                revisions = await run_in_threadpool(watch.changed)
-                next_observation = monotonic() + _FOLDER_OBSERVATION_INTERVAL
-                for revision in revisions:
-                    yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
-                    if revision.project_id not in observed_folders:
-                        observed_folders.add(revision.project_id)
-                        changed_plans.add(revision.project_id)
+            for changed in sorted(changed_plans.union(resync())):
+                yield _plan_changed_event(changed)
 
-            if replay_complete:
+    async def folder_frames(
+        watch: ProjectRevisionWatch, compiled_steps: Callable[[], list[PlanStepEvent]], stepped: asyncio.Event,
+    ) -> AsyncIterator[str]:
+        ready = False
+        while True:
+            for revision in await run_in_threadpool(watch.changed):
+                yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
+                observed.add(revision.project_id)
+            if not ready:
+                ready = True
+                yield "event: folders_ready\ndata: {}\n\n"
+            for changed in resync():
+                yield _plan_changed_event(changed)
+            deadline = monotonic() + _FOLDER_OBSERVATION_INTERVAL
+            while True:
                 for compiled in compiled_steps():
                     yield plan_step_event(compiled)
-            for folder in sorted(changed_plans):
-                change = StudioProjectPlanChanged(project_id=folder)
-                yield f"event: project_plan_changed\ndata: {change.model_dump_json()}\n\n"
-            wait = 5 if remote is None else 0.75
-            if watch is not None and replay_complete:
-                wait = min(wait, max(0, next_observation - monotonic()))
-            poll = asyncio.ensure_future(run_in_threadpool(
-                service.events,
-                after=cursor,
-                projects=projects,
-                wait=wait,
-                machine=machine,
-            ))
-            step = asyncio.ensure_future(stepped.wait())
-            try:
-                while replay_complete:
-                    await asyncio.wait((poll, step), return_when=asyncio.FIRST_COMPLETED)
-                    if not step.done():
-                        break
-                    stepped.clear()
-                    step = asyncio.ensure_future(stepped.wait())
-                    for compiled in compiled_steps():
-                        yield plan_step_event(compiled)
-                head, page = await poll
-            except (HostError, FollowerStopped):
-                return
-            finally:
-                step.cancel()
-                poll.cancel()
+                try:
+                    await asyncio.wait_for(stepped.wait(), max(0, deadline - monotonic()))
+                except TimeoutError:
+                    break
+                stepped.clear()
+
+    async def stream() -> AsyncIterator[str]:
+        sources: list[AsyncIterator[str]] = [job_frames()] if follows_jobs else []
+        if not folders:
+            async for chunk in _merged(sources):
+                yield chunk
+            return
+        loop = asyncio.get_running_loop()
+        stepped = asyncio.Event()
+        watch = ProjectRevisionWatch(request.app.state.project_folders, folders)
+        with request.app.state.project_folders.step_events.subscribed(
+            folders, lambda: loop.call_soon_threadsafe(stepped.set),
+        ) as compiled_steps:
+            async for chunk in _merged([*sources, folder_frames(watch, compiled_steps, stepped)]):
+                yield chunk
 
     return StreamingResponse(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+async def _merged(sources: list[AsyncIterator[str]]) -> AsyncIterator[str]:
+    """The chunks of every source as each yields them, until the first source ends."""
+    queue: asyncio.Queue[str | _Ended | BaseException] = asyncio.Queue(maxsize=1)
+
+    async def pump(source: AsyncIterator[str]) -> None:
+        try:
+            async for chunk in source:
+                await queue.put(chunk)
+        except Exception as error:
+            await queue.put(error)
+        else:
+            await queue.put(_ENDED)
+
+    pumps = [asyncio.create_task(pump(source)) for source in sources]
+    try:
+        while not isinstance(chunk := await queue.get(), _Ended):
+            if isinstance(chunk, BaseException):
+                raise chunk
+            yield chunk
+    finally:
+        for task in pumps:
+            task.cancel()
+
+
+class _Ended:
+    pass
+
+
+_ENDED = _Ended()
+
+
+def _plan_changed_event(project_id: str) -> str:
+    return f"event: project_plan_changed\ndata: {StudioProjectPlanChanged(project_id=project_id).model_dump_json()}\n\n"
 
 
 def plan_step_event(event: PlanStepEvent) -> str:

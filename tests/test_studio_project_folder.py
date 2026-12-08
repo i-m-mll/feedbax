@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -23,7 +24,6 @@ from feedbax import project_folder
 from feedbax.contracts import request_identity
 from feedbax.contracts.base import sha256_bytes
 from feedbax.planner import project_plan
-from feedbax.contracts.jobs import StudioJobEventHistory
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import InlineBase, Project, StepBase, member_name
@@ -37,7 +37,6 @@ from feedbax.contracts.studio_authoring import StudioAuthoringChange
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.task_document import BLANK_STORED_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
-from feedbax.host import HostError
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.training.methods import TrainingMethodDeclaration, TrainingMethodRegistry
@@ -49,6 +48,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from tests.support import external_method_witness
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.event_stream import frames_until
 from tests.support.hang import HANG_SECONDS
 
 
@@ -1601,39 +1601,31 @@ def test_project_and_authored_paths_cannot_point_outside_the_root(study, tmp_pat
 def test_existing_event_stream_observes_an_external_edit(study, monkeypatch, through_core):
     root, client = study
     before = load_text_project(root).revision
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0)
+    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
 
-    class JobsStream:
-        calls = 0
+    def edit() -> None:
+        if through_core:
+            from feedbax.contracts.studio_project import StudioProjectPatch
 
-        def events(self, *, after, projects, wait, machine):
-            self.calls += 1
-            if self.calls == 2:
-                if through_core:
-                    from feedbax.contracts.studio_project import StudioProjectPatch
+            project_folder.ProjectFolder(root.parent).patch(root.name, StudioProjectPatch.model_validate({
+                "revision": before,
+                "address": {"kind": "document", "id": _SETTINGS},
+                "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
+            }))
+        else:
+            path = root / "documents/settings.json"
+            document = json.loads(path.read_bytes())
+            document["payload"]["training_config"]["n_batches"] = 11
+            write_bytes_atomic(path, json.dumps(document).encode())
 
-                    project_folder.ProjectFolder(root.parent).patch(root.name, StudioProjectPatch.model_validate({
-                        "revision": before,
-                        "address": {"kind": "document", "id": _SETTINGS},
-                        "patches": [{"op": "replace", "path": _VALUE, "value": 11}],
-                    }))
-                else:
-                    path = root / "documents/settings.json"
-                    document = json.loads(path.read_bytes())
-                    document["payload"]["training_config"]["n_batches"] = 11
-                    write_bytes_atomic(path, json.dumps(document).encode())
-            if self.calls > 2:
-                raise HostError("unavailable", "Stream ended")
-            return 0, StudioJobEventHistory(cursor=0, oldest_cursor=0, events=[])
+    def until(frames):
+        revisions = [frame for frame in frames if frame.event == "project_revision"]
+        if len(revisions) == 1 and frames[-1] is revisions[0]:
+            edit()
+        return len(revisions) == 2
 
-    client.app.state.job_activity = JobsStream()
-    response = client.get("/api/events?folder=reach")
-    assert response.status_code == 200
-    observations = [
-        json.loads(frame.split("\ndata: ", 1)[1])
-        for frame in response.text.split("\n\n")
-        if frame.startswith("event: project_revision\n")
-    ]
+    frames = asyncio.run(frames_until(client.app, "folder=reach", until))
+    observations = [frame.data for frame in frames if frame.event == "project_revision"]
     assert [notice["revision"] for notice in observations] == [
         before,
         load_text_project(root).revision,

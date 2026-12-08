@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import deque
+from threading import Event
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from feedbax.contracts.jobs import StudioJobEvent, StudioJobEventHistory
+from feedbax.contracts.jobs import StudioJobEvent, StudioJobEventHistory, StudioPlanCheckFailed, StudioPlanStepAddress
 from feedbax.contracts.studio_project import StudioProjectRevision
 from feedbax.host import HostError
 from feedbax.web.api import jobs
+from feedbax.web.services.job_activity import FollowerStopped
 from feedbax.web.services.plan_step_events import PlanStepEvents
 from feedbax.web.services.project_folder import ProjectFolderNotFound
+from tests.support.event_stream import frames_of, frames_until
 from tests.support.hang import HANG_SECONDS
 
 
@@ -39,9 +43,16 @@ def _job_page(
 
 
 class _JobEvents:
-    def __init__(self, *pages: tuple[int, StudioJobEventHistory], on_poll=None) -> None:
+    """The Host's job log as a connection reads it: ``pages`` in turn, each a page or an error raised in its place.
+
+    Past the last page the log ends the connection, or with ``idle`` keeps it open with no new event, as a long poll
+    that waits does.
+    """
+
+    def __init__(self, *pages: tuple[int, StudioJobEventHistory] | Exception, on_poll=None, idle=False) -> None:
         self.pages = deque(pages)
         self.on_poll = on_poll
+        self.idle = idle
         self.calls = []
 
     def events(self, *, after, projects, wait, machine):
@@ -49,8 +60,14 @@ class _JobEvents:
         if self.on_poll is not None:
             self.on_poll(len(self.calls))
         if not self.pages:
-            raise HostError("unavailable", "Stream ended")
-        return self.pages.popleft()
+            if not self.idle:
+                raise FollowerStopped("Stream ended")
+            time.sleep(min(wait, 0.01))
+            return after, StudioJobEventHistory(cursor=after, oldest_cursor=0, events=[])
+        page = self.pages.popleft()
+        if isinstance(page, Exception):
+            raise page
+        return page
 
 
 class _FolderObservations:
@@ -91,66 +108,43 @@ def _app(job_events, folders=None):
     return app
 
 
-def _sse_frames(text):
-    return [
-        dict(line.split(": ", 1) for line in frame.splitlines())
-        for frame in text.strip().split("\n\n")
-    ]
+def _jobs_from(frames):
+    return [(frame.event, frame.id) for frame in frames if frame.id is not None]
 
 
 def test_folder_revisions_do_not_advance_the_job_cursor(monkeypatch):
-    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0)
+    """Caught: a folder observation carries an event id, which would move the job cursor a reconnect resumes from;
+    or an edit to a folder is not observed."""
+    monkeypatch.setattr(jobs, "_FOLDER_OBSERVATION_INTERVAL", 0.01)
     first = _revision("first")
     second = _revision("second")
     folders = _FolderObservations({"first": first, "second": second})
+    job_events = _JobEvents(_job_page(12, 10, 10), _job_page(13, 13, 12, 13), _job_page(14, 14, 14), idle=True)
 
-    def edit_after_replay(call_count):
-        if call_count == 3:
+    def until(frames):
+        revisions = [frame for frame in frames if frame.event == "project_revision"]
+        if len(revisions) == 2:
             folders.write("first", revision=f"{3:064x}")
-        if call_count == 4:
-            folders.write("first")
             folders.write("second", presentation_revision=f"{4:064x}")
+        return len(revisions) == 4 and ("heartbeat", "14") in _jobs_from(frames)
 
-    job_events = _JobEvents(
-        _job_page(12, 10, 10),
-        _job_page(13, 13, 12, 13),
-        _job_page(14, 14, 14),
-        _job_page(14, 14),
-        on_poll=edit_after_replay,
-    )
-    client = TestClient(_app(job_events, folders))
-    response = client.get(
-        "/api/events?after=3&project=training-project&machine=true"
-        "&folder=first&folder=missing&folder=second&folder=first",
-        headers={"Last-Event-ID": "9"},
-    )
-    assert response.status_code == 200
-    assert response.headers["Cache-Control"] == "no-store"
-    frames = _sse_frames(response.text)
-    assert [(frame.get("event"), frame["id"]) for frame in frames if "id" in frame] == [
-        (None, "10"),
-        (None, "12"),
-        ("replay_complete", "12"),
-        (None, "13"),
-        (None, "14"),
+    frames = asyncio.run(frames_until(
+        _app(job_events, folders),
+        "after=3&project=training-project&machine=true&folder=first&folder=missing&folder=second&folder=first",
+        until, headers=[(b"last-event-id", b"9")],
+    ))
+    assert _jobs_from(frames)[:6] == [
+        ("message", "10"), ("message", "12"), ("replay_complete", "12"), ("message", "13"), ("message", "14"),
         ("heartbeat", "14"),
     ]
-    revisions = [frame for frame in frames if frame.get("event") == "project_revision"]
-    assert all("id" not in frame for frame in revisions)
-    assert frames.index(revisions[0]) > next(
-        index for index, frame in enumerate(frames) if frame.get("event") == "replay_complete"
+    revisions = [frame for frame in frames if frame.event == "project_revision"]
+    assert all(frame.id is None for frame in revisions)
+    assert sorted(json.dumps(frame.data, sort_keys=True) for frame in revisions) == sorted(
+        json.dumps(revision.model_dump(mode="json"), sort_keys=True)
+        for revision in (first, second, folders.revisions["first"], folders.revisions["second"])
     )
-    assert [json.loads(frame["data"]) for frame in revisions] == [
-        first.model_dump(mode="json"),
-        second.model_dump(mode="json"),
-        folders.revisions["first"].model_dump(mode="json"),
-        folders.revisions["second"].model_dump(mode="json"),
-    ]
-    assert [after for after, *_ in job_events.calls] == [9, 10, 13, 14, 14]
-    assert all(
-        projects == ("training-project",) and machine
-        for _, projects, _, machine in job_events.calls
-    )
+    assert [after for after, *_ in job_events.calls][:4] == [9, 10, 13, 14]
+    assert all(projects == ("training-project",) and machine for _, projects, _, machine in job_events.calls)
 
 
 def test_unsubscribed_job_stream_keeps_its_wait_and_rejects_path_queries():
@@ -158,7 +152,8 @@ def test_unsubscribed_job_stream_keeps_its_wait_and_rejects_path_queries():
     client = TestClient(_app(job_events))
     response = client.get("/api/events?after=1")
     assert response.status_code == 200
-    assert [frame.get("event") for frame in _sse_frames(response.text)] == [None, "replay_complete"]
+    assert response.headers["Cache-Control"] == "no-store"
+    assert [frame.event for frame in frames_of(response.text)] == ["message", "replay_complete"]
     assert job_events.calls == [(1, (), 0, False), (2, (), 5, False)]
 
     response = client.get("/api/events", params={"folder": "../outside"})
@@ -167,26 +162,80 @@ def test_unsubscribed_job_stream_keeps_its_wait_and_rejects_path_queries():
 
 
 def test_plan_changes_follow_subscribed_jobs_and_resync_after_replay():
+    """Caught: a window is not told to read its plan again once the jobs it missed have replayed, or is told for a job
+    event that cannot change its plan or that belongs to another project."""
     folders = _FolderObservations({name: _revision(name) for name in ("training-project", "other")})
+    resynced = Event()
+
+    def hold_live_events(call_count):
+        if call_count == 2:
+            assert resynced.wait(HANG_SECONDS)
+
     job_events = _JobEvents(
         _job_page(1, 1, 1, kind="terminal"),
         _job_page(3, 3, 2, 3, kind="progress"),
         _job_page(4, 4, 4, project="other", kind="terminal"),
         _job_page(5, 5, 5, kind="log"),
-        _job_page(5, 5),
+        on_poll=hold_live_events, idle=True,
     )
-    with TestClient(_app(job_events, folders)) as client:
-        response = client.get("/api/events?folder=training-project&project=training-project")
-    assert response.status_code == 200
-    frames = _sse_frames(response.text)
-    assert [frame["event"] for frame in frames if "event" in frame] == [
-        "replay_complete", "project_revision", "project_plan_changed", "project_plan_changed", "heartbeat",
+
+    def until(frames):
+        if any(frame.event == "project_plan_changed" for frame in frames):
+            resynced.set()
+        return ("heartbeat", "5") in _jobs_from(frames)
+
+    frames = asyncio.run(frames_until(
+        _app(job_events, folders), "folder=training-project&project=training-project", until,
+    ))
+    notices = [frame.data for frame in frames if frame.event == "project_plan_changed"]
+    assert notices == [{"project_id": "training-project"}] * 2
+    first_notice = next(index for index, frame in enumerate(frames) if frame.event == "project_plan_changed")
+    assert frames[first_notice - 1].event in {"replay_complete", "project_revision", "folders_ready"}
+
+
+def test_plan_events_do_not_wait_for_the_hosts_job_log():
+    """Caught: a window receives no step's status while the Host is down or still loading its jobs, or receives one
+    twice; or job events arrive out of order once the Host has loaded."""
+    folders = _FolderObservations({"training-project": _revision("training-project")})
+    loaded = Event()
+
+    def load_late(call_count):
+        if call_count == 2:
+            assert loaded.wait(HANG_SECONDS)
+
+    job_events = _JobEvents(
+        HostError("unavailable", "The Host is not running."),
+        _job_page(2, 2, 1, 2),
+        _job_page(3, 3, 3),
+        on_poll=load_late, idle=True,
+    )
+    failed = StudioPlanCheckFailed(
+        project_id="training-project", revision="0" * 64, check=1,
+        steps=[StudioPlanStepAddress(variant="default", step_id="train")], code="unavailable",
+    )
+
+    def until(frames):
+        kinds = [frame.event for frame in frames]
+        if kinds.count("folders_ready") == 1 and "plan_check_failed" not in kinds:
+            folders.step_events.publish(failed)
+        if "plan_check_failed" in kinds:
+            loaded.set()
+        return ("heartbeat", "3") in _jobs_from(frames)
+
+    frames = asyncio.run(frames_until(
+        _app(job_events, folders), "machine=true&project=training-project&folder=training-project", until,
+    ))
+    kinds = [frame.event for frame in frames]
+    assert kinds.count("folders_ready") == 1
+    assert [frame.data for frame in frames if frame.event == "plan_check_failed"] == [failed.model_dump(mode="json")]
+    assert kinds.index("plan_check_failed") < kinds.index("replay_complete")
+    assert _jobs_from(frames)[:5] == [
+        ("message", "1"), ("message", "2"), ("replay_complete", "2"), ("message", "3"), ("heartbeat", "3"),
     ]
-    notices = [frame for frame in frames if frame.get("event") == "project_plan_changed"]
-    assert notices == [{"event": "project_plan_changed", "data": '{"project_id":"training-project"}'}] * 2
 
 
 def test_disconnecting_during_a_folder_notice_stops_the_observation():
+    """Caught: a connection that names only folders reads the Host's jobs, which starts the Host."""
     folders = _FolderObservations({"first": _revision("first")})
     job_events = _JobEvents(_job_page(0, 0))
     app = _app(job_events, folders)
@@ -218,4 +267,4 @@ def test_disconnecting_during_a_folder_notice_stops_the_observation():
         assert received_notice.is_set()
 
     asyncio.run(run())
-    assert job_events.calls == [(0, (), 0, False)]
+    assert job_events.calls == []

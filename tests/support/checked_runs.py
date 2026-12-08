@@ -168,7 +168,7 @@ def checked_train_runs(
     """
     with open(f"/events?{urlencode({'folder': project})}") as events:
         lines = iter(events.readline, b"")
-        _until(lines, lambda kind, _: kind == "replay_complete")
+        _until(lines, lambda kind, _: kind == "folders_ready")
         with open(f"/projects/{quote(project)}/train-runs?{urlencode({'revision': revision})}") as response:
             runs = json.load(response)
         while unchecked(runs):

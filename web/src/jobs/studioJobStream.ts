@@ -345,10 +345,10 @@ class JobStreamHub {
       this.setConnection('connected');
     };
     stream.addEventListener('heartbeat', read(watermark));
-    stream.addEventListener('replay_complete', read((data) => {
-      watermark(data);
-      if (!this.foldersReady) this.publish({ type: 'folders-ready' });
-    }));
+    stream.addEventListener('replay_complete', read(watermark));
+    stream.addEventListener('folders_ready', () => {
+      if (this.source === stream && !this.foldersReady) this.publish({ type: 'folders-ready' });
+    });
     stream.addEventListener('project_revision', read((data) => {
       this.publish({ type: 'folder-revision', revision: StudioProjectRevisionSchema.parse(data) });
     }));
