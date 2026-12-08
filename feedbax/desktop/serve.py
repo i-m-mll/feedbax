@@ -44,7 +44,8 @@ def desktop_app() -> ASGIApp:
     transport.register_ticket_route(
         lambda: False, rebind_arrangement=register_preferences(app, record.preferences),
     )
-    app.mount("/", StaticFiles(directory=record.frontend, html=True), name="studio")
+    if record.frontend is not None:
+        app.mount("/", StaticFiles(directory=record.frontend, html=True), name="studio")
     return transport
 
 

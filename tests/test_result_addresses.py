@@ -117,7 +117,7 @@ def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, caps
     monkeypatch.setattr(
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
     )
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
+    monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
     outputs = {}
     for command in ("status", "plan"):
         for address in ("analyze/profile", "profile", "summary/profile@default"):

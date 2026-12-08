@@ -1,7 +1,6 @@
 """Seed a bounded saved pipeline and read its status through the CLI."""
 
 import json
-import os
 import sys
 from functools import partial
 from pathlib import Path
@@ -42,9 +41,8 @@ def status(instance: str, project: str) -> int:
 
     paths = AppPaths.resolve(instance_root=Path(instance))
     projects = paths.web / "projects"
-    os.environ["FEEDBAX_HOST_ROOT"] = str(paths.host)
     _, location = ProjectFolderService(projects).open_native_id(project)
-    return cli(["status", str(location.path), "--json"])
+    return cli(["status", str(location.path), "--json", "--home", instance])
 
 
 ACTIONS = {

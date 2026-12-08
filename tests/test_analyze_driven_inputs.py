@@ -20,7 +20,7 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support import driven_probe
-from tests.support.host import wait_until
+from tests.support.host import host_home, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_managed_dynamics_operations import _dynamics_project
 
@@ -66,7 +66,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host = request.getfixturevalue("inline_host")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, operations=bundle.operations, training_methods=bundle.training_methods)

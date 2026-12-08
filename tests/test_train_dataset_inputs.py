@@ -5,10 +5,11 @@ import pytest
 from feedbax.cli import main
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
+from feedbax.desktop.release import AppPaths
 from feedbax.jobs import JobService
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
-from tests.support.host import token
+from tests.support.host import host_home, token
 from tests.support.managed_train_fixture import managed_evaluation_step
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -141,12 +142,12 @@ def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earli
 ):
     """An earlier Host makes the low calibration; a new Host trains both arms, making the high calibration first."""
     folders, review = _saved_budgets(budget_bundle, tmp_path)
-    with inline_host_at(tmp_path / "earlier") as earlier:
-        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(earlier.root))
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "earlier").host) as earlier:
+        monkeypatch.setenv("FEEDBAX_HOME", str(host_home(earlier)))
         made = _run_budgets(earlier, folders, review, "calibration-low")
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
-    with inline_host_at(tmp_path / "later") as host:
-        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "later").host) as host:
+        monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
         host.policy(compute=1, light=1)
         jobs = _run_budgets(host, folders, review, "campaign")
     assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
@@ -176,7 +177,7 @@ def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earli
 def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_product_stale(
     budget_bundle, private_host, tmp_path, monkeypatch,
 ):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(private_host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(private_host)))
     private_host.policy(compute=1, light=1)
     folders, review = _saved_budgets(budget_bundle, tmp_path)
     trained = {_trained_arm(review, job): job for job in _run_budgets(private_host, folders, review) if job["request"].startswith("train:")}
@@ -216,8 +217,8 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
     _save_project(folders, "budgets", Project.model_validate(raw))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
-    with inline_host_at(tmp_path / "host") as host:
-        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
+        monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
         host.policy(compute=1, light=1)
         made = _run_budgets(host, folders, review)
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]

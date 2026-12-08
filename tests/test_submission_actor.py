@@ -18,7 +18,7 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
+from tests.support.host import host_home, admit, held_until_released, inline_job, job_row, restart, token, wait_until
 
 
 @pytest.fixture
@@ -28,6 +28,7 @@ def host(inline_host):
 
 def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")

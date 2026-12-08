@@ -14,7 +14,7 @@ from feedbax.orchestration.venue_jobs import VenueJobs
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import wait_until
+from tests.support.host import host_home, wait_until
 from tests.support.session_venue import LocalVenueProvider
 from tests.support.store_transport import loopback_store
 from tests.test_canonical_evaluate_admission import _save_project
@@ -40,7 +40,7 @@ def _project() -> dict:
 )
 def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bundle, tmp_path, monkeypatch):
     host = request.getfixturevalue("private_host")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"

@@ -7,7 +7,7 @@ import pytest
 from feedbax.cli import main
 from feedbax.contracts.project import Project
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import wait_until
+from tests.support.host import host_home, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_light_run import _saved_light_definition
 
@@ -20,7 +20,7 @@ def host(inline_host):
 def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatch, capsys):
     """Caught: one step's unbound `requires` refused every run of the project, and a step whose runs bind what it
     requires was still refused at admission as having "unresolved capabilities"."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=2)

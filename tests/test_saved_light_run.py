@@ -46,7 +46,7 @@ from feedbax.web.services.project_plan import ProjectPlanService, admit_run_sele
 from tests.support.checked_runs import whole_train_runs
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
-from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
+from tests.support.host import host_home, INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
 from tests.support.inline_host import InlineHost
 from tests.support.managed_train_fixture import managed_train_project
 from tests.test_project_analyze_plan import _operations
@@ -64,6 +64,7 @@ _TRIALS = ["0", "1"]
 
 def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     project = "signal-rename"
@@ -237,6 +238,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 def test_relabelling_one_member_renames_its_stacked_field_without_changing_results(host, tmp_path, monkeypatch):
     """A relabel must not make results out of date, and saving a result must not change the names in the pickers."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     definition = report_task_names_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -445,6 +447,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
 
 def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     folders = ProjectFolderService(tmp_path)
     definition = _saved_light_definition()
     definition["steps"]["broken-train"] = broken = deepcopy(definition["steps"]["train"])
@@ -507,6 +510,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
 
 def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     host.policy(compute=1)
     folders = ProjectFolderService(tmp_path)
     project = Project.model_validate(_saved_light_definition())
@@ -561,6 +565,7 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
 
 def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path)
@@ -726,6 +731,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
 
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
@@ -830,6 +836,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 ):
     """One Train → Evaluate → Analyze → Report chain, from confirmation through reuse, edits and a moved Store."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1128,6 +1135,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
 def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1328,6 +1336,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
 @pytest.mark.real_process("One Train and five distinct rollout requests exercise real Store-backed Analyze and Report jobs.")
 def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1372,6 +1381,7 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
 
 def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
@@ -1624,6 +1634,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
 def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(host, tmp_path, monkeypatch):
     """A hand-written `states: {step: conditions}` is authored over both saved mass rows, not refused as empty."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)

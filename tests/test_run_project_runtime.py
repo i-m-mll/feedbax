@@ -19,6 +19,7 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.cli import main
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.plan_history import plan_run_key
@@ -87,8 +88,8 @@ def _install_package(repository: Path) -> None:
 
 def test_a_submitter_of_another_feedbax_is_refused_before_a_host_is_started(tmp_path, monkeypatch, capsys):
     """Caught: the plan compiled by the submitter's Feedbax and computed by the environment's, which differs."""
-    root = tmp_path / "host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(root))
+    root = tmp_path / "home"
+    monkeypatch.setenv("FEEDBAX_HOME", str(root))
     folder = _uv_project(tmp_path / "repository")
     other = tmp_path / "other"
     shutil.copytree(REPO / "feedbax", other / "feedbax", ignore=shutil.ignore_patterns("__pycache__"))
@@ -143,8 +144,8 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
     uv = _fake_uv(tmp_path / "bin", interpreter)
     store = ImmutableArtifactBlobProvider(folder / "results")
     speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
-    root = private_hosts / "host"
-    host = HostClient(root, interpreter=None)
+    home = private_hosts / "home"
+    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
 
     try:
         for current in (1, 2):
@@ -154,7 +155,7 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
             temporary = _interpreter(tmp_path / "temporary")
             run = subprocess.run(
                 [str(temporary), "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--json"],
-                env=os.environ | {"FEEDBAX_HOST_ROOT": str(root), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
+                env=os.environ | {"FEEDBAX_HOME": str(home), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
                 cwd=repository, capture_output=True, text=True, timeout=HANG_SECONDS,
             )
             shutil.rmtree(tmp_path / "temporary")

@@ -126,18 +126,20 @@ class CommandOutput:
 def add_home_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--home", type=Path,
-        help="Address the Studio of this home (default: the home FEEDBAX_HOST_ROOT names, else the installed Studio).",
+        help="Address the Studio of this home (default: the home FEEDBAX_HOME names, else the installed Studio).",
     )
 
 
 def studio_host(home: Path | None, *, start: bool) -> HostClient:
     """A client of the Host the command addresses; it may start that Host only when ``start`` and the home is not
     the installed Studio's, whose service alone starts its Host."""
-    from feedbax.desktop.release import addressed_host
+    from feedbax.desktop.release import addressed_home
     from feedbax.host import HostClient
 
-    addressed = addressed_host(home)
-    return HostClient(addressed.root, interpreter=Path(sys.executable) if start and not addressed.installed else None)
+    addressed = addressed_home(home)
+    return HostClient(
+        addressed.paths.host, interpreter=Path(sys.executable) if start and not addressed.installed else None,
+    )
 
 
 def not_running(host: HostClient) -> str:
