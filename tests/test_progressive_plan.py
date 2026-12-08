@@ -1,12 +1,15 @@
 """What Studio answers before a project's plan is read, and the plan read that starts with the backend."""
 
+import asyncio
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 import gc
 import json
 from pathlib import Path
+import threading
 from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
+from urllib.parse import urlencode
 
 from fastapi.testclient import TestClient
 import pytest
@@ -27,6 +30,7 @@ from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.event_stream import frames_until
 from tests.support.checked_runs import requested_train_runs, sent_event, with_step_event
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -430,3 +434,39 @@ def test_a_compile_never_makes_the_collector_run_more_often():
             assert gc.get_threshold()[0] == 1_000_000
     finally:
         gc.set_threshold(*rare)
+
+
+def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_path, monkeypatch):
+    """Caught: plan events wait on the Host's job log, so a window whose Host is down shows its steps pending though
+    they compiled; or a connection that asks only for plan events starts the Host."""
+    folder = tmp_path / "saved"
+    saved_project(SMALL, folder)
+
+    def unavailable(*_args, **_kwargs):
+        raise HostError("unavailable", "The Host is not running.")
+
+    monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
+    with TestClient(_open_in_place(tmp_path, folder)) as client:
+        project, url = _project_id(client), _project_url(client)
+        replies = []
+
+        async def until(frames):
+            kinds = [frame.event for frame in frames]
+            if not replies and "folders_ready" in kinds:
+                revision = _answered(await asyncio.to_thread(client.get, url))["revision"]
+                replies.append(_answered(await asyncio.to_thread(
+                    client.get, f"{url}/train-runs", params={"revision": revision},
+                )))
+            failed = {
+                (step["variant"], step["step_id"])
+                for frame in frames if frame.event == "plan_check_failed" for step in frame.data["steps"]
+            }
+            return len(failed) == SMALL
+
+        frames = asyncio.run(frames_until(client.app, urlencode({"folder": project}), until))
+    compiled = {
+        (frame.data["step"]["variant"], frame.data["step"]["step_id"]) for frame in frames if frame.event == "plan_step"
+    }
+    assert len(compiled) == SMALL
+    assert {frame.data["code"] for frame in frames if frame.event == "plan_check_failed"} == {"unavailable"}
+    assert not [thread for thread in threading.enumerate() if thread.name == "studio-job-activity"]

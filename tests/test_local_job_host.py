@@ -996,7 +996,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         ) as http:
 
             async def send(message):
-                if message["type"] != "http.response.body":
+                if message["type"] != "http.response.body" or changed.is_set():
                     return
                 body = message.get("body", b"").decode()
                 if body.startswith("event: project_revision\n"):
@@ -1017,11 +1017,10 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
                         )
                         assert edit.status_code == 201, edit.text
                         assert edit.json()["snapshot"]["revision"] != revision
-                    else:
-                        changed.set()
-                        await asyncio.Future()
                 elif body.startswith("id: "):
                     replay.append(body)
+                if len(notices) == 2 and any("\nevent: replay_complete\n" in frame for frame in replay):
+                    changed.set()
 
             scope = {
                 "type": "http",
