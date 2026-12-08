@@ -7516,7 +7516,7 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
-export const gpuComputeSlots = 4;
+export const gpuComputeSlots = 1;
 
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
