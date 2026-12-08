@@ -176,9 +176,14 @@ class RunPodSessionProvider:
             record = self.environment.snapshot
             return {"directory": ".", "sync_options": options, "feedbax": record.commit,
                     "content_sha256": record.content_sha256, "file_count": record.file_count}
-        return {"directory": project.project_dir, "sync_options": ["--group", REMOTE_GROUP, "--no-editable"],
-                "feedbax": project.feedbax, "content_sha256": project.snapshot.content_sha256,
-                "file_count": project.snapshot.file_count}
+        # Hotwire (issue 5808c93): the project's lock supplies Feedbax's dependencies, and the machine installs this
+        # venue's own Feedbax source in place of the commit the lock names.
+        own = self.environment.snapshot
+        return {"directory": project.project_dir,
+                "sync_options": ["--group", REMOTE_GROUP, "--no-editable", "--no-install-package", "feedbax"],
+                "feedbax": own.commit, "content_sha256": project.snapshot.content_sha256,
+                "file_count": project.snapshot.file_count,
+                "feedbax_source": {"content_sha256": own.content_sha256, "file_count": own.file_count}}
 
     def inventory(self) -> tuple[ProviderResource, ...]:
         return tuple(self.acquisition.inventory())
@@ -323,6 +328,12 @@ class RunPodSessionProvider:
                 )
                 verify_repo_snapshot(local, content_sha256=record.content_sha256, file_count=record.file_count)
                 self._send(connection, local, layout.root / "incoming", remaining)
+                if project is not None:
+                    own = self.snapshot
+                    verify_repo_snapshot(
+                        own.staging_root, content_sha256=own.record.content_sha256, file_count=own.record.file_count,
+                    )
+                    self._send(connection, own.staging_root, layout.root / runpod_bootstrap.FEEDBAX_INCOMING, remaining)
             opening("installing")
             install_seconds = remaining()
             probe = self._call(replace(connection, timeout_seconds=install_seconds), layout, "install", {

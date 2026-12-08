@@ -17,6 +17,8 @@ from typing import Protocol
 
 UV_INCOMING = "uv.incoming"
 """Where the uv binary is copied under the session root before `stage-uv` verifies it."""
+FEEDBAX_INCOMING = "feedbax.incoming"
+"""Where a project session copies the venue's own Feedbax source (hotwire for issue 5808c93)."""
 
 
 class _JsonReader(Protocol):
@@ -110,6 +112,7 @@ def _stage_uv(root: Path, digest: str) -> None:
 
 def _prepare(root: Path, settings: dict) -> None:
     _private(root / "incoming")
+    _private(root / FEEDBAX_INCOMING)
     if "watchdog" not in settings:
         return
     watchdog = root / "watchdog.py"
@@ -156,6 +159,12 @@ def _install(
 
     incoming, repo = root / "incoming", root / "repo"
     expected = settings["content_sha256"], settings["file_count"]
+    source = settings.get("feedbax_source")
+    feedbax_source = root / "feedbax-source"
+    if source is not None and not feedbax_source.exists():
+        if verify_tree(root / FEEDBAX_INCOMING) != (source["content_sha256"], source["file_count"]):
+            raise ValueError("Transferred Feedbax source differs from the venue's snapshot")
+        os.rename(root / FEEDBAX_INCOMING, feedbax_source)
     if not repo.exists():
         if verify_tree(incoming) != expected:
             raise ValueError("Transferred repository differs from the approved snapshot")
@@ -175,6 +184,13 @@ def _install(
     deadline = time.monotonic() + settings["timeout"]
     subprocess.run(command, cwd=project_dir, env=env, stdout=sys.stderr, check=True, timeout=settings["timeout"])
     python = root / "venv" / "bin" / "python"
+    if source is not None:
+        subprocess.run(
+            [uv, "pip", "install", "--no-deps", "--reinstall-package", "feedbax", "--python", str(python),
+             str(feedbax_source)],
+            cwd=root, env=env, stdout=sys.stderr, check=True,
+            timeout=max(1, deadline - time.monotonic()),
+        )
     probe = subprocess.check_output(
         [str(python), "-I", "-B", "-c", _PROBE, settings["feedbax"], settings["backend"]],
         cwd=project_dir, env=env, timeout=min(120, max(0, deadline - time.monotonic())),
