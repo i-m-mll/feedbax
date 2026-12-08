@@ -34,7 +34,7 @@ from feedbax.runtime._graph_key_schedule import (
     step_keys,
 )
 from feedbax.builtins.runtime.components import RandomSample
-from feedbax.runtime.graph import Graph, init_state_from_component
+from feedbax.runtime.graph import Component, Graph, Wire, init_state_from_component
 from feedbax.runtime.iteration import iterate_component
 from tests.support.hang import HANG_SECONDS
 
@@ -259,6 +259,60 @@ def test_v4_key_derivation_frames_tokens_and_pins_words() -> None:
     derived = derive_key(key, "occurrence", "a/b", "c", index=7)
     assert jax.random.key_data(derived).tolist() == [60332732, 983897167]
     assert not jnp.array_equal(derived, derive_key(key, "occurrence", "a", "b/c", index=7))
+
+
+class _Bits(Component):
+    input_ports = ()
+    output_ports = ("output",)
+
+    def __call__(self, inputs, state, *, key):
+        return {"output": jax.random.bits(key, (2,), jnp.uint32)}, state
+
+
+class _Relay(Component):
+    input_ports = ("input",)
+    output_ports = ("output",)
+
+    def __call__(self, inputs, state, *, key):
+        return {"output": inputs["input"]}, state
+
+
+def test_fixed_key_rollout_draws_are_pinned() -> None:
+    nested = Graph(
+        nodes={"inner": _Bits()}, wires=(), output_ports=("inner",), output_bindings={"inner": ("inner", "output")}
+    )
+    graph = Graph(
+        nodes={"draw": _Bits(), "nested": nested},
+        wires=(),
+        output_ports=("draw", "inner"),
+        output_bindings={"draw": ("draw", "output"), "inner": ("nested", "inner")},
+    )
+    outputs = graph({}, init_state_from_component(graph), key=jax.random.PRNGKey(4), n_steps=2)[0]
+    # Recorded before node keys were derived one by one (issue 21c160a).
+    assert {name: value.tolist() for name, value in outputs.items()} == {
+        "draw": [[2004339615, 1646812770], [1976212562, 2573920860]],
+        "inner": [[1080038896, 2063259974], [1761503880, 4067993405]],
+    }
+
+
+def test_nodes_that_draw_nothing_leave_the_rollout_program_unchanged() -> None:
+    def program(relays: int) -> str:
+        names = [f"relay{i}" for i in range(relays)]
+        graph = Graph(
+            nodes={"noise": RandomSample(shape=(4,)), **{name: _Relay() for name in names}},
+            wires=tuple(
+                Wire(source, "output", target, "input") for source, target in zip(["noise", *names], names)
+            ),
+            output_ports=("output",),
+            output_bindings={"output": ((names or ["noise"])[-1], "output")},
+        )
+
+        def rollout(key):
+            return graph({}, init_state_from_component(graph), key=key, n_steps=3)[0]
+
+        return jax.jit(rollout).lower(jax.random.PRNGKey(0)).as_text()
+
+    assert program(0) == program(8)
 
 
 @pytest.mark.parametrize("t", [jnp.asarray(1.5), jnp.asarray(-1), 2**32])
