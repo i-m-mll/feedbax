@@ -4,9 +4,9 @@ Billable: it opens three RunPod machines within a machine budget the owner grant
 owner's approval, never unattended, and never as part of a test suite. ``--quote`` prints the first quote and stops
 before any approval.
 
-Preflight, before any quote: the installed and running Studio are ``--commit``; a Studio window is open, so a deploy
-waits; Studio is in budget mode with over an hour left; after the script closes every machine Studio lists as off, no
-session is unclosed and the provider lists nothing owned by Feedbax.
+Preflight, before any quote: the installed and running Studio are ``--commit``; Studio is in budget mode with over an
+hour left; after the script closes every machine Studio lists as off, no session is unclosed and the provider lists
+nothing owned by Feedbax. The script's windows hold their tickets open, so a deploy waits until it closes them.
 
 Two arms on two copies of one project, ``control`` and ``cut``, each with its own Store, run at once and fail
 independently:

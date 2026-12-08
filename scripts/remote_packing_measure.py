@@ -1,60 +1,85 @@
-"""Measure how a RunPod GPU's Train throughput grows with the number of Trains it runs at once.
+"""Measure how a RunPod GPU's SISU throughput changes with the number of SISU Trains it runs at once.
 
-Billable: it opens one RunPod machine per subject within a machine budget the owner granted in Studio. Run it only
-with the owner's approval, never unattended, and never as part of a test suite. ``--quote`` prints each subject's
-quote and stops before any approval.
+Billable: it opens one RunPod machine within a machine budget the owner granted in Studio. Run it only with the
+owner's approval, never unattended, and never as part of a test suite. ``--quote`` prints the quote and stops before
+any approval.
 
-Each subject is one Train step whose runs differ only in ``seed``, with an update count it cannot reach and a sparse
-checkpoint rule. One approval opens the subject's machine and admits every run at once. At each point of the
-subject's ladder, the script stops runs through Studio's Stop until that many remain, waits until every remaining
-run reports progress, discards ``discard`` seconds, and measures each run's updates per second over ``window``
-seconds, extended until every run has advanced ``advance`` updates, at most ``cap`` seconds. At each point it also
-samples the machine's GPU utilization and memory and its load over SSH. Every point but the last has two or more
-Trains running on one GPU through its Host.
+The subject is rlrmp3's SISU Train step (``hold-adversary``) at the first of its listed combinations, with 8 runs that
+differ only in ``seed``, an update count they cannot reach and a sparse checkpoint rule. It runs in a throwaway copy:
+a clone of the project's committed repository, its lock moved to the Feedbax that Studio runs, the step rewritten,
+every other Train cut to a few updates, and committed. Before quoting, the script makes on This Mac the results the
+step reads (the nominal Train and its calibration), which a machine cannot run in the same approval; their values
+differ from the project's, and the step's work per update does not. The copy is left in place and its path printed:
+deleting a folder Studio has opened stops Studio's service, closing every window. The project is only read.
 
-A subject aborts when a run ends for any reason other than the script's own Stop, when a point reaches ``cap``
-seconds with a run that did not advance, or when its approval would commit more than ``--spend-limit``. Every
-machine is closed on every exit path. Results are discarded: no number from them is a training result.
+One approval opens the machine and admits every run. The script waits until every run has published its first update
+and reports the compile time once: from when the machine is first seen open to when every run is first seen to have
+published. Rates exclude it, and every wait between points: a run's rate is its updates per second between its first
+and last change of reported progress within a point.
 
-Exit 0 when every subject's ladder completed, 1 otherwise.
+The points are 8, 4, 2 and 1 runs at once, reached by stopping runs through Studio's Stop. At each the script measures
+until every remaining run has advanced ``updates`` updates. Between two points whose run counts differ by two or more
+(8 and 4, 4 and 2) it passes through the midpoint (6, 3) and reads it until every run has advanced ``probe`` updates.
+When the per-run rate there differs from the point above it by more than ``bend``, the curve bends inside that
+interval, and the midpoint is measured like any point; otherwise the short reading is reported, marked ``probe``,
+and the ladder goes on. At each point it also samples the machine's GPU utilization and memory and its load over SSH.
+
+The measurement aborts when a run ends for any reason other than the script's own Stop, when a run does not advance
+for ``stall`` seconds, or when its approval would commit more than ``--spend-limit``. The machine is closed on every
+exit path. Results are discarded: no number from them is a training result.
+
+Exit 0 when the ladder completed, 1 otherwise.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import statistics
+import subprocess
 import sys
 import threading
 import time
+import tomllib
 import traceback
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from feedbax.contracts.jobs import RunPodMachine
 from scripts.remote_studio import (
-    TERMINAL, Interrupted, Machines, OpeningFailed, Studio, StudioFailed, close_sessions, commit_argument,
-    installed_control, installed_studio, open_window, opening_timeline, preflight, runpod_machines,
-    signals_tear_down, subject_project, write_project,
+    TERMINAL, Interrupted, Machines, OpeningFailed, Studio, StudioFailed, TrainsUnconfirmed, close_sessions,
+    commit_argument, installed_control, installed_studio, open_window, opening_timeline, preflight, runpod_machines,
+    signals_tear_down,
 )
 
 UNREACHABLE_UPDATES = 10_000_000
 SPARSE_CHECKPOINTS = 1_000_000
-POINT_MASS_LADDER = (16, 12, 8, 6, 4, 3, 2, 1)
-SISU_LADDER = (8, 6, 4, 3, 2, 1)
+LADDER = (8, 4, 2, 1)
+SISU_PROJECT = Path("/Users/mll/dev/rlrmp3/project")
 SISU_STEP = "hold-adversary"
-STAND_IN_LENGTH = 6
-"""How many times longer the stand-in's trials are than its SISU step's. See ``stand_in_subject``."""
 MACHINE_MAXIMUM_MICROUSD = 400_000
-"""The most each subject's machine may spend, so that two subjects spend at most US$0.80."""
-MACHINE_MINIMUM_SECONDS = 25 * 60
-"""Opening up to 4.5 minutes, the concurrent compile up to about 6, and the ladder 8 to 14."""
+"""The most the machine may spend."""
+MACHINE_MINIMUM_SECONDS = 15 * 60
+"""Opening about 4 minutes, the concurrent compile up to about 5, the ladder about 4 if the GPU runs 8 SISU runs as
+fast as one, and closing about 1. If 8 runs saturate the GPU the ladder takes about 18 minutes; a machine whose
+maximum ends sooner closes during the ladder, after the points measured so far are logged."""
 SEED = 20261207
+UPSTREAM_UPDATES = 20
+"""Updates of each Train the measured step reads through its inputs, made on This Mac before quoting."""
+
+
+def _training_layer(layer: str, updates: int, every: int) -> dict[str, Any]:
+    """A delta layer setting ``updates`` updates and a checkpoint every ``every``, over whatever a base step set."""
+    paths = {"training_config.n_batches": updates, "training_config.checkpoints": [{"every": every}]}
+    return {
+        "layer_id": layer,
+        "patches": [{"path": path, "value": value} for path, value in paths.items()],
+        "acknowledges_ancestor_paths": list(paths),
+    }
 
 
 def measured_step(step: Mapping[str, Any], *, runs: int, updates: int, every: int) -> dict[str, Any]:
@@ -70,103 +95,104 @@ def measured_step(step: Mapping[str, Any], *, runs: int, updates: int, every: in
     if axes and not manual:
         raise ValueError("A swept step is measured at the first of its listed combinations, and this one lists none.")
     first = manual[0] if manual else {}
-    layer = {"layer_id": "packing", "patches": [
-        {"path": "training_config.n_batches", "value": updates},
-        {"path": "training_config.checkpoints", "value": [{"every": every}]},
-    ]}
+    layer = _training_layer("packing", updates, every)
     sweep: dict[str, Any] = {"axes": axes | {"seed": {"label": "Seed", "values": seeds}}}
     if axes:
         sweep["combination"] = {"manual": [first | {"seed": name} for name in seeds]}
     return dict(step) | {"deltas": [*step.get("deltas", []), layer], "sweep": sweep}
 
 
-def point_mass_subject(folder: Path, runs: int) -> str:
-    """Write the smoke's point-mass Train with ``runs`` seeds into ``folder``; its step."""
-    project = subject_project(updates=UNREACHABLE_UPDATES, interval=SPARSE_CHECKPOINTS).model_dump(
-        mode="json", by_alias=True, exclude_unset=True,
-    )
-    (step,) = project["steps"]
-    del project["steps"][step]["base"]["inline"]["seed"]
-    project["steps"][step] = measured_step(
-        project["steps"][step], runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS,
-    )
-    from feedbax.contracts.project import Project
-
-    write_project(folder, Project.model_validate(project))
-    return step
+def _git(directory: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(directory), *arguments], check=True, capture_output=True, text=True, timeout=60,
+    ).stdout.strip()
 
 
-def copied_subject(source: Path, folder: Path, step: str, runs: int) -> str:
-    """Copy the project at ``source`` into ``folder`` without its Store, and make ``step`` the measured step."""
-    shutil.copytree(source, folder, ignore=shutil.ignore_patterns("results"))
-    path = folder / "steps" / f"{step}.json"
-    path.write_text(json.dumps(
-        measured_step(json.loads(path.read_text()), runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS),
-        indent=2,
-    ))
-    return step
+def shortened(step: Mapping[str, Any], updates: int) -> dict[str, Any]:
+    """``step`` with ``updates`` updates and a checkpoint at the last."""
+    return dict(step) | {"deltas": [*step.get("deltas", []), _training_layer("packing-upstream", updates, updates)]}
 
 
-def stand_in_subject(source: Path, folder: Path, step: str, runs: int) -> str:
-    """Write a Feedbax-only stand-in for the SISU Train ``step`` of the project at ``source`` into ``folder``; its step.
+def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: str) -> Path:
+    """A throwaway copy of the project at ``project`` in which ``step`` is measured with ``runs`` runs, its lock naming
+    the Feedbax commit ``feedbax``; the copy's project folder.
 
-    The stand-in is the supervised Train that ``step`` is based on, with the documents it reads, and trials
-    ``STAND_IN_LENGTH`` times as long. Its model, plant, noise, batch, replicates, optimizer and the Sets its trials use
-    are the SISU step's own. One SISU update (rlrmp3 ``sisu_step``, arm A, 4 search steps) rolls out a batch of
-    ``T``-step trials 7 times, all in sequence: once forward without the push, 4 times forward and back in the search,
-    and twice in the weight update, of which only the pushed rollout is differentiated. Counting a backward pass as
-    twice a forward, that is 17 forward passes in 12 sequential rollouts of ``T`` steps. One supervised update on
-    ``6T``-step trials is 18 forward passes in 12 sequential rollouts of ``T`` steps: the same sequential depth, and
-    about 6% more arithmetic (arms B and C differentiate both rollouts of the update, 19 passes, 5% more than the
-    stand-in). What differs:
-
-    - Memory. Its single backward pass holds the activations of ``6T`` steps. SISU's largest holds ``T`` in arm A
-      (``2T`` in arms B and C, which differentiate both rollouts of the update), so the stand-in needs about 6 times
-      the activation memory per run (3 times for B and C).
-    - Kernels. SISU's work is 7 separate rollout loops with the push search and its rescaling between them; the
-      stand-in's is one longer loop. The per-step kernels are the same size (the same batch through the same model).
-    - Small work. SISU draws a second, Set-free batch each update and evaluates its paired deviation and records;
-      these are small next to the rollouts and are absent here.
-    """
-    from feedbax.contracts.project import Project
-    from feedbax.contracts.project_io import load_text_project
-
-    authored = load_text_project(source).project.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    base = authored["steps"][step]["base"].get("step")
-    if base is None:
-        raise ValueError(f"{step} is not based on a step, so it has no supervised Train to stand in for it.")
-    supervised = authored["steps"][base]
-    documents = _reached(supervised, authored["documents"])
-    task = documents[supervised["base"]["inline"]["trial_documents"]["task"]["document"]]["payload"]
-    task["fixed_steps"] *= STAND_IN_LENGTH
-    write_project(folder, Project.model_validate({"documents": documents, "steps": {
-        base: measured_step(supervised, runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS),
-    }}))
-    return base
+    The copy clones the project's committed repository, so uncommitted changes there are not measured. Every other
+    Train step is cut to ``UPSTREAM_UPDATES`` updates, so that the results ``step`` reads can be made on This Mac in
+    minutes (``prepare``). The machine installs the Feedbax the lock names from its Git source, so ``feedbax`` must be
+    pushed there."""
+    project = project.resolve()
+    top = Path(_git(project, "rev-parse", "--show-toplevel"))
+    clone = workdir / top.name
+    _git(workdir, "clone", "--quiet", str(top), str(clone))
+    pyproject = clone / "pyproject.toml"
+    sources = tomllib.loads(pyproject.read_text())["tool"]["uv"]["sources"]["feedbax"]
+    (locked,) = [source["rev"] for source in sources if source.get("group") == "remote"]
+    if locked != feedbax:
+        pyproject.write_text(pyproject.read_text().replace(f'rev = "{locked}"', f'rev = "{feedbax}"'))
+        subprocess.run(["uv", "lock", "--quiet"], cwd=clone, check=True, timeout=300)
+    folder = clone / project.relative_to(top)
+    for path in (folder / "steps").glob("*.json"):
+        document = json.loads(path.read_text())
+        if path.stem == step:
+            document = measured_step(document, runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS)
+        elif document.get("kind") == "train":
+            document = shortened(document, UPSTREAM_UPDATES)
+        else:
+            continue
+        path.write_text(json.dumps(document, indent=2))
+    _git(clone, "add", "--all")
+    _git(clone, "commit", "--quiet", "--message", f"Measure {step} at {runs} runs on Feedbax {feedbax[:12]}")
+    return folder
 
 
-def _reached(value: Any, documents: Mapping[str, Any]) -> dict[str, Any]:
-    """The documents that ``value`` names, and those they name in turn."""
-    reached: dict[str, Any] = {}
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, dict):
-            pending.extend(item.values())
-        elif isinstance(item, list):
-            pending.extend(item)
-        elif isinstance(item, str) and item in documents and item not in reached:
-            reached[item] = documents[item]
-            pending.append(documents[item])
-    return reached
+def upstream(folder: Path, step: str) -> list[tuple[str, str]]:
+    """The input rows, as (step, row), that the first listed combination of ``step`` reads."""
+    document = json.loads((folder / "steps" / f"{step}.json").read_text())
+    axes = document["sweep"]["axes"]
+    first = document["sweep"]["combination"]["manual"][0]
+    return [tuple(value.split("/", 1)) for axis, value in first.items() if "input" in axes[axis]]
+
+
+def prepare(studio: Studio, project: str, step: str, inputs: Sequence[tuple[str, str]], *, log: Callable[[str], None],
+            seconds: float = 1800) -> None:
+    """Make on This Mac the results ``inputs`` and the Trains they read, so that ``step`` can be quoted alone."""
+    if not inputs:
+        return
+    revision = studio.revision(project)
+    (variant,) = studio.variants(project, revision)
+    keys = [{"variant": variant, "step": name, "row": row} for name, row in inputs]
+    body: dict[str, Any] = {"revision": revision, "run_keys": keys, "target": "local"}
+    try:
+        submission = studio.run(project, body | {"token": uuid4().hex})
+    except TrainsUnconfirmed as refusal:
+        log(f"Running on This Mac first: {', '.join(key['step'] for key in refusal.run_keys)} and what they feed.")
+        submission = studio.run(project, body | {"token": uuid4().hex, "start_trains": refusal.run_keys})
+    jobs = {item["job_id"] for item in submission["items"] if item.get("job_id")}
+    started = time.monotonic()
+
+    def ended() -> bool | None:
+        listed = [job for job in studio.jobs(project) if job["job_id"] in jobs]
+        if failed := [job for job in listed if job["status"] in TERMINAL and job["status"] != "succeeded"]:
+            raise StudioFailed(f"Preparing on This Mac: {failed[0].get('label')} ended {failed[0]['status']}: "
+                               f"{failed[0].get('reason')}")
+        return True if len(listed) == len(jobs) and all(job["status"] == "succeeded" for job in listed) else None
+
+    deadline = time.time_ns() // 1_000_000 + int(seconds * 1000)
+    studio.wait("the inputs made on This Mac", ended, until_ms=lambda: deadline)
+    log(f"Made {len(jobs)} input results on This Mac in {time.monotonic() - started:.0f} s.")
 
 
 @dataclass(frozen=True)
 class PointTiming:
-    discard: float = 15
-    window: float = 60
-    advance: int = 100
-    cap: float = 180
+    updates: int = 200
+    """Updates every run advances at a measured point."""
+    probe: int = 50
+    """Updates every run advances at a midpoint's short reading."""
+    bend: float = 0.25
+    """The change of per-run rate from the point above beyond which a midpoint is measured in full."""
+    stall: float = 300
+    """Seconds a run may go without advancing, compile excluded."""
 
 
 @dataclass(frozen=True)
@@ -197,12 +223,25 @@ def parse_sample(text: str) -> Sample:
     )
 
 
+def rate(seen: Sequence[tuple[float, int]]) -> float:
+    """Updates per second between the first and the last change of reported progress."""
+    (start, first), (end, last) = seen[1], seen[-1]
+    return (last - first) / (end - start)
+
+
 @dataclass(frozen=True)
 class Point:
     slots: int
     rates: tuple[float, ...]
+    updates: int
+    """The fewest updates any run advanced."""
     seconds: float
     samples: tuple[Sample, ...]
+    probe: bool = False
+
+    @property
+    def per_run(self) -> float:
+        return statistics.mean(self.rates)
 
     @property
     def aggregate(self) -> float:
@@ -210,8 +249,8 @@ class Point:
 
     def line(self) -> str:
         cells = [
-            f"{self.slots:>5}", f"{self.aggregate:>9.1f}", f"{statistics.mean(self.rates):>8.1f}",
-            f"{min(self.rates):>7.1f}-{max(self.rates):<7.1f}", f"{self.seconds:>5.0f}",
+            f"{self.slots:>5}", f"{self.aggregate:>9.2f}", f"{self.per_run:>8.2f}",
+            f"{min(self.rates):>6.2f}-{max(self.rates):<6.2f}", f"{self.updates:>7}", f"{self.seconds:>5.0f}",
         ]
         if self.samples:
             cells += [
@@ -220,62 +259,60 @@ class Point:
                 f"{max((max(s.process_memory_mib, default=0) for s in self.samples)):>7.0f}",
                 f"{statistics.mean(s.load for s in self.samples):>5.1f}/{self.samples[0].cpus}",
             ]
-        return " ".join(cells)
+        return " ".join(cells) + ("  probe" if self.probe else "")
 
 
-HEADER = "slots aggregate  per-run   min-max         s  gpu%  mem MiB used/total  max/proc  load/cpus"
+HEADER = "slots aggregate  per-run  min-max       updates    s  gpu%  mem MiB used/total  max/proc  load/cpus"
 
 
-def rate(seen: Sequence[tuple[float, int]], seconds: float) -> float:
-    """Updates per second between the first and the last change of reported progress, which are the times progress
-    was reported, or over the whole point when progress changed fewer than twice."""
-    if len(seen) > 2:
-        (start, first), (end, last) = seen[1], seen[-1]
-        return (last - first) / (end - start)
-    return (seen[-1][1] - seen[0][1]) / seconds
+def ladder_with_midpoints(ladder: Sequence[int]) -> list[tuple[int, int | None]]:
+    """Each point of ``ladder`` after the first, with the midpoint passed on the way to it, if any."""
+    return [(low, (high + low) // 2 if high - low >= 2 else None) for high, low in zip(ladder, ladder[1:])]
 
 
-@dataclass(frozen=True)
-class Subject:
-    name: str
-    folder: Path
-    step: str
-    target: str
-    ladder: tuple[int, ...]
-
-
-def quote(studio: Studio, project: str, subject: Subject) -> dict:
-    """Quote every run of the subject's step on its machine."""
-    rows = studio.rows(project, subject.step)
-    if len(rows) != subject.ladder[0]:
-        raise StudioFailed(f"{subject.name}: step {subject.step} has {len(rows)} runs, not {subject.ladder[0]}.")
+def quote(studio: Studio, project: str, step: str, runs: int, target: str) -> dict:
+    """Quote every run of ``step``, which must have ``runs`` runs, on the machine ``target``."""
+    rows = studio.rows(project, step)
+    if len(rows) != runs:
+        raise StudioFailed(f"Step {step} has {len(rows)} runs, not {runs}.")
     if problems := [row["reason"] for row in rows if row["status"] == "cannot_run"]:
-        raise StudioFailed(f"{subject.name}: cannot be quoted as it stands: {problems[0]}")
-    return studio.quote(project, subject.step, subject.target)
+        raise StudioFailed(f"The step cannot be quoted as it stands: {problems[0]}")
+    return studio.quote(project, step, target)
+
+
+@dataclass
+class Compile:
+    seconds: float
+    """From when the machine was first seen open, its Host ready, to when every run was first seen to have published
+    its first update: the runs' start and their compile, which they do at the same time."""
+    opening: float
+    """From approval to when the machine was first seen open."""
 
 
 @dataclass
 class Measure:
     studio: Studio
     machines: Machines
-    subjects: Sequence[Subject]
+    folder: Path
+    step: str
+    target: str
     sample: Callable[[UUID], Sample] | None
-    """Sample a machine over SSH; ``None`` where the machine has no GPU to sample."""
+    """Sample the machine over SSH; ``None`` where it has no GPU to sample."""
+    ladder: tuple[int, ...] = LADDER
     spend_limit_microusd: int = 1_000_000
     timing: PointTiming = field(default_factory=PointTiming)
     log: Callable[[str], None] = print
     preflight: Callable[[str], None] | None = None
     sample_seconds: float = 5
     open_seconds: float = 1200
-    """How long a machine may take from approval until every run reports progress, compile included."""
-    sessions: dict[UUID, str] = field(default_factory=dict)
-    points: dict[str, list[Point]] = field(default_factory=dict)
-    failures: dict[str, str] = field(default_factory=dict)
+    """How long the machine may take from approval until every run has published its first update."""
+    session: UUID | None = None
+    compile: Compile | None = None
+    points: list[Point] = field(default_factory=list)
+    failure: str | None = None
     tearing_down: bool = False
-    _approval: threading.Lock = field(default_factory=threading.Lock)
     _stop: threading.Event = field(default_factory=threading.Event)
-    _projects: dict[str, str] = field(default_factory=dict)
-    _unopened: set[str] = field(default_factory=set)
+    _project: str | None = None
 
     def _live(self) -> None:
         if self._stop.is_set():
@@ -290,31 +327,19 @@ class Measure:
 
         return self.studio.wait(what, live, until_ms=lambda: until)
 
-    def _open(self, subject: Subject) -> str:
-        if subject.name not in self._projects:
-            self._projects[subject.name] = self.studio.open(subject.folder)
-        return self._projects[subject.name]
-
-    def _approve(self, subject: Subject, quote: dict) -> UUID:
-        project = self._projects[subject.name]
-        with self._approval:
-            self._live()
-            spending = self.studio.spending(project)
-            if spending is None or spending["mode"] != "budget":
-                raise StudioFailed("Studio's machine spending is not a budget.")
-            committed = spending["spent_microusd"] + spending["held_microusd"] + quote["ceiling_microusd"] * len(self._unopened)
-            if committed > self.spend_limit_microusd:
-                raise StudioFailed(
-                    f"{subject.name} would commit US${committed / 1e6:.6f}; the limit is US${self.spend_limit_microusd / 1e6:.2f}."
-                )
-            session = UUID(quote["id"])
-            self.sessions[session] = subject.name
-            self.log(f"{subject.name}: quote {quote['machine']} ${quote['hourly_microusd'] / 1e6:.2f}/h, "
-                     f"ceiling ${quote['ceiling_microusd'] / 1e6:.2f}; committed ${committed / 1e6:.4f}.")
-            approved = self.studio.approve(project, quote)
-            self.sessions[approved] = subject.name
-            self._unopened.discard(subject.name)
-        return approved
+    def _approve(self, project: str, quote: dict) -> UUID:
+        spending = self.studio.spending(project)
+        if spending is None or spending["mode"] != "budget":
+            raise StudioFailed("Studio's machine spending is not a budget.")
+        committed = spending["spent_microusd"] + spending["held_microusd"] + quote["ceiling_microusd"]
+        if committed > self.spend_limit_microusd:
+            raise StudioFailed(f"The approval would commit US${committed / 1e6:.6f}; the limit is "
+                               f"US${self.spend_limit_microusd / 1e6:.2f}.")
+        self.session = UUID(quote["id"])
+        self.log(f"Quote {quote['machine']} ${quote['hourly_microusd'] / 1e6:.2f}/h, ceiling "
+                 f"${quote['ceiling_microusd'] / 1e6:.2f}; committed ${committed / 1e6:.4f}.")
+        self.session = self.studio.approve(project, quote)
+        return self.session
 
     def _runs(self, project: str, known: set[str], session: UUID) -> dict[str, dict]:
         return {
@@ -322,88 +347,126 @@ class Measure:
             if job["kind"] == "train" and job["job_id"] not in known and job["target"].get("session_id") == str(session)
         }
 
-    def _check(self, subject: Subject, runs: Mapping[str, dict], stopped: set[str]) -> None:
+    def _observe(self, project: str, known: set[str], session: UUID, stopped: set[str]) -> dict[str, dict]:
+        """The runs not stopped, after checking that none ended and the machine did not fail to open."""
+        runs = self._runs(project, known, session)
         for job_id, job in runs.items():
             if job_id not in stopped and job["status"] in TERMINAL:
-                raise StudioFailed(f"{subject.name}: run {job_id} ended {job['status']}: {job.get('reason')}")
-
-    def _progress(self, subject: Subject, project: str, known: set[str], session: UUID, stopped: set[str]) -> dict[str, int]:
-        runs = self._runs(project, known, session)
-        self._check(subject, runs, stopped)
+                raise StudioFailed(f"Run {job_id} ended {job['status']}: {job.get('reason')}")
         machine = self.studio.sessions(project).get(session)
         if machine is not None and (failure := machine.get("opening_failure")):
             raise OpeningFailed(session, failure, opening_timeline(machine))
+        return {job_id: job for job_id, job in runs.items() if job_id not in stopped}
+
+    @staticmethod
+    def _progress(runs: Mapping[str, dict]) -> dict[str, int]:
         return {
             job_id: job["progress"]["completed_updates"] for job_id, job in runs.items()
-            if job_id not in stopped and job["status"] == "running" and job.get("progress")
+            if job["status"] == "running" and job.get("progress")
         }
 
-    def _point(self, subject: Subject, read: Callable[[], dict[str, int]], session: UUID, slots: int) -> Point:
-        timing = self.timing
-        self._stop.wait(timing.discard)
-        self._live()
-        start = time.monotonic()
-        changes: dict[str, list[tuple[float, int]]] = {}
-        samples: list[Sample] = []
+    def _compile(self, project: str, observe: Callable[[], dict[str, dict]], approved: float) -> Compile:
+        """Wait until every run has published its first update."""
+        session = self.session
+        assert session is not None
+        opened: float | None = None
+        runs = self.ladder[0]
+
+        def published() -> bool | None:
+            nonlocal opened
+            seen = self._progress(observe())
+            if opened is None and self.studio.sessions(project).get(session, {}).get("state") == "open":
+                opened = time.monotonic()
+            return True if len(seen) == runs and min(seen.values()) >= 1 else None
+
+        self._wait("every run's first update", published, seconds=self.open_seconds)
+        done = time.monotonic()
+        opened = opened if opened is not None else done
+        return Compile(done - opened, opened - approved)
+
+    def _read(
+        self, read: Callable[[], dict[str, int]], slots: int, updates: int,
+        changes: dict[str, list[tuple[float, int]]], samples: list[Sample],
+    ) -> None:
+        """Extend ``changes`` until every run has advanced ``updates`` updates since its first change."""
         sampled = 0.0
         while True:
             now = time.monotonic()
-            for job_id, updates in read().items():
-                seen = changes.setdefault(job_id, [(now, updates)])
-                if seen[-1][1] != updates:
-                    seen.append((now, updates))
-            if self.sample is not None and now - sampled >= self.sample_seconds:
-                samples.append(self.sample(session))
+            progress = read()
+            if len(progress) != slots:
+                raise StudioFailed(f"{len(progress)} runs report progress at {slots} runs at once.")
+            for job_id, completed in progress.items():
+                seen = changes.setdefault(job_id, [(now, completed)])
+                if seen[-1][1] != completed:
+                    seen.append((now, completed))
+                elif now - seen[-1][0] > self.timing.stall:
+                    raise StudioFailed(f"Run {job_id} did not advance in {self.timing.stall:g} s at {slots} runs.")
+            if self.sample is not None and self.session is not None and now - sampled >= self.sample_seconds:
+                samples.append(self.sample(self.session))
                 sampled = now
-            elapsed = now - start
-            advanced = {job_id: seen[-1][1] - seen[0][1] for job_id, seen in changes.items()}
-            if len(changes) != slots:
-                raise StudioFailed(f"{subject.name}: {len(changes)} runs report progress at {slots} slots.")
-            if elapsed >= timing.window and min(advanced.values()) >= timing.advance:
-                break
-            if elapsed >= timing.cap:
-                if min(advanced.values()) == 0:
-                    raise StudioFailed(f"{subject.name}: a run did not advance in {timing.cap:g} s at {slots} slots.")
-                break
+            if all(len(seen) > 2 and seen[-1][1] - seen[1][1] >= updates for seen in changes.values()):
+                return
             self._stop.wait(self.studio.poll_seconds)
             self._live()
-        rates = tuple(rate(seen, time.monotonic() - start) for seen in changes.values())
-        return Point(slots, rates, time.monotonic() - start, tuple(samples))
 
-    def _subject(self, subject: Subject) -> None:
-        project = self._open(subject)
+    def _point(self, read: Callable[[], dict[str, int]], slots: int, above: Point | None, *, midpoint: bool) -> Point:
+        start = time.monotonic()
+        changes: dict[str, list[tuple[float, int]]] = {}
+        samples: list[Sample] = []
+
+        def point(probe: bool) -> Point:
+            rates = tuple(rate(seen) for seen in changes.values())
+            advanced = min(seen[-1][1] - seen[1][1] for seen in changes.values())
+            return Point(slots, rates, advanced, time.monotonic() - start, tuple(samples), probe)
+
+        if midpoint and above is not None:
+            self._read(read, slots, self.timing.probe, changes, samples)
+            reading = point(True)
+            if abs(reading.per_run / above.per_run - 1) <= self.timing.bend:
+                return reading
+            self.log(f"{slots} runs: per-run rate {reading.per_run:.2f}/s against {above.per_run:.2f}/s; measuring it.")
+        self._read(read, slots, self.timing.updates, changes, samples)
+        return point(False)
+
+    def _ladder(self, project: str) -> None:
         known = {job["job_id"] for job in self.studio.jobs(project)}
-        session = self._approve(subject, quote(self.studio, project, subject))
+        approved_at = time.monotonic()
+        session = self._approve(project, quote(self.studio, project, self.step, self.ladder[0], self.target))
         stopped: set[str] = set()
-        read = partial(self._progress, subject, project, known, session, stopped)
-        opened = time.monotonic()
-        self._wait(f"{subject.name}: every run reporting progress", lambda: True if len(read()) == subject.ladder[0] else None,
-                   seconds=self.open_seconds)
+        observe = partial(self._observe, project, known, session, stopped)
+        read = lambda: self._progress(observe())  # noqa: E731
+        self.compile = self._compile(project, observe, approved_at)
         machine = self.studio.sessions(project).get(session, {})
-        self.log(f"{subject.name}: {subject.ladder[0]} runs report progress {time.monotonic() - opened:.0f} s after "
-                 f"approval; opening:\n{opening_timeline(machine)}")
-        points = self.points.setdefault(subject.name, [])
-        for slots in subject.ladder:
-            running = sorted(job_id for job_id in self._runs(project, known, session) if job_id not in stopped)
-            if surplus := running[slots:]:
-                self._stop_runs(subject, project, known, session, stopped, surplus)
-            self._wait(f"{subject.name}: {slots} runs reporting progress",
-                       lambda: True if len(read()) == slots else None, seconds=self.timing.cap)
-            point = self._point(subject, read, session, slots)
-            points.append(point)
-            self.log(f"{subject.name}: {point.line()}")
-        self._stop_runs(subject, project, known, session, stopped, self._runs(project, known, session).keys() - stopped)
-        self._wait(f"{subject.name}: machine {session} closing", lambda: self._closed(project, session), seconds=self.timing.cap)
+        self.log(f"Open {self.compile.opening:.0f} s after approval; compile {self.compile.seconds:.0f} s."
+                 f"\nOpening:\n{opening_timeline(machine)}")
+        above = self._measure(read, self.ladder[0], None, midpoint=False)
+        for slots, midpoint in ladder_with_midpoints(self.ladder):
+            for count, is_midpoint in ((midpoint, True), (slots, False)):
+                if count is None:
+                    continue
+                running = sorted(observe())
+                self._stop_runs(project, known, session, stopped, running[count:])
+                point = self._measure(read, count, above, midpoint=is_midpoint)
+                if not is_midpoint:
+                    above = point
+        self._stop_runs(project, known, session, stopped, sorted(observe()))
+        self._wait(f"machine {session} closing", lambda: self._closed(project, session), seconds=self.timing.stall)
 
-    def _stop_runs(
-        self, subject: Subject, project: str, known: set[str], session: UUID, stopped: set[str], runs: Collection[str],
-    ) -> None:
+    def _measure(self, read: Callable[[], dict[str, int]], slots: int, above: Point | None, *, midpoint: bool) -> Point:
+        point = self._point(read, slots, above, midpoint=midpoint)
+        self.points.append(point)
+        self.log(point.line())
+        return point
+
+    def _stop_runs(self, project: str, known: set[str], session: UUID, stopped: set[str], runs: Collection[str]) -> None:
         """Stop ``runs`` through Studio's Stop and wait until each has ended."""
+        if not runs:
+            return
         stopped.update(runs)
         self.studio.stop(project, sorted(runs))
-        self._wait(f"{subject.name}: {len(runs)} runs stopped", lambda: True if all(
+        self._wait(f"{len(runs)} runs stopped", lambda: True if all(
             job["status"] in TERMINAL for job_id, job in self._runs(project, known, session).items() if job_id in runs
-        ) else None, seconds=self.timing.cap)
+        ) else None, seconds=self.timing.stall)
 
     def _closed(self, project: str, session: UUID) -> bool | None:
         """Close ``session`` once its Host has collected what its stopped runs left; whether it closed."""
@@ -415,63 +478,46 @@ class Measure:
             raise
         return True
 
-    def _arm(self, subject: Subject) -> None:
-        try:
-            self._subject(subject)
-        except StudioFailed as error:
-            self.failures[subject.name] = str(error)
-        except Exception as error:
-            self.log(traceback.format_exc())
-            self.failures[subject.name] = f"{type(error).__name__}: {error}"
-        if subject.name in self.failures:
-            self.log(f"{subject.name} aborted: {self.failures[subject.name]}")
-
     def run(self) -> int:
-        arms: list[threading.Thread] = []
         left: list[str] = []
         try:
-            for subject in self.subjects:
-                self._open(subject)
-                self._unopened.add(subject.name)
+            self._project = self.studio.open(self.folder)
             if self.preflight is not None:
-                self.preflight(self._projects[self.subjects[0].name])
-            arms = [threading.Thread(target=self._arm, args=(subject,), daemon=True) for subject in self.subjects]
-            for arm in arms:
-                arm.start()
-            for arm in arms:
-                arm.join()
+                self.preflight(self._project)
+            self._ladder(self._project)
         except (Interrupted, KeyboardInterrupt) as error:
-            self.failures["signal"] = f"Stopped by {str(error) or 'SIGINT'}; teardown ran."
+            self.failure = f"Stopped by {str(error) or 'SIGINT'}; teardown ran."
         except StudioFailed as error:
-            self.failures["setup"] = str(error)
+            self.failure = str(error)
+        except Exception as error:
+            self.log(traceback.format_exc())
+            self.failure = f"{type(error).__name__}: {error}"
         finally:
             self.tearing_down = True
             self._stop.set()
-            with self._approval:
-                sessions = {session: self._projects[name] for session, name in self.sessions.items()}
-            left = close_sessions(self.studio, self.machines, sessions, log=self.log)
-        for arm in arms:
-            arm.join(timeout=self.studio.poll_seconds * 4)
+            if self.session is not None and self._project is not None:
+                left = close_sessions(self.studio, self.machines, {self.session: self._project}, log=self.log)
         self.report(left)
-        return 1 if self.failures or left else 0
+        return 1 if self.failure or left else 0
 
     def report(self, left: Sequence[str]) -> None:
         from feedbax.contracts.worker_environment import FORWARDED_KEYS
 
         precision = "set by the venue" if "JAX_DEFAULT_MATMUL_PRECISION" in FORWARDED_KEYS else "JAX's default"
         self.log(f"matmul precision: {precision}")
-        for subject in self.subjects:
-            points = self.points.get(subject.name, [])
-            self.log(f"{subject.name} ({len(points)} of {len(subject.ladder)} points)\n{HEADER}")
-            for point in points:
-                self.log(point.line())
-        for failure in (*self.failures.values(), *left):
+        if self.compile is not None:
+            self.log(f"compile: {self.compile.seconds:.0f} s with {self.ladder[0]} runs at once, from the machine open "
+                     f"{self.compile.opening:.0f} s after approval")
+        self.log(f"{self.step} ({len(self.points)} points)\n{HEADER}")
+        for point in self.points:
+            self.log(point.line())
+        for failure in (*([self.failure] if self.failure else []), *left):
             self.log(f"FAILED  {failure}")
 
 
 def check_machine(machine: RunPodMachine, runs: int) -> None:
     """Refuse a machine that could spend more than the measurement allows, cannot run long enough, or runs fewer
-    Trains at once than the subject admits."""
+    Trains at once than the step admits."""
     maximum = machine.session_maximum_microusd
     if maximum > MACHINE_MAXIMUM_MICROUSD:
         raise StudioFailed(
@@ -482,76 +528,48 @@ def check_machine(machine: RunPodMachine, runs: int) -> None:
         raise StudioFailed(f"Within its maximum the machine runs {seconds // 60} minutes; the measurement needs "
                            f"{MACHINE_MINIMUM_SECONDS // 60}.")
     if machine.compute_slots < runs:
-        raise StudioFailed(f"The machine runs {machine.compute_slots} runs at once; the subject needs {runs}. "
+        raise StudioFailed(f"The machine runs {machine.compute_slots} runs at once; the step needs {runs}. "
                            f"Add one with `--runs-at-once {runs}`.")
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("machine", help="the RunPod machine, as runpod:MACHINE")
+    parser.add_argument("--commit", type=commit_argument, required=True, help="the commit the installed and running Studio must be")
+    parser.add_argument("--workdir", type=Path, required=True, help="a new folder for the throwaway copy, somewhere cleared on its own such as a session scratchpad")
+    parser.add_argument("--project", type=Path, default=SISU_PROJECT, help="the project folder with the SISU Train step")
+    parser.add_argument("--step", default=SISU_STEP, help="the SISU Train step")
     parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
-    parser.add_argument("--workdir", type=Path, required=True, help="a new folder for the subjects' projects; Studio must be able to open it")
-    parser.add_argument("--point-mass", metavar="MACHINE", help="measure the point-mass subject on runpod:MACHINE")
-    parser.add_argument("--sisu", metavar="MACHINE", help="measure the SISU subject on runpod:MACHINE")
-    parser.add_argument("--sisu-project", type=Path, help="the project folder with the SISU Train step")
-    parser.add_argument("--sisu-step", default=SISU_STEP, help="the SISU Train step")
-    parser.add_argument(
-        "--subject", choices=("stand-in", "copy"), default="stand-in",
-        help="stand-in: a Feedbax-only supervised Train of the same per-update compute (see stand_in_subject); "
-             "copy: the SISU step itself, in a copy of its project without its Store, which needs rlrmp3 on the machine",
-    )
-    parser.add_argument("--commit", type=commit_argument, help="the commit the installed and running Studio must be; required unless --quote")
-    parser.add_argument("--spend-limit", type=float, default=1.00, help="US$ that what Studio's budget has spent and holds, plus the ceilings still to open, may not exceed")
-    parser.add_argument("--quote", action="store_true", help="print each subject's quote and stop")
+    parser.add_argument("--spend-limit", type=float, default=1.00, help="US$ that what Studio's budget has spent and holds, plus the ceiling, may not exceed")
+    parser.add_argument("--quote", action="store_true", help="print the quote and stop")
     arguments = parser.parse_args(argv)
-    if arguments.point_mass is None and arguments.sisu is None:
-        parser.error("name a machine with --point-mass, --sisu or both")
-    if arguments.sisu is not None and arguments.sisu_project is None:
-        parser.error("--sisu requires --sisu-project")
-    if not arguments.quote and arguments.commit is None:
-        parser.error("--commit is required unless --quote")
+    provider, _, arguments.target = arguments.machine.partition(":")
+    if provider != "runpod" or not arguments.target:
+        parser.error("the machine is runpod:MACHINE")
     return arguments
-
-
-def _target(venue: str) -> str:
-    provider, _, target = venue.partition(":")
-    if provider != "runpod" or not target:
-        raise SystemExit(f"{venue}: a machine is runpod:<machine>")
-    return target
-
-
-def subjects(arguments: argparse.Namespace) -> list[Subject]:
-    arguments.workdir.mkdir(parents=True)
-    chosen = []
-    if arguments.point_mass is not None:
-        folder = arguments.workdir / "point-mass"
-        step = point_mass_subject(folder, POINT_MASS_LADDER[0])
-        chosen.append(Subject("point-mass", folder, step, _target(arguments.point_mass), POINT_MASS_LADDER))
-    if arguments.sisu is not None:
-        name = {"stand-in": "sisu-stand-in", "copy": "sisu"}[arguments.subject]
-        write = {"stand-in": stand_in_subject, "copy": copied_subject}[arguments.subject]
-        folder = arguments.workdir / name
-        step = write(arguments.sisu_project, folder, arguments.sisu_step, SISU_LADDER[0])
-        chosen.append(Subject(name, folder, step, _target(arguments.sisu), SISU_LADDER))
-    return chosen
 
 
 def main(argv: list[str] | None = None) -> int:
     arguments = _arguments(argv)
-    chosen = subjects(arguments)
     control = arguments.control or installed_control()
+    installation = installed_studio(control)
+    if not (feedbax := installation.serving_commit()).startswith(arguments.commit):
+        raise SystemExit(f"Studio runs {feedbax[:12]}, not {arguments.commit}.")
+    arguments.workdir.mkdir(parents=True)
     studio = Studio(lambda folder: open_window(control, folder))
     try:
+        folder = copy_subject(arguments.project, arguments.workdir, arguments.step, LADDER[0], feedbax)
+        project = studio.open(folder)
+        prepare(studio, project, arguments.step, upstream(folder, arguments.step), log=print)
         if arguments.quote:
-            quotes = {subject.name: quote(studio, studio.open(subject.folder), subject) for subject in chosen}
-            print(json.dumps(quotes, indent=2))
+            print(json.dumps(quote(studio, project, arguments.step, LADDER[0], arguments.target), indent=2))
             return 0
-        targets = {subject.target: subject.ladder[0] for subject in chosen}
-        machines = runpod_machines(tuple(targets), check=lambda target, machine: check_machine(machine, targets[target]))
+        machines = runpod_machines((arguments.target,), check=lambda _, machine: check_machine(machine, LADDER[0]))
         shell = machines.shell
         assert shell is not None
-        installation = installed_studio(control)
         measure = Measure(
-            studio, machines, chosen, lambda session: parse_sample(shell(session, SAMPLE_COMMAND)),
+            studio, machines, folder, arguments.step, arguments.target,
+            lambda session: parse_sample(shell(session, SAMPLE_COMMAND)),
             spend_limit_microusd=round(arguments.spend_limit * 1e6),
             preflight=lambda project: preflight(studio, project, machines, installation, commit=arguments.commit),
         )
@@ -559,6 +577,7 @@ def main(argv: list[str] | None = None) -> int:
             return measure.run()
     finally:
         studio.close_windows()
+        print(f"The copy is left at {arguments.workdir}.")
 
 
 if __name__ == "__main__":
