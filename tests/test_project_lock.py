@@ -1,7 +1,4 @@
-"""A machine is quoted only for a uv project whose lock is current and names Feedbax at one Git commit.
-
-Hotwire (issue 5808c93): the machine installs Studio's own Feedbax build, so the seal no longer compares the locked
-commit with Studio's or fetches it."""
+"""A machine is quoted for a uv project whose lock is current, and installs the Feedbax that Studio runs beside it."""
 
 from __future__ import annotations
 
@@ -9,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from feedbax.orchestration import project_lock
 from feedbax.orchestration.project_lock import seal_project_lock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotSourceFault
+from feedbax.revision import FeedbaxProvenance
 from tests.support.git_fixtures import run_fixture_git
 
 STUDIO = "1" * 40
@@ -48,31 +47,37 @@ def _uv(tmp_path: Path, *, current: bool = True) -> Path:
     return uv
 
 
+def _studio(monkeypatch, *, dirty: bool = False) -> None:
+    monkeypatch.setattr(
+        project_lock, "resolve_feedbax_provenance", lambda: FeedbaxProvenance(Path("/feedbax"), STUDIO, dirty),
+    )
+
+
 GIT = '{{ git = "https://example.invalid/feedbax?rev={0}#{0}" }}'
 LOCAL = '{ editable = "/checkout/feedbax" }'
 
 
-def test_a_lock_with_the_local_checkout_and_a_git_commit_seals_the_project(tmp_path):
-    root = _project(tmp_path, PYPROJECT, _lock(LOCAL, GIT.format(STUDIO)))
+@pytest.mark.parametrize("lock", [
+    pytest.param(_lock(LOCAL, GIT.format("2" * 40)), id="another commit"),
+    pytest.param(_lock(LOCAL), id="only a checkout on This Mac"),
+    pytest.param(_lock(GIT.format("3" * 40), GIT.format("4" * 40)), id="two commits"),
+])
+def test_a_project_seals_with_studios_feedbax_whatever_its_lock_names(tmp_path, monkeypatch, lock):
+    _studio(monkeypatch)
+    root = _project(tmp_path, PYPROJECT, lock)
     commit = run_fixture_git(root, "rev-parse", "HEAD").strip()
     sealed = seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path))
     assert (sealed.project_dir, sealed.snapshot.commit, sealed.feedbax) == ("project", commit, STUDIO)
 
 
-def test_a_machine_is_refused_a_lock_it_could_not_install(tmp_path):
-    root = _project(tmp_path, PYPROJECT, _lock(LOCAL, GIT.format(STUDIO)))
-    with pytest.raises(RepoSnapshotSourceFault, match="out of date"):
-        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path, current=False))
-    assert not (tmp_path / "snapshots").exists()
-
-
-@pytest.mark.parametrize(("pyproject", "lock"), [
-    pytest.param(PYPROJECT.replace("remote", "cluster"), _lock(GIT.format(STUDIO)), id="no remote group"),
-    pytest.param(PYPROJECT, _lock(LOCAL), id="feedbax only by path"),
+@pytest.mark.parametrize(("pyproject", "current", "dirty"), [
+    pytest.param(PYPROJECT, False, False, id="lock out of date"),
+    pytest.param(PYPROJECT.replace("remote", "cluster"), True, False, id="no remote group"),
+    pytest.param(PYPROJECT, True, True, id="studio feedbax uncommitted"),
 ])
-def test_a_machine_is_refused_a_project_its_feedbax_could_not_serve(tmp_path, pyproject, lock):
-    root = _project(tmp_path, pyproject, lock)
+def test_a_machine_is_refused_a_project_it_could_not_install(tmp_path, monkeypatch, pyproject, current, dirty):
+    _studio(monkeypatch, dirty=dirty)
+    root = _project(tmp_path, pyproject, _lock(LOCAL, GIT.format(STUDIO)))
     with pytest.raises(RepoSnapshotSourceFault):
-        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path))
+        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path, current=current))
     assert not (tmp_path / "snapshots").exists()
-

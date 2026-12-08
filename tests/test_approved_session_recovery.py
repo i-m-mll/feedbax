@@ -334,9 +334,11 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     run_fixture_git(source, "commit", "-m", "Fixture source")
     snapshot = seal_repo_snapshot("feedbax", source, snapshot_parent=tmp_path / "snapshots")
     toolchain = b"isolated Linux uv fixture"
+    wheel = b"release Feedbax wheel fixture"
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace="/workspace", bootstrap_python="/usr/bin/python3", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
-        uv_version="0.11.0", snapshot=snapshot.record, backend="gpu",
+        uv_version="0.11.0", snapshot=snapshot.record, feedbax_wheel_sha256=hashlib.sha256(wheel).hexdigest(),
+        backend="gpu",
     )
     resources = runpod_resources()
     fake = FakeRunPod(resources)
@@ -365,12 +367,15 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     shutil.copytree(snapshot.staging_root, venue / "source")
     (venue / "environment.json").write_text(environment.model_dump_json())
     (venue / "uv").write_bytes(toolchain)
+    (venue / "wheel").mkdir()
+    (venue / "wheel" / "feedbax-0.0.0-py3-none-any.whl").write_bytes(wheel)
     (launcher.parent.parent / "Resources" / "uv").write_bytes(toolchain)
     release = Release(launcher.parent.parent, {
         "source_commit": snapshot.record.commit, "resources": {
             "launcher": "MacOS/feedbax-studio", "uv": "Resources/uv",
             "runpod_environment": "Resources/runpod/environment.json",
             "runpod_uv": "Resources/runpod/uv", "runpod_source": "Resources/runpod/source",
+            "runpod_feedbax_wheel": "Resources/runpod/wheel/feedbax-0.0.0-py3-none-any.whl",
         },
     }, "fixture")
     unconfigured = installed_remote.load_remote_runs(paths, release, credentials=MemoryCredentials())

@@ -29,7 +29,7 @@ def _environment(root: Path, **uv_source) -> RunPodEnvironment:
             commit="a" * 40, dirty=False, content_sha256="b" * 64,
             source_state_sha256="c" * 64, file_count=1,
         ),
-        backend="cpu", **uv_source,
+        feedbax_wheel_sha256="e" * 64, backend="cpu", **uv_source,
     )
 
 
@@ -106,6 +106,13 @@ def test_venue_stages_and_runs_exact_uv_offline(tmp_path):
         "timeout": 5, "directory": ".", "sync_options": [], "feedbax": "a" * 40,
         "backend": "cpu", "worker_env": {},
     }).encode()
+
+    wheel = root / runpod_bootstrap.FEEDBAX_WHEEL / "feedbax-0.2.0-py3-none-any.whl"
+    wheel.write_bytes(b"other wheel bytes")
+    authorized = {"filename": wheel.name, "sha256": hashlib.sha256(b"release wheel bytes").hexdigest()}
+    result = call("install", json.dumps(json.loads(install) | {"feedbax_wheel": authorized}).encode(), check=False)
+    assert b"Transferred Feedbax wheel differs from the authorized SHA-256" in result.stderr
+    assert not (root / "venv").exists() and (root / "incoming").exists()
 
     staged.chmod(0o700)
     staged.write_bytes(b"wrong approved bytes")

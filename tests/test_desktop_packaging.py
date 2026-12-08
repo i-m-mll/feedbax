@@ -500,6 +500,8 @@ def test_a_build_from_a_base_rebuilds_and_signs_only_what_changed(staged_build):
     assert (python_only["contents"] / seal.PACKAGES / "feedbax/__init__.py").read_text().startswith(
         tools.objects["feedbax"],
     )
+    shipped = python_only["contents"] / python_only["manifest"]["resources"]["runpod_feedbax_wheel"]
+    assert shipped.read_text().startswith(tools.objects["feedbax"])
 
     without_base = build("without-base")
     assert {name: component["digest"] for name, component in without_base["manifest"]["components"].items()} == {
@@ -572,3 +574,28 @@ def test_a_component_whose_inputs_move_during_the_build_is_built_again(staged_bu
 
 def seal_module():
     return importlib.import_module("seal")
+
+
+def test_the_venue_records_the_digest_of_the_feedbax_wheel_it_ships(tmp_path, monkeypatch):
+    from feedbax.desktop import venue_release
+    from feedbax.orchestration.runpod_session import RunPodEnvironment
+    from tests.support.git_fixtures import run_fixture_git
+
+    source = tmp_path / "source"
+    (source / "feedbax").mkdir(parents=True)
+    (source / "pyproject.toml").write_text('[project]\nname = "feedbax"\nversion = "0.0.0"\n')
+    (source / "feedbax" / "__init__.py").touch()
+    (source / "vendor" / "window-shell").mkdir(parents=True)
+    run_fixture_git(source, "init")
+    run_fixture_git(source, "add", ".")
+    run_fixture_git(source, "update-index", "--add", "--cacheinfo", f"160000,{'f' * 40},vendor/window-shell")
+    run_fixture_git(source, "commit", "-m", "Fixture source")
+    destination = tmp_path / "runpod"
+    (destination / "wheel").mkdir(parents=True)
+    wheel = b"the release's Feedbax wheel"
+    (destination / "wheel" / "feedbax-0.0.0-py3-none-any.whl").write_bytes(wheel)
+    (destination / "uv").write_bytes(b"linux uv")
+    monkeypatch.setattr(venue_release, "UV_SHA256", hashlib.sha256(b"linux uv").hexdigest())
+    venue_release.stage_runpod_venue(source, destination, run_fixture_git(source, "rev-parse", "HEAD").strip())
+    environment = RunPodEnvironment.model_validate_json((destination / "environment.json").read_bytes())
+    assert environment.feedbax_wheel_sha256 == hashlib.sha256(wheel).hexdigest()
