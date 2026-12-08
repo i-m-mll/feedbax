@@ -449,9 +449,8 @@ def staged_build(desktop_package, tmp_path, monkeypatch):
         "schema": desktop_package.WHEEL_SCHEMA, "target": desktop_package.TARGET, "runtime": "mjx-jax-cpu",
         "wheels": entries,
     }))
-    for name in ("runpod-uv", "studio-uv"):
-        (tmp_path / name).write_bytes(MACH_O + name.encode() if name == "studio-uv" else name.encode())
-    toolchain = desktop_package.Toolchain(wheels / "manifest.json", tmp_path / "runpod-uv", tmp_path / "studio-uv")
+    (tmp_path / "studio-uv").write_bytes(MACH_O + b"studio-uv")
+    toolchain = desktop_package.Toolchain(wheels / "manifest.json", tmp_path / "studio-uv")
 
     def build(name: str, base: str | None = None) -> dict:
         tools.calls.clear()
@@ -576,7 +575,7 @@ def seal_module():
     return importlib.import_module("seal")
 
 
-def test_the_venue_records_the_digest_of_the_feedbax_wheel_it_ships(tmp_path, monkeypatch):
+def test_the_venue_records_the_digest_of_the_feedbax_wheel_it_ships(tmp_path):
     from feedbax.desktop import venue_release
     from feedbax.orchestration.runpod_session import RunPodEnvironment
     from tests.support.git_fixtures import run_fixture_git
@@ -594,8 +593,6 @@ def test_the_venue_records_the_digest_of_the_feedbax_wheel_it_ships(tmp_path, mo
     (destination / "wheel").mkdir(parents=True)
     wheel = b"the release's Feedbax wheel"
     (destination / "wheel" / "feedbax-0.0.0-py3-none-any.whl").write_bytes(wheel)
-    (destination / "uv").write_bytes(b"linux uv")
-    monkeypatch.setattr(venue_release, "UV_SHA256", hashlib.sha256(b"linux uv").hexdigest())
     venue_release.stage_runpod_venue(source, destination, run_fixture_git(source, "rev-parse", "HEAD").strip())
     environment = RunPodEnvironment.model_validate_json((destination / "environment.json").read_bytes())
     assert environment.feedbax_wheel_sha256 == hashlib.sha256(wheel).hexdigest()

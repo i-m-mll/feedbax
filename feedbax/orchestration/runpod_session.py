@@ -46,6 +46,8 @@ class RunPodEnvironment(SessionModel):
     workspace: str
     bootstrap_python: str
     uv: str | None = None
+    """An image's uv, or None for the one a machine fetches from ``uv_url`` and checks against ``uv_sha256``."""
+    uv_url: str | None = None
     uv_sha256: Digest | None = None
     uv_version: Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$")]
     snapshot: RepoSnapshotRecord
@@ -68,14 +70,15 @@ class RunPodEnvironment(SessionModel):
 
     @model_validator(mode="after")
     def _uv_source(self) -> RunPodEnvironment:
-        if (self.uv is None) == (self.uv_sha256 is None):
-            raise ValueError("Declare an image uv path or a staged uv SHA-256.")
+        absent = (self.uv is None, self.uv_url is None, self.uv_sha256 is None)
+        if absent not in ((False, True, True), (True, False, False)):
+            raise ValueError("Declare an image uv path, or a uv release URL with the binary's SHA-256.")
         return self
 
     @property
     def digest(self) -> str:
-        uv_source = "uv_sha256" if self.uv_sha256 is None else "uv"
-        declaration = self.model_dump(mode="json", exclude={uv_source})
+        absent = {name for name in ("uv", "uv_url", "uv_sha256") if getattr(self, name) is None}
+        declaration = self.model_dump(mode="json", exclude=absent)
         return hashlib.sha256(canonical_json_v2_bytes(declaration)).hexdigest()
 
     @property
@@ -119,7 +122,7 @@ class RunPodSessionProvider:
     def __init__(
         self, acquisition: RunPodAcquisition, environment: RunPodEnvironment,
         snapshot: SealedRepoSnapshot, *,
-        uv_binary: Path | None = None, feedbax_wheel: Path | None = None, lock_uv: Path | None = None,
+        feedbax_wheel: Path | None = None, lock_uv: Path | None = None,
         rsync_executable: str = "rsync", install_timeout: Positive = 300,
     ):
         if snapshot.record != environment.snapshot:
@@ -127,17 +130,7 @@ class RunPodSessionProvider:
         if type(install_timeout) is not int or install_timeout <= 0:
             raise ValueError("RunPod environment installation timeout must be positive.")
         self._lock_uv = lock_uv
-        """This Mac's uv, which checks a project's lock before it is sealed."""
-        self._uv_binary: Path | None = None
-        if uv_binary is not None:
-            if environment.uv_sha256 is None:
-                raise SessionError("A local uv binary requires a staged uv SHA-256.")
-            if not uv_binary.is_file():
-                raise SessionError("RunPod staged uv requires a regular local binary.")
-            with uv_binary.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != environment.uv_sha256:
-                    raise SessionError("Local uv binary differs from the authorized SHA-256.")
-            self._uv_binary = uv_binary.resolve()
+        """This Mac's uv, which checks a project's lock and builds its wheel before it is sealed."""
         self._feedbax_wheel: Path | None = None
         if feedbax_wheel is not None:
             self._feedbax_wheel = _checked_wheel(feedbax_wheel, environment.feedbax_wheel_sha256)
@@ -183,12 +176,12 @@ class RunPodSessionProvider:
 
     def seal_project(self, root: Path) -> ProjectLock:
         if self._lock_uv is None:
-            raise SessionError("This RunPod venue has no uv on This Mac to check a project's lock.")
+            raise SessionError("This RunPod venue has no uv on This Mac to seal a project.")
         self._wheel()
         return seal_project_lock(root, private_directory(self._project_cache), uv=self._lock_uv)
 
     def _sync(self, project: ProjectLock | None) -> dict[str, object]:
-        """What the venue ships and syncs: the project's sealed repository, or this venue's own Feedbax."""
+        """What the venue ships and syncs: the project's lock and wheel, or this venue's own Feedbax."""
         if project is None:
             options = [option for group in self.environment.groups for option in ("--group", group)]
             options += [option for extra in self.environment.extras for option in ("--extra", extra)]
@@ -196,7 +189,7 @@ class RunPodSessionProvider:
             return {"directory": ".", "sync_options": options, "feedbax": record.commit,
                     "content_sha256": record.content_sha256, "file_count": record.file_count}
         return {"directory": project.project_dir,
-                "sync_options": ["--group", REMOTE_GROUP, "--no-editable", "--no-install-package", "feedbax"],
+                "sync_options": ["--group", REMOTE_GROUP, "--no-install-project", "--no-install-package", "feedbax"],
                 "feedbax": project.feedbax, "content_sha256": project.snapshot.content_sha256,
                 "file_count": project.snapshot.file_count,
                 "feedbax_wheel": {"filename": self._wheel().name, "sha256": self.environment.feedbax_wheel_sha256}}
@@ -217,14 +210,9 @@ class RunPodSessionProvider:
 
     def acquire(self, launch: SessionLaunch) -> ProviderResource:
         self._check_environment(launch.request)
-        self._check_uv_binary()
         if not self.enforces_cutoff:
             raise SessionError("RunPod running-session cutoff is not qualified.")
         return self.acquisition.acquire(launch)
-
-    def _check_uv_binary(self) -> None:
-        if self.environment.uv_sha256 is not None and self._uv_binary is None:
-            raise SessionError("Opening requires the local binary for the authorized staged uv.")
 
     def remove(self, resource: ProviderResource) -> None:
         self.acquisition.remove(resource)
@@ -316,7 +304,6 @@ class RunPodSessionProvider:
         project = launch.request.project
         identity = project.model_dump(mode="json") if project is not None else None
         if realized is None:
-            self._check_uv_binary()
             prepare: dict[str, object] = {}
             if native is None:
                 prepare = {
@@ -330,19 +317,9 @@ class RunPodSessionProvider:
                         "terminate_argv": self.acquisition.terminate_argv(resource, launch),
                     },
                 }
-            prepare["uv_sha256"] = self.environment.uv_sha256
             prepared = strict_json_loads(self._call(bounded(), layout, "prepare", prepare))
-            if prepared["send_uv"] or prepared["send"]:
-                opening("copying")
-            if prepared["send_uv"]:
-                digest, binary = self.environment.uv_sha256, self._uv_binary
-                assert digest is not None and binary is not None
-                self._send(connection, binary, layout.root / runpod_bootstrap.UV_INCOMING, remaining)
-                bounded().run([
-                    self.environment.bootstrap_python, "-I", "-c", self._bootstrap,
-                    "stage-uv", str(layout.root), digest,
-                ], b"")
             if prepared["send"]:
+                opening("copying")
                 record = self.snapshot.record if project is None else project.snapshot
                 local = self.snapshot.staging_root if project is None else repo_snapshot_path(
                     self._project_cache, "project", record.content_sha256,
@@ -357,6 +334,7 @@ class RunPodSessionProvider:
                 **self._sync(project),
                 "timeout": min(self._install_timeout, install_seconds),
                 "uv": self.environment.uv,
+                "uv_url": self.environment.uv_url,
                 "uv_sha256": self.environment.uv_sha256,
                 "uv_version": self.environment.uv_version,
                 "backend": self.environment.backend,

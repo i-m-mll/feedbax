@@ -49,7 +49,6 @@ _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("runtime", tuple(RUNTIME_BUNDLE.split("/"))),
     ("studio", ("Resources", "studio")),
     ("uv", ("Resources", "uv")),
-    ("uv", ("Resources", "runpod", "uv")),
     ("installer", ("Resources", "installer")),
     ("venue", ("Resources", "runpod", "source")),
     ("venue", ("Resources", "runpod", "environment.json")),

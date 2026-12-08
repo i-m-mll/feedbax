@@ -2,6 +2,7 @@
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,14 +10,16 @@ import re
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
+import urllib.request
 from collections.abc import Callable
 from typing import Protocol
 
 
-UV_INCOMING = "uv.incoming"
-"""Where the uv binary is copied under the session root before `stage-uv` verifies it."""
+UV_STALL_SECONDS = 30
+"""How long fetching uv may receive nothing before it fails."""
 FEEDBAX_WHEEL = "feedbax-wheel"
 """The folder under the session root to which a project session copies the release's Feedbax wheel."""
 
@@ -75,39 +78,67 @@ def _verified_uv(root: Path, digest: str) -> Path:
     return path
 
 
-def _stage_uv(root: Path, digest: str) -> None:
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise ValueError("Staging uv requires its exact SHA-256.")
-    try:
-        _verified_uv(root, digest)
-    except FileNotFoundError:
-        pass
-    else:
-        return
+class _Deadline(io.RawIOBase):
+    """A response that fails once ``deadline`` passes."""
+
+    def __init__(self, stream, deadline: float):
+        super().__init__()
+        self._stream, self._deadline = stream, deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        if time.monotonic() > self._deadline:
+            raise TimeoutError("Fetching uv exceeded the install's time.")
+        data = self._stream.read(len(buffer))
+        buffer[:len(data)] = data
+        return len(data)
+
+
+def _fetch_uv(root: Path, url: str, digest: str, deadline: float) -> None:
+    """Stage the ``uv`` member of the release archive at ``url`` if its bytes have the authorized SHA-256."""
     path = _uv_path(root)
-    incoming = root / UV_INCOMING
-    try:
-        source = os.fdopen(os.open(incoming, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
-    except FileNotFoundError:
-        raise ValueError("The uv copy did not arrive.") from None
-    with source, tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
         staged = Path(stream.name)
         try:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                raise ValueError("Transferred uv is not a regular file.")
             received = hashlib.sha256()
-            while chunk := source.read(1024 * 1024):
-                received.update(chunk)
-                stream.write(chunk)
+            try:
+                seconds = deadline - time.monotonic()
+                if seconds <= 0:
+                    raise TimeoutError("No time is left to fetch uv.")
+                with urllib.request.urlopen(url, timeout=min(UV_STALL_SECONDS, seconds)) as response:
+                    with tarfile.open(fileobj=_Deadline(response, deadline), mode="r|gz") as archive:
+                        for member in archive:
+                            parts = member.name.split("/")
+                            if member.isfile() and len(parts) == 2 and parts[1] == "uv":
+                                source = archive.extractfile(member)
+                                assert source is not None
+                                while chunk := source.read(1024 * 1024):
+                                    received.update(chunk)
+                                    stream.write(chunk)
+                                break
+                        else:
+                            raise ValueError("The uv release archive holds no uv.")
+            except (OSError, tarfile.TarError, ValueError) as error:
+                raise ValueError(f"The machine could not fetch uv from {url}: {error}") from None
             if received.hexdigest() != digest:
-                raise ValueError("Transferred uv differs from the authorized SHA-256.")
+                raise ValueError("The fetched uv differs from the authorized SHA-256.")
             stream.flush()
             os.fchmod(stream.fileno(), 0o500)
             os.fsync(stream.fileno())
             _link_staged(staged, path)
         finally:
             staged.unlink()
-            incoming.unlink()
+
+
+def _staged_uv(root: Path, url: str, digest: str, deadline: float) -> Path:
+    """The staged uv with the authorized SHA-256, fetched from ``url`` once."""
+    try:
+        return _verified_uv(root, digest)
+    except FileNotFoundError:
+        _fetch_uv(root, url, digest, deadline)
+    return _verified_uv(root, digest)
 
 
 def _verified_wheel(folder: Path, wheel: dict) -> Path:
@@ -183,19 +214,25 @@ def _install(
     env.update(
         UV_PROJECT_ENVIRONMENT=str(root / "venv"), UV_PYTHON_DOWNLOADS="never", PYTHONDONTWRITEBYTECODE="1",
     )
+    deadline = time.monotonic() + settings["timeout"]
     digest = settings.get("uv_sha256")
-    uv = str(_verified_uv(root, digest)) if digest is not None else settings["uv"]
+    uv = str(_staged_uv(root, settings["uv_url"], digest, deadline)) if digest is not None else settings["uv"]
     version = subprocess.check_output([uv, "--version"], env=env, timeout=5).decode().split()
     if version[:2] != ["uv", settings["uv_version"]]:
         raise ValueError(f"Expected uv {settings['uv_version']!r}")
     project_dir = repo / settings["directory"]
     command = [uv, "sync", "--frozen", "--no-default-groups", "--python", sys.executable, *settings["sync_options"]]
-    deadline = time.monotonic() + settings["timeout"]
-    subprocess.run(command, cwd=project_dir, env=env, stdout=sys.stderr, check=True, timeout=settings["timeout"])
+    subprocess.run(
+        command, cwd=project_dir, env=env, stdout=sys.stderr, check=True, timeout=max(1, deadline - time.monotonic()),
+    )
     python = root / "venv" / "bin" / "python"
     if feedbax_wheel is not None:
+        project_wheels = [entry for entry in project_dir.iterdir() if entry.suffix == ".whl"]
+        if len(project_wheels) != 1:
+            raise ValueError("The project's sealed tree holds no single wheel.")
         subprocess.run(
-            [uv, "pip", "install", "--no-deps", "--offline", "--python", str(python), str(feedbax_wheel)],
+            [uv, "pip", "install", "--no-deps", "--offline", "--python", str(python), *map(str, project_wheels),
+             str(feedbax_wheel)],
             cwd=root, env=env, stdout=sys.stderr, check=True, timeout=max(1, deadline - time.monotonic()),
         )
     probe = subprocess.check_output(
@@ -223,7 +260,7 @@ def _complete(root: Path, settings: dict) -> None:
 
 def bootstrap(verify_tree: Callable[[Path], tuple[str, int]], read_json: _JsonReader) -> None:
     action, location, *arguments = sys.argv[1:]
-    if len(arguments) != (1 if action == "stage-uv" else 0):
+    if arguments:
         raise ValueError("Unexpected RunPod bootstrap arguments.")
     root = Path(location)
     if action == "read":
@@ -233,7 +270,7 @@ def bootstrap(verify_tree: Callable[[Path], tuple[str, int]], read_json: _JsonRe
             pass
         return
     _private(root)
-    settings = read_json(sys.stdin.buffer.read(), ref="RunPod bootstrap settings") if action != "stage-uv" else {}
+    settings = read_json(sys.stdin.buffer.read(), ref="RunPod bootstrap settings")
     with (root / "setup.lock").open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if action == "close-opening":
@@ -246,19 +283,9 @@ def bootstrap(verify_tree: Callable[[Path], tuple[str, int]], read_json: _JsonRe
             return
         if (root / "opening-aborted").exists():
             raise ValueError("RunPod session setup was closed before publication.")
-        if action == "stage-uv":
-            _stage_uv(root, arguments[0])
-            return
         if action == "prepare":
             _prepare(root, settings)
-            digest = settings.get("uv_sha256")
-            send_uv = False
-            if digest is not None:
-                try:
-                    _verified_uv(root, digest)
-                except FileNotFoundError:
-                    send_uv = True
-            print(json.dumps({"send": not (root / "repo").exists(), "send_uv": send_uv}))
+            print(json.dumps({"send": not (root / "repo").exists()}))
         elif action == "install":
             _install(root, settings, verify_tree, read_json)
         elif action == "complete":
