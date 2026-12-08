@@ -28,6 +28,16 @@ def whole_train_runs(client: Any, project: str, revision: str | None) -> dict:
     return json.loads(sent_json(service.response(view, include_window_map=True)))
 
 
+def whole_plan_structure(client: Any, project: str, revision: str | None) -> dict:
+    """The structure the window holds once every step has compiled, as `plan-structure` and its `plan_step` events
+    together give it, read in the process of ``client``'s app."""
+    from feedbax.contracts.base import sent_json
+    from feedbax.web.services.project_plan import plan_structure
+
+    plan = client.app.state.project_folders.read_plan(project, revision=revision)
+    return json.loads(sent_json(plan_structure(plan, evaluation_tasks=client.app.state.job_service.registries.python_tasks)))
+
+
 def sent_event(event: Any) -> dict:
     """The data of ``event`` as the event connection sends it."""
     from feedbax.web.api.jobs import plan_step_event
