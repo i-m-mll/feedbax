@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from threading import Lock
@@ -211,12 +212,13 @@ class RemoteRunsClient:
         self._fetched = float("-inf")
 
     def _call(self, action: str, body: StrictModel | str | None = None, *, timeout: float = 30) -> Any:
-        """``body`` is sent as JSON; a string is sent as it is, for a body that carries a secret."""
+        """``body`` is sent as JSON in UTF-8; a string is sent as it is, for a body that carries a secret."""
+        text = body if isinstance(body, str) or body is None else body.model_dump_json()
         connection = _LocalConnection(self.control, timeout=timeout)
         try:
             connection.request(
                 "POST" if body is not None else "GET", f"{ROUTE}/{action}",
-                body=body if isinstance(body, str) or body is None else body.model_dump_json(),
+                body=None if text is None else text.encode(),
                 headers={"Content-Type": "application/json"},
             )
             response = connection.getresponse()
@@ -230,8 +232,12 @@ class RemoteRunsClient:
         reply = json.loads(data)
         if response.status == 409 and isinstance(reply, dict) and reply.get("fault") in _RAISE:
             raise _RAISE[reply["fault"]](reply["detail"])
+        if response.status in (400, 422):
+            print(f"Studio's machines could not read {action}: {reply}", file=sys.stderr, flush=True)
+            raise SessionError("Studio's machines could not read this project's request.")
         if response.status >= 400:
-            raise SessionError(f"Studio's machines refused this request (HTTP {response.status}).")
+            print(f"Studio's machines refused {action} (HTTP {response.status}): {reply}", file=sys.stderr, flush=True)
+            raise SessionError("Studio's machines refused this project's request.")
         return reply
 
     def state(self, after: int | None = None) -> RemoteRunsState | None:
