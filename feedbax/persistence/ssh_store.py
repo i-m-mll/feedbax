@@ -49,16 +49,17 @@ class SSHStoreConnection:
         return self._run(self.command(argv), input=payload, timeout=self.timeout_seconds)
 
     def send(self, source: Path, destination: PurePosixPath, *, limit_seconds: float) -> None:
-        """Copy a file or a sealed tree to the venue.
+        """Copy a sealed tree to the venue.
 
         The copy fails as stalled when no bytes move for ``timeout_seconds``, and as out of time
         when it is still moving after ``limit_seconds``.
         """
         if not source.is_absolute() or not destination.is_absolute() or ".." in destination.parts:
             raise ValueError("SSH copy requires absolute source and venue paths")
-        tree = source.is_dir()
-        local = source.as_posix().rstrip("/") + ("/" if tree else "")
-        target = f"{self.host}:{shlex.quote(destination.as_posix().rstrip('/') + ('/' if tree else ''))}"
+        if not source.is_dir():
+            raise ValueError("SSH copy sends a directory")
+        local = source.as_posix().rstrip("/") + "/"
+        target = f"{self.host}:{shlex.quote(destination.as_posix().rstrip('/') + '/')}"
         self._run([
             self.rsync_executable, "-a", "--no-owner", "--no-group", "--compress",
             f"--timeout={math.ceil(self.timeout_seconds)}",

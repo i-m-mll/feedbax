@@ -173,13 +173,8 @@ def seal_repo_snapshot(
     *,
     snapshot_parent: Path | str,
     exclude_gitlinks: Sequence[str] = (),
-    require_clean: bool = False,
 ) -> SealedRepoSnapshot:
-    """Seal the tracked entries of one Git top-level that `git archive` would export.
-
-    An entry is left out when it, or a directory above it, has the `export-ignore`
-    attribute. Explicitly out-of-scope submodules are excluded as well.
-    """
+    """Seal the tracked entries of one Git top-level, excluding explicitly out-of-scope submodules."""
     source_root = Path(root).expanduser().resolve()
     if _git(source_root, "rev-parse", "--show-cdup") != b"\n":
         raise RepoSnapshotSourceFault(
@@ -188,8 +183,6 @@ def seal_repo_snapshot(
 
     commit = _head_commit(source_root)
     dirty = _is_dirty(source_root)
-    if require_clean and dirty:
-        raise RepoSnapshotSourceFault("Commit the project's uncommitted changes before running remotely.")
     tracked = _tracked_entries(source_root)
     gitlinks = {entry.path.as_posix() for entry in tracked if entry.mode == b"160000"}
     if gitlinks != set(exclude_gitlinks):
@@ -197,7 +190,7 @@ def seal_repo_snapshot(
             f"configured repo {name!r} has unaccounted gitlink/submodule paths: "
             f"{sorted(gitlinks.symmetric_difference(exclude_gitlinks))!r}"
         )
-    entries = _exported_entries(source_root, [entry for entry in tracked if entry.mode != b"160000"])
+    entries = [entry for entry in tracked if entry.mode != b"160000"]
 
     parent = Path(snapshot_parent).expanduser().resolve()
     parent.mkdir(parents=True, exist_ok=True)
@@ -258,6 +251,79 @@ def seal_repo_snapshot(
             source_root=source_root,
             staging_root=staging_root,
             record=record,
+        )
+    except Exception:
+        if build_root.exists():
+            _remove_tree(build_root)
+        raise
+
+
+def tracked_object_ids(root: Path | str) -> frozenset[str]:
+    """The Git object ids of the files tracked at the Git top-level ``root``."""
+    return frozenset(
+        os.fsdecode(entry.object_id) for entry in _tracked_entries(Path(root)) if entry.mode != b"160000"
+    )
+
+
+def seal_tracked_files(
+    name: str,
+    root: Path | str,
+    paths: Sequence[str],
+    *,
+    commit: str,
+    generated: Mapping[str, Path],
+    snapshot_parent: Path | str,
+) -> SealedRepoSnapshot:
+    """Seal the tracked files ``paths`` of the clean Git top-level ``root`` at ``commit``, with the files ``generated``
+    maps to their paths in the sealed tree.
+
+    The record's source state covers only ``paths``.
+    """
+    source_root = Path(root).expanduser().resolve()
+    if _git(source_root, "rev-parse", "--show-cdup") != b"\n":
+        raise RepoSnapshotSourceFault(f"configured repo root must equal the Git top level: {source_root}")
+    if _head_commit(source_root) != commit:
+        raise RepoSnapshotSourceFault("Git HEAD changed while sealing the project.")
+    if _is_dirty(source_root):
+        raise RepoSnapshotSourceFault("Commit the project's uncommitted changes before running remotely.")
+    tracked = _tracked_entries(source_root)
+    by_path = {entry.path.as_posix(): entry for entry in tracked}
+    entries = []
+    for path in sorted(paths):
+        entry = by_path.get(path)
+        if entry is None or entry.mode not in (b"100644", b"100755"):
+            raise RepoSnapshotSourceFault(f"{source_root / path} is not a file committed to the project.")
+        entries.append(entry)
+
+    parent = Path(snapshot_parent).expanduser().resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    build_root = Path(tempfile.mkdtemp(prefix=".repo-snapshot-", dir=parent))
+    try:
+        source_state_sha256 = _observe_source_state(
+            source_root, commit=commit, entries=entries, destination_root=build_root,
+        )
+        _assert_git_state_unchanged(source_root, expected_commit=commit, expected_entries=tracked, expected_dirty=False)
+        if _observe_source_state(source_root, commit=commit, entries=entries) != source_state_sha256:
+            raise RepoSnapshotSourceFault(f"tracked working-tree state changed while sealing {name!r}")
+        for destination, source in generated.items():
+            relative = _validated_relative_path(Path(destination))
+            target = build_root / relative
+            if target.exists() or target.is_symlink():
+                raise RepoSnapshotSourceFault(f"generated file collides with a sealed file: {destination}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        content_sha256, file_count = snapshot_tree_identity(build_root)
+        staging_root = repo_snapshot_path(parent, name, content_sha256)
+        staging_root.parent.mkdir(parents=True, exist_ok=True)
+        _publish_sealed_snapshot(build_root, staging_root, content_sha256, file_count)
+        return SealedRepoSnapshot(
+            name=name,
+            source_root=source_root,
+            staging_root=staging_root,
+            record=RepoSnapshotRecord(
+                commit=commit, dirty=False, content_sha256=content_sha256,
+                source_state_sha256=source_state_sha256, file_count=file_count,
+            ),
         )
     except Exception:
         if build_root.exists():
@@ -420,18 +486,13 @@ def git_common_dir(root: Path) -> Path | None:
 
 
 def _git(root: Path, *args: str) -> bytes:
-    return _git_input(root, None, *args)
-
-
-def _git_input(root: Path, stdin: bytes | None, *args: str) -> bytes:
     try:
         return subprocess_run(
             ["git", "-C", os.fspath(root), *args],
             check=True,
-            input=stdin,
             stdout=PIPE,
             stderr=PIPE,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_ATTR_NOSYSTEM": "1"},
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         ).stdout
     except CalledProcessError as exc:
         detail = os.fsdecode(exc.stderr).strip() or f"exit={exc.returncode}"
@@ -455,37 +516,6 @@ def _tracked_entries(root: Path) -> list[_TrackedEntry]:
             )
         entries.append(_TrackedEntry(mode=mode, object_id=object_id, path_bytes=path_bytes))
     return sorted(entries, key=lambda entry: entry.path_bytes)
-
-
-def _exported_entries(root: Path, entries: list[_TrackedEntry]) -> list[_TrackedEntry]:
-    """Drop entries that are `export-ignore`, directly or through an ancestor directory."""
-    directories = {
-        parent.as_posix() + "/"
-        for entry in entries
-        for parent in PurePosixPath(os.fsdecode(entry.path_bytes)).parents
-        if parent.parts
-    }
-    queries = [*(os.fsdecode(entry.path_bytes) for entry in entries), *sorted(directories)]
-    output = _git_input(
-        root, b"\0".join(os.fsencode(query) for query in queries),
-        "-c", "core.attributesFile=/dev/null", "check-attr", "-z", "--stdin", "export-ignore",
-    ).split(b"\0")
-    ignored = {
-        os.fsdecode(output[index])
-        for index in range(0, len(output) - 2, 3)
-        if output[index + 2] == b"set"
-    }
-    if not ignored:
-        return entries
-    return [
-        entry for entry in entries
-        if os.fsdecode(entry.path_bytes) not in ignored
-        and not any(
-            parent.as_posix() + "/" in ignored
-            for parent in PurePosixPath(os.fsdecode(entry.path_bytes)).parents
-            if parent.parts
-        )
-    ]
 
 
 def _head_commit(root: Path) -> str:

@@ -1,16 +1,20 @@
-"""A machine is quoted only for a uv project whose lock is current and names Feedbax at one Git commit.
-
-Hotwire (issue 5808c93): the machine installs Studio's own Feedbax build, so the seal no longer compares the locked
-commit with Studio's or fetches it."""
+"""A machine is quoted for a uv project whose lock is current, sealed as its lock and the wheel built from it, and
+installs the Feedbax that Studio runs beside it."""
 
 from __future__ import annotations
 
+import json
+import shutil
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
-from feedbax.orchestration.project_lock import seal_project_lock
+from feedbax.orchestration import project_lock
+from feedbax.orchestration.project_lock import ProjectLock, seal_project_lock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotSourceFault
+from feedbax.revision import FeedbaxProvenance
 from tests.support.git_fixtures import run_fixture_git
 
 STUDIO = "1" * 40
@@ -18,61 +22,158 @@ PYPROJECT = """[project]
 name = "fixture-science"
 version = "0.1"
 
+[build-system]
+requires = ["uv_build>=0.7,<1"]
+build-backend = "uv_build"
+
 [dependency-groups]
 remote = ["feedbax"]
 """
+PACKAGE = {"fixture_science/__init__.py": "", "fixture_science/model.py": "WIDTH = 3\n"}
+NATIVE = "fixture_science-0.1-cp312-cp312-macosx_14_0_arm64.whl"
 
 
-def _lock(*sources: str) -> str:
-    entries = "".join(f'[[package]]\nname = "feedbax"\nversion = "0.2.0"\nsource = {source}\n\n' for source in sources)
-    return f"version = 1\n\n{entries}"
-
-
-def _project(tmp_path: Path, pyproject: str, lock: str) -> Path:
+def _project(tmp_path: Path, pyproject: str = PYPROJECT) -> Path:
     repository = tmp_path / "science"
     root = repository / "project"
-    root.mkdir(parents=True)
-    (root / "pyproject.toml").write_text(pyproject)
-    (root / "uv.lock").write_text(lock)
+    files = {
+        ".gitignore": "*.secret\n",
+        "tests/reference/large.dat": "reference\n" * 100_000,
+        "project/pyproject.toml": pyproject,
+        "project/uv.lock": "version = 1\n",
+        **{f"project/src/{path}": text for path, text in PACKAGE.items()},
+    }
+    for path, text in files.items():
+        (repository / path).parent.mkdir(parents=True, exist_ok=True)
+        (repository / path).write_text(text)
     run_fixture_git(repository, "init")
     run_fixture_git(repository, "add", ".")
     run_fixture_git(repository, "commit", "-m", "fixture")
     return root
 
 
-def _uv(tmp_path: Path, *, current: bool = True) -> Path:
-    """A uv whose ``lock --check`` passes when ``current``."""
+def _uv(tmp_path: Path, *, current: bool = True, build: str = "real") -> Path:
+    """A uv whose ``lock --check`` passes when ``current``, and whose ``build`` runs This Mac's uv offline (``real``),
+    makes a wheel for This Mac only (``native``), or fails (``fail``). It appends each command to ``calls``."""
+    real = shutil.which("uv")
+    if real is None:
+        pytest.skip("uv builds the project's wheel")
     uv = tmp_path / "uv"
-    uv.write_text(f"#!/bin/sh\n[ \"$1 $2\" = \"lock --check\" ] || exit 2\nexit {0 if current else 1}\n")
+    uv.write_text(f"""#!{sys.executable}
+import os, sys, zipfile
+from pathlib import Path
+with open({str(tmp_path / "calls")!r}, "a") as calls:
+    calls.write(sys.argv[1] + "\\n")
+if sys.argv[1:3] == ["lock", "--check"]:
+    sys.exit({0 if current else 1})
+if sys.argv[1] != "build":
+    sys.exit(2)
+mode = {build!r}
+if mode == "fail":
+    print("traceback from the backend", file=sys.stderr)
+    sys.exit(1)
+if mode == "native":
+    out = Path(sys.argv[sys.argv.index("--out-dir") + 1])
+    out.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out / {NATIVE!r}, "w") as wheel:
+        wheel.writestr("fixture_science/__init__.py", "")
+    sys.exit(0)
+os.environ.update(UV_OFFLINE="1", UV_CACHE_DIR={str(tmp_path / "uv-cache")!r})
+os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+""")
     uv.chmod(0o755)
     return uv
 
 
-GIT = '{{ git = "https://example.invalid/feedbax?rev={0}#{0}" }}'
-LOCAL = '{ editable = "/checkout/feedbax" }'
+def _builds(tmp_path: Path) -> int:
+    calls = tmp_path / "calls"
+    return calls.read_text().split().count("build") if calls.exists() else 0
 
 
-def test_a_lock_with_the_local_checkout_and_a_git_commit_seals_the_project(tmp_path):
-    root = _project(tmp_path, PYPROJECT, _lock(LOCAL, GIT.format(STUDIO)))
+def _studio(monkeypatch, *, dirty: bool = False) -> None:
+    monkeypatch.setattr(
+        project_lock, "resolve_feedbax_provenance", lambda: FeedbaxProvenance(Path("/feedbax"), STUDIO, dirty),
+    )
+
+
+def _sealed_files(snapshots: Path, lock: ProjectLock) -> set[str]:
+    (tree,) = (path for path in snapshots.glob(f"*/{lock.snapshot.content_sha256}"))
+    return {path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file()}
+
+
+def test_a_project_seals_as_its_lock_and_the_wheel_of_its_tracked_package(tmp_path, monkeypatch):
+    _studio(monkeypatch)
+    root = _project(tmp_path)
     commit = run_fixture_git(root, "rev-parse", "HEAD").strip()
+
     sealed = seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path))
+
     assert (sealed.project_dir, sealed.snapshot.commit, sealed.feedbax) == ("project", commit, STUDIO)
+    wheel = "project/fixture_science-0.1-py3-none-any.whl"
+    assert _sealed_files(tmp_path / "snapshots", sealed) == {"project/pyproject.toml", "project/uv.lock", wheel}
+    assert sealed.snapshot.file_count == 3
+    (tree,) = (tmp_path / "snapshots").glob(f"*/{sealed.snapshot.content_sha256}")
+    with zipfile.ZipFile(tree / wheel) as archive:
+        members = {name for name in archive.namelist() if not name.endswith("/") and ".dist-info/" not in name}
+    assert members == set(PACKAGE)
 
 
-def test_a_machine_is_refused_a_lock_it_could_not_install(tmp_path):
-    root = _project(tmp_path, PYPROJECT, _lock(LOCAL, GIT.format(STUDIO)))
-    with pytest.raises(RepoSnapshotSourceFault, match="out of date"):
-        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path, current=False))
-    assert not (tmp_path / "snapshots").exists()
+def test_a_project_is_built_once_per_commit(tmp_path, monkeypatch):
+    _studio(monkeypatch)
+    root = _project(tmp_path)
+    uv = _uv(tmp_path)
+    first = seal_project_lock(root, tmp_path / "snapshots", uv=uv)
+    assert seal_project_lock(root, tmp_path / "snapshots", uv=uv) == first
+    assert _builds(tmp_path) == 1
+
+    (root / "src" / "fixture_science" / "model.py").write_text("WIDTH = 4\n")
+    run_fixture_git(root, "commit", "-am", "wider")
+    second = seal_project_lock(root, tmp_path / "snapshots", uv=uv)
+    assert _builds(tmp_path) == 2
+    assert second.snapshot.content_sha256 != first.snapshot.content_sha256
 
 
-@pytest.mark.parametrize(("pyproject", "lock"), [
-    pytest.param(PYPROJECT.replace("remote", "cluster"), _lock(GIT.format(STUDIO)), id="no remote group"),
-    pytest.param(PYPROJECT, _lock(LOCAL), id="feedbax only by path"),
+@pytest.mark.parametrize(("pyproject", "current", "dirty"), [
+    pytest.param(PYPROJECT, False, False, id="lock out of date"),
+    pytest.param(PYPROJECT.replace("remote", "cluster"), True, False, id="no remote group"),
+    pytest.param(PYPROJECT, True, True, id="studio feedbax uncommitted"),
 ])
-def test_a_machine_is_refused_a_project_its_feedbax_could_not_serve(tmp_path, pyproject, lock):
-    root = _project(tmp_path, pyproject, lock)
+def test_a_machine_is_refused_a_project_it_could_not_install(tmp_path, monkeypatch, pyproject, current, dirty):
+    _studio(monkeypatch, dirty=dirty)
+    root = _project(tmp_path, pyproject)
     with pytest.raises(RepoSnapshotSourceFault):
-        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path))
+        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path, current=current))
     assert not (tmp_path / "snapshots").exists()
 
+
+def test_a_wheel_holding_an_uncommitted_file_is_refused(tmp_path, monkeypatch):
+    _studio(monkeypatch)
+    root = _project(tmp_path)
+    (root / "src" / "fixture_science" / "token.secret").write_text("not committed\n")
+    with pytest.raises(RepoSnapshotSourceFault, match="token.secret, which is not a file committed"):
+        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path))
+    assert not list((tmp_path / "snapshots").glob("*/*"))
+
+
+@pytest.mark.parametrize(("build", "message"), [
+    pytest.param("native", "builds for This Mac only", id="not py3-none-any"),
+    pytest.param("fail", "did not build", id="failed build"),
+])
+def test_a_project_whose_wheel_a_machine_cannot_install_is_refused(tmp_path, monkeypatch, build, message):
+    _studio(monkeypatch)
+    root = _project(tmp_path)
+    with pytest.raises(RepoSnapshotSourceFault, match=message) as refused:
+        seal_project_lock(root, tmp_path / "snapshots", uv=_uv(tmp_path, build=build))
+    assert str(root / "pyproject.toml") in str(refused.value)
+    assert "traceback" not in str(refused.value)
+
+
+def test_a_saved_project_lock_still_validates():
+    saved = {
+        "project_dir": ".", "feedbax": STUDIO,
+        "snapshot": {
+            "commit": "2" * 40, "dirty": False, "content_sha256": "3" * 64, "source_state_sha256": "4" * 64,
+            "file_count": 1953,
+        },
+    }
+    assert ProjectLock.model_validate_json(json.dumps(saved)).model_dump(mode="json", exclude_none=True) == saved

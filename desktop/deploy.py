@@ -45,7 +45,6 @@ TITLE = "Studio deploy of develop"
 COMMAND = ("uv", "run", "--offline", "--no-project", "python", "desktop/deploy.py", "run")
 SIGNING_TEAM = "5N6K6Y3R5N"
 UV_PINS = "feedbax/desktop/venue_release.py"
-UV_URL = "https://github.com/astral-sh/uv/releases/download/{version}/uv-{target}.tar.gz"
 JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
 BUILD_LIMIT = 5400
@@ -91,7 +90,6 @@ class Inputs:
 
     signing_identity: str
     numerical_manifest: Path
-    runpod_uv: Path
     studio_uv: Path
 
     @classmethod
@@ -99,24 +97,22 @@ class Inputs:
         pins = _uv_pins(checkout)
         return cls(
             _signing_identity(), _numerical_manifest(checkout, cache),
-            _uv_binary(cache, pins["UV_VERSION"], "x86_64-unknown-linux-gnu", pins["UV_SHA256"]),
-            _uv_binary(cache, pins["UV_VERSION"], "aarch64-apple-darwin", pins["UV_MACOS_SHA256"]),
+            _uv_binary(cache, pins, "aarch64-apple-darwin", pins["UV_MACOS_SHA256"]),
         )
 
     def arguments(self) -> tuple[str | Path, ...]:
         return (
-            "--numerical-manifest", self.numerical_manifest, "--runpod-uv", self.runpod_uv,
-            "--studio-uv", self.studio_uv, "--signing-identity", self.signing_identity,
+            "--numerical-manifest", self.numerical_manifest, "--studio-uv", self.studio_uv, "--signing-identity", self.signing_identity,
         )
 
 
 def _uv_pins(checkout: Path) -> dict[str, str]:
-    """The pinned uv version and digests, read from their module without importing Feedbax."""
+    """The pinned uv version, release URL and macOS digest, read from their module without importing Feedbax."""
     module = ast.parse((checkout / UV_PINS).read_text())
     return {
         statement.targets[0].id: statement.value.value for statement in module.body
         if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name)
-        and statement.targets[0].id in ("UV_VERSION", "UV_SHA256", "UV_MACOS_SHA256")
+        and statement.targets[0].id in ("UV_VERSION", "UV_URL", "UV_MACOS_SHA256")
     }
 
 
@@ -158,7 +154,8 @@ def _numerical_manifest(checkout: Path, cache: Path) -> Path:
     return Path(output.strip().splitlines()[-1])
 
 
-def _uv_binary(cache: Path, version: str, target: str, digest: str) -> Path:
+def _uv_binary(cache: Path, pins: dict[str, str], target: str, digest: str) -> Path:
+    version = pins["UV_VERSION"]
     binary = cache / "uv" / version / target / "uv"
     if binary.is_file() and sha256(binary) == digest:
         return binary
@@ -167,7 +164,7 @@ def _uv_binary(cache: Path, version: str, target: str, digest: str) -> Path:
         archive = Path(directory) / "uv.tar.gz"
         subprocess.run(
             ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive,
-             UV_URL.format(version=version, target=target)],
+             pins["UV_URL"].format(version=version, target=target)],
             check=True, timeout=600,
         )
         with tarfile.open(archive) as package:
@@ -474,7 +471,6 @@ def main() -> None:
         for name, value in (
             ("STUDIO_SIGNING_IDENTITY", inputs.signing_identity),
             ("STUDIO_NUMERICAL_MANIFEST", inputs.numerical_manifest),
-            ("STUDIO_RUNPOD_UV", inputs.runpod_uv),
             ("STUDIO_MACOS_UV", inputs.studio_uv),
         ):
             print(f"export {name}={shlex.quote(str(value))}")

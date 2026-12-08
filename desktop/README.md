@@ -32,8 +32,8 @@ From a clean commit, with the desktop and web Bun environments installed:
 inputs="$(uv run --offline --no-project python desktop/deploy.py inputs)" && eval "$inputs"
 uv run --no-project --with packaging==26.3 python desktop/package.py build \
   --output .desktop-build/candidate --build-number 1 --fixture-name <name> \
-  --numerical-manifest "$STUDIO_NUMERICAL_MANIFEST" --runpod-uv "$STUDIO_RUNPOD_UV" \
-  --studio-uv "$STUDIO_MACOS_UV" --signing-identity "$STUDIO_SIGNING_IDENTITY"
+  --numerical-manifest "$STUDIO_NUMERICAL_MANIFEST" --studio-uv "$STUDIO_MACOS_UV" \
+  --signing-identity "$STUDIO_SIGNING_IDENTITY"
 ".desktop-build/candidate/Feedbax Studio/Contents/MacOS/feedbax-studio" install \
   --release .desktop-build/candidate --jobs defer
 ```
@@ -72,7 +72,7 @@ Installed files live inside the app bundle. Durable application state lives unde
 
 ## RunPod machines
 
-Each release contains a sealed venue source tree from its own commit and the qualified Linux x86-64 `uv` binary. The build takes the pinned Linux binary as `--runpod-uv`.
+Each release contains a sealed venue source tree from its own commit and the Feedbax wheel it built from that commit. A machine fetches the pinned Linux x86-64 `uv` from uv's GitHub release and checks it against the SHA-256 in `feedbax/desktop/venue_release.py`. For a project, Studio sends the project's `pyproject.toml`, its `uv.lock` and the wheel that This Mac's `uv` builds from the project's commit; it refuses a wheel that is not `py3-none-any` or that holds a file not committed to the project. The machine installs the project's lock without the project or Feedbax, then the project's wheel and the release's Feedbax wheel, whose SHA-256 the release's `environment.json` records; the project's lock need not name Studio's Feedbax commit.
 
 Connect a RunPod account from the RunPod account item in Activity, or with `feedbax runpod connect` (`status` and `disconnect` beside it; `--home` names a fixture install's instance root). Both paste an API key created in RunPod's console; Studio shows the account's email and balance before it keeps the key. The launcher keeps the key in one login-Keychain item named for the app identifier, and the service adds or drops the RunPod venue as the account is connected or disconnected, without a restart.
 

@@ -446,7 +446,6 @@ class Toolchain:
     """Inputs fetched outside the checkout."""
 
     numerical_manifest: Path
-    runpod_uv: Path
     studio_uv: Path
 
 
@@ -476,10 +475,7 @@ def resolve_target(work: Path, identity: Identity, toolchain: Toolchain) -> Targ
             "source": sources[STUDIO_SOURCE], "environment": STUDIO_ENVIRONMENT,
             "bun": run("bun", "--version", capture=True).strip(),
         },
-        "uv": {
-            "runpod": sha256(toolchain.runpod_uv), "macos": sha256(toolchain.studio_uv),
-            "signing": identity.signing_identity,
-        },
+        "uv": {"macos": sha256(toolchain.studio_uv), "signing": identity.signing_identity},
         "installer": {path: sources[f"desktop/{path}"] for path in INSTALLER_SCRIPTS},
         "feedbax": feedbax,
         "venue": feedbax,
@@ -668,14 +664,16 @@ def build_installer(build: Build) -> None:
 
 
 def build_uv(build: Build) -> None:
-    """Stage the uv binaries; the venue build checks them, or the macOS one before signing, against their pins."""
-    runpod = build.contents / "Resources" / "runpod"
-    runpod.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(build.toolchain.runpod_uv, runpod / "uv")
+    """Stage This Mac's uv; the venue build checks it against its pin before signing."""
     shutil.copy(build.toolchain.studio_uv, build.contents / "Resources" / "uv").chmod(0o755)
 
 
 def build_venue(build: Build) -> None:
+    """Stage the release's Feedbax wheel, which a machine installs beside a project, and the venue's source."""
+    (wheel,) = build.feedbax_wheel.values()
+    folder = build.contents / "Resources" / "runpod" / "wheel"
+    folder.mkdir(parents=True)
+    shutil.copyfile(build.work / "wheel" / wheel["filename"], folder / wheel["filename"])
     run(
         build_python(build), "-I", "-B", "-c",
         "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -860,6 +858,7 @@ def package(
             build.target = after
             build.numerical = _numerical_wheels(toolchain.numerical_manifest, after.wheels)
         native_build = build.native_build if "launcher" not in kept else base.manifest["native_build"]
+        (feedbax_wheel,) = build.feedbax_wheel.values()
         manifest = {
             "schema": RELEASE_SCHEMA, "service_protocol": 1, "bundle_id": identity.bundle_id,
             "version": identity.version, "build_number": identity.build_number,
@@ -879,7 +878,7 @@ def package(
                 "installer": "Resources/installer",
                 "runpod_environment": "Resources/runpod/environment.json",
                 "runpod_source": "Resources/runpod/source",
-                "runpod_uv": "Resources/runpod/uv",
+                "runpod_feedbax_wheel": f"Resources/runpod/wheel/{feedbax_wheel['filename']}",
                 "uv": "Resources/uv",
             },
         }
@@ -930,7 +929,6 @@ def main() -> None:
         command.add_argument("--signing-identity", required=True)
         command.add_argument("--fixture-name")
         command.add_argument("--numerical-manifest", type=Path, required=True)
-        command.add_argument("--runpod-uv", type=Path, required=True)
         command.add_argument("--studio-uv", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "icons":
@@ -943,8 +941,7 @@ def main() -> None:
         parser.error("packaging requires macOS on Apple Silicon")
     identity = Identity.resolve(args.build_number, args.signing_identity, args.fixture_name)
     toolchain = Toolchain(
-        args.numerical_manifest.resolve(strict=True), args.runpod_uv.resolve(strict=True),
-        args.studio_uv.resolve(strict=True),
+        args.numerical_manifest.resolve(strict=True), args.studio_uv.resolve(strict=True),
     )
     if args.action == "keys":
         with tempfile.TemporaryDirectory() as work:

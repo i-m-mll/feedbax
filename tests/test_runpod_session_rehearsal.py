@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import secrets
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 from contextlib import suppress
 from dataclasses import asdict
 from functools import partial
@@ -116,8 +118,39 @@ def _terminate_local_venue(venue):
     shutil.rmtree(venue)
 
 
+@pytest.fixture(scope="module")
+def release_venue(tmp_path_factory):
+    """This checkout's sealed venue source and the Feedbax wheel built from it, as a release carries them."""
+    parent = tmp_path_factory.mktemp("release-venue")
+    snapshot = seal_repo_snapshot(
+        "feedbax", Path(__file__).resolve().parents[1], snapshot_parent=parent / "snapshots",
+        exclude_gitlinks=("vendor/window-shell",),
+    )
+    subprocess.run(
+        ["uv", "build", "--wheel", "--offline", "--out-dir", str(parent / "dist"), str(snapshot.staging_root)],
+        env=os.environ | {"VIRTUAL_ENV": ""}, check=True, capture_output=True, timeout=HANG_SECONDS,
+    )
+    (built,) = (parent / "dist").glob("feedbax-*.whl")
+    (parent / "wheel").mkdir()
+    return snapshot, built.rename(parent / "wheel" / built.name)
+
+
+@pytest.fixture(scope="module")
+def uv_release(tmp_path_factory):
+    """This Mac's uv in a release archive at a local URL, as a machine fetches it, and the binary's SHA-256."""
+    uv = shutil.which("uv")
+    assert uv is not None
+    binary = Path(uv).resolve().read_bytes()
+    archive = tmp_path_factory.mktemp("uv-release") / "uv.tar.gz"
+    with tarfile.open(archive, "w:gz", compresslevel=1) as package:
+        member = tarfile.TarInfo("uv-x86_64-unknown-linux-gnu/uv")
+        member.size, member.mode = len(binary), 0o755
+        package.addfile(member, io.BytesIO(binary))
+    return archive.as_uri(), hashlib.sha256(binary).hexdigest()
+
+
 @pytest.fixture
-def native_execution(tmp_path):
+def native_execution(tmp_path, release_venue, uv_release):
     controller = tmp_path / "controller"
     workspace = tmp_path / "venue-workspace"
     login = tmp_path / "ssh-login"
@@ -135,14 +168,13 @@ def native_execution(tmp_path):
     uv = shutil.which("uv")
     assert uv is not None
     uv_version = subprocess.check_output([uv, "--version"], text=True, timeout=HANG_SECONDS).split()[1]
-    src = Path(__file__).resolve().parents[1]
-    snapshot = seal_repo_snapshot(
-        "feedbax", src, snapshot_parent=tmp_path / "snapshots", exclude_gitlinks=("vendor/window-shell",),
-    )
+    snapshot, wheel = release_venue
+    uv_url, uv_sha256 = uv_release
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace=str(workspace), bootstrap_python=sys._base_executable,
-        uv_sha256=hashlib.sha256(Path(uv).read_bytes()).hexdigest(), uv_version=uv_version,
-        snapshot=snapshot.record, backend="cpu", extras=("web",),
+        uv_url=uv_url, uv_sha256=uv_sha256, uv_version=uv_version,
+        snapshot=snapshot.record, feedbax_wheel_sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        backend="cpu", extras=("web",),
     )
     with fake.serve_scoped() as origin:
         acquisition = RunPodAcquisition(
@@ -151,7 +183,9 @@ def native_execution(tmp_path):
             running_cutoff=NativeRunPodCutoff(str(workspace), sys._base_executable, _test_origin=origin),
             ssh_executable=str(ssh),
         )
-        provider = RunPodSessionProvider(acquisition, environment, snapshot, uv_binary=Path(uv), lock_uv=Path(uv))
+        provider = RunPodSessionProvider(
+            acquisition, environment, snapshot, feedbax_wheel=wheel, lock_uv=Path(uv),
+        )
         verifier = partial(verify_authorization, key=ISSUER_KEY)
         driver = SessionDriver(controller / "sessions", provider, verify_authorization=verifier)
         try:
@@ -252,7 +286,10 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
             release_ssh.set()
 
 
-@pytest.mark.real_process("A local RunPod rehearsal syncs the project's own lock at its sealed commit and trains with it.")
+@pytest.mark.real_process(
+    "A local RunPod rehearsal installs the project's lock and the wheel built at its sealed commit beside Studio's "
+    "Feedbax wheel, and trains with it."
+)
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
     from feedbax.project_environment import ENVIRONMENT_VARIABLE
@@ -263,6 +300,9 @@ def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_e
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     feedbax_root = Path(__file__).resolve().parents[1]
     feedbax_commit = run_fixture_git(feedbax_root, "rev-parse", "HEAD").strip()
+    locked_commit = run_fixture_git(feedbax_root, "rev-parse", "HEAD~1").strip()
+    mirror = run.controller / "feedbax-mirror.git"
+    run_fixture_git(feedbax_root, "clone", "--quiet", "--bare", "--shared", str(feedbax_root), str(mirror))
     repository = run.controller / "custom-source"
     project = repository / "method-package"
     module = project / "remote_method_probe" / "__init__.py"
@@ -278,16 +318,17 @@ probe = "remote_method_probe"
 
 [dependency-groups]
 remote = ["feedbax[web]"]
+dev = ["pytest"]
 
 [tool.uv.sources]
-feedbax = {{ git = "{feedbax_root.as_uri()}", rev = "{feedbax_commit}", group = "remote" }}
+feedbax = {{ git = "{mirror.as_uri()}", rev = "{locked_commit}", group = "remote" }}
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["uv_build>=0.7,<1"]
+build-backend = "uv_build"
 
-[tool.hatch.build.targets.wheel]
-packages = ["remote_method_probe"]
+[tool.uv.build-backend]
+module-root = ""
 ''')
     original = '''import jax.numpy as jnp
 from pydantic import BaseModel
@@ -370,6 +411,7 @@ def observe(state, ctx):
                 "method-package", commit, feedbax_commit,
             )
             module.write_text(original.replace("27.5", "99.0"))
+            shutil.rmtree(mirror)
             approved = client.post(f"{route}/approve", json={"quote": quote.json()["id"]})
             assert approved.status_code == 202, approved.text
 
@@ -382,6 +424,16 @@ def observe(state, ctx):
             assert [row[1] for row in settled] == ["succeeded"], settled
             record = run.driver.record(request.id)
             assert record.realization.probe["project"] == request.project.model_dump(mode="json")
+            installed = subprocess.check_output([
+                str(run.venue / "venv" / "bin" / "python"), "-I", "-c",
+                "from feedbax.revision import resolve_feedbax_revision; print(resolve_feedbax_revision())",
+            ], text=True, timeout=HANG_SECONDS).strip()
+            assert installed == feedbax_commit
+            imported = subprocess.run([
+                str(run.venue / "venv" / "bin" / "python"), "-I", "-c",
+                "import importlib.util, remote_method_probe; print(importlib.util.find_spec('pytest') is None)",
+            ], cwd=run.controller, capture_output=True, text=True, timeout=HANG_SECONDS)
+            assert imported.stdout.strip() == "True", imported.stderr
             session = provider.jobs(run.driver, request.id)
             assert session.host.policy()["compute"] == GPU_COMPUTE_SLOTS
             assert record.realization.probe["placement"]["compute_slots"] == GPU_COMPUTE_SLOTS
