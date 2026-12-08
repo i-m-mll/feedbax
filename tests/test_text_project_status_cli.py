@@ -166,7 +166,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
         code, out, _ = command(backend_state, "status", "--json", cwd=root / "steps")
         assert code == 0 and json.loads(out)["host_answered"] is True
         assert _files(root) == before
-        assert not absent_home.exists()
+        assert not absent_host.exists()
         saved = read_text_project_snapshot(root)
         studio = service.read(root.name, revision=saved.revision)
         history = studio.history[key]
