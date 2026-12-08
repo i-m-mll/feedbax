@@ -166,9 +166,20 @@ class Studio:
         return self._call(project, "GET", f"/api/projects/{project}")["revision"]
 
     def rows(self, project: str, step: str) -> list[dict]:
+        """The Train rows of ``step`` in every variant that has it, with their statuses read now."""
         revision = self.revision(project)
-        rows = self._call(project, "GET", f"/api/projects/{project}/train-runs", params={"revision": revision})["rows"]
-        return [row | {"revision": revision} for row in rows if row["key"]["step"] == step]
+        structure = self._call(project, "GET", f"/api/projects/{project}/plan-structure", params={"revision": revision})
+        variants = dict.fromkeys(
+            address["variant"] for address in (*structure["window_map"]["steps"], *structure.get("pending", []))
+            if address["step_id"] == step
+        )
+        return [
+            row | {"revision": revision}
+            for variant in variants
+            for row in self._call(project, "GET", f"/api/projects/{project}/step-runs", params={
+                "revision": revision, "variant": variant, "step": step,
+            })["rows"]
+        ]
 
     def row(self, project: str, step: str) -> dict:
         (row,) = self.rows(project, step)

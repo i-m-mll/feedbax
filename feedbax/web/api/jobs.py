@@ -157,6 +157,21 @@ def plan_step(
         raise HTTPException(404, detail=str(exc)) from exc
 
 
+@router.get("/projects/{project_id}/step-runs", response_model=StudioSavedTrainRuns)
+def step_runs(
+    project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+) -> _Sent:
+    """One step's checked runs, read now; starts no check."""
+    try:
+        return _Sent(_project_response(response, lambda: request.app.state.project_plan.step_runs(
+            project_id, revision=revision, variant=variant, step=step,
+        )), headers=dict(response.headers))
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
 @router.get("/projects/{project_id}/step-trials")
 def step_trials(
     project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,

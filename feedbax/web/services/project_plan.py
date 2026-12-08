@@ -1598,6 +1598,31 @@ class ProjectPlanService:
             structure=part,
         )
 
+    def step_runs(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioSavedTrainRuns:
+        """``step``'s share of the revision's checked runs, read now: what its ``plan_step_checked`` event carries.
+
+        Compiles the step and the steps it reads, and reads the requests of those steps only: a step's statuses follow
+        the statuses of what it reads, as in the check. Starts and supersedes no check and publishes nothing; a failure
+        is this request's own.
+        """
+        at = (variant, step)
+        settled = self.folders.read_plan(project_id, revision=revision, steps={at})
+        kept = self._session_structure(self.folders.plan_progress(project_id, revision=revision).session)
+        with kept.lock:
+            part = kept.steps.get(at)
+        if part is None:
+            raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
+        view = read_settled_project_plan(
+            settled, self.jobs,
+            remote_attempts=self._remote_attempts(settled) if self._remote_attempts is not None else (),
+            openings=self._remote_openings(settled) if self._remote_openings is not None else None,
+            reads=self.jobs.open_store(settled.store_path, settled.project_root), steps=settled.plan.closure(at),
+        )
+        return view.response(
+            include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
+            planned=part.window_map,
+        )
+
     def read_ahead(self, project_ids: Iterable[str], stopped: Event) -> None:
         """Read each project's plan before a window asks, so that its requests find it read or join the read.
 
