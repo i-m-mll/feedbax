@@ -86,6 +86,14 @@ class QuoteRefused(StudioFailed):
         return STOCK_REFUSAL.search(str(self)) is not None
 
 
+class TrainsUnconfirmed(StudioFailed):
+    """Starting the selection also starts these Trains, which the caller must name."""
+
+    def __init__(self, run_keys: list[dict]) -> None:
+        super().__init__(f"The selection also starts {len(run_keys)} Trains.")
+        self.run_keys = run_keys
+
+
 class OpeningFailed(StudioFailed):
     def __init__(self, session: UUID, reason: str, timeline: str) -> None:
         super().__init__(f"Machine {session} did not open: {reason}")
@@ -163,6 +171,8 @@ class Studio:
     def open(self, folder: Path) -> str:
         """Open ``folder`` in Studio; its project id."""
         window = self.open_window(folder)
+        if (previous := self.windows.get(window.project)) is not None:
+            previous.close()
         self.windows[window.project] = window
         return window.project
 
@@ -173,6 +183,10 @@ class Studio:
 
     def revision(self, project: str) -> str:
         return self._call(project, "GET", f"/api/projects/{project}")["revision"]
+
+    def variants(self, project: str, revision: str) -> list[str]:
+        structure = self._call(project, "GET", f"/api/projects/{project}/plan-structure", params={"revision": revision})
+        return [variant["id"] for variant in structure["window_map"]["variants"]]
 
     def rows(self, project: str, step: str) -> list[dict]:
         revision = self.revision(project)
@@ -192,6 +206,19 @@ class Studio:
         return self._call(
             project, "POST", f"/api/projects/{project}/train-runs/quote", refused=QuoteRefused, json=body, timeout=120,
         )
+
+    def run(self, project: str, body: Mapping[str, Any]) -> dict:
+        """Start saved rows on This Mac."""
+        try:
+            response = self.windows[project].client.post(f"/api/projects/{project}/train-runs", json=dict(body), timeout=120)
+        except httpx.HTTPError as error:
+            raise StudioFailed(f"POST train-runs: {error!r}") from error
+        if response.status_code == 409 and isinstance(detail := response.json().get("detail"), dict) \
+                and detail.get("code") == "trains_unconfirmed":
+            raise TrainsUnconfirmed(detail["run_keys"])
+        if response.status_code != 202:
+            raise StudioFailed(f"POST train-runs: HTTP {response.status_code} {response.text}")
+        return response.json()
 
     def approve(self, project: str, quote: dict) -> UUID:
         receipt = self._call(
