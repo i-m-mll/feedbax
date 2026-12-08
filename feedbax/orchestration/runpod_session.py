@@ -103,13 +103,15 @@ class RunPodSessionProvider:
     def __init__(
         self, acquisition: RunPodAcquisition, environment: RunPodEnvironment,
         snapshot: SealedRepoSnapshot, *,
-        uv_binary: Path | None = None,
+        uv_binary: Path | None = None, lock_uv: Path | None = None,
         rsync_executable: str = "rsync", install_timeout: Positive = 300,
     ):
         if snapshot.record != environment.snapshot:
             raise SessionError("RunPod repository snapshot differs from the declared environment.")
         if type(install_timeout) is not int or install_timeout <= 0:
             raise ValueError("RunPod environment installation timeout must be positive.")
+        self._lock_uv = lock_uv
+        """This Mac's uv, which checks a project's lock before it is sealed."""
         self._uv_binary: bytes | None = None
         if uv_binary is not None:
             if environment.uv_sha256 is None:
@@ -161,7 +163,9 @@ class RunPodSessionProvider:
         return self.acquisition.root / "projects"
 
     def seal_project(self, root: Path) -> ProjectLock:
-        return seal_project_lock(root, private_directory(self._project_cache))
+        if self._lock_uv is None:
+            raise SessionError("This RunPod venue has no uv on This Mac to check a project's lock.")
+        return seal_project_lock(root, private_directory(self._project_cache), uv=self._lock_uv)
 
     def _sync(self, project: ProjectLock | None) -> dict[str, object]:
         """What the venue ships and syncs: the project's sealed repository, or this venue's own Feedbax."""

@@ -151,7 +151,7 @@ def native_execution(tmp_path):
             running_cutoff=NativeRunPodCutoff(str(workspace), sys._base_executable, _test_origin=origin),
             ssh_executable=str(ssh),
         )
-        provider = RunPodSessionProvider(acquisition, environment, snapshot, uv_binary=Path(uv))
+        provider = RunPodSessionProvider(acquisition, environment, snapshot, uv_binary=Path(uv), lock_uv=Path(uv))
         verifier = partial(verify_authorization, key=ISSUER_KEY)
         driver = SessionDriver(controller / "sessions", provider, verify_authorization=verifier)
         try:
