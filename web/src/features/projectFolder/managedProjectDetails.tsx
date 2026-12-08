@@ -1,6 +1,6 @@
 import type { SourceNaming } from '@/components/values/adapters/fieldView';
 import { documentPayload } from './documentPayload';
-import { pendingRun, type NamedRun } from './namedRun';
+import type { NamedRun } from './namedRun';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { fetchSavedEvaluationReplay } from '@/api/jobs';
@@ -427,7 +427,7 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
     planCurrent: input.planCurrent,
     fieldRows: input.fieldRows,
     fieldAxes: input.fieldAxes,
-    fieldEditable: !outside && Boolean(input.namedRun && input.namedRun !== pendingRun && (named || (
+    fieldEditable: !outside && Boolean(input.namedRun && (named || (
       input.step?.kind === 'evaluate' ? input.evaluateScope
         : producesModel(input.step?.kind) && (saved.project.sweep ? canEdit && graphScope?.localVariant
           : canEdit || selection?.kind === 'values' || selection?.kind === 'rows')

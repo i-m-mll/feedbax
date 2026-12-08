@@ -19,6 +19,7 @@ import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHel
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
 import { knownRun, pendingRun, type NamedRun } from '../namedRun';
+import { savedRunId } from '../projectWindowPlan';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
 import clsx from 'clsx';
@@ -338,6 +339,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const viewRun = knownRun(projectionRun);
   /** The run an edit made here is stored on the step of, once it is known. */
   const subjectRun = evaluateRun ?? viewRun;
+  /** The run the view was last of; while the saved revision's plan has yet to name a run, the fields drawn are of it. */
+  const lastSubject = useRef(subjectRun);
+  if (subjectRun) lastSubject.current = subjectRun;
   const subjectId = subjectRun && JSON.stringify(subjectRun);
   const [plan] = useState(() => awaitedValue<{ revision: string; chosenSteps: ReadonlySet<string>; subject?: StudioSavedTrainKey }>());
   useEffect(() => {
@@ -514,9 +518,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ? selectedHere.every((item) => item.element.kind === 'component') ? selectedHere : []
     : selection?.element.kind === 'attachment' || selection?.element.kind === 'component' ? [selection]
     : !selection && !ghostSelection ? [graph] : [];
-  const canEvaluate = Boolean(fieldEditable && readBody && attachments.data?.editable);
+  const canEvaluate = Boolean(fieldEditable && (readBody || runsPending) && attachments.data?.editable);
   const canEditField = evaluate ? canEvaluate : fieldEditable;
-  const fieldRun = subjectRun;
+  const fieldRun = runsPending ? lastSubject.current : subjectRun;
   const fieldBodies = model && shownModel && !libraryItem ? fieldOwners.map((owner) => ({
     document: model.id, owner, revision: saved.revision, run: fieldRun, evaluate_scope: evaluate?.scope,
     rows: evaluate || entryRef ? undefined : [...fieldRows ?? []],
@@ -551,7 +555,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!canEditField) return studioReason('unavailable', studioName('field'));
     const from = document.activeElement;
     return run(async () => {
-      const { chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+      const { chosenSteps, subject } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+      // An edit made on a run the saved revision has since stopped naming is not applied to another run.
+      if (fieldBody.run && savedRunId(fieldBody.run) !== (subject && savedRunId(subject))) return undefined;
       const current = editor.getSnapshot().saved;
       try {
         const result = await sendWithStore(askStore, editedAt(from), () => editor.flush(),

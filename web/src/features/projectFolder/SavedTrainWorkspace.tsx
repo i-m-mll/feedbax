@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { stepAddressId } from './planSteps';
 import { resultsRead, type ShownPlan } from './shownPlan';
-import { knownRun, namedRunOf, pendingRun } from './namedRun';
+import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './namedRun';
 import { useStore } from 'zustand';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
@@ -494,13 +494,26 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runIds = new Set(plan.steps.flatMap((item) => selectedRuns(item, runTarget).map(({ id }) => id)));
   const shownResult = focusedResult(shown, step?.id, state.focus?.runId, runIds, resultAttempt);
   const { row, scene: sceneRows, evaluation: selectedEvaluation } = shownResult;
-  const definitionRows = shown?.window_map?.rows.filter(({ key }) => key.step === step?.id && key.variant === variant) ?? [];
-  const selectedDefinitionRows = definitionRows.filter(({ key }) => runIds.has(savedRunId(key)));
-  const namedRow = selectedDefinitionRows.find(({ key }) => savedRunId(key) === state.focus?.runId) ??
-    selectedDefinitionRows[0] ?? definitionRows[0];
+  /** The row of `plan`'s rows of the step that the focus or selection picks, else its first. */
+  const pickedRow = (from: ShownPlan | undefined) => {
+    const rows = from?.window_map?.rows.filter(({ key }) => key.step === step?.id && key.variant === variant) ?? [];
+    const selected = rows.filter(({ key }) => runIds.has(savedRunId(key)));
+    return { rows, selected, row: selected.find(({ key }) => savedRunId(key) === state.focus?.runId) ?? selected[0] ?? rows[0] };
+  };
+  const { rows: definitionRows, selected: selectedDefinitionRows, row: namedRow } = pickedRow(shown);
   const namedRun = namedRunOf(namedRow, plans.current, !!step?.pending);
-  /** The run the window draws the step's views of, which may be of the plan shown before the saved revision's. */
-  const drawnRun = namedRow?.key;
+  /**
+   * The run the window draws the step's views of: of the drawn plan, which keeps a pending step's earlier rows, so the
+   * views stay while the saved revision's plan has yet to name the run.
+   */
+  const drawnRun = pickedRow(plans.drawn).row?.key ?? namedRow?.key;
+  /** The runs the shown plan names for a step, as last rendered; a held gesture reads them when it runs. */
+  const shownRuns = useRef<(id: string) => StudioSavedTrainKey[]>(undefined);
+  shownRuns.current = (id) => shown?.window_map?.rows.filter(({ key }) => key.step === id).map(({ key }) => key) ?? [];
+  const { whenCurrent } = plans;
+  /** The saved revision's run of `drawn`'s key, once that revision's step is known; an edit made on `drawn` applies to it. */
+  const heldRun = useCallback((drawn: StudioSavedTrainKey) =>
+    runOnceKnown(whenCurrent, (id) => shownRuns.current!(id), drawn), [whenCurrent]);
   /** While the selected step is pending in the saved revision's plan, what waits on its run asks for the step first. */
   const awaitedStep = plans.current && step?.pending && variant !== null ? { variant, step: step.id } : undefined;
   const { demand } = plans;
@@ -852,13 +865,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   // While the run is pending the view keeps the trials it drew, reads them again once the run is named, and edits nothing.
   const trial = useTrialAuthoring(editor, saved.project_id, saved.revision, drawnRun,
     namedRun !== pendingRun && trialStep && namedRow?.resolved !== false,
-    trialEditable && namedRun !== pendingRun, trialChangeScope, runRemoval.confirm, askStore);
+    trialEditable ? heldRun : undefined, trialChangeScope, runRemoval.confirm, askStore);
   /** The runs the shown figure declares its data was read from, whose recorded trials the clock offers for an Analyze. */
   const [figureRuns, declareFigureRuns] = useState<FigureLayoutMeta['runs']>();
   const figureEvaluation = step?.kind === 'analyze' ? declaredEvaluation(shown, figureRuns) : undefined;
   const figureRun = clockSubject ? undefined : figureEvaluation?.key;
   const figureTrial = useTrialAuthoring(editor, saved.project_id, saved.revision, figureRun, plans.current && !!figureRun,
-    false, trialChangeScope, runRemoval.confirm, askStore);
+    undefined, trialChangeScope, runRemoval.confirm, askStore);
   const clockView = clockSubject ? clockSubject.trial : trial.view ?? figureTrial.view;
   const clockStep = clockSubject ? clockSubject.step : step;
   /** With no one run focused, an Evaluate's clock shows the first selected run that recorded trials. */
@@ -909,7 +922,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const unlisted = stepCheckpointRule || (!listedSubject ? scopedRule : undefined);
   const checkpointEditors: readonly SelectionCheckpoint[] | undefined = listedCheckpoints ??
     (unlisted ? [{ rule: unlisted, selections: [0] }] : undefined);
-  const canSweepCheckpoint = Boolean(namedRun !== pendingRun && namedRun && subject?.can_sweep_checkpoint);
+  const canSweepCheckpoint = Boolean(editedRun(namedRun, drawnRun) && subject?.can_sweep_checkpoint);
   function saveElementPositions(document: string, positions: Readonly<Record<string, PresentationPosition>>) {
     const { outside, saved } = editor.getSnapshot();
     const current = (outside ?? saved).presentation ?? {};
@@ -994,7 +1007,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const focusedDetail = windowState.mode !== 'map' && (focusView === 'model' || focusView === 'scene')
     ? (focusSlot === 'primary' ? primary : secondary)[focusView] : undefined;
   const analyze = useManagedAnalyze({
-    editor, key: step?.kind === 'analyze' ? drawnRun : undefined, keyPending: namedRun === pendingRun, projection: shown, wholeStep,
+    editor, key: step?.kind === 'analyze' ? drawnRun : undefined, keyPending: namedRun === pendingRun, heldRun, projection: shown, wholeStep,
     chosen: documentScopes.analysis?.lit,
     focusedView: windowState.mode === 'map' || focusHeld ? null : focusView, reveal: revealed, savePositions: saveElementPositions, selection: elements,
     sections: drawerSections, steps: plan.steps, failures: stepFailures(step?.kind === 'analyze' ? step.id : undefined),
@@ -1002,7 +1015,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     mean: trialClock.mean,
   });
   const pinnedAnalyzeInputs = (slot: ProjectWindowSlot) => ({
-    editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, projection: shown, wholeStep: false,
+    editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, heldRun, projection: shown, wholeStep: false,
     savePositions: saveElementPositions, selection: elements, sections: drawerSections, steps: plan.steps,
     failures: stepFailures(undefined), selectStep: (source: string) => selection.select(selectStep(state, source)),
   });
@@ -1472,7 +1485,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         groups: checkpointEditors, disabled: !applies, readOnly: Boolean(stepCheckpointRule && subject?.checkpoint_axis),
         refusal: refusedAt('checkpoint'), range: (selections) => checkpointRange('subject', selections),
         onSave: onCurrentPlan('editEvaluationCheckpoint'),
-        onToSweep: canSweepCheckpoint ? () => onCurrentPlan('applyCheckpointSweepEdit')({ kind: 'to_sweep' }) : undefined,
+        onToSweep: canSweepCheckpoint
+          ? () => onCurrentPlan('applyCheckpointSweepEdit')({ kind: 'to_sweep' }, editedRun(namedRun, drawnRun)) : undefined,
       }}
       onChange={applies && wholeStep ? onCurrentPlan('changeEvaluateSubject') : undefined} />
       : undefined);
@@ -1758,13 +1772,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, refuseField('checkpoint'));
   }
 
-  async function applyCheckpointSweepEdit(edit: StudioCheckpointRuleRequest['edit']) {
-    if (!step || !subject || !namedRun || namedRun === pendingRun || !applies) return;
+  async function applyCheckpointSweepEdit(edit: StudioCheckpointRuleRequest['edit'], drawn = editedRun(namedRun, drawnRun)) {
+    if (!step || !subject || !drawn || !applies) return;
     const from = document.activeElement;
     await perform(async (current) => {
+      const run = await heldRun(drawn);
+      if (!run) return;
       const reviewed = await sendWithStore(askStore, () => editedElement(from, from), () => editor.flush(),
         (store_choice) => prepareCheckpointRuleEdit(current.project_id, {
-          revision: current.revision, run: namedRun, edit, store_choice,
+          revision: current.revision, run, edit, store_choice,
         }, editor.signal), (answer) => answer.store_choices);
       if (!reviewed) return;
       if (!await runRemoval.confirm(filesRemoval(saved.project_id, reviewed.revision, reviewed.files, editor.signal))) return;
@@ -1790,7 +1806,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The run that edits of the whole of step `id` are made for, once the shown revision's plan is drawn. */
   const plannedRunOf = useRef<(id: string) => StudioSavedTrainKey | undefined>(undefined);
   plannedRunOf.current = (id) => shown?.window_map?.rows.find(({ key }) => key.step === id && key.variant === variant)?.key;
-  const { whenCurrent } = plans;
   const plannedRun = useCallback((id: string) =>
     new Promise<StudioSavedTrainKey | undefined>((resolve) => whenCurrent(() => resolve(plannedRunOf.current!(id)), id)), [whenCurrent]);
   /** The step the Inspector's gestures act on. */
@@ -1819,9 +1834,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
      * one by the time a gesture made meanwhile runs. */
     const known = shown;
     if (!source) {
-      const chosen = state.selection?.kind === 'steps'
-        ? state.selection.stepIds.length === 1 ? { stepId: state.selection.stepIds[0], selection: null } : undefined
-        : state.selection && { stepId: state.selection.stepId, selection: state.selection };
+      const chosen = chosenInsertionSource();
       const fromChosen = chosen && stepInsertion(chosen);
       if (fromChosen) return fromChosen;
       const revision = saved.revision;
@@ -1877,10 +1890,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     };
   }
 
+  /** The step a New Step made with no source of its own inserts after: the one step selected, if any. */
+  function chosenInsertionSource(): PipelineMapStepSource | undefined {
+    return state.selection?.kind === 'steps'
+      ? state.selection.stepIds.length === 1 ? { stepId: state.selection.stepIds[0], selection: null } : undefined
+      : state.selection ? { stepId: state.selection.stepId, selection: state.selection } : undefined;
+  }
+
+  /** New Step offers the kinds its source step's runs allow, so one made while that step is pending waits for it. */
   function newStepCommand(source?: PipelineMapStepSource, subject?: string) {
     const insertion = stepInsertion(source);
+    const from = (source ?? chosenInsertionSource())?.stepId;
+    const awaited = from !== undefined && !!plan.steps.find(({ id }) => id === from)?.pending;
     return insertion && bindStudioCommand('newStep', () => openStepMenu(insertion.kinds, source?.stepId),
-      { enabled: insertion.enabled, subject, instance: JSON.stringify(source ?? null) });
+      { enabled: insertion.enabled, subject, instance: JSON.stringify(source ?? null), hold: awaited ? 'wait' : undefined });
   }
 
   function cardMenuCommands(stepId: string, subject?: string): CardMenuCommand[] {
@@ -2430,7 +2453,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               padded: true,
               picker: pickDocument('training', trainingDocument, scope),
               body: authoring ? withProblem(<StudioTrainAuthoringForm {...authoring} run={drawnRun}
-                runPending={namedRun === pendingRun} plannedRun={plannedRun} trainingDocument chosen={scope ? [...scope.lit] : undefined}
+                runPending={namedRun === pendingRun} plannedRun={plannedRun} heldRun={heldRun} trainingDocument chosen={scope ? [...scope.lit] : undefined}
                 fieldRows={scope ? undefined : detailInputs.fieldRows} fieldAxes={scope ? undefined : detailInputs.fieldAxes} />)
                 : null,
             };
@@ -2488,7 +2511,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             });
             const revealedException = exceptionReveal?.revision === saved.revision && exceptionReveal.step === step.id
               ? exceptionReveal.id : undefined;
-            const ownFieldProps = authoring && { ...authoring, run: drawnRun, runPending: namedRun === pendingRun, plannedRun,
+            const ownFieldProps = authoring && { ...authoring, run: drawnRun, runPending: namedRun === pendingRun, plannedRun, heldRun,
               fieldRows: detailInputs.fieldRows, fieldAxes: detailInputs.fieldAxes };
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
               omitted={trialsEditor?.rule.kind === 'sample' ? [trialCount] : undefined} />;

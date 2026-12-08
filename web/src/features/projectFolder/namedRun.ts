@@ -18,3 +18,29 @@ export function namedRunOf(row: { key: StudioSavedTrainKey } | undefined, curren
 export function knownRun(run: NamedRun): StudioSavedTrainKey | undefined {
   return run === pendingRun ? undefined : run;
 }
+
+/** The saved revision's run of a drawn run's key, once that revision's step is known: `runOnceKnown`. */
+export type HeldRun = (drawn: StudioSavedTrainKey) => Promise<StudioSavedTrainKey | undefined>;
+
+/** Runs a gesture once the saved revision's plan is drawn and `step` has compiled in it, as `SavedPlan.whenCurrent`. */
+export type WhenStepKnown = (gesture: () => void, step: string) => void;
+
+/**
+ * The run an edit made on `drawn` applies to: once the saved revision's step is known, that revision's run with the
+ * same key, or none when it has no such run, so nothing is applied to a neighbouring run. `runs` gives the runs the
+ * saved revision's plan names for a step, read when the gesture runs.
+ */
+export function runOnceKnown(
+  whenKnown: WhenStepKnown, runs: (step: string) => readonly StudioSavedTrainKey[], drawn: StudioSavedTrainKey,
+): Promise<StudioSavedTrainKey | undefined> {
+  return new Promise((resolve) => whenKnown(() => resolve(runs(drawn.step).find((run) =>
+    run.variant === drawn.variant && run.step === drawn.step && run.row === drawn.row)), drawn.step));
+}
+
+/**
+ * The run a control keyed on a run edits: the named run, or while it is pending the drawn one, whose edit waits for
+ * `runOnceKnown`. A pending run leaves the control enabled.
+ */
+export function editedRun(named: NamedRun, drawn: StudioSavedTrainKey | undefined): StudioSavedTrainKey | undefined {
+  return named === pendingRun ? drawn : named;
+}
