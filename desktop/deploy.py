@@ -3,8 +3,9 @@
 The post-merge hook runs `deploy.py detach`, which starts `deploy.py run` in its own session through
 `scripts/post_merge.py`. A run sets the deploy's own checkout to develop's head and compares the key of each component
 there with the installed release's. When one differs it builds a staged release from the last one it staged, keeping
-the unchanged components, and installs it with `--jobs defer` once Studio is idle. A later merge ends a build or a wait
-for idle and starts a new run of the newest code; an installation in progress finishes first. Each run appends its
+the unchanged components, and installs it with `--jobs defer` once Studio is idle: no native window is open, no script
+holds a window through the control socket, no job runs and no remote session is live. A later merge ends a build or a
+wait for idle and starts a new run of the newest code; an installation in progress finishes first. Each run appends its
 stages' seconds to `timings.jsonl` in the deploy's state folder.
 
 `deploy.py run` is the same run in the foreground. `deploy.py inputs` prints the build inputs for a fixture build of
@@ -400,7 +401,8 @@ def reconcile(run: post_merge.Run, machine: Machine) -> None:
 
 
 def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, timings: Timings) -> dict | None:
-    """Install `release` once no window is open and no job or remote session is live; None if a request ends the wait."""
+    """Install `release` once no window is open, native or held by a script, and no job or remote session is live; None
+    if a request ends the wait. A wait on a script's window ends early when its process exits."""
     notified = None
     while not run.requested():
         if windows := machine.gui():
@@ -422,18 +424,23 @@ def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, 
             return outcome
         if outcome["status"] != "deferred":
             raise RuntimeError(f"the Studio installer returned {outcome}")
-        message = f"Build {release.commit[:8]} of develop installs {_awaited(outcome['jobs'])}."
+        message = f"Build {release.commit[:8]} of develop installs {_awaited(outcome)}."
         if notified != message:
             machine.notify(message)
             notified = message
         with timings("wait"):
-            run.wait(JOB_RECHECK_SECONDS)
+            run.wait(JOB_RECHECK_SECONDS, [window["pid"] for window in outcome.get("windows", ())])
     return None
 
 
-def _awaited(jobs: dict) -> str:
-    """What a deferred install waits for, naming the remote sessions by the start of their ids."""
-    if sessions := jobs.get("remote"):
+def _awaited(outcome: dict) -> str:
+    """What a deferred install waits for: the scripts holding windows, the remote sessions by the start of their ids,
+    or the active runs."""
+    if windows := outcome.get("windows"):
+        return "when " + " and ".join(
+            f"{window['client']} (pid {window['pid']}) closes {window['project'] or 'its window'}" for window in windows
+        )
+    if sessions := outcome["jobs"].get("remote"):
         return "when remote sessions " + ", ".join(session[:8] for session in sessions) + " close"
     return "when the active runs finish"
 

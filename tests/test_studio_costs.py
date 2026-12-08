@@ -424,7 +424,7 @@ def _held_steps(monkeypatch) -> Iterator[Callable[[], None]]:
     step = CompileSession._step
 
     def held(self, at):
-        assert released.wait(60)
+        assert released.wait(HANG_SECONDS)
         return step(self, at)
 
     monkeypatch.setattr(CompileSession, "_step", held)
@@ -709,6 +709,61 @@ def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(
     assert {_step_of(key) for key in statuses} == {*upstream, shown}
 
 
+def test_one_steps_runs_compile_and_read_that_step_and_what_it_reads_and_start_no_check(tmp_path, monkeypatch):
+    """Caught: a scripted read of one step's runs compiles or reads the results of steps it does not read, starts a
+    check that supersedes a window's, or answers with statuses other than the step's check gives."""
+    from feedbax.contracts.jobs import StudioPlanStepCompiled
+    from feedbax.planner.compile_session import CompileSession
+    from feedbax.result_accounts import ResultView
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    checks = []
+    check = ProjectPlanService.check
+    monkeypatch.setattr(ProjectPlanService, "check", lambda *args, **kwargs: checks.append(args) or check(*args, **kwargs))
+    session = CompileSession.__init__
+    # A session compiles every step after the ones asked for; without that, the read's own demand is what compiles.
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    shown, read = ("default", "velocity-analysis-1"), {("default", "evaluate-1")}
+    with _studio(tmp_path, LARGE) as (client, store, revision):
+        project = client.get(_URL).json()["project_id"]
+        view = ResultView(store)
+        receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
+        composed: Counter[str] = Counter()
+        with client.app.state.project_folders.step_events.subscribed([project]) as published:
+            with _compiled(composed), _opened(store, monkeypatch) as opened:
+                reply = client.get(f"/api/projects/{project}/step-runs", params={
+                    "revision": revision, "variant": shown[0], "step": shown[1],
+                })
+            events = published()
+        assert reply.status_code == 200, reply.text
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        own = {
+            ref.sha256 for node in (*settled.plan.runs, *settled.plan.light_requests.values())
+            if _step_of(node.key) in {shown, *read} and (ref := view.authored_ref(node.request_id)) is not None
+        }
+        whole = whole_train_runs(client, project, revision)
+    assert composed.keys() == {step for _, step in {shown, *read}}, composed
+    assert own and opened.keys() & receipts == own
+    assert not checks and not [event for event in events if not isinstance(event, StudioPlanStepCompiled)]
+    runs = reply.json()
+    assert "pending" not in runs and runs.get("started_check") is None
+    shared = runs["window_map"].keys() - {"variants", "regroup_refused"}
+    assert {name: [item for item in whole["window_map"][name] if _within_step(item, name, shown)] for name in shared} == {
+        name: runs["window_map"][name] for name in shared
+    }
+
+
+def _within_step(item: dict, name: str, at: tuple[str, str]) -> bool:
+    if name == "steps":
+        return (item["variant"], item["step_id"]) == at
+    if name == "edges":
+        return (item["to_key"]["variant"], item["to_key"]["step"]) == at
+    if name == "problems":
+        return (item.get("variant"), item.get("step")) == at
+    return (item["key"]["variant"], item["key"]["step"]) == at
+
+
 def _step_of(key) -> tuple[str, str]:
     run = getattr(key, "run", key)
     return run.variant, run.step
@@ -739,7 +794,7 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     """First-party source of Feedbax and a plug-in package, and the lock of the project's environment, in ``tmp_path``.
 
     Returns the folder of the project ``branching``, whose environment is ``tmp_path``."""
-    from feedbax.planner import kept_compile
+    from feedbax import project_environment
     from feedbax.validity.source import SourceCatalog
     from tests.support.compile_projects import branching
 
@@ -747,7 +802,7 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     for root in roots.values():
         root.mkdir()
         (root / "module.py").write_text("")
-    monkeypatch.setattr(kept_compile, "source_catalog", lambda _project: SourceCatalog(roots))
+    monkeypatch.setattr(project_environment, "source_catalog", lambda _project: SourceCatalog(roots))
     (tmp_path / "pyproject.toml").write_text("")
     (tmp_path / "uv.lock").write_text("version = 1\n")
     projects = tmp_path / "projects"
@@ -821,13 +876,13 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     from feedbax.planner.project_plan import BaseReaders, CompilerRegistries, _PlanWork, open_compiler
 
     project = ProjectFolder(kept_code).read("branching").project
-    compiles = KeptCompiles(tmp_path / "cache")
+    compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching")
     kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), complete=True)
     compiles.flush()
     for stored, reused in (("before", True), ("after", False)):
-        kept = KeptCompiles(tmp_path / "cache").project("branching")
+        kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")
         kept.bind(kept_code / "branching")
         work = kept.read()
         assert work is not None

@@ -15,10 +15,14 @@ import stat
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release
 from feedbax.host import HostClient, HostError
+
+if TYPE_CHECKING:
+    from feedbax.desktop.transport import ScriptedWindows
 
 
 class _OwnerHeld(RuntimeError):
@@ -49,28 +53,34 @@ def _service_lock(directory: Path, descriptor: int | None):
         os.close(fd)
 
 
-def _register_stop(app, server) -> None:
+def _register_stop(app, server, windows: ScriptedWindows) -> None:
+    """A deferred stop waits while a scripted client holds a window, a job runs or a remote session is live; a
+    checkpoint or forced stop ends held windows as it ends jobs."""
     from fastapi import HTTPException
-
-    lock = asyncio.Lock()
 
     @app.post(CONTROL_ROUTE + "/stop")
     async def stop(request: dict):
         disposition = request.get("disposition")
         if disposition not in ("defer", "checkpoint", "force"):
             raise HTTPException(422, "select defer, checkpoint, or force")
-        async with lock:
+        async with windows.deciding:
             if server.should_exit:
                 raise HTTPException(409, "Studio service is already stopping")
+            if disposition == "defer" and (held := windows.listed()):
+                return {
+                    "status": "deferred", "disposition": disposition,
+                    "jobs": app.state.desktop_jobs.snapshot(), "windows": held,
+                }
             result = await app.state.desktop_jobs.stop(disposition=disposition)
             if result["status"] == "ready_to_stop":
                 server.should_exit = True
+                windows.end()
             return result
 
 
 async def _serve_until_stopped(
     server, app, sockets, stop_requested: asyncio.Event,
-    backend_exit: asyncio.Future[int | Exception] | None = None,
+    backend_exit: asyncio.Future[int | Exception] | None = None, *, windows: ScriptedWindows,
 ) -> None:
     async def interrupt() -> None:
         await stop_requested.wait()
@@ -80,6 +90,7 @@ async def _serve_until_stopped(
         if result["status"] != "ready_to_stop":
             raise RuntimeError(f"Studio could not release its background runtime: {result}")
         server.should_exit = True
+        windows.end()
 
     serving = asyncio.create_task(server.serve(sockets=sockets))
     stopping = asyncio.create_task(interrupt())
@@ -90,6 +101,7 @@ async def _serve_until_stopped(
             await stopping
         if backend_exit is not None and backend_exit in done:
             server.should_exit = True
+            windows.end()
             await serving
             result = backend_exit.result()
             if isinstance(result, Exception):
@@ -118,7 +130,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     from feedbax.desktop.preferences import register_preferences
     from feedbax.desktop.remote_control import register_remote_runs_control
     from feedbax.desktop.remote_runs import load_remote_runs
-    from feedbax.desktop.transport import DesktopTransport
+    from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
     from feedbax.revision import assert_feedbax_revision_exact
     from feedbax.web.app import create_studio_app
 
@@ -199,10 +211,11 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         paths, release, report_exit,
         remote_runs=paths.control / "service.sock",
     )
+    windows = ScriptedWindows()
     transport.register_ticket_route(
         lambda: server.should_exit,
         rebind_arrangement=register_preferences(app, paths.settings / "studio.json"),
-        backends=backends,
+        backends=backends, windows=windows,
     )
     register_last_seen(app, paths.last_seen)
     register_activity(app, release.digest)
@@ -211,7 +224,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
     async def jobs():
         return app.state.desktop_jobs.snapshot()
 
-    _register_stop(app, server)
+    _register_stop(app, server, windows)
 
     app.mount("/", StaticFiles(directory=release.resource("studio"), html=True), name="studio")
     control_socket_path = paths.control / "service.sock"
@@ -224,7 +237,9 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         try:
             control_socket.bind(str(control_socket_path))
             control_socket_path.chmod(0o600)
-            await _serve_until_stopped(server, app, [control_socket, studio_socket], stop_requested, backend_exit)
+            await _serve_until_stopped(
+                server, app, [control_socket, studio_socket], stop_requested, backend_exit, windows=windows,
+            )
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")
         finally:

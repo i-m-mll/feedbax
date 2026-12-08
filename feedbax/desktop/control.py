@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import secrets
 import socket
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -89,6 +92,22 @@ def call_control(path: Path, action: str, *, body: dict | None = None, timeout: 
 
 
 def call_ticket(path: Path, body: dict, *, timeout: float) -> dict:
+    """The ready state of a ticket that holds no window: the native client's, and the service's inner hop."""
+    with _ticket(path, body, timeout=timeout) as state:
+        return state
+
+
+def held_ticket(path: Path, body: dict, *, client: str, timeout: float) -> AbstractContextManager[dict]:
+    """Open a window as the scripted client ``client``, this process, and hold it until the block exits.
+
+    While it is held a deferred stop does not restart the service; the window closes when the connection does,
+    including when this process dies.
+    """
+    return _ticket(path, body | {"client": {"name": client, "pid": os.getpid()}}, timeout=timeout)
+
+
+@contextmanager
+def _ticket(path: Path, body: dict, *, timeout: float) -> Iterator[dict]:
     connection = _LocalConnection(path, timeout=timeout)
     try:
         connection.request(
@@ -99,7 +118,8 @@ def call_ticket(path: Path, body: dict, *, timeout: float) -> dict:
             for line in response:
                 state = json.loads(line)
                 if state["state"] == "ready":
-                    return state
+                    yield state
+                    return
                 if state["state"] == "refused":
                     raise TicketRefused(TicketFault(state["fault"]))
         raise TicketRefused(TicketFault.BACKEND_FAILED)
