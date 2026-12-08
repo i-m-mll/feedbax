@@ -159,7 +159,7 @@ def _install(
     if version[:2] != ["uv", settings["uv_version"]]:
         raise ValueError(f"Expected uv {settings['uv_version']!r}")
     project_dir = repo / settings["directory"]
-    command = [uv, "sync", "--locked", "--no-default-groups", "--python", sys.executable, *settings["sync_options"]]
+    command = [uv, "sync", "--frozen", "--no-default-groups", "--python", sys.executable, *settings["sync_options"]]
     deadline = time.monotonic() + settings["timeout"]
     subprocess.run(command, cwd=project_dir, env=env, stdout=sys.stderr, check=True, timeout=settings["timeout"])
     python = root / "venv" / "bin" / "python"

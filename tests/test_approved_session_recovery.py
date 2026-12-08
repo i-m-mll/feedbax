@@ -365,9 +365,11 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     shutil.copytree(snapshot.staging_root, venue / "source")
     (venue / "environment.json").write_text(environment.model_dump_json())
     (venue / "uv").write_bytes(toolchain)
+    (launcher.parent.parent / "Resources" / "uv").write_bytes(toolchain)
     release = Release(launcher.parent.parent, {
         "source_commit": snapshot.record.commit, "resources": {
-            "launcher": "MacOS/feedbax-studio", "runpod_environment": "Resources/runpod/environment.json",
+            "launcher": "MacOS/feedbax-studio", "uv": "Resources/uv",
+            "runpod_environment": "Resources/runpod/environment.json",
             "runpod_uv": "Resources/runpod/uv", "runpod_source": "Resources/runpod/source",
         },
     }, "fixture")
