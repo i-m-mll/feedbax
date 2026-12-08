@@ -8,9 +8,11 @@ from pathlib import Path
 import pytest
 
 from feedbax.web.app import create_app
+from feedbax.contracts.jobs import LOCAL_TARGET_ID
 from scripts.remote_packing_measure import (
     SPARSE_CHECKPOINTS, UNREACHABLE_UPDATES, Measure, PointTiming, ladder_with_midpoints, measured_step,
 )
+from scripts.remote_studio import StudioFailed
 from tests.support.desktop_service import desktop_service
 from tests.test_remote_resume_smoke import CEILING_MICROUSD, _loopback_owner
 
@@ -19,6 +21,75 @@ LADDER = (4, 2, 1)
 
 def test_midpoints_lie_between_points_two_or_more_apart():
     assert ladder_with_midpoints((8, 4, 2, 1)) == [(4, 6), (2, 3), (1, None)]
+
+
+class _FakeStudio:
+    """Studio on This Mac running ``seeds`` as one step's runs, each advancing 16 updates per read; the run with seed
+    ``fails`` ends failed at update ``at``."""
+
+    poll_seconds = 0
+
+    def __init__(self, seeds: list[str], *, fails: str, at: int) -> None:
+        self.seeds, self.fails, self.at = seeds, fails, at
+        self.jobs_: dict[str, dict] = {}
+        self.stopped: list[list[str]] = []
+
+    def open(self, folder):
+        return "project"
+
+    def rows(self, project, step):
+        return [{"revision": "r", "key": {"variant": "default", "step": step, "row": f"seed={seed}"}} for seed in self.seeds]
+
+    def run(self, project, body):
+        for index, key in enumerate(body["run_keys"]):
+            seed = key["row"].removeprefix("seed=")
+            self.jobs_[f"job{index}"] = {
+                "job_id": f"job{index}", "kind": "train", "stage_id": key["step"], "target": {"kind": "local"},
+                "label": f"Step · {seed}", "status": "running", "progress": {"completed_updates": 0}, "reason": None,
+            }
+        return {"items": []}
+
+    def jobs(self, project):
+        for job in self.jobs_.values():
+            if job["status"] != "running":
+                continue
+            job["progress"]["completed_updates"] += 16
+            if job["label"].endswith(self.fails) and job["progress"]["completed_updates"] >= self.at:
+                job.update(status="failed", reason="Traceback\njaxlib.XlaRuntimeError: CUDA_ERROR_ILLEGAL_ADDRESS")
+        return [dict(job) for job in self.jobs_.values()]
+
+    def stop(self, project, job_ids):
+        self.stopped.append(list(job_ids))
+        for job_id in job_ids:
+            self.jobs_[job_id]["status"] = "stopped"
+
+    def sessions(self, project):
+        return {}
+
+    def wait(self, what, read, *, until_ms=None):
+        for _ in range(10_000):
+            if (value := read()) is not None:
+                return value
+        raise StudioFailed(f"Timed out waiting for {what}.")
+
+
+def test_a_failed_run_is_recorded_and_the_ladder_continues_with_the_runs_left():
+    seeds = ["20261207", "20261208", "20261209", "20261210"]
+    studio = _FakeStudio(seeds, fails="20261208", at=80)
+    lines: list[str] = []
+    measure = Measure(
+        studio, None, Path("copy"), "step", LOCAL_TARGET_ID, None, ladder=(4, 2, 1), last_seed="20261210",
+        timing=PointTiming(updates=48, probe=32, extend=300), log=lines.append,
+    )
+    assert measure.run() == 0, lines
+    (failure,) = measure.failures
+    assert (failure.seed, failure.error) == ("20261208", "jaxlib.XlaRuntimeError: CUDA_ERROR_ILLEGAL_ADDRESS"), lines
+    assert failure.update is not None and failure.update < 80
+    assert [point.slots for point in measure.points] == [3, 2, 1], lines
+    assert all(point.updates >= (32 if point.probe else 48) for point in measure.points), lines
+    last = [job for job in studio.jobs_.values() if job["label"].endswith("20261210")][0]
+    assert last["progress"]["completed_updates"] >= 300 and last["job_id"] in studio.stopped[-1], lines
+    assert any(line.startswith("RUN FAILED") and "20261208" in line for line in lines), lines
 
 
 def _point_mass(folder: Path, runs: int) -> str:
