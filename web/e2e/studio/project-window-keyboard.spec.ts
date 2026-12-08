@@ -210,7 +210,7 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
   expect(trained.result).toMatchObject({
     job_id: continued.job_id,
     request_id: producer,
-    progress: { completed_updates: totalUpdates, total_updates: totalUpdates },
+    progress: { fraction: 1, completed: totalUpdates, total: totalUpdates },
     receipt: { manifest_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) },
   });
   expect(trained.attempts.map(({ job_id }) => job_id)).toEqual([initial.job_id, continued.job_id]);

@@ -213,7 +213,7 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
         progress = json.loads(attempt["progress"] or "{}")
         latest = json.loads(attempt["checkpoint"] or "{}")
         published = max(published, latest.get("completed_updates", -1))
-        completed = max(published, progress.get("completed_updates", 0))
+        completed = max(published, progress.get("completed", 0))
     payload = json.loads(attempt["launch"])["payload"]
     spec = DocumentTrainingRequestSpec.model_validate(payload["spec"])
     saved = set(spec.saved_updates(payload.get("checkpoint_catalog", ())))
@@ -239,6 +239,7 @@ class Store:
         self.db.executescript(SCHEMA + live_evaluate.SCHEMA + DEFERRED_REUSE_SCHEMA)
         self._upgrade_job_keys()
         self._upgrade_train_entries()
+        self._upgrade_progress()
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
@@ -252,6 +253,23 @@ class Store:
         self.event_head = self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[
             0
         ]
+
+    def _upgrade_progress(self) -> None:
+        """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
+        def old(column: str) -> str:
+            return f"json_type({column}, '$.completed_updates') IS NOT NULL AND json_type({column}, '$.fraction') IS NULL"
+
+        def rewritten(column: str) -> str:
+            done, total = f"json_extract({column}, '$.completed_updates')", f"json_extract({column}, '$.total_updates')"
+            return f"""json_set(json_remove({column}, '$.completed_updates', '$.total_updates'),
+                '$.fraction', CASE WHEN {total} > 0 THEN min(1.0, 1.0 * {done} / {total}) ELSE 0.0 END,
+                '$.completed', {done}, '$.total', {total})"""
+
+        if self.db.execute(f"SELECT 1 FROM jobs WHERE {old('progress')} LIMIT 1").fetchone() is None:
+            return
+        with self.db:
+            self.db.execute(f"UPDATE jobs SET progress={rewritten('progress')} WHERE {old('progress')}")
+            self.db.execute(f"UPDATE events SET data={rewritten('data')} WHERE kind='progress' AND {old('data')}")
 
     def _upgrade_train_entries(self) -> None:
         if "train_entry" in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:

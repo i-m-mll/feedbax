@@ -73,8 +73,15 @@ class JobError(StrictModel):
 
 
 class JobProgress(StrictModel):
-    completed_updates: int = Field(ge=0)
-    total_updates: int = Field(ge=0)
+    """How much of an attempt's counted work is done, and about how long is left."""
+
+    fraction: float = Field(ge=0, le=1)
+    """The share of all its counted work, however deeply its counts nest."""
+    completed: int = Field(ge=0)
+    total: int = Field(ge=0)
+    """The outermost count, of updates for a Train; 0 when the work has no count."""
+    remaining_seconds: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """Seconds left at the recent rate; none before the fraction first moves."""
 
 
 class JobReceipt(StrictModel):
@@ -379,6 +386,10 @@ class StudioProjectWindowMapRow(StudioPlanMapRow):
     live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
+    progress: JobProgress | None = Field(default=None, exclude_if=lambda value: value is None)
+    """What the run's latest attempt has done."""
+    running_since_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """When the run's live attempt last entered its running phase, in Unix epoch milliseconds."""
     collection_progress: StoreTransferProgress | None = Field(default=None, exclude_if=lambda value: value is None)
     light: StudioSavedLightHistory | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -1017,7 +1028,8 @@ class StudioActivityJob(StrictModel):
     allowed_actions: list[JobAction]
     continues: str | None = None
     progress: JobProgress | None = None
-    eta_seconds: float | None = None
+    running_since_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    """When the attempt last entered its running phase, in Unix epoch milliseconds."""
     outcome: JobOutcome | None = None
     earlier_definition: bool = False
     seen: bool = False

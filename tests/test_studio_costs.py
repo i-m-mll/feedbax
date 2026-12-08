@@ -889,3 +889,45 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         readers = BaseReaders(terminal_train=lambda _name, stored=stored: stored)
         compiler = open_compiler(project, readers, CompilerRegistries.of(project), work)
         assert (compiler.previous is work) == reused
+
+
+def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path, inline_host):
+    """Caught: a running job appends a progress event for each block of work, not at most one each interval, so the
+    Host, the event stream and every page showing the run do work that grows with the run's blocks."""
+    from feedbax.application.composition import load_application
+    from feedbax.host.progress import INTERVAL
+    from feedbax.jobs import JobService
+    from tests.support.host import wait_until
+
+    updates = 320
+    registries = load_application().bundle
+    folders = ProjectFolder(
+        tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
+        operations=registries.operations, functions=registries.expression_functions,
+        training_methods=registries.training_methods,
+    )
+    raw = managed_train_project(batches=updates).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["steps"]["train"]["base"]["inline"]["training_config"].update(batch_size=2)
+    for name, data in dump_text_project(
+        Project.model_validate(raw), ProjectConfiguration(project="paced", store=str(tmp_path / "results")),
+    ).items():
+        path = folders.root / "paced" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    plan = folders.read_plan("paced", revision=None)
+    (run,) = plan.plan.runs
+    (item,) = JobService(inline_host, registries).admit_plan(folders, plan, run_keys=(run.key,), token="paced").items
+    assert item.disposition == "admitted", item.reason
+    (row,) = wait_until(lambda: (rows := inline_host.jobs(job_id=item.job_id)) and rows[0]["outcome"] and rows)
+    assert row["state"] == "succeeded", row["outcome"]
+
+    events = [
+        event for event in inline_host.events(projects=(plan.project_id,), limit=1000)["events"]
+        if event["job_id"] == item.job_id
+    ]
+    phases = {event["data"]["phase"]: event["data"]["elapsed_seconds"] for event in events if event["kind"] == "phase"
+              if "elapsed_seconds" in event["data"]}
+    reports = [event["data"] for event in events if event["kind"] == "progress"]
+    blocks = updates // 16
+    assert reports[-1]["completed"] == updates and len(reports) < blocks
+    assert len(reports) <= (phases["finalizing"] - phases["running"]) / INTERVAL + 2

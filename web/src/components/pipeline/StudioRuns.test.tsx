@@ -204,6 +204,30 @@ it("draws an Evaluate run's trials, replicates, duration, finish and size in its
   expect(cell("size")).toBe(studioBytes(2048));
 });
 
+it("draws a running run with no share known as an indeterminate bar and its time running", () => {
+  vi.spyOn(Date, "now").mockReturnValue(75_000);
+  showRuns({ ...evaluate, runs: [{ ...evaluate.runs[0], status: "running", state: "running", runningSinceMs: 15_000 }] });
+  const row = screen.getByRole("table", { name: "Runs" }).querySelector("[data-run]") as HTMLElement;
+  const cell = row.querySelector('[data-run-record="duration"]') as HTMLElement;
+  expect(within(cell).getByRole("progressbar").hasAttribute("value")).toBe(false);
+  expect(within(cell).getByLabelText("Duration").textContent).toBe(studioDuration(60));
+});
+
+it("draws a running run's share done, count and time left, and a stopped run's share without times", () => {
+  const progress = { fraction: 0.25, completed: 50, total: 200, remaining_seconds: 90 };
+  showRuns({ ...train, runs: [
+    { ...train.runs[0], status: "running", state: "running", progress, runningSinceMs: 0 },
+    { ...train.runs[1], status: "stopped", state: "stopped", progress },
+  ] });
+  const [running, stopped] = [...screen.getByRole("table", { name: "Runs" }).querySelectorAll("[data-run]")] as HTMLElement[];
+  expect(within(running).getByRole("progressbar").getAttribute("value")).toBe("0.25");
+  expect(within(running).getByText("50 / 200")).toBeDefined();
+  expect(within(running).getByLabelText("Remaining").textContent).toBe(studioDuration(90));
+  expect(within(running).queryByLabelText("Duration")).toBeNull();
+  expect(within(stopped).getByRole("progressbar").getAttribute("value")).toBe("0.25");
+  expect(within(stopped).queryByLabelText("Remaining")).toBeNull();
+});
+
 it("shows one Run, marked busy, while a Run is being sent", () => {
   render(<StudioRunControls sending commands={[
     bindStudioCommand("run", () => {}), bindStudioCommand("stop", () => {}, { enabled: false }),

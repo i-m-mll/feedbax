@@ -321,6 +321,13 @@ class ProjectPlanRead:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
 
+    def latest_attempt(self, key: RunKey) -> PlanJobAttempt | None:
+        """The run's latest attempt, of its Train or Evaluate request or of its Analyze request."""
+        attempts = self.attempts_by_run.get(key)
+        if not attempts and (node := self.settled.plan.light_requests.get(key)) is not None:
+            attempts = self.jobs.by_request.get(node.request_id)
+        return attempts[-1] if attempts else None
+
     def live_target(self, key: RunKey, status: PlanStatusRow) -> TargetId | None:
         if status.on_run != "live":
             return None
@@ -438,11 +445,14 @@ class ProjectPlanRead:
         def row_results(row: StudioPlanMapRow) -> StudioProjectWindowMapRow:
             key = RunKey(row.key.variant, row.key.step, row.key.row)
             status, light, opening = statuses[key], self.light.get(key), self.openings.get(key)
+            latest = self.latest_attempt(key)
             return _with_results(
                 StudioProjectWindowMapRow, row,
                 status=status.status, on_run=status.on_run, reason=status.reason,
                 live_target=self.live_target(key, status),
                 opening_step=opening.opening_step if opening is not None else None,
+                progress=latest.progress if latest is not None else None,
+                running_since_ms=latest.running_since_ms if latest is not None else None,
                 collection_progress=next((
                     attempt.collection_progress for attempt in reversed(self.attempts_by_run.get(key, ()))
                     if attempt.status == JobStatus.COLLECTING
@@ -2163,7 +2173,7 @@ def read_settled_project_plan(
                 continue
             by_request[observed.request_id] = (*local, PlanJobAttempt(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
-                continues=observed.continues, collection_progress=observed.collection_progress,
+                running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
             ))
         jobs = replace(jobs, by_request=MappingProxyType(by_request))

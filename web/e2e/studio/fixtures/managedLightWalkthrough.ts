@@ -128,8 +128,8 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const evaluationRows = (value: StudioSavedTrainRuns, step: string) =>
     value.window_map!.evaluations!.filter(({ key }) => key.variant === 'base' && key.step === step);
   const prefix = stepRows(await plan(context), 'train');
-  const sourceUpdates = prefix[0].result!.progress!.completed_updates;
-  expect(prefix.slice(0, 2).map(({ result }) => result?.progress?.completed_updates)).toEqual([sourceUpdates, sourceUpdates]);
+  const sourceUpdates = prefix[0].result!.progress!.completed;
+  expect(prefix.slice(0, 2).map(({ result }) => result?.progress?.completed)).toEqual([sourceUpdates, sourceUpdates]);
   const additionalUpdates = 4;
   const childUpdates = sourceUpdates + additionalUpdates;
   const subsetStep = pairedStep === 'evaluate' ? 'evaluate-2' : 'evaluate';
@@ -270,7 +270,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
       checkpoint_source: {
         job_id: producer.result?.job_id, request_id: producer.request_id, completed_updates: sourceUpdates,
       },
-      progress: { completed_updates: childUpdates, total_updates: childUpdates },
+      progress: { fraction: 1, completed: childUpdates, total: childUpdates },
     })]);
     await activate(page, table(page).getByRole('button', { name: runName(shownRunLabel(producer)) }));
     if (index === 0) {
@@ -306,7 +306,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const [{ result, attempts: nestedAttempts }] = stepRows(await plan(context), nested);
   expect(result?.job_id).toBe(initialized);
   expect(result?.request_id).toBe(target.request_id);
-  expect(result?.progress).toEqual({ completed_updates: additionalUpdates, total_updates: additionalUpdates });
+  expect(result?.progress).toEqual({ fraction: 1, completed: additionalUpdates, total: additionalUpdates });
   const attempt = nestedAttempts.find(({ job_id }) => job_id === initialized);
   expect(attempt?.successful_receipt).toBeTruthy();
   expect(attempt?.successful_receipt).toEqual(result?.receipt);

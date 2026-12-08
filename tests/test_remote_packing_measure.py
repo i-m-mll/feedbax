@@ -45,7 +45,7 @@ class _FakeStudio:
             seed = key["row"].removeprefix("seed=")
             self.jobs_[f"job{index}"] = {
                 "job_id": f"job{index}", "kind": "train", "stage_id": key["step"], "target": {"kind": "local"},
-                "label": f"Step · {seed}", "status": "running", "progress": {"completed_updates": 0}, "reason": None,
+                "label": f"Step · {seed}", "status": "running", "progress": {"fraction": 0, "completed": 0, "total": 1000}, "reason": None,
             }
         return {"items": []}
 
@@ -53,8 +53,8 @@ class _FakeStudio:
         for job in self.jobs_.values():
             if job["status"] != "running":
                 continue
-            job["progress"]["completed_updates"] += 16
-            if job["label"].endswith(self.fails) and job["progress"]["completed_updates"] >= self.at:
+            job["progress"]["completed"] += 16
+            if job["label"].endswith(self.fails) and job["progress"]["completed"] >= self.at:
                 job.update(status="failed", reason="Traceback\njaxlib.XlaRuntimeError: CUDA_ERROR_ILLEGAL_ADDRESS")
         return [dict(job) for job in self.jobs_.values()]
 
@@ -103,7 +103,7 @@ def test_a_failed_run_is_recorded_and_the_ladder_continues_with_the_runs_left():
     assert [point.slots for point in measure.points] == [3, 2, 1], lines
     assert all(point.updates >= (32 if point.probe else 48) for point in measure.points), lines
     last = [job for job in studio.jobs_.values() if job["label"].endswith("20261210")][0]
-    assert last["progress"]["completed_updates"] >= 300 and last["job_id"] in studio.stopped[-1], lines
+    assert last["progress"]["completed"] >= 300 and last["job_id"] in studio.stopped[-1], lines
     assert any(line.startswith("RUN FAILED") and "20261208" in line for line in lines), lines
 
 

@@ -135,7 +135,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
         jobs = reopened.get("/api/jobs").json()["jobs"]
         assert any(job["job_id"] == completed for job in jobs)
         finished = wait_until(lambda: job_row(host, completed, "succeeded"))
-        assert finished["progress"]["completed_updates"] == 160
+        assert finished["progress"]["completed"] == 160
         terminal = control.get(ACTIVITY, params={"after": initial_cursor}).json()
         while terminal["terminal"] is None:
             assert terminal["cursor"] > initial_cursor
@@ -382,7 +382,7 @@ def test_background_interrupt_retires_owned_host_and_resumes_exact_train(tmp_pat
         (successor,) = host.jobs(job_id=resumed.job_id, include_launch=True)
         assert successor["launch"]["payload"]["resume"] == before["checkpoint"]
         done = wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
-        assert done["progress"]["completed_updates"] == 1000
+        assert done["progress"]["completed"] == 1000
     finally:
         wait_until(lambda: host.retire_runtime(runtime, str(release), "force")["status"] == "absent")
 

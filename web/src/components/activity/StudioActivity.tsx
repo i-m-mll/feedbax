@@ -158,7 +158,7 @@ function ActivityRun({
         <p className="text-xs font-medium text-shell-muted">{studioDefinitionStatus('earlier')}</p>
       )}
       <StudioRunReason job={job} />
-      {job.status === 'running' && job.progress && <StudioRunProgress progress={job.progress} etaSeconds={job.eta_seconds} />}
+      {job.status === 'running' && <StudioRunProgress progress={job.progress} runningSinceMs={job.running_since_ms} />}
       {job.status === 'collecting' && <StudioCollectionProgress progress={job.collection_progress} />}
       {failure && <p role="alert" className="text-xs text-shell-status-failure">{failure}</p>}
       <div className="flex flex-wrap gap-2">

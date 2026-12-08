@@ -109,7 +109,7 @@ function RunInspector({ job }: { job: StudioActivityJob }) {
         </div>
         <StudioRunStatus status={job.status} />
       </header>
-      {job.status === 'running' && job.progress && <StudioRunProgress progress={job.progress} etaSeconds={job.eta_seconds} />}
+      {job.status === 'running' && <StudioRunProgress progress={job.progress} runningSinceMs={job.running_since_ms} />}
       {job.status === 'collecting' && <StudioCollectionProgress progress={job.collection_progress} />}
       <StudioRegion
         state={state}

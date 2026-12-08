@@ -62,8 +62,9 @@ export interface PlanRunView {
   readonly openingReason?: string;
   readonly openingErrors?: readonly string[];
   readonly progress?: NonNullable<StudioActivityJob["progress"]>;
+  /** When the run's live attempt entered its running phase, in milliseconds since the epoch. */
+  readonly runningSinceMs?: number;
   readonly collectionProgress?: NonNullable<StudioActivityJob["collection_progress"]>;
-  readonly etaSeconds?: number;
   /** What an Evaluate run's retained result records. */
   readonly record?: PlanEvaluationRecord;
   /** The bytes an Evaluate run's result will store, as Plan expects them. */

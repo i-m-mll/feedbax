@@ -259,11 +259,13 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                     {column === "expected" ? run.keptBytes !== undefined && studioBytes(run.keptBytes)
                       : column === "size" && run.status === "collecting"
                         ? <StudioCollectionProgress progress={run.collectionProgress} />
-                        : run.record && recordCell(run.record, column)}
+                        : column === "duration" && run.status === "running"
+                          ? <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />
+                          : run.record && recordCell(run.record, column)}
                   </TableCell>
                 )) : <TableCell tabIndex={-1} className={cellFocus}>
-                  {(run.status === "running" || run.status === "stopped") && run.progress &&
-                    <StudioRunProgress progress={run.progress} etaSeconds={run.status === "running" ? run.etaSeconds : undefined} />}
+                  {run.status === "running" && <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />}
+                  {run.status === "stopped" && run.progress && <StudioRunProgress progress={run.progress} live={false} />}
                   {run.status === "succeeded" && run.progress && <StudioRunCompleted progress={run.progress} />}
                   {run.status === "collecting" && <StudioCollectionProgress progress={run.collectionProgress} />}
                 </TableCell>}

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from feedbax._secure_fs import directory_operation
+from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
 
 if TYPE_CHECKING:
@@ -128,7 +129,7 @@ class _Events:
 
     def phase(self, phase: str) -> None:
         self.current_phase = phase
-        self.append("phase", {"phase": phase, "elapsed_seconds": self.elapsed()})
+        progress.phase(phase)
 
     def result(self, result: _Result) -> int:
         data: dict[str, Any] = {
@@ -703,10 +704,6 @@ def _run(
         if resume is not None and launch.collected_resume is None:
             events.checkpoint = resume
         events.phase("running")
-        events.append("progress", {
-            "completed_updates": completed, "total_updates": target, "elapsed_seconds": events.elapsed(),
-            "metrics": shown_summary(latest_metric_arrays),
-        })
         evaluate_checkpoint = None
         if current_delivery().live_evaluate is not None:
             from feedbax.host.live_evaluate_worker import live_evaluation_callback
@@ -720,16 +717,15 @@ def _run(
 
         reduction_start = start_boundary
         pending: list[MetricArrays] = []
-        last_progress = float("-inf")
         last_frame = -1
         labels = method.metric_labels(spec.trial_documents.objective)
         shown = {path for path, _ in labels}
         metric_problem: str | None = None
 
-        def publish_progress() -> None:
-            nonlocal last_progress, reduction_start, metric_problem
+        def progress_detail() -> dict[str, Any]:
+            nonlocal reduction_start, metric_problem
+            detail: dict[str, Any] = {"metrics": shown_summary(latest_metric_arrays)}
             if pending:
-                last_progress = events.elapsed()
                 reductions = {}
                 for arrays in pending:
                     for path, array in arrays.items():
@@ -746,20 +742,18 @@ def _run(
                         f"{method.label or method.key} reports {', '.join('.'.join(path) for path in undeclared)}, "
                         "which it does not declare."
                     )
-                events.append("progress", {
-                    "completed_updates": completed, "total_updates": target,
-                    "elapsed_seconds": last_progress, "metrics": shown_summary(latest_metric_arrays),
-                    "metric_interval": {
-                        "start_exclusive": reduction_start, "end_inclusive": completed,
-                        "series": [
-                            {"path": list(path), "label": label, "reduction": _serialize_reduction(value)}
-                            for path, label, value in labelled_metrics(labels, reductions)
-                        ],
-                    },
-                    **({"metric_problem": metric_problem} if metric_problem is not None else {}),
-                })
+                detail["metric_interval"] = {
+                    "start_exclusive": reduction_start, "end_inclusive": completed,
+                    "series": [
+                        {"path": list(path), "label": label, "reduction": _serialize_reduction(value)}
+                        for path, label, value in labelled_metrics(labels, reductions)
+                    ],
+                }
                 pending.clear()
                 reduction_start = completed
+            if metric_problem is not None:
+                detail["metric_problem"] = metric_problem
+            return detail
 
         def publish_checkpoint(delta: MetricDelta, *, final: bool) -> None:
             nonlocal inherited_refs, metric_prefix
@@ -816,14 +810,14 @@ def _run(
 
         def record_block(block, batch) -> None:
             nonlocal state, completed, latest_metric_arrays
+            previous = completed
             state, completed = batch.state, batch.completed
             events.completed_updates = completed
             capture.prefix.record(block, batch)
             if completed > block.completed:
                 latest_metric_arrays = delta.write(block.completed, completed, batch.metrics, replicas=config.replicates)
                 pending.append(latest_metric_arrays)
-                if events.elapsed() - last_progress >= 0.4:
-                    publish_progress()
+                updates.advance(completed - previous)
 
         def commit_checkpoint(final: bool) -> None:
             publish_checkpoint(delta, final=final)
@@ -835,17 +829,17 @@ def _run(
 
         if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
             commit_checkpoint(False)
-        progress = drive_train(
-            prepared.schedule, state,
-            step=run_numerical_block,
-            record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
-        )
+        with progress.counting(target, completed=completed, detail=progress_detail) as updates:
+            driven = drive_train(
+                prepared.schedule, state,
+                step=run_numerical_block,
+                record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
+            )
 
         events.phase("finalizing")
-        publish_progress()
-        if progress.rejected:
+        if driven.rejected:
             raise FloatingPointError("A training update produced non-finite state and was not committed.")
-        if progress.stopped:
+        if driven.stopped:
             return _Result("stopped", receipt=finish_manifest("cancelled"))
 
         receipt = finish_manifest("completed")

@@ -124,7 +124,7 @@ export async function authorAndRecoverTrain(page: Page, request: APIRequestConte
   expect(final.attempts.map(({ job_id }) => job_id)).toEqual([initial, resumed]);
   expect(final.result).toMatchObject({
     job_id: resumed, request_id: row.request_id,
-    progress: { completed_updates: totalUpdates, total_updates: totalUpdates },
+    progress: { fraction: 1, completed: totalUpdates, total: totalUpdates },
     receipt: await observe('completed', initial, resumed),
   });
   expect(await savedProject()).toMatchObject({ project_id: project, revision: current.revision, project: current.project });

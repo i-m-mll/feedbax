@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from feedbax._secure_fs import directory_operation
+from feedbax.host import progress
 from feedbax.host.delivery import current_delivery
 from feedbax.host.operation_runtime import run_operation
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
@@ -414,6 +415,7 @@ def _compute_products(
 @directory_operation()
 def main(_argv: list[str]) -> int:
     current = current_delivery()
+    progress.phase("binding")
     attempt = current.job_id
     log = current.event_log
     payload = current.input.read_bytes()
@@ -434,6 +436,7 @@ def main(_argv: list[str]) -> int:
         with bind_managed_inputs(
             view, delivery.request, origins=exact.origins, checkpoint_bindings=exact.bindings, held=delivery.held,
         ) as (_, bindings, _):
+            progress.phase("running")
             products = _compute_products(store, request, bindings, attempt, role, operation, delivery.input_names)
     except OmittedDatasetField as error:
         append(log, "result", {"outcome": "failed", "error": {

@@ -266,7 +266,7 @@ class Rate:
     def observe(self, job: Mapping[str, Any]) -> None:
         if (progress := job.get("progress")) is None:
             return
-        sample = time.monotonic(), progress["completed_updates"]
+        sample = time.monotonic(), progress["completed"]
         if self.first is None:
             self.first = sample
         self.last = sample
@@ -497,7 +497,7 @@ class Smoke:
             if job["status"] != "running":
                 return None
             rate.observe(job)
-            progressed = (job.get("progress") or {}).get("completed_updates", origin)
+            progressed = (job.get("progress") or {}).get("completed", origin)
             held = self.held(store, attempt)
             advanced = sync.observe(time.time(), progressed, held)
             reached = [update for update in held if update >= after]
@@ -537,7 +537,7 @@ class Smoke:
         job = self._on_machine(session, project, "control collected", lambda: self._collected(project, attempt, rate))
         self.log(f"control: the Train ran {rate.line()}.")
         self.studio.close(project, session)
-        last = (job.get("progress") or {}).get("total_updates")
+        last = (job.get("progress") or {}).get("total")
         held = self.held(store, attempt)
         if last is None or max(held, default=None) != last:
             raise StudioFailed(f"Control was collected with checkpoints through {max(held, default=None)}, not the Train's last update {last}.")
