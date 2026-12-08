@@ -46,7 +46,14 @@ test('a step compiled first is drawn and inspected while the others keep what th
   await expect(mapCard(page, 'train-0')).not.toHaveAttribute('aria-busy', 'true');
   await expect(mapCard(page, 'train-0').locator('[data-status-mark]').first()).toBeVisible();
   await expect(mapCard(page, 'train-0').locator('[data-status-seen]')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: 'Run', exact: true }).first()).toBeDisabled();
+  // A Run made while other steps are still to compile waits for their statuses, and is performed once they are checked.
+  const submitted: string[] = [];
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && new URL(sent.url()).pathname === `/api/projects/${project}/train-runs`) submitted.push(sent.url());
+  });
+  const run = page.getByRole('button', { name: 'Run', exact: true }).first();
+  await expect(run).toBeEnabled();
+  await run.click();
   await mapStep(page, 'train-0').click();
   await reveal(page, 'Inspector');
   const inspector = inspectorOf(page);
@@ -55,10 +62,15 @@ test('a step compiled first is drawn and inspected while the others keep what th
   await expect(inspector.locator('[aria-busy="true"]')).toHaveCount(0);
   const before = await boxes();
 
+  expect(submitted).toEqual([]);
+
   await rm(gate);
   await expect(page.locator('[data-map-card][aria-busy="true"]')).toHaveCount(0);
   await expect(checked).toHaveCount(marks);
   expect(await boxes()).toEqual(before);
+  await expect.poll(() => submitted.length).toBe(1);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  expect(submitted).toHaveLength(1);
 });
 
 // Catches: a step whose event arrives before an older reply that lists it as pending, left pending until something

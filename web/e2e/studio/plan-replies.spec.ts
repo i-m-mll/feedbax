@@ -128,15 +128,24 @@ test('a reopened project shows the runs it last had, and acts on none until they
   await page.reload();
   await expect(mapCard(page, 'evaluate-0').locator('[data-status-seen="succeeded"]')).toHaveCount(marks);
   await expect(page.locator('[data-map-card] [data-status-mark]')).toHaveCount(0);
+  // A Run made before the statuses it reads are checked waits for them, and then finds every run Done.
+  const submitted: string[] = [];
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && new URL(sent.url()).pathname === `/api/projects/${project}/train-runs`) submitted.push(sent.url());
+  });
   const run = page.getByRole('button', { name: 'Run', exact: true }).first();
-  await expect(run).toBeDisabled();
+  await expect(run).toBeEnabled();
+  await run.click();
   // The cards are drawn once the map is placed.
   await expect(mapCard(page, 'evaluate-0')).toBeVisible();
   const before = await boxes();
+  expect(submitted).toEqual([]);
   await compiles();
   await expect(checked).toHaveCount(marks);
   await expect(seen).toHaveCount(0);
   expect(await boxes()).toEqual(before);
+  await expect(run).toBeDisabled();
+  expect(submitted).toEqual([]);
 
   await page.setViewportSize({ width: 900, height: 700 });
   const compact = page.locator('[data-map-density="compact"]');
