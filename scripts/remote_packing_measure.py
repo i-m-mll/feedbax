@@ -84,7 +84,11 @@ def _training_layer(layer: str, updates: int, every: int) -> dict[str, Any]:
 
 def measured_step(step: Mapping[str, Any], *, runs: int, updates: int, every: int) -> dict[str, Any]:
     """``step`` with ``runs`` runs that differ only in ``seed``, ``updates`` updates and a checkpoint every
-    ``every``. A step with its own sweep keeps the first of its listed combinations, crossed with the seeds."""
+    ``every``. A step with its own sweep is fixed at the first of its listed combinations: each value's patches
+    become part of the step and each input it sweeps reads only that value's source, so ``seed`` is the one axis.
+
+    Seed as the one axis keeps run labels ASCII: Studio joins the names of several axes' values with " · ", and a
+    quote with a non-ASCII label is refused until [issue:3b265e8] is deployed. Once it is, keep the step's own axes."""
     seeds = {
         f"seed-{index}": {"label": str(SEED + index), "patches": {"seed": {"value": SEED + index, "op": "add"}}}
         for index in range(runs)
@@ -96,10 +100,18 @@ def measured_step(step: Mapping[str, Any], *, runs: int, updates: int, every: in
         raise ValueError("A swept step is measured at the first of its listed combinations, and this one lists none.")
     first = manual[0] if manual else {}
     layer = _training_layer("packing", updates, every)
-    sweep: dict[str, Any] = {"axes": axes | {"seed": {"label": "Seed", "values": seeds}}}
-    if axes:
-        sweep["combination"] = {"manual": [first | {"seed": name} for name in seeds]}
-    return dict(step) | {"deltas": [*step.get("deltas", []), layer], "sweep": sweep}
+    inputs = dict(step.get("inputs", {}))
+    for axis, value in first.items():
+        if (name := axes[axis].get("input")) is not None:
+            inputs[name] = [item for item in inputs[name] if item["step"] == value.split("/", 1)[0]]
+            continue
+        for path, patch in axes[axis]["values"][value].get("patches", {}).items():
+            layer["patches"].append({"path": path, **patch})
+            layer["acknowledges_ancestor_paths"].append(path)
+    measured = dict(step) | {
+        "deltas": [*step.get("deltas", []), layer], "sweep": {"axes": {"seed": {"label": "Seed", "values": seeds}}},
+    }
+    return measured | {"inputs": inputs} if inputs else measured
 
 
 def _git(directory: Path, *arguments: str) -> str:
@@ -120,10 +132,20 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
     The copy clones the project's committed repository, so uncommitted changes there are not measured. Every other
     Train step is cut to ``UPSTREAM_UPDATES`` updates, so that the results ``step`` reads can be made on This Mac in
     minutes (``prepare``). The machine installs the Feedbax the lock names from its Git source, so ``feedbax`` must be
-    pushed there."""
+    pushed there.
+
+    A copy already in ``workdir`` is reused when it is this one: made from the project's current commit, for the
+    same step, runs and Feedbax, with a clean checkout. Any other content of ``workdir`` is refused."""
     project = project.resolve()
     top = Path(_git(project, "rev-parse", "--show-toplevel"))
     clone = workdir / top.name
+    folder = clone / project.relative_to(top)
+    if clone.exists():
+        _reusable(clone, folder, top, step, runs, feedbax)
+        return folder
+    if workdir.exists() and any(workdir.iterdir()):
+        raise StudioFailed(f"{workdir} holds something other than a copy of {top.name}.")
+    workdir.mkdir(parents=True, exist_ok=True)
     _git(workdir, "clone", "--quiet", str(top), str(clone))
     pyproject = clone / "pyproject.toml"
     sources = tomllib.loads(pyproject.read_text())["tool"]["uv"]["sources"]["feedbax"]
@@ -131,7 +153,6 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
     if locked != feedbax:
         pyproject.write_text(pyproject.read_text().replace(f'rev = "{locked}"', f'rev = "{feedbax}"'))
         subprocess.run(["uv", "lock", "--quiet"], cwd=clone, check=True, timeout=300)
-    folder = clone / project.relative_to(top)
     for path in (folder / "steps").glob("*.json"):
         document = json.loads(path.read_text())
         if path.stem == step:
@@ -142,12 +163,33 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
             continue
         path.write_text(json.dumps(document, indent=2))
     _git(clone, "add", "--all")
-    _git(clone, "commit", "--quiet", "--message", f"Measure {step} at {runs} runs on Feedbax {feedbax[:12]}")
+    _git(clone, "commit", "--quiet", "--message", _copy_message(step, runs, feedbax))
     return folder
 
 
+def _copy_message(step: str, runs: int, feedbax: str) -> str:
+    return f"Measure {step} at {runs} runs on Feedbax {feedbax[:12]}"
+
+
+def _reusable(clone: Path, folder: Path, top: Path, step: str, runs: int, feedbax: str) -> None:
+    """Refuse a copy that is not the one ``copy_subject`` would make now."""
+    if _git(clone, "status", "--porcelain"):
+        raise StudioFailed(f"The copy at {clone} has uncommitted changes.")
+    if _git(clone, "log", "-1", "--format=%B") != _copy_message(step, runs, feedbax):
+        raise StudioFailed(f"The copy at {clone} measures something else: {_git(clone, 'log', '-1', '--format=%s')}.")
+    if _git(clone, "rev-parse", "HEAD~1") != _git(top, "rev-parse", "HEAD"):
+        raise StudioFailed(f"The copy at {clone} was made from an earlier commit of {top}.")
+    expected = measured_step(
+        json.loads((top / folder.relative_to(clone) / "steps" / f"{step}.json").read_text()),
+        runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS,
+    )
+    if json.loads((folder / "steps" / f"{step}.json").read_text()) != expected:
+        raise StudioFailed(f"The copy at {clone} was made by another version of this script.")
+
+
 def upstream(folder: Path, step: str) -> list[tuple[str, str]]:
-    """The input rows, as (step, row), that the first listed combination of ``step`` reads."""
+    """The input rows, as (step, row), that the first listed combination of ``step`` in the project at ``folder``
+    reads; read from the project, since the copy's step no longer lists combinations."""
     document = json.loads((folder / "steps" / f"{step}.json").read_text())
     axes = document["sweep"]["axes"]
     first = document["sweep"]["combination"]["manual"][0]
@@ -178,6 +220,9 @@ def prepare(studio: Studio, project: str, step: str, inputs: Sequence[tuple[str,
                                f"{failed[0].get('reason')}")
         return True if len(listed) == len(jobs) and all(job["status"] == "succeeded" for job in listed) else None
 
+    if ended():
+        log(f"The {len(jobs)} input results are already made.")
+        return
     deadline = time.time_ns() // 1_000_000 + int(seconds * 1000)
     studio.wait("the inputs made on This Mac", ended, until_ms=lambda: deadline)
     log(f"Made {len(jobs)} input results on This Mac in {time.monotonic() - started:.0f} s.")
@@ -534,9 +579,9 @@ def check_machine(machine: RunPodMachine, runs: int) -> None:
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("machine", help="the RunPod machine, as runpod:MACHINE")
+    parser.add_argument("machine", help="the RunPod machine, as runpod:MACHINE, where MACHINE is the key Studio stores it under, such as runpod-packing-a40")
     parser.add_argument("--commit", type=commit_argument, required=True, help="the commit the installed and running Studio must be")
-    parser.add_argument("--workdir", type=Path, required=True, help="a new folder for the throwaway copy, somewhere cleared on its own such as a session scratchpad")
+    parser.add_argument("--workdir", type=Path, required=True, help="the folder for the throwaway copy, somewhere cleared on its own such as a session scratchpad; a copy already there is reused")
     parser.add_argument("--project", type=Path, default=SISU_PROJECT, help="the project folder with the SISU Train step")
     parser.add_argument("--step", default=SISU_STEP, help="the SISU Train step")
     parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
@@ -555,16 +600,15 @@ def main(argv: list[str] | None = None) -> int:
     installation = installed_studio(control)
     if not (feedbax := installation.serving_commit()).startswith(arguments.commit):
         raise SystemExit(f"Studio runs {feedbax[:12]}, not {arguments.commit}.")
-    arguments.workdir.mkdir(parents=True)
+    machines = runpod_machines((arguments.target,), check=lambda _, machine: check_machine(machine, LADDER[0]))
     studio = Studio(lambda folder: open_window(control, folder))
     try:
         folder = copy_subject(arguments.project, arguments.workdir, arguments.step, LADDER[0], feedbax)
         project = studio.open(folder)
-        prepare(studio, project, arguments.step, upstream(folder, arguments.step), log=print)
+        prepare(studio, project, arguments.step, upstream(arguments.project, arguments.step), log=print)
         if arguments.quote:
             print(json.dumps(quote(studio, project, arguments.step, LADDER[0], arguments.target), indent=2))
             return 0
-        machines = runpod_machines((arguments.target,), check=lambda _, machine: check_machine(machine, LADDER[0]))
         shell = machines.shell
         assert shell is not None
         measure = Measure(
