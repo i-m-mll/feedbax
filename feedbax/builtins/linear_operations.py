@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from functools import partial
+from math import prod
 from typing import Annotated
 
 import jax
@@ -18,7 +18,7 @@ from feedbax.analysis.linear_dataset import (
     equilibrium_linearization_dataset, trajectory_linearization_dataset,
 )
 from feedbax.analysis.operation_inputs import SampledTask, verify_dataset
-from feedbax.analysis.operations import DatasetOutput, operation
+from feedbax.analysis.operations import DatasetCall, DatasetOutput, operation
 from feedbax.builtins.dynamics_operations import FIXED_POINTS
 from feedbax.compiler.model_signals import ResolvedSignalLeaf
 from feedbax.contracts.base import StrictModel
@@ -32,8 +32,10 @@ from feedbax.contracts.retained_state import STATE_FIELD, state_component_indice
 from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_execution import trial_model_key
 from feedbax.execution.trial_resolution import PreparedTrialExecution
+from feedbax.progress import track
 from feedbax.linear import (
-    Linearization, LinearNoise, LinearOutput, equilibrium_samples, linearize_equilibria, linearize_trajectories,
+    Linearization, LinearNoise, LinearOutput, Trajectories, equilibrium_samples, linearize_equilibria,
+    linearize_trajectories,
 )
 from feedbax.runtime.graph import Graph
 from feedbax.tasks.document import PendingTrial
@@ -148,20 +150,23 @@ class PeakGainParameters(StrictModel):
     max_iterations: int = Field(default=100, strict=True, ge=1)
 
 
-def _trial_linearizations(
+def _trajectories(
     task: SampledTask[PreparedTrialExecution], params: _TrialLinearizationParameters, *, about: int | None = None,
-) -> Iterator[Linearization]:
+) -> Trajectories:
     if isinstance(task.trials, PendingTrial):
         raise ValueError("Linearization needs materialized, model-independent Task members.")
     trials = (jax.tree.map(lambda value: value[index], task.trials) for index in range(len(task.ids)))
-    results = linearize_trajectories(
+    return linearize_trajectories(
         task.prepared, trials, map(trial_model_key, task.keys),
         inputs=params.inputs, outputs=params.outputs, openings=params.openings, about=about,
         noise=params.noise, hold=params.hold,
     )
-    for member, result in zip(task.ids, results, strict=True):
+
+
+def _accepted(task: SampledTask, members: range, results: Iterator) -> Iterator[Linearization]:
+    for member, result in zip(members, results, strict=True):
         if isinstance(result, tuple):
-            raise ValueError(f"Task member {member!r} was refused. {result[0].reason}")
+            raise ValueError(f"Task member {task.ids[member]!r} was refused. {result[0].reason}")
         yield result
 
 
@@ -178,13 +183,17 @@ def linearize(
     model: Annotated[Graph, _TRAJECTORY_MODEL],
     task: Annotated[SampledTask[PreparedTrialExecution], _TRAJECTORY_TASK],
     params: LinearizeParameters,
-) -> Annotated[Dataset, DatasetOutput(
+) -> Annotated[DatasetCall, DatasetOutput(
     "linearisation", TRAJECTORY_LINEARIZATION, label="Linearization", carries="task",
     member_dimension="member", model_state_dimension="state",
 )]:
     """Linearize the Model along each Task member. The Objective output measures its quadratic loss change."""
     assert task.prepared.executable.graph is model
-    return trajectory_linearization_dataset(tuple(_trial_linearizations(task, params, about=params.about)))
+    trajectories = _trajectories(task, params, about=params.about)
+    members = range(len(task.ids))
+    return DatasetCall(trajectories.call(), lambda outputs, _: trajectory_linearization_dataset(
+        tuple(_accepted(task, members, trajectories.results(outputs, members))),
+    ))
 
 
 @operation(settings=LinearizeFixedPointsParameters, label="Linearize at fixed points", numerical=_CPU, signal_predicates=_LINEAR_SIGNALS)
@@ -300,7 +309,7 @@ def induced_gain(
     """Find the input that maximizes output energy over the selected trial steps from zero initial state."""
     shape, rows = _gain_rows(linearisation)
     has_steps = "step" in linearisation.descriptor.dimensions
-    records = [_induced_record(matrices, params, has_steps=has_steps) for matrices in rows]
+    records = [_induced_record(matrices, params, has_steps=has_steps) for matrices in track(rows, prod(shape))]
     return _product(_GAIN.for_dimensions(linearisation.descriptor.dimensions), _stack_gain(shape, records))
 
 
@@ -316,17 +325,25 @@ def trial_gain(
     model: Annotated[Graph, _TRAJECTORY_MODEL],
     task: Annotated[SampledTask[PreparedTrialExecution], _TRAJECTORY_TASK],
     params: TrialGainParameters,
-) -> Annotated[Dataset, DatasetOutput("gain", _TRIAL_GAIN, label="Induced gain", carries="task", member_dimension="member")]:
-    """Find the induced gain on each Task member, without retaining its matrices."""
+) -> Annotated[DatasetCall, DatasetOutput(
+    "gain", _TRIAL_GAIN, label="Induced gain", carries="task", member_dimension="member",
+)]:
+    """Find the induced gain on each Task member as its block of members finishes, without keeping its matrices."""
     assert task.prepared.executable.graph is model
-    linearizations = _trial_linearizations(task, params)
-    first = next(linearizations)
-    coordinates = {"step": np.asarray(first.steps), "input": np.asarray(first.input_coordinates, dtype=str)}
-    record = partial(_trial_gain_record, params=params)
-    records = [record(first)]
-    del first
-    records.extend(map(record, linearizations))
-    return _product(_TRIAL_GAIN, _stack_gain((len(task.ids),), records), new_coordinates=coordinates)
+    records: dict[int, dict] = {}
+    coordinates: dict[str, np.ndarray] = {}
+
+    def receive(members: range, results: Iterator) -> None:
+        for member, result in zip(members, _accepted(task, members, results), strict=True):
+            coordinates.setdefault("step", np.asarray(result.steps))
+            coordinates.setdefault("input", np.asarray(result.input_coordinates, dtype=str))
+            records[member] = _trial_gain_record(result, params)
+
+    def finish(_outputs, _reductions) -> Dataset:
+        ordered = [records[member] for member in range(len(task.ids))]
+        return _product(_TRIAL_GAIN, _stack_gain((len(task.ids),), ordered), new_coordinates=coordinates)
+
+    return DatasetCall(_trajectories(task, params).call(stream=receive), finish)
 
 
 @operation(settings=PeakGainParameters, label="Peak gain", numerical=_CPU)
@@ -336,7 +353,7 @@ def peak_gain(
     """Find the gain and input phasor at the peak frequency of a frozen or time-invariant Model."""
     shape, rows = _gain_rows(linearisation)
     records = []
-    for matrices in rows:
+    for matrices in track(rows, prod(shape)):
         if not all(np.isfinite(matrix).all() for matrix in matrices):
             records.append({
                 "gamma": np.nan, "upper": np.nan, "frequency": np.nan,

@@ -259,7 +259,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     last_live = live[-1]["data"]
     losses = np.asarray(last_live["metrics"]["losses"])
     assert losses.shape == (_REPLICATES, 2)
-    np.testing.assert_array_equal(losses, uninterrupted_metrics[("losses",)][last_live["completed_updates"] - 1])
+    np.testing.assert_array_equal(losses, uninterrupted_metrics[("losses",)][last_live["completed"] - 1])
     assert np.any(losses[:, 1] > losses[:, 0])
     terminal = next(event for event in events if event["job_id"] == attempt.job_id and event["kind"] == "terminal")
     assert live[-1]["cursor"] < terminal["cursor"]

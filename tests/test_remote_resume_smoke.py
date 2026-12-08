@@ -328,7 +328,7 @@ class Sim(Studio):
                 job = f"{project}-{sum(train['project_id'] == project for train in self.trains.values()) + 1}"
                 self.trains[job] = {
                     "job_id": job, "project_id": project, "kind": "train", "continues": continues, "status": "running",
-                    "can_resume": False, "progress": {"completed_updates": origin, "total_updates": TOTAL}, "session": session,
+                    "can_resume": False, "progress": {"fraction": origin / TOTAL, "completed": origin, "total": TOTAL}, "session": session,
                 }
                 self.kept[job] = []
             self.listed[session] = machine
@@ -344,8 +344,8 @@ class Sim(Studio):
                     continue
                 if project in self.stalled:
                     continue
-                progress = job["progress"]["completed_updates"] + INTERVAL
-                job["progress"] = {"completed_updates": progress, "total_updates": TOTAL}
+                progress = job["progress"]["completed"] + INTERVAL
+                job["progress"] = {"fraction": progress / TOTAL, "completed": progress, "total": TOTAL}
                 self.published.setdefault(job["job_id"], {})[progress] = time.time() - self.observed_after
                 self.kept[job["job_id"]].append(progress - INTERVAL if job["job_id"] in self.lagging else progress)
                 if progress == TOTAL:
@@ -357,7 +357,7 @@ class Sim(Studio):
             here = f"{project}-here"
             self.trains[here] = {
                 "job_id": here, "project_id": project, "kind": "train", "continues": job_id, "status": "succeeded",
-                "progress": {"completed_updates": TOTAL, "total_updates": TOTAL}, "session": None,
+                "progress": {"fraction": 1, "completed": TOTAL, "total": TOTAL}, "session": None,
             }
             self.kept[here] = list(range(max(self.kept[job_id]) + INTERVAL, TOTAL + 1, INTERVAL))
             return here

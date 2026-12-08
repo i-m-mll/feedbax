@@ -285,6 +285,8 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
 
     with delivering(host_delivery):
         assert main([]) == 1
-    error = json.loads(log.read_text())["data"]["error"]
+    (error,) = [
+        event["data"]["error"] for event in map(json.loads, log.read_text().splitlines()) if event["kind"] == "result"
+    ]
     assert error["code"] == "omitted_dataset_field"
     assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))

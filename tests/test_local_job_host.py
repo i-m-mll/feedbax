@@ -973,7 +973,7 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
     assert listed.status_code == 200, listed.text
     (shown,) = [job for job in listed.json()["jobs"] if job["job_id"] == continued]
     assert shown["status"] == "succeeded" and not shown["can_resume"]
-    assert shown["progress"]["completed_updates"] == shown["progress"]["total_updates"] == 2
+    assert shown["progress"]["completed"] == shown["progress"]["total"] == 2
     assert not any(
         event["kind"] in {"dependency_bound", "dependency_rejected"}
         or {"completion", "completion_error"} & event["data"].keys()

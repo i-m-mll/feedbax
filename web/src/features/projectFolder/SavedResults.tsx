@@ -16,7 +16,7 @@ function ResultDetail({ name, result }: { name: 'currentResult' | 'previousResul
   return <section aria-label={studioName(name)} className="min-w-0">
     <h3 className="font-medium"><StudioName id={name} /></h3>
     {result.progress && <dl className="space-y-1">
-      <div><dt><StudioName id="updates" /></dt><dd>{result.progress.completed_updates}</dd></div>
+      <div><dt><StudioName id="updates" /></dt><dd>{result.progress.completed}</dd></div>
     </dl>}
     <Button onClick={async () => {
       setCopyError(false);

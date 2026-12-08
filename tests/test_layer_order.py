@@ -24,8 +24,11 @@ LAYERS: tuple[tuple[str, ...], ...] = (
         # The Host bootstrap loads these from the installed files without the rest of Feedbax.
         "feedbax.host.delivery", "feedbax.host.io", "feedbax.host.jax_cache", "feedbax.host.launcher", "feedbax.host.process",
         "feedbax.host.protocol", "feedbax.host.python", "feedbax.host.source_roster", "feedbax.host.watchdog",
+        # Any computation reports its progress and claims its memory, which read only the delivery.
+        "feedbax.host.progress", "feedbax.progress", "feedbax.host.memory",
     ),
     ("feedbax.contracts",),
+    ("feedbax.mapped_call",),
     ("feedbax.examples",),
     ("feedbax.runtime.timing",),
     ("feedbax.expression_builtins",),

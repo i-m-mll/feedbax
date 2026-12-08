@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.effective_success import read_success_object
 from feedbax.contracts.live_evaluate import (
-    LiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage, rollout_slot,
+    LiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage,
 )
 from feedbax.persistence.content_retention import require_active_root
 from feedbax.persistence.evidence import StagedEvidenceMissing, read_execution_evidence, read_result_evidence, read_staged_evidence
@@ -46,8 +46,8 @@ def read_live_evaluation_evidence(
         ):
             raise
         evidence = read_execution_evidence(store, result.evidence)
-    slots = tuple(rollout_slot(result.member.coordinate, replica) for replica in result.member.replica_ids or ("0",))
+    covered = ((result.member.coordinate, len(result.member.replica_ids) or 1, len(result.member.trials)),)
     if evidence.attempt != point.evaluation_job_id or result.member.coordinate != point.checkpoint.completed_updates:
         raise ValueError("Live Evaluate evidence differs from its scored checkpoint and replica slots")
-    require_evaluation_coverage(evidence.trace.computation or evidence.trace.computation_unavailable, slots)
+    require_evaluation_coverage(evidence.trace.computation or evidence.trace.computation_unavailable, covered)
     return evidence

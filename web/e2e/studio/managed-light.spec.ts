@@ -172,7 +172,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     expect(condition.result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(condition.result?.checkpoint_source).toMatchObject({
       job_id: training.result!.job_id, request_id: training.request_id,
-      completed_updates: training.result!.progress!.completed_updates,
+      completed_updates: training.result!.progress!.completed,
     });
   }
   const sources = paired ? settledEvaluate : [settledEvaluate.find(({ key }) => key.row === 'mass=heavy')!];

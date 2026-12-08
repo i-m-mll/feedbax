@@ -19,19 +19,19 @@ it('keeps loss intervals and held-out objectives across repeated checkpoint resu
   }
   function interval(attempt: typeof first | typeof resumed, start: number, end: number, mean: number, last: number) {
     progress(attempt, {
-      completed_updates: end, metrics: { train_loss: last },
+      completed: end, metrics: { train_loss: last },
       metric_interval: {
         start_exclusive: start, end_inclusive: end,
         series: [{ path: ['train_loss'], label: 'Fixture loss', reduction: { count: end - start, mean, last, min: last, max: 2 * mean - last } }],
       },
     });
   }
-  progress(first, { completed_updates: 90, metrics: {} });
+  progress(first, { completed: 90, metrics: {} });
   interval(first, 90, 96, 8, 7);
   interval(first, 96, 100, 6, 5);
-  progress(resumed, { completed_updates: 100, metrics: { train_loss: 5 } });
+  progress(resumed, { completed: 100, metrics: { train_loss: 5 } });
   interval(resumed, 100, 112, 4, 3);
-  progress(latest, { completed_updates: 112, metrics: { train_loss: 3 } });
+  progress(latest, { completed: 112, metrics: { train_loss: 3 } });
   interval(latest, 112, 116, 2, 1);
 
   const history = studioRunHistory(latest, attempts, events);
@@ -74,13 +74,13 @@ it('reads every metric a method names, a vector metric as one series per element
   const reduction = (value: number) => ({ count: 2, mean: value, min: value - 1, max: value + 1, last: value });
   events.push({
     cursor: 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: attempt.job_id,
-    data: { completed_updates: 0, metrics: {} },
+    data: { completed: 0, metrics: {} },
   });
   for (const [start, end] of [[0, 2], [2, 4], [4, 6]]) {
     events.push({
       cursor: events.length + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: attempt.job_id,
       data: {
-        completed_updates: end, metrics: { price: end, losses: [end, -end] },
+        completed: end, metrics: { price: end, losses: [end, -end] },
         metric_interval: {
           start_exclusive: start, end_inclusive: end,
           series: [
@@ -107,7 +107,7 @@ it('plots a retained attempt and the live attempt it resumes from as one metric'
   const events: StudioJobEvent[] = progress.map(([jobId, end, start], index) => ({
     cursor: index + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: jobId,
     data: {
-      completed_updates: end, metrics: {},
+      completed: end, metrics: {},
       ...start !== null && { metric_interval: {
         start_exclusive: start, end_inclusive: end,
         series: [{ path: ['terms', 'effort'], label: 'Fixture effort', reduction: { count: end - start, mean: 9, min: 8, max: 10, last: 8 } }],

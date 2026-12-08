@@ -55,6 +55,21 @@ class HostRuntime(TargetModel):
     devices: tuple[str, ...]
 
 
+class RunMemory(TargetModel):
+    """The bytes runs on This Mac may use together, with the default and the machine's memory."""
+
+    limit: int = Field(gt=0, strict=True)
+    default: int = Field(gt=0, strict=True)
+    """Half the machine's memory."""
+    total: int = Field(gt=0, strict=True)
+
+
+class RunMemoryChange(TargetModel):
+    """A new limit in bytes, or None for the default."""
+
+    limit: int | None = Field(gt=0, strict=True)
+
+
 class LocalTargetProfile(TargetModel):
     kind: Literal["local"]
     id: Literal["local"]

@@ -381,7 +381,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function exportModel(run: PlanRunView) {
     const row = shown?.rows.find(({ key }) => savedRunId(key) === run.id);
     const result = row?.result;
-    const updates = result?.progress?.completed_updates;
+    const updates = result?.progress?.completed;
     return bindStudioCommand('export', () => {
       if (!row || !result || !updates) return;
       void perform(async (current) => {

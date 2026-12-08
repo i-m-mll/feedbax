@@ -1,5 +1,5 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
-import { runPython } from './fixtures/python';
+import { hostCommand } from './fixtures/host';
 import { type APIRequestContext, type Page } from '@playwright/test';
 import type {
   StudioActivityJob,
@@ -11,20 +11,6 @@ import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from '
 import { metricPlot } from './fixtures/metricPlot';
 
 const rates = ['0.0003', '0.0004', '0.0005', '0.0006', '0.0007', '0.0008'];
-
-async function hostCommand(home: string, command: string, ...args: string[]): Promise<string> {
-  const stdout = await runPython({ code: `
-from pathlib import Path
-import sys
-from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient
-
-paths = AppPaths.resolve(instance_root=Path(sys.argv[1]))
-host = HostClient(paths.host, interpreter=None)
-${command}
-` }, [home, ...args]);
-  return stdout.trim();
-}
 
 /** The run's row label: Activity records a run as `<step> · <row label>`, and its step's Runs table names it by the row. */
 function rowLabel(job: { label: string; stage_id: string }) {
@@ -89,6 +75,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     await expect(row(page, first).getByRole('progressbar')).toHaveAttribute('value', /[1-9]/, {
       timeout: jobTimeout,
     });
+    await expect(row(page, first).getByLabel('Remaining', { exact: true })).toBeVisible({ timeout: jobTimeout });
 
     await expect.poll(() => observer.subscriptions().map((stream) => stream.projects)).toEqual([[projectId]]);
     const streamed = () => observer.subscriptions().map(({ projects }) => [...projects].sort());
@@ -123,7 +110,7 @@ test('shares live Jobs across windows and observes the four-slot queue', { tag: 
     await expect(resume).toBeEnabled({ timeout: jobTimeout });
     const stopped = (await jobs()).find((job) => job.job_id === first.job_id);
     expect(stopped).toMatchObject({ status: 'stopped', can_resume: true });
-    expect(stopped?.progress?.completed_updates).toBeGreaterThan(0);
+    expect(stopped?.progress?.completed).toBeGreaterThan(0);
     await page.close();
     await expect.poll(streamed).toEqual(established);
 
@@ -183,8 +170,8 @@ raise TimeoutError("No isolated sibling published a checkpoint")
     await expect(secondAttempt(interrupted.job_id).getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
     await expect.poll(async () => {
       const current = await jobs();
-      return current.find((job) => job.job_id === attempt.job_id)?.progress?.completed_updates ?? 0;
-    }, { timeout: jobTimeout }).toBeGreaterThan(stopped!.progress!.completed_updates);
+      return current.find((job) => job.job_id === attempt.job_id)?.progress?.completed ?? 0;
+    }, { timeout: jobTimeout }).toBeGreaterThan(stopped!.progress!.completed);
     await expect(row(second, first).getByRole('progressbar')).toHaveAttribute('value', /[1-9]/);
     const after = await jobs();
     expect(after.find((job) => job.job_id === first.job_id)?.outcome).toEqual(stopped?.outcome);

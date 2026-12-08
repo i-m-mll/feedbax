@@ -89,6 +89,7 @@ def scan_rollout(
     state_filter: PyTree[bool] = True,
     streaming_loss_fn: Optional[Callable] = None,
     finish_outputs: Callable[[PyTree, PyTree], PyTree] | None = None,
+    progress: bool = False,
 ) -> tuple[PyTree, State, PyTree | None]:
     """Scan ``step_fn`` over ``n_steps`` timesteps.
 
@@ -113,6 +114,7 @@ def scan_rollout(
             advertising ``streaming_order > 0`` is passed a rolling state
             window instead of a single state view.
         finish_outputs: Optionally combine stacked outputs and the final per-step carry.
+        progress: Report the steps done through ``feedbax.progress.step``.
 
     Returns:
         ``(outputs, final_state, aux)``, where ``aux`` is the accumulated
@@ -120,6 +122,12 @@ def scan_rollout(
     """
     def finish(outputs, carry):
         return outputs if finish_outputs is None else finish_outputs(outputs, carry)
+
+    def report(t):
+        if progress:
+            from feedbax.progress import step
+
+            step(t, n_steps)
 
     # --- streaming-loss path: accumulate scalar, skip history storage ---
     if streaming_loss_fn is not None:
@@ -134,6 +142,7 @@ def scan_rollout(
             (step_input, step_key), t = args
 
             outputs, state, step_carry = step_fn(step_input, state, step_carry, step_key, t)
+            report(t)
 
             state_view = state_view_fn(state, step_carry)
             loss_input = state_view
@@ -165,6 +174,7 @@ def scan_rollout(
         (step_input, step_key), t = args
 
         outputs, state, step_carry = step_fn(step_input, state, step_carry, step_key, t)
+        report(t)
 
         if save_history:
             state_view = state_view_fn(state, step_carry)

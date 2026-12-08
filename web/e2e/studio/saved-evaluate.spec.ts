@@ -124,7 +124,7 @@ test('authors Evaluate conditions from one authenticated Train checkpoint', { ta
     expect(result?.receipt.manifest_sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result?.checkpoint_source).toMatchObject({
       job_id: trained.result!.job_id, request_id: trained.request_id,
-      completed_updates: trained.result!.progress!.completed_updates,
+      completed_updates: trained.result!.progress!.completed,
     });
   }
   expect(completed[0].result?.checkpoint_source).toEqual(completed[1].result?.checkpoint_source);

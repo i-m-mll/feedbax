@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated
 
+import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from pydantic import BaseModel, Field
 
 from feedbax.analysis.fp_finder import FixedPointFinder, fp_adam_optimizer
 from feedbax.analysis.operation_inputs import OperationParametersInvalid, SampledTask, dataset_port
-from feedbax.analysis.operations import DatasetOutput, operation
+from feedbax.analysis.operations import DatasetCall, DatasetOutput, operation
 from feedbax.contracts.base import StrictModel, ValidationFailure
 from feedbax.contracts.dataset import FieldDescriptor, REPLICATE_DIM, replica_coordinate
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort, carried_coordinates
@@ -23,11 +25,13 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.pca import PCACentering, PCANormalization, fit_pca_samples
 from feedbax.linear import equilibrium_samples
+from feedbax.mapped_call import Along, MappedCall
 from feedbax.runtime.graph import Graph
 from feedbax.runtime.raw_state import flatten_step_state, step_state_components
 
 
 _CPU = JaxOperation(backend="cpu", floating_point_bits=32)
+CONDITION = "condition"
 _ROLLOUT_AXES = ("checkpoint", "update", "condition", "trial", "state_time")
 _PCA_INPUT = DatasetInputPort(
     label="States", schema_ids=(RAW_STATES_SCHEMA,), takes="one", selected_variables={"state": FieldDescriptor(dims=())},
@@ -173,16 +177,17 @@ def fixed_points(
     model: Annotated[Graph, ModelPort(label="Model", selectors={"held_states": "model_states"})],
     task: Annotated[SampledTask[PreparedTrialExecution], TaskPort(label="Task", seed_parameter="seed")],
     params: FixedPointParameters,
-) -> Annotated[Dataset, DatasetOutput(
+) -> Annotated[DatasetCall, DatasetOutput(
     "roots", FIXED_POINTS, label="Fixed points", carries="task",
     member_dimension="condition", model_state_dimension="state_component",
 )]:
-    """Find equilibria of the noiseless Model Step with Task inputs held at one transition."""
+    """Find equilibria of the noiseless Model Step with Task inputs held at one transition, as one mapped call over
+    the conditions."""
     prepared = task.prepared
     assert prepared.executable.graph is model
     graph, samples = equilibrium_samples(prepared, params.transition, task.ids, task.trials, task.keys)
     authored = prepared.executable.resolved.graph
-    layout, capture, restore, _ = flatten_step_state(graph, authored, samples[0].state, samples[0].carry)
+    layout, capture, _, _ = flatten_step_state(graph, authored, samples[0].state, samples[0].carry)
     candidates = jnp.stack([capture(sample.state, sample.carry) for sample in samples])
     if not candidates.shape[-1]:
         raise ValueError("Fixed points require a nonempty floating-point Model Step state.")
@@ -190,25 +195,41 @@ def fixed_points(
     free = state_component_indices(components, params.held_states, excluding=True)
     if not free:
         raise ValueError("At least one Model state must be free.")
-    free_coordinates = jnp.asarray(free) if params.held_states else None
-    finder = FixedPointFinder(fp_adam_optimizer(), enable_log=False)
-    fits = []
-    for sample in samples:
+    free_coordinates = np.asarray(free) if params.held_states else None
+    dynamic, static = eqx.partition(graph, eqx.is_array)
+
+    def solve(element):
+        graph = eqx.combine(element["graph"], static)
+        state, carry, inputs, key = element["condition"]
+        _, capture, restore, _ = flatten_step_state(graph, authored, state, carry)
+
         def advance(vector):
-            current, recurrent = restore(sample.state, sample.carry, vector)
-            _, after, recurrent = graph.step(sample.inputs, current, recurrent, key=sample.key, t=params.transition)
+            current, recurrent = restore(state, carry, vector)
+            _, after, recurrent = graph.step(inputs, current, recurrent, key=key, t=params.transition)
             return capture(after, recurrent)
 
-        fits.append(finder.find_and_filter(
-            advance, candidates, n_batches=params.max_updates,
+        fit = FixedPointFinder(fp_adam_optimizer(), enable_log=False).find_and_filter(
+            advance, element["candidates"], n_batches=params.max_updates,
             loss_tol=jnp.asarray(params.loss_tolerance, dtype=candidates.dtype),
-            unique_tol=params.merge_tolerance, key=sample.key, free_coordinates=free_coordinates,
-        ))
+            unique_tol=params.merge_tolerance, key=key,
+            free_coordinates=None if free_coordinates is None else jnp.asarray(free_coordinates),
+        )
+        return {"points": fit.fps, "losses": fit.losses, "accepted": fit.masks["meets_all_criteria"]}
 
-    points = jnp.stack([fit.fps for fit in fits])
-    losses = jnp.stack([fit.losses for fit in fits])
+    conditions = jax.tree.map(
+        lambda *values: Along(jnp.stack(values), (CONDITION,)),
+        *((sample.state, sample.carry, sample.inputs, sample.key) for sample in samples),
+    )
+    call = MappedCall(
+        fn=solve, inputs={"graph": dynamic, "condition": conditions, "candidates": candidates},
+        dimensions=(CONDITION,), blocking=(CONDITION,),
+    )
+    return DatasetCall(call, lambda outputs, _: _fixed_point_dataset(outputs, len(samples), components, params))
+
+
+def _fixed_point_dataset(outputs, count: int, components, params: FixedPointParameters) -> Dataset:
+    points, losses, accepted = (jnp.asarray(outputs[name]) for name in ("points", "losses", "accepted"))
     finite = jnp.isfinite(losses) & jnp.all(jnp.isfinite(points), axis=-1)
-    accepted = jnp.stack([fit.masks["meets_all_criteria"] for fit in fits])
     arrays = {
         "fixed_points": jnp.where(finite[..., None], points, 0),
         "residual": jnp.where(finite, losses, 0),
@@ -219,7 +240,7 @@ def fixed_points(
     return Dataset.from_arrays(
         {name: Variable.from_field(arrays[name], out, out.dims) for name, out in FIXED_POINTS.variables.items()},
         coords={
-            "candidate": Variable.from_field(np.arange(len(samples)), FIXED_POINTS.coordinates["candidate"], ("candidate",)),
+            "candidate": Variable.from_field(np.arange(count), FIXED_POINTS.coordinates["candidate"], ("candidate",)),
             "state_component": Variable.from_field(
                 np.arange(len(components)), FIXED_POINTS.coordinates["state_component"], ("state_component",),
             ),

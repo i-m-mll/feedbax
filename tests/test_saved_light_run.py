@@ -1182,7 +1182,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
     with pytest.raises(HostError) as error:
         host.checkpoint_for_export(
             job_id=by_kind["train"]["id"], project=project_id, manifest_root=str(root),
-            update=by_kind["train"]["progress"]["completed_updates"],
+            update=by_kind["train"]["progress"]["completed"],
         )
     assert error.value.code == "checkpoint_unavailable"
 

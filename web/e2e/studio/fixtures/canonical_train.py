@@ -390,7 +390,7 @@ def observe_history(home: Path, project: str, revision: str):
         assert completion["receipt"] == result.receipt.model_dump(mode="json")
         output[role] = result.model_dump(mode="json")
         assert job["continues"] is None and result.progress is not None
-        assert completion["checkpoint"]["completed_updates"] == result.progress.completed_updates
+        assert completion["checkpoint"]["completed_updates"] == result.progress.completed
     ref = view.jobs.plan_ref
     assert ref is not None
     store = ImmutableArtifactBlobProvider(view.settled.store_path)

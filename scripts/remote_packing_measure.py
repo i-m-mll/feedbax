@@ -456,7 +456,7 @@ class Measure:
         failed = {failure.job_id for failure in self.failures}
         for job_id, job in runs.items():
             if job["status"] == "running" and job.get("progress"):
-                self._last_update[job_id] = job["progress"]["completed_updates"]
+                self._last_update[job_id] = job["progress"]["completed"]
             if job_id not in stopped and job_id not in failed and job["status"] in TERMINAL:
                 failure = RunFailure(
                     job_id, seed_label(job), self._last_update.get(job_id), time.strftime("%H:%M:%S"), error_line(job),
@@ -476,7 +476,7 @@ class Measure:
     @staticmethod
     def _progress(runs: Mapping[str, dict]) -> dict[str, int]:
         return {
-            job_id: job["progress"]["completed_updates"] for job_id, job in runs.items()
+            job_id: job["progress"]["completed"] for job_id, job in runs.items()
             if job["status"] == "running" and job.get("progress")
         }
 

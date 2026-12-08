@@ -14,7 +14,7 @@ vi.mock('@/hooks/useStudioJobs', () => ({
   useStudioJobConnection: () => 'connected',
   useTrainMetricHistories: () => ({ retained: new Map(), error: undefined, retry: vi.fn() }),
   useStudioJobHistory: () => ({
-    data: [{ kind: 'progress', request_id: 'train:source', job_id: 'train', data: { completed_updates: 0, metrics: {} } }],
+    data: [{ kind: 'progress', request_id: 'train:source', job_id: 'train', data: { completed: 0, metrics: {} } }],
     isError: false, isPending: false,
   }),
 }));
@@ -26,7 +26,7 @@ it('updates mounted Train Results in place from live points to their retained at
   const receipt = { manifest_id: 'evaluation', manifest_sha256: digest };
   const attempt: StudioSavedTrainAttempt = {
     job_id: 'train', continues: null, checkpoint_source: null, status: 'running', reason: null,
-    progress: { completed_updates: 2, total_updates: 6 }, successful_receipt: null,
+    progress: { fraction: 1 / 3, completed: 2, total: 6 }, successful_receipt: null,
   };
   const row: StudioSavedTrainRow = {
     key: trainKey, name: 'train', label: 'train', request_id: 'train:source', status: 'running', reason: null, attempts: [attempt],

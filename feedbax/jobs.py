@@ -251,6 +251,7 @@ class PlanJobAttempt:
     reason: str | None
     successful_receipt: JobReceipt | None
     binding_sha256: str | None = None
+    running_since_ms: int | None = None
     continues: str | None = None
     checkpoint_source: StudioTrainCheckpointSource | None = None
     output_size_bytes: int | None = None
@@ -483,15 +484,13 @@ class PlanJobReader:
                 and completion.get("receipt") == receipt.model_dump(mode="json")
                 else None
             )
-            progress = _job_progress(job)
-            status, reason = _job_status(
-                job, progress=progress, receipt_intact=not succeeded or receipt is not None
-            )
+            status, reason = _job_status(job, receipt_intact=not succeeded or receipt is not None)
             if damage is not None:
                 reason = damage
             attempt = PlanJobAttempt(
-                job["id"], status, (job.get("phase") or {}).get("phase"),
-                progress, reason, receipt, binding_sha256,
+                job["id"], status, _job_phase(job),
+                _job_progress(job), reason, receipt, binding_sha256,
+                running_since_ms=_running_since_ms(job),
                 continues=job["continues"],
                 checkpoint_source=checkpoint_source,
                 output_size_bytes=result.states.content.size if result is not None else None,
@@ -1934,7 +1933,7 @@ class JobService(PlanJobReader):
             if event["kind"] != "terminal" or (row := terminal.get(event["job_id"])) is None:
                 continue
             status, _ = _job_status(
-                row, progress=None, receipt_intact=(
+                row, receipt_intact=(
                     row["state"] != "succeeded" or _result_intact(ResultView(Path(row["data"]["manifest_root"])), row)
                 ),
             )
@@ -2838,7 +2837,7 @@ def _retained_plan_attempt(
     success, evaluation = account.success, account.evaluation
     clock = success.continuation.clock if success.continuation is not None else None
     progress = JobProgress(
-        completed_updates=clock.completed_updates, total_updates=clock.completed_updates,
+        fraction=1, completed=clock.completed_updates, total=clock.completed_updates,
     ) if clock is not None else None
     try:
         validity = observer.inspect(view, PublishedSuccess(ref, success)).decision if observer is not None else None
@@ -2931,17 +2930,25 @@ def _train_checkpoint_source(
 
 def _job_progress(job: dict[str, Any]) -> JobProgress | None:
     progress = job.get("progress")
-    return (
-        JobProgress(
-            completed_updates=progress["completed_updates"], total_updates=progress["total_updates"]
-        )
-        if progress is not None else None
-    )
+    return JobProgress.model_validate({
+        name: progress[name] for name in JobProgress.model_fields if name in progress
+    }) if progress is not None else None
 
 
-def _job_status(
-    job: dict[str, Any], *, progress: JobProgress | None, receipt_intact: bool
-) -> tuple[JobStatus, str | None]:
+_RAN_PHASES = frozenset({"running", "finalizing"})
+"""The phases of an attempt that has started its work; before them a running attempt is starting."""
+
+
+def _job_phase(job: dict[str, Any]) -> str | None:
+    return (job.get("phase") or {}).get("phase")
+
+
+def _running_since_ms(job: dict[str, Any]) -> int | None:
+    phase = job.get("phase") or {}
+    return phase.get("at_ms") if job["state"] in _LIVE_STATES and phase.get("phase") == "running" else None
+
+
+def _job_status(job: dict[str, Any], *, receipt_intact: bool) -> tuple[JobStatus, str | None]:
     state = job["state"]
     outcome = job.get("outcome") or {}
     reason = outcome.get("reason") or (outcome.get("error") or {}).get("message")
@@ -2950,9 +2957,7 @@ def _job_status(
     if state == "succeeded" and not receipt_intact:
         label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
         return JobStatus.CORRUPT, f"The {label} receipt is missing or has changed."
-    if state == "assigned" or (state == "running" and kind == "train" and not (
-        progress and progress.completed_updates
-    )):
+    if state == "assigned" or (state == "running" and _job_phase(job) not in _RAN_PHASES):
         return JobStatus.STARTING, reason
     if state == "queued":
         if _is_light_request(job["request"]):
@@ -3025,15 +3030,13 @@ def _project_activity(
     reused_receipt: dict | None = None,
 ) -> StudioActivityJob:
     state = job["state"]
-    phase = (job.get("phase") or {}).get("phase")
     outcome = job.get("outcome")
-    progress = _job_progress(job)
     if state == "reused":
         status = JobStatus.SUCCEEDED if receipt_intact else JobStatus.CORRUPT
         reason = "Reused the retained result." if receipt_intact else "The retained result is unavailable."
         outcome = {"outcome": "succeeded", "receipt": reused_receipt} if receipt_intact else None
     else:
-        status, reason = _job_status(job, progress=progress, receipt_intact=receipt_intact)
+        status, reason = _job_status(job, receipt_intact=receipt_intact)
     resumable = can_resume_job(job)
     if state == "stopping":
         actions = ["force"]
@@ -3048,14 +3051,15 @@ def _project_activity(
         kind=job["request"].partition(":")[0],
         continues=job.get("continues"),
         status=status,
-        phase=phase,
+        phase=_job_phase(job),
         reason=reason,
         can_resume=resumable,
         allowed_actions=actions,
         seen=seen,
         earlier_definition=earlier_definition,
         actor=actor,
-        progress=progress,
+        progress=_job_progress(job),
+        running_since_ms=_running_since_ms(job),
         submitted_at_ms=job["submitted_at_ms"],
         ended_at_ms=job["ended_at_ms"],
         outcome=JobOutcome.model_validate(

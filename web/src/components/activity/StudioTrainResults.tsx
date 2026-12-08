@@ -71,7 +71,7 @@ function projectMetrics(
   const stages: ProjectMetricStage[] = [];
   let offset = 0;
   for (const stage of lineage) {
-    const through = stage.through ?? stage.attempt.progress?.completed_updates ?? 0;
+    const through = stage.through ?? stage.attempt.progress?.completed ?? 0;
     const exactEvents = events.filter(({ request_id }) => request_id === stage.row.request_id);
     const { metrics, stageStart, attemptStarts, attemptCutoffs } = studioRunHistory(stage.attempt, stage.row.attempts, exactEvents, retained);
     const source = stage.attempt.checkpoint_source;
@@ -103,7 +103,7 @@ function resultLineage({ result }: TrainMetricResult, row: StudioSavedTrainRow, 
     successful_receipt?.manifest_id === result.receipt.manifest_id &&
     successful_receipt.manifest_sha256 === result.receipt.manifest_sha256);
   return (exactRow && attempt && result.progress &&
-    checkpointLineage(rows, exactRow, attempt, result.progress.completed_updates)) || null;
+    checkpointLineage(rows, exactRow, attempt, result.progress.completed)) || null;
 }
 
 function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, selection, stepName }: {

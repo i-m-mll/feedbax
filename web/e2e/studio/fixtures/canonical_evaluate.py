@@ -141,6 +141,25 @@ def seed_analyze_objective(home: str, project_id: str):
     return _seed(home, project_id, raw)
 
 
+def seed_analyze_progress(home: str, project_id: str):
+    """The point-mass project with an Analyze step `Roots` that seeks fixed points at every saved update of an
+    eight-update Train, long enough per update to be seen running."""
+    raw = _dynamics_project()
+    config = raw["steps"]["train"]["base"]["inline"]["training_config"]
+    config.update(n_batches=8, checkpoints=[{"every": 1}])
+    analysis = raw["documents"]["dynamics-analysis"]["payload"]
+    analysis.pop("views")
+    analysis["inputs"].pop("states")
+    analysis["operations"] = {"roots": analysis["operations"]["roots"] | {
+        "params": {"loss_tolerance": 1e-30, "max_updates": 10_000},
+    }}
+    del raw["steps"]["rollout"]
+    analyze = raw["steps"]["analyze"]
+    analyze["label"] = "Roots"
+    analyze["inputs"] = {"model": {"step": "train", "checkpoint": [{"every": 1}]}, "task": analyze["inputs"]["task"]}
+    return _seed(home, project_id, raw)
+
+
 def seed_eight_trials(home: str, project_id: str):
     """The evaluation project with a task of eight validation trials, which the baseline records every one of."""
     raw = _evaluation_project()
@@ -511,6 +530,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
 ACTIONS = {
     "seed": HomeSeed(seed),
     "seed-analyze-objective": HomeSeed(seed_analyze_objective),
+    "seed-analyze-progress": HomeSeed(seed_analyze_progress),
     "seed-eight-trials": HomeSeed(seed_eight_trials),
     "seed-stated-objectives": HomeSeed(seed_stated_objectives),
     "seed-own-trials": HomeSeed(seed_own_trials),

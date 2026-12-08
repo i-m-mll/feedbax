@@ -353,7 +353,7 @@ def test_plan_joins_exact_train_attempts_and_receipts_across_reload(inline_host,
         } and row)
         canonical_job, = host.jobs(job_id=attempt_id)
         assert finished.status is JobStatus.SUCCEEDED, (finished, canonical_job)
-        assert finished.progress is not None and finished.progress.completed_updates == 2
+        assert finished.progress is not None and finished.progress.completed == 2
         canonical_outcome = canonical_job["outcome"]
         completion = canonical_outcome["completion"]
         assert completion["request_id"] == request_id

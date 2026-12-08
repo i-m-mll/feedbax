@@ -120,9 +120,9 @@ export function studioRunHistory(
   const byId = new Map(jobs.map((attempt) => [attempt.job_id, attempt]));
   const startByAttempt = new Map<string, number>();
   for (const event of events) {
-    if (event.kind !== 'progress' || typeof event.data.completed_updates !== 'number') continue;
+    if (event.kind !== 'progress' || typeof event.data.completed !== 'number') continue;
     if (!startByAttempt.has(event.job_id)) {
-      startByAttempt.set(event.job_id, event.data.completed_updates);
+      startByAttempt.set(event.job_id, event.data.completed);
     }
   }
   const attemptCutoffs = new Map([[job.job_id, Infinity]]);
@@ -160,7 +160,7 @@ export function studioRunHistory(
     if (cutoff === undefined) continue;
     if (event.kind === 'progress') {
       if (retained.has(event.job_id)) continue;
-      const completed = event.data.completed_updates;
+      const completed = event.data.completed;
       if (typeof completed !== 'number' || completed === startByAttempt.get(event.job_id) || completed > cutoff) {
         continue;
       }

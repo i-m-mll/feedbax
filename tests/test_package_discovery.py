@@ -167,13 +167,19 @@ def _shift_delivery(installed_site, tmp_path, declaration=None):
         )
 
     def publish(provider):
-        result = json.loads(log.read_text())["data"]
+        result = _result(log)
         return publish_light_success(
             delivery.model_dump(mode="json"), "test-attempt", request.id, origins, result["products"],
             provider=provider,
         )
 
     return store, run_worker, publish, log
+
+
+def _result(log):
+    """The worker's result event's data, or None when it appended none."""
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    return next((event["data"] for event in events if event["kind"] == "result"), None)
 
 
 def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_its_provider(
@@ -184,7 +190,7 @@ def test_managed_worker_runs_the_installed_operation_and_the_host_commits_only_i
     store, run_worker, publish, log = _shift_delivery(installed_site, tmp_path)
     worker = run_worker()
     assert worker.returncode == 0, worker.stderr
-    result = json.loads(log.read_text())["data"]
+    result = _result(log)
     assert result["outcome"] == "succeeded"
     with pytest.raises(ValueError):
         publish(result["provider"] | {"version": "9.9.9"})
@@ -212,7 +218,7 @@ def test_a_worker_refuses_a_declaration_that_changed_after_planning(installed_si
     planned = admitted.model_copy(update={"provider": replace(admitted.provider, version="2.7.0")})
     store, run_worker, _, log = _shift_delivery(installed_site, tmp_path, planned)
     assert run_worker().returncode != 0
-    assert not log.read_text(), "the worker computed under a declaration it was not admitted with"
+    assert _result(log) is None, "the worker computed under a declaration it was not admitted with"
 
 
 def test_describe_fails_if_an_installed_package_cannot_import(installed_site, tmp_path):

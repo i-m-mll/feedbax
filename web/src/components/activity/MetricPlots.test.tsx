@@ -53,7 +53,7 @@ it('marks a retained attempt and the live attempt it resumes as separate paths, 
   const events: StudioJobEvent[] = [['first', 0, null], ['first', 2, 0], ['latest', 2, null]].map(([jobId, end, start], index) => ({
     cursor: index + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: jobId as string,
     data: {
-      completed_updates: end as number, metrics: {},
+      completed: end as number, metrics: {},
       ...start !== null && { metric_interval: {
         start_exclusive: start, end_inclusive: end,
         series: [{ path: ['loss'], label: 'Fixture loss', reduction: { count: 2, mean: 9, min: 8, max: 10, last: 8 } }],
@@ -76,7 +76,7 @@ it('plots metrics whose keys join to the same text as two metrics, retained and 
   const events: StudioJobEvent[] = [['first', 0], ['first', 1], ['latest', 1]].map(([jobId, end], index) => ({
     cursor: index + 1, kind: 'progress', project_id: 'project', request_id: 'train', job_id: jobId as string,
     data: {
-      completed_updates: end as number, metrics: {},
+      completed: end as number, metrics: {},
       ...end === 1 && jobId === 'first' && { metric_interval: { start_exclusive: 0, end_inclusive: 1, series: [
         { path: ['diagnostic', 'signal.with.dot'], label: 'Fixture dotted', reduction: reduced(1) },
         { path: ['diagnostic', 'signal', 'with', 'dot'], label: 'Fixture nested', reduction: reduced(2) },

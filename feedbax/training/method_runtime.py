@@ -14,6 +14,7 @@ import jax.random as jr
 import optax
 
 from feedbax.contracts.expression_values import ValueBase
+from feedbax.host.memory import compiled_bytes
 from feedbax.runtime._graph_key_schedule import derive_key
 from feedbax.runtime.graph import Graph
 from feedbax.runtime.parameter_constraints import apply_parameter_constraints
@@ -339,16 +340,27 @@ class TrainingLoop:
     def block_arguments(self, completed: int, limit: int) -> tuple[jax.Array, ...]:
         return jnp.uint32(completed), *self._keys, jnp.uint32(self._sample_at), jnp.uint32(limit)
 
-    def run_block(self, state: TrainingState, *, completed: int, count: int, limit: int | None = None) -> BlockResult:
-        """Run a bounded compiled block and return the contiguous committed prefix."""
-        limit = count if limit is None else limit
-        signature, operands = self._operands(state, completed, count, limit)
+    def _compile(self, state: TrainingState, signature: tuple, operands, count: int) -> jax.stages.Compiled:
         if signature not in self._compiled:
             lowered = self._lower(signature, operands, count)
             if self.observe_lowering is not None:
                 self.observe_lowering(state, operands[1:], count, lowered)
             self._compiled[signature] = lowered.execution.compile()
-        updated, accepted, metrics, witness = self._compiled[signature](*operands)
+        return self._compiled[signature]
+
+    def block_bytes(self, state: TrainingState, *, completed: int, count: int) -> int:
+        """The bytes a block adds when it runs, its outputs and temporaries, compiling it as `run_block` would.
+
+        Its operands are the state the process already holds.
+        """
+        signature, operands = self._operands(state, completed, count, count)
+        return compiled_bytes(self._compile(state, signature, operands, count), arguments=False)
+
+    def run_block(self, state: TrainingState, *, completed: int, count: int, limit: int | None = None) -> BlockResult:
+        """Run a bounded compiled block and return the contiguous committed prefix."""
+        limit = count if limit is None else limit
+        signature, operands = self._operands(state, completed, count, limit)
+        updated, accepted, metrics, witness = self._compile(state, signature, operands, count)(*operands)
         accepted, metrics = jax.device_get((accepted, metrics))
         n = int(accepted)
         updated = eqx.combine(updated, self._static)

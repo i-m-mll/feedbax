@@ -56,7 +56,6 @@ from feedbax.contracts.project_sweep import DEFAULT_SWEEP_ROW
 from feedbax.contracts.expression_text import resolve_expression
 from feedbax.expression_compile import Compiled, Inputs, compile_expression
 from feedbax.contracts.expression_registry import FunctionRegistry
-from feedbax.contracts.rollout import trial_indices
 from feedbax.contracts.trial_bindings import selected_signal_id
 from feedbax.contracts.time_units import length_steps, literal_time
 from feedbax.runtime._graph_key_schedule import map_trial_samples, validation_trial_keys
@@ -118,8 +117,9 @@ class TrialSource(Protocol):
         self, parameters: TaskParameters, run_key: jax.Array, trial_key: jax.Array
     ) -> Trial: ...
     def validation(self, parameters: TaskParameters, key: jax.Array) -> Trial | PendingTrial: ...
-    def evaluation(
-        self, parameters: TaskParameters, key: jax.Array, trial_ids: tuple[str, ...], trial_keys: jax.Array,
+    def evaluation_trial(
+        self, parameters: TaskParameters, key: jax.Array, position: jax.Array, trial_key: jax.Array, *,
+        entry_key: jax.Array | None = None,
     ) -> Trial | PendingTrial: ...
 
 
@@ -451,10 +451,14 @@ class DocumentTask:
         keys = validation_trial_keys(key, len(self.condition_ids) or 1, ids=self.condition_ids)
         return self._sample_rows(self.validation_rows, parameters, key, keys)
 
-    def evaluation(self, parameters, key, trial_ids, trial_keys, *, entry_keys=None) -> Trial | PendingTrial:
-        indices = np.asarray(trial_indices(trial_ids, self.condition_ids), dtype=np.intp)
-        batch = jax.tree.map(lambda column: column[indices], self.validation_rows)
-        return self._sample_rows(batch, parameters, key, trial_keys, entry_keys=entry_keys)
+    def evaluation_trial(self, parameters, key, position, trial_key, *, entry_key=None) -> Trial | PendingTrial:
+        """The trial of the condition at `position` in `condition_ids`, which may be traced."""
+        row = jax.tree.map(lambda column: jnp.asarray(column)[position], self.validation_rows)
+        if entry_key is not None:
+            return self.sample(row._replace(fields=parameters.fields), key, trial_key, entry_key=entry_key)
+        if not row.variables and not row.epoch_steps:
+            return self.sample(parameters, key, trial_key)
+        return self.sample(row._replace(fields=parameters.fields), key, trial_key)
 
     def _sample_rows(self, batch, parameters, key, trial_keys, *, entry_keys=None) -> Trial | PendingTrial:
         if entry_keys is not None:
