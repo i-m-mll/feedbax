@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -147,12 +148,7 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
         raise StudioFailed(f"{workdir} holds something other than a copy of {top.name}.")
     workdir.mkdir(parents=True, exist_ok=True)
     _git(workdir, "clone", "--quiet", str(top), str(clone))
-    pyproject = clone / "pyproject.toml"
-    sources = tomllib.loads(pyproject.read_text())["tool"]["uv"]["sources"]["feedbax"]
-    (locked,) = [source["rev"] for source in sources if source.get("group") == "remote"]
-    if locked != feedbax:
-        pyproject.write_text(pyproject.read_text().replace(f'rev = "{locked}"', f'rev = "{feedbax}"'))
-        subprocess.run(["uv", "lock", "--quiet"], cwd=clone, check=True, timeout=300)
+    _lock_feedbax(clone / "pyproject.toml", feedbax)
     for path in (folder / "steps").glob("*.json"):
         document = json.loads(path.read_text())
         if path.stem == step:
@@ -165,6 +161,26 @@ def copy_subject(project: Path, workdir: Path, step: str, runs: int, feedbax: st
     _git(clone, "add", "--all")
     _git(clone, "commit", "--quiet", "--message", _copy_message(step, runs, feedbax))
     return folder
+
+
+def _lock_feedbax(pyproject: Path, feedbax: str) -> None:
+    """Source Feedbax for every group from the Git source of the ``remote`` group, at ``feedbax``, and relock.
+
+    A machine syncs with ``--locked``, which reads the metadata of every source the lock names, including a path
+    source of a group it does not install; a checkout on this Mac is absent there, so the copy names none."""
+    text = pyproject.read_text()
+    sources = tomllib.loads(text)["tool"]["uv"]["sources"]["feedbax"]
+    (git,) = [source["git"] for source in sources if source.get("group") == "remote"]
+    written = re.search(r"^feedbax = \[\n(?:    \{.*\},\n)+\]\n", text, flags=re.MULTILINE)
+    if written is None:
+        raise StudioFailed(f"{pyproject} lists its Feedbax sources in a form this script does not rewrite.")
+    pyproject.write_text(text.replace(written.group(0), f'feedbax = {{ git = "{git}", rev = "{feedbax}" }}\n'))
+    subprocess.run(["uv", "lock", "--quiet"], cwd=pyproject.parent, check=True, timeout=300)
+    # Studio's service builds Feedbax from Git without this shell's PATH, where Git cannot reach git-lfs for
+    # Feedbax's submodule; syncing here builds it into uv's cache first ([issue:0db40e1]).
+    subprocess.run(["uv", "sync", "--locked", "--quiet"], cwd=pyproject.parent, check=True, timeout=600)
+    if "editable+" in (lock := (pyproject.parent / "uv.lock").read_text()) or 'path = "' in lock:
+        raise StudioFailed(f"{pyproject.parent / 'uv.lock'} still names a path source.")
 
 
 def _copy_message(step: str, runs: int, feedbax: str) -> str:
@@ -183,6 +199,8 @@ def _reusable(clone: Path, folder: Path, top: Path, step: str, runs: int, feedba
         json.loads((top / folder.relative_to(clone) / "steps" / f"{step}.json").read_text()),
         runs=runs, updates=UNREACHABLE_UPDATES, every=SPARSE_CHECKPOINTS,
     )
+    if "editable+" in (clone / "uv.lock").read_text():
+        raise StudioFailed(f"The copy at {clone} locks Feedbax from a path, which a machine cannot sync.")
     if json.loads((folder / "steps" / f"{step}.json").read_text()) != expected:
         raise StudioFailed(f"The copy at {clone} was made by another version of this script.")
 
