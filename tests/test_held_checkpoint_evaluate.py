@@ -21,6 +21,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import read_text_project_snapshot
 from feedbax.host import HostClient
 from feedbax.host.current_checkpoints import CurrentCheckpoints
+from feedbax.host.plan_history import plan_run_key
 from feedbax.host.store import Store
 from feedbax.jobs import JobService, take_custody
 from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
@@ -507,3 +508,59 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
 
         validity = service.read("continued", revision=plan.revision).evaluations[by_step["held"].key].result.validity
         assert validity.state == "current"
+
+
+
+@pytest.mark.real_process("A Train that succeeded on another Host is collected here and evaluated by a Run that includes it.")
+def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    registries = new_application_registry_bundle()
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
+    folders = ProjectFolderService(tmp_path / "projects")
+    project = "collected"
+    _save_project(folders, project, Project.model_validate(document_project(authored_documents(), evaluation=True)))
+    reviewed = folders.read_plan(project, revision=None)
+    keys = {run.key.step: run.key for run in reviewed.plan.runs}
+    local_jobs = JobService(host, registries)
+
+    def settled(client, job):
+        def read():
+            (found,) = client.jobs(job_id=job, include_launch=True)
+            return found if found["outcome"] is not None else None
+
+        return wait_until(read)
+
+    with ExitStack() as cleanup:
+        venue.policy(compute=1)
+        cleanup.callback(lambda: venue.address.exists() and os.kill(venue.ping()["pid"], signal.SIGTERM))
+        (train,) = JobService(venue, registries).admit_plan(
+            folders, reviewed, run_keys=(keys["train"],), token=token("venue-train"),
+        ).items
+        trained = settled(venue, train.job_id)
+        assert trained["state"] == "succeeded", trained["outcome"]
+
+        _, location = folders.open_native_id(reviewed.project_id)
+        saved = read_text_project_snapshot(location.path)
+        configuration = saved.configuration.model_copy(update={"store": str(tmp_path / "collected-results")})
+        (location.path / saved.declaration).write_bytes(dump_text_project(saved.project, configuration)[saved.declaration])
+        local = folders.read_plan(reviewed.project_id, revision=None)
+        take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
+        local_jobs.mirror_session_attempt(
+            trained, project=local.project_id, store=local.store_path, project_root=local.project_root,
+        )
+
+        def evaluate(name):
+            items = local_jobs.admit_plan(
+                folders, local, run_keys=(keys["train"], keys["baseline"]), token=token(name), reuse_completed=True,
+            ).items
+            by_key = {item.run_key: item for item in items}
+            train_name = plan_run_key(keys["train"].variant, keys["train"].step, keys["train"].row)
+            assert by_key.pop(train_name).disposition == "reused"
+            (item,) = by_key.values()
+            return item
+
+        evaluated = evaluate("evaluate")
+        assert evaluated.disposition == "admitted", evaluated.reason
+        assert settled(host, evaluated.job_id)["state"] == "succeeded"
+        assert evaluate("again").disposition == "reused"
