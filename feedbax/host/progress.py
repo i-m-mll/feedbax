@@ -4,7 +4,8 @@ A job reports through the reporter of its delivery (`current`), which appends `p
 delivery's event log. Code that runs where there is no delivery (a notebook, the CLI, a test) reports to nobody.
 
 Work is counted by nested counts: `counting(total)` opens one and `advance(n)` moves the innermost. A count opened
-inside another divides the outer count's current unit, so the fraction done is of the whole, however deep the counts.
+inside another divides the outer count's next `span` units (one by default), so the fraction done is of the whole,
+however deep the counts.
 A `progress` event carries that fraction, the outermost shown count, and the time left. Events are at most one per
 `INTERVAL` seconds, and always the first, when the outermost count opens, and the last, when it closes.
 
@@ -36,6 +37,7 @@ T = TypeVar("T")
 class _Count:
     total: int
     completed: int
+    span: int
     shown: bool
     detail: Callable[[], Mapping[str, Any]] | None
 
@@ -90,15 +92,16 @@ class Reporter:
 
     @contextmanager
     def counting(
-        self, total: int, *, completed: int = 0, shown: bool = True,
+        self, total: int, *, completed: int = 0, span: int = 1, shown: bool = True,
         detail: Callable[[], Mapping[str, Any]] | None = None,
     ) -> Iterator[Count]:
-        """Open a count of `total` units, `completed` of them already done, within the current unit of any open count.
+        """Open a count of `total` units, `completed` of them already done, within the next `span` units of any open
+        count. The caller advances that count by `span` when this one is done.
 
         A count that is not `shown` moves the fraction and is not the count an event names. `detail` gives fields
         that ride on each event while the count is open.
         """
-        count = _Count(total, completed, shown, detail)
+        count = _Count(total, completed, span, shown, detail)
         self._counts.append(count)
         outermost = len(self._counts) == 1
         if outermost:
@@ -127,8 +130,9 @@ class Reporter:
         for count in self._counts:
             if count.total <= 0:
                 break
-            done += unit * min(count.completed, count.total) / count.total
-            unit /= count.total
+            width = unit * count.span if count is not self._counts[0] else 1.0
+            done += width * min(count.completed, count.total) / count.total
+            unit = width / count.total
         return min(done, 1.0)
 
     def _running_seconds(self) -> float:
@@ -194,10 +198,11 @@ def phase(name: str) -> None:
 
 
 def counting(
-    total: int, *, completed: int = 0, shown: bool = True, detail: Callable[[], Mapping[str, Any]] | None = None,
+    total: int, *, completed: int = 0, span: int = 1, shown: bool = True,
+    detail: Callable[[], Mapping[str, Any]] | None = None,
 ):
     """`Reporter.counting` on the current delivery's reporter."""
-    return current().counting(total, completed=completed, shown=shown, detail=detail)
+    return current().counting(total, completed=completed, span=span, shown=shown, detail=detail)
 
 
 def advance(n: int = 1) -> None:

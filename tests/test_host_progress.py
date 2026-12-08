@@ -43,6 +43,19 @@ def test_nested_counts_give_the_fraction_of_the_whole_and_name_the_outermost():
     assert {(report["completed"], report["total"]) for report in reports} <= {(0, 4), (1, 4), (2, 4)}
 
 
+def test_a_count_spanning_several_outer_units_divides_all_of_them():
+    reporter, _, _ = _reporter()
+    with reporter.counting(10) as outer:
+        outer.advance(2)
+        with reporter.counting(4, span=4) as inner:
+            inner.advance(1)
+            assert reporter.fraction() == pytest.approx((2 + 1) / 10)
+            inner.advance(3)
+            assert reporter.fraction() == pytest.approx((2 + 4) / 10)
+        outer.advance(4)
+        assert reporter.fraction() == pytest.approx(6 / 10)
+
+
 def test_a_count_not_shown_moves_the_fraction_and_is_not_the_count_named():
     reporter, clock, events = _reporter()
     with reporter.counting(100, shown=False) as steps:

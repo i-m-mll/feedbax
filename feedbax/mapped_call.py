@@ -1,0 +1,432 @@
+"""Compiled work that repeats over named dimensions, run in as few calls as a memory limit allows.
+
+A `MappedCall` gives a traceable function of one element, the inputs that carry each dimension, and which dimensions
+may be split into blocks, in the order they are split. `prepare` maps the function over every dimension with nested
+`vmap`s, lowers and compiles it once for every element, and predicts the bytes a call adds from XLA's report on the
+compiled program. `Prepared.run` takes the first block sizes that fit a byte limit, halving the first dimension in the
+blocking order until it fits and then the next; it compiles each candidate once and checks its own prediction. Every
+block of the chosen sizes runs the same program: a short last block is filled by repeating its last element, whose
+outputs are dropped. A block holds at least two elements of each dimension (`SMALLEST_BLOCK`): at one, XLA's CPU dot
+takes its matrix-vector path in place of the matrix-matrix one, and the numbers change. Each block's outputs are
+written into the product's arrays as it finishes.
+
+A declared reduction runs once, in its own call, on the whole product of one output, so it gives the same result
+however the call was blocked.
+
+Bytes a call adds: on a CPU, where the product shares memory with the call, a blocked call adds the whole product and
+one block's arguments, outputs and temporaries; an unblocked call's outputs are the product. On another device the
+product is in host memory and only the call is counted.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+import math
+import resource
+import sys
+from typing import TYPE_CHECKING, Any
+
+from feedbax.host import progress
+
+if TYPE_CHECKING:
+    import jax
+
+COMPILING = "compiling"
+SMALLEST_BLOCK = 2
+
+
+@dataclass(frozen=True)
+class Along:
+    """An input array whose leading axes carry `dims`, in the order of the call's dimensions."""
+
+    array: Any
+    dims: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Reduction:
+    """`fn` of one output with the dimension `over` as its leading axis, mapped over the output's other dimensions."""
+
+    output: str
+    over: str
+    fn: Callable[[Any], Any]
+
+
+@dataclass(frozen=True)
+class MappedCall:
+    """`fn` maps one element's inputs to named outputs; it reduces over no dimension that may be blocked.
+
+    `inputs` is a tree whose leaves are arrays, carrying no dimension, or `Along` arrays. `dimensions` orders the axes
+    of inputs and outputs. `blocking` names the dimensions that may be split, first split first; the others are never
+    split. `carries` names the dimensions each output varies along; an output absent from it carries every dimension,
+    and one that carries fewer is returned once along the others.
+    """
+
+    fn: Callable[[Any], Mapping[str, Any]]
+    inputs: Any
+    dimensions: tuple[str, ...]
+    blocking: tuple[str, ...] = ()
+    carries: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    reductions: Mapping[str, Reduction] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Block:
+    """One executed call: its real elements of each split dimension, its program, operands and raw outputs.
+
+    The outputs hold the padded elements after the real ones.
+    """
+
+    elements: Mapping[str, range]
+    lowered: jax.stages.Lowered
+    operands: tuple[Any, ...]
+    outputs: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class Ran:
+    """The product, the reductions' results, the elements per block of each dimension, and the bytes the call was
+    predicted to add against the rise it made in the process's peak (resident memory, or the device's peak in use)."""
+
+    outputs: Mapping[str, Any]
+    reductions: Mapping[str, Any]
+    block: Mapping[str, int]
+    predicted: int
+    measured: int
+
+
+@dataclass(frozen=True)
+class DoesNotFit:
+    """The fewest bytes the call can add, against the limit it was given."""
+
+    needed: int
+    limit: int
+
+
+@dataclass(frozen=True)
+class Stopped:
+    pass
+
+
+@dataclass(frozen=True)
+class _Program:
+    lowered: jax.stages.Lowered
+    compiled: jax.stages.Compiled
+    bytes: int
+
+
+def stack(elements: Sequence[Any], dim: str) -> Any:
+    """One input tree from `elements` of equal structure: a leaf that differs between them is stacked along `dim`,
+    ahead of any dimension it already carries, and one equal in all of them is kept once."""
+    import jax
+    import numpy as np
+
+    flats = [jax.tree.flatten(element, is_leaf=_is_along) for element in elements]
+    structure = flats[0][1]
+    if any(other != structure for _, other in flats[1:]):
+        raise ValueError("Stacked elements must have one structure")
+    leaves = []
+    for column in zip(*(leaves for leaves, _ in flats)):
+        first = column[0]
+        arrays = [_array(leaf) for leaf in column]
+        if all(array is arrays[0] or np.array_equal(array, arrays[0]) for array in arrays[1:]):
+            leaves.append(first)
+        else:
+            leaves.append(Along(np.stack([np.asarray(array) for array in arrays]), (dim, *_dims(first))))
+    return structure.unflatten(leaves)
+
+
+def prepare(call: MappedCall) -> Prepared:
+    return Prepared(call)
+
+
+def run(
+    call: MappedCall, limit: int, *, observe: Callable[[Block], None] | None = None,
+    stopped: Callable[[], bool] | None = None,
+) -> Ran | DoesNotFit | Stopped:
+    return prepare(call).run(limit, observe=observe, stopped=stopped)
+
+
+class Prepared:
+    """A call compiled for every element, with the bytes it adds whole (`need`) and an estimate of the fewest it can
+    add (`least`), every blockable dimension in its smallest blocks. A refusal states the fewest exactly."""
+
+    def __init__(self, call: MappedCall) -> None:
+        import jax
+
+        self.call = call
+        leaves, self._structure = jax.tree.flatten(call.inputs, is_leaf=_is_along)
+        self._arrays = tuple(_array(leaf) for leaf in leaves)
+        self._dims = tuple(_dims(leaf) for leaf in leaves)
+        self.sizes = _sizes(call, self._arrays, self._dims)
+        element_shapes = jax.eval_shape(
+            self._element, *(jax.ShapeDtypeStruct(array.shape[len(dims):], array.dtype)
+                             for array, dims in zip(self._arrays, self._dims))
+        )
+        self._element_shapes = element_shapes
+        self.outputs = tuple(element_shapes)
+        self.carries = {
+            name: tuple(dim for dim in call.dimensions if dim in call.carries.get(name, call.dimensions))
+            for name in self.outputs
+        }
+        _check(call, self.outputs, self.carries)
+        mapped = self._element
+        for dim in reversed(call.dimensions):
+            mapped = jax.vmap(
+                mapped, in_axes=tuple(0 if dim in dims else None for dims in self._dims),
+                out_axes={name: 0 if dim in self.carries[name] else None for name in self.outputs},
+            )
+        self._mapped = jax.jit(mapped)
+        self._programs: dict[tuple[int, ...], _Program] = {}
+        self.cpu = jax.default_backend() == "cpu"
+        _enter(COMPILING)
+        self._whole = self._program(self.sizes)
+        self._product = self._whole.lowered.out_info
+        self._reductions = {
+            name: self._compile(jax.jit(_reduction(reduction, self.carries[reduction.output])).lower(
+                self._product[reduction.output]))
+            for name, reduction in call.reductions.items()
+        }
+        self.product_bytes = sum(spec.size * spec.dtype.itemsize for spec in jax.tree.leaves(self._product))
+        self.need = self._whole.bytes
+        self.least = self._estimate({**self.sizes, **self._smallest}, self.sizes, self.need)
+
+    def run(
+        self, limit: int, *, observe: Callable[[Block], None] | None = None,
+        stopped: Callable[[], bool] | None = None,
+    ) -> Ran | DoesNotFit | Stopped:
+        """Run in the largest blocks found to fit `limit` bytes, or return that none fits before anything executes."""
+        import jax
+        import numpy as np
+
+        chosen = self._choose(limit)
+        if isinstance(chosen, DoesNotFit):
+            return chosen
+        sizes, program = chosen
+        stopped = stopped or (lambda: False)
+        before = _peak()
+        _enter(progress.RUNNING)
+        split = tuple(dim for dim in self.call.blocking if sizes[dim] < self.sizes[dim])
+        if not split:
+            if stopped():
+                return Stopped()
+            raw = program.compiled(*self._arrays)
+            if observe is not None:
+                observe(Block({dim: range(size) for dim, size in self.sizes.items()}, program.lowered, self._arrays, raw))
+            outputs = jax.tree.map(np.asarray, raw)
+        else:
+            outputs = jax.tree.map(lambda spec: np.empty(spec.shape, spec.dtype), self._product)
+            if not self._walk(split, sizes, program, outputs, {}, 1, observe, stopped):
+                return Stopped()
+        reductions = {
+            name: jax.tree.map(np.asarray, self._reductions[name].compiled(outputs[reduction.output]))
+            for name, reduction in self.call.reductions.items()
+        }
+        return Ran(
+            outputs=outputs, reductions=reductions, block=sizes,
+            predicted=program.bytes + (self._held if split else 0), measured=_peak() - before,
+        )
+
+    def _element(self, *leaves):
+        return dict(self.call.fn(self._structure.unflatten(leaves)))
+
+    @property
+    def _held(self) -> int:
+        return self.product_bytes if self.cpu else 0
+
+    @property
+    def _smallest(self) -> dict[str, int]:
+        """The smallest block of each blockable dimension, `SMALLEST_BLOCK` elements or all of a smaller one."""
+        return {dim: min(self.sizes[dim], SMALLEST_BLOCK) for dim in self.call.blocking}
+
+    def _scale(self, sizes: Mapping[str, int]) -> int:
+        return math.prod(sizes[dim] for dim in self.call.blocking)
+
+    def _exact(self, sizes: Mapping[str, int]) -> int:
+        """The bytes of a call's arguments and outputs, known from their shapes."""
+        import jax
+
+        arguments = sum(
+            array.dtype.itemsize * math.prod(sizes[dim] for dim in dims) * math.prod(array.shape[len(dims):])
+            for array, dims in zip(self._arrays, self._dims)
+        )
+        outputs = sum(
+            spec.dtype.itemsize * spec.size * math.prod(sizes[dim] for dim in self.carries[name])
+            for name, tree in self._element_shapes.items() for spec in jax.tree.leaves(tree)
+        )
+        return arguments + outputs
+
+    def _estimate(self, sizes: Mapping[str, int], base: Mapping[str, int], base_bytes: int) -> int:
+        """A call's bytes in blocks of `sizes`: its arguments and outputs exactly, and the temporaries of the call
+        compiled in blocks of `base`, scaled by the ratio of elements."""
+        temporaries = max(base_bytes - self._exact(base), 0) * self._scale(sizes) / self._scale(base)
+        return (self._held if sizes != self.sizes else 0) + self._exact(sizes) + math.ceil(temporaries)
+
+    def _choose(self, limit: int) -> tuple[dict[str, int], _Program] | DoesNotFit:
+        if self.need <= limit:
+            return dict(self.sizes), self._whole
+        sizes, base, base_bytes = dict(self.sizes), dict(self.sizes), self._whole.bytes
+        while True:
+            while (dim := next(
+                    (dim for dim in self.call.blocking if sizes[dim] > self._smallest[dim]), None)) is not None:
+                sizes[dim] = max(-(-sizes[dim] // 2), self._smallest[dim])
+                if self._estimate(sizes, base, base_bytes) <= limit:
+                    break
+            if sizes == base:
+                return DoesNotFit(needed=self._held + base_bytes if sizes != self.sizes else self.need, limit=limit)
+            _enter(COMPILING)
+            program = self._program(sizes)
+            if self._held + program.bytes <= limit:
+                return dict(sizes), program
+            base, base_bytes = dict(sizes), program.bytes
+
+    def _program(self, sizes: Mapping[str, int]) -> _Program:
+        import jax
+
+        key = tuple(sizes[dim] for dim in self.call.dimensions)
+        if key not in self._programs:
+            specs = (
+                jax.ShapeDtypeStruct(
+                    tuple(sizes[dim] for dim in dims) + array.shape[len(dims):], array.dtype)
+                for array, dims in zip(self._arrays, self._dims)
+            )
+            self._programs[key] = self._compile(self._mapped.lower(*specs))
+        return self._programs[key]
+
+    @staticmethod
+    def _compile(lowered: jax.stages.Lowered) -> _Program:
+        compiled = lowered.compile()
+        memory = compiled.memory_analysis()
+        return _Program(lowered, compiled, (
+            memory.argument_size_in_bytes + memory.output_size_in_bytes + memory.temp_size_in_bytes
+            - memory.alias_size_in_bytes))
+
+    def _walk(
+        self, split: tuple[str, ...], sizes: Mapping[str, int], program: _Program, outputs: dict[str, Any],
+        chosen: dict[str, range], span: int, observe: Callable[[Block], None] | None, stopped: Callable[[], bool],
+    ) -> bool:
+        if not split:
+            if stopped():
+                return False
+            self._block(sizes, program, outputs, chosen, observe)
+            return True
+        dim, rest = split[0], split[1:]
+        total, size = self.sizes[dim], sizes[dim]
+        with progress.counting(total, span=span) as count:
+            for start in range(0, total, size):
+                elements = range(start, min(start + size, total))
+                if not self._walk(rest, sizes, program, outputs, {**chosen, dim: elements}, len(elements), observe,
+                                  stopped):
+                    return False
+                count.advance(len(elements))
+        return True
+
+    def _block(
+        self, sizes: Mapping[str, int], program: _Program, outputs: dict[str, Any], chosen: Mapping[str, range],
+        observe: Callable[[Block], None] | None,
+    ) -> None:
+        import jax
+        import numpy as np
+
+        operands = tuple(_select(array, dims, chosen, sizes) for array, dims in zip(self._arrays, self._dims))
+        raw = program.compiled(*operands)
+        if observe is not None:
+            observe(Block(chosen, program.lowered, operands, raw))
+        for name, carried in self.carries.items():
+            if any(elements.start != 0 for dim, elements in chosen.items() if dim not in carried):
+                continue
+            into = tuple(slice(chosen[dim].start, chosen[dim].stop) if dim in chosen else slice(None) for dim in carried)
+            take = tuple(slice(0, len(chosen[dim])) if dim in chosen else slice(None) for dim in carried)
+
+            def write(product, block, into=into, take=take):
+                product[into] = np.asarray(block)[take]
+
+            jax.tree.map(write, outputs[name], raw[name])
+
+
+def _is_along(leaf: Any) -> bool:
+    return isinstance(leaf, Along)
+
+
+def _array(leaf: Any) -> Any:
+    return leaf.array if isinstance(leaf, Along) else leaf
+
+
+def _dims(leaf: Any) -> tuple[str, ...]:
+    return leaf.dims if isinstance(leaf, Along) else ()
+
+
+def _sizes(call: MappedCall, arrays: Sequence[Any], dims: Sequence[tuple[str, ...]]) -> dict[str, int]:
+    order = {dim: index for index, dim in enumerate(call.dimensions)}
+    if len(order) != len(call.dimensions) or not set(call.blocking) <= set(order) \
+            or len(set(call.blocking)) != len(call.blocking):
+        raise ValueError("A mapped call's dimensions and blocking must name distinct dimensions")
+    sizes: dict[str, int] = {}
+    for array, carried in zip(arrays, dims):
+        if [order.get(dim, -1) for dim in carried] != sorted(order.get(dim, -1) for dim in carried) \
+                or not set(carried) <= set(order) or len(set(carried)) != len(carried):
+            raise ValueError(f"An input carries {carried}, not distinct dimensions in the order {call.dimensions}")
+        for dim, size in zip(carried, array.shape):
+            if sizes.setdefault(dim, size) != size:
+                raise ValueError(f"Inputs disagree on the size of dimension {dim!r}")
+    if missing := [dim for dim in call.dimensions if dim not in sizes]:
+        raise ValueError(f"No input carries dimension {missing}")
+    return {dim: sizes[dim] for dim in call.dimensions}
+
+
+def _check(call: MappedCall, outputs: Sequence[str], carries: Mapping[str, tuple[str, ...]]) -> None:
+    if unknown := set(call.carries) - set(outputs):
+        raise ValueError(f"No output is named {sorted(unknown)}")
+    for name, reduction in call.reductions.items():
+        if reduction.output not in carries or reduction.over not in carries[reduction.output]:
+            raise ValueError(f"Reduction {name!r} is over a dimension its output does not carry")
+
+
+def _reduction(reduction: Reduction, carried: tuple[str, ...]) -> Callable[[Any], Any]:
+    import jax
+
+    remaining, axes = list(carried), []
+    for dim in carried:
+        if dim != reduction.over:
+            axes.append(remaining.index(dim))
+            remaining.remove(dim)
+    fn = reduction.fn
+    for axis in reversed(axes):
+        fn = jax.vmap(fn, in_axes=axis)
+    return fn
+
+
+def _select(array: Any, dims: tuple[str, ...], chosen: Mapping[str, range], sizes: Mapping[str, int]) -> Any:
+    import numpy as np
+
+    for axis, dim in enumerate(dims):
+        if dim not in chosen:
+            continue
+        elements, size = chosen[dim], sizes[dim]
+        index = slice(elements.start, elements.stop) if len(elements) == size \
+            else np.minimum(np.arange(elements.start, elements.start + size), elements.stop - 1)
+        array = array[(slice(None),) * axis + (index,)]
+    return array
+
+
+def _enter(name: str) -> None:
+    """Enter the phase `name` unless the job is in it or already running: a compile within a running job, such as
+    the next checkpoint's, counts as its work."""
+    reporter = progress.current()
+    if reporter.phase_name not in (progress.RUNNING, name):
+        reporter.phase(name)
+
+
+def _peak() -> int:
+    import jax
+
+    stats = jax.devices()[0].memory_stats()
+    if stats is not None and "peak_bytes_in_use" in stats:
+        return int(stats["peak_bytes_in_use"])
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+__all__ = [
+    "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Stopped", "prepare", "run", "stack",
+]
