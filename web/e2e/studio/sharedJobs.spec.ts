@@ -1,5 +1,5 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
-import { runPython } from './fixtures/python';
+import { hostCommand } from './fixtures/host';
 import { type APIRequestContext, type Page } from '@playwright/test';
 import type {
   StudioActivityJob,
@@ -11,20 +11,6 @@ import { fixture, mapStep, openResultsSlot, runName, seedManagedProject } from '
 import { metricPlot } from './fixtures/metricPlot';
 
 const rates = ['0.0003', '0.0004', '0.0005', '0.0006', '0.0007', '0.0008'];
-
-async function hostCommand(home: string, command: string, ...args: string[]): Promise<string> {
-  const stdout = await runPython({ code: `
-from pathlib import Path
-import sys
-from feedbax.desktop.release import AppPaths
-from feedbax.host import HostClient
-
-paths = AppPaths.resolve(instance_root=Path(sys.argv[1]))
-host = HostClient(paths.host, interpreter=None)
-${command}
-` }, [home, ...args]);
-  return stdout.trim();
-}
 
 /** The run's row label: Activity records a run as `<step> · <row label>`, and its step's Runs table names it by the row. */
 function rowLabel(job: { label: string; stage_id: string }) {

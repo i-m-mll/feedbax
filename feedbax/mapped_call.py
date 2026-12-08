@@ -23,11 +23,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import math
-import resource
-import sys
 from typing import TYPE_CHECKING, Any
 
-from feedbax.host import progress
+from feedbax.host import memory, progress
+from feedbax.host.memory import Refused, Stopped
 
 if TYPE_CHECKING:
     import jax
@@ -105,11 +104,6 @@ class DoesNotFit:
 
 
 @dataclass(frozen=True)
-class Stopped:
-    pass
-
-
-@dataclass(frozen=True)
 class _Program:
     lowered: jax.stages.Lowered
     compiled: jax.stages.Compiled
@@ -146,6 +140,12 @@ def run(
     stopped: Callable[[], bool] | None = None,
 ) -> Ran | DoesNotFit | Stopped:
     return prepare(call).run(limit, observe=observe, stopped=stopped)
+
+
+def run_admitted(
+    call: MappedCall, *, observe: Callable[[Block], None] | None = None, stopped: Callable[[], bool] | None = None,
+) -> Ran | Refused | Stopped:
+    return prepare(call).run_admitted(observe=observe, stopped=stopped)
 
 
 class Prepared:
@@ -205,7 +205,7 @@ class Prepared:
             return chosen
         sizes, program = chosen
         stopped = stopped or (lambda: False)
-        before = _peak()
+        before = memory.peak_bytes()
         _enter(progress.RUNNING)
         split = tuple(dim for dim in self.call.blocking if sizes[dim] < self.sizes[dim])
         if not split:
@@ -225,8 +225,27 @@ class Prepared:
         }
         return Ran(
             outputs=outputs, reductions=reductions, block=sizes,
-            predicted=program.bytes + (self._held if split else 0), measured=_peak() - before,
+            predicted=program.bytes + (self._held if split else 0), measured=memory.peak_bytes() - before,
         )
+
+    def run_admitted(
+        self, *, observe: Callable[[Block], None] | None = None, stopped: Callable[[], bool] | None = None,
+    ) -> Ran | Refused | Stopped:
+        """Claim the call's memory from the Host and run in the blocks its grant allows.
+
+        When the grant covers the estimated least and still no blocks fit, the exact least is claimed again.
+        """
+        least = self.least
+        while True:
+            granted = memory.claim(max(self.need, least), least, stopped=stopped)
+            if not isinstance(granted, memory.Grant):
+                return granted
+            result = self.run(granted.bytes, observe=observe, stopped=stopped)
+            if not isinstance(result, DoesNotFit):
+                return result
+            if result.needed <= least:
+                raise AssertionError(f"A call granted {granted.bytes} bytes for its least {least} did not fit")
+            least = result.needed
 
     def _element(self, *leaves):
         return dict(self.call.fn(self._structure.unflatten(leaves)))
@@ -297,10 +316,7 @@ class Prepared:
     @staticmethod
     def _compile(lowered: jax.stages.Lowered) -> _Program:
         compiled = lowered.compile()
-        memory = compiled.memory_analysis()
-        return _Program(lowered, compiled, (
-            memory.argument_size_in_bytes + memory.output_size_in_bytes + memory.temp_size_in_bytes
-            - memory.alias_size_in_bytes))
+        return _Program(lowered, compiled, memory.compiled_bytes(compiled))
 
     def _walk(
         self, split: tuple[str, ...], sizes: Mapping[str, int], program: _Program, outputs: dict[str, Any],
@@ -418,15 +434,7 @@ def _enter(name: str) -> None:
         reporter.phase(name)
 
 
-def _peak() -> int:
-    import jax
-
-    stats = jax.devices()[0].memory_stats()
-    if stats is not None and "peak_bytes_in_use" in stats:
-        return int(stats["peak_bytes_in_use"])
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-
-
 __all__ = [
-    "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Stopped", "prepare", "run", "stack",
+    "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Refused", "Stopped", "prepare", "run",
+    "run_admitted", "stack",
 ]

@@ -54,6 +54,16 @@ export interface HostRuntime {
   devices: string[];
 }
 
+export interface RunMemory {
+  limit: number;
+  default: number;
+  total: number;
+}
+
+export interface RunMemoryChange {
+  limit: number | null;
+}
+
 export interface LocalTargetProfile {
   kind: "local";
   id: "local";
@@ -7936,6 +7946,24 @@ export const HostRuntimeSchema: z.ZodType<HostRuntime> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<HostRuntime>;
+
+export const RunMemorySchema: z.ZodType<RunMemory> = z.lazy(() =>
+  z
+    .object({
+      "limit": z.number().int().safe().gt(0),
+      "default": z.number().int().safe().gt(0),
+      "total": z.number().int().safe().gt(0),
+    })
+    .strict()
+) as unknown as z.ZodType<RunMemory>;
+
+export const RunMemoryChangeSchema: z.ZodType<RunMemoryChange> = z.lazy(() =>
+  z
+    .object({
+      "limit": z.number().int().safe().gt(0).nullable(),
+    })
+    .strict()
+) as unknown as z.ZodType<RunMemoryChange>;
 
 export const LocalTargetProfileSchema: z.ZodType<LocalTargetProfile> = z.lazy(() =>
   z
@@ -18986,6 +19014,8 @@ export const contractSchemas = {
   KeepOpen: KeepOpenSchema,
   CloseWhenIdle: CloseWhenIdleSchema,
   HostRuntime: HostRuntimeSchema,
+  RunMemory: RunMemorySchema,
+  RunMemoryChange: RunMemoryChangeSchema,
   LocalTargetProfile: LocalTargetProfileSchema,
   SessionTargetProfile: SessionTargetProfileSchema,
   LocalTarget: LocalTargetSchema,
@@ -19251,6 +19281,8 @@ export interface ContractTypeMap {
   KeepOpen: KeepOpen;
   CloseWhenIdle: CloseWhenIdle;
   HostRuntime: HostRuntime;
+  RunMemory: RunMemory;
+  RunMemoryChange: RunMemoryChange;
   LocalTargetProfile: LocalTargetProfile;
   SessionTargetProfile: SessionTargetProfile;
   LocalTarget: LocalTarget;

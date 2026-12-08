@@ -5,6 +5,7 @@ import {
   type ContractName,
   type ContractTypeMap,
   type RunPodMachine,
+  type RunMemory,
   type StudioJobEvent,
   type StudioMachineApproval,
   type StudioSavedEvaluationRead,
@@ -96,6 +97,22 @@ export function runSavedTrain(project: string, input: StudioSavedTrainRunRequest
 export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {
   const query = new URLSearchParams(kinds.map((kind) => ['kind', kind]));
   return readContract(`/api/orchestration/targets?${query}`, 'ExecutionTargets', { signal });
+}
+
+/** The memory runs on This Mac may use, with its default and the machine's memory. */
+export function fetchRunMemory(signal?: AbortSignal) {
+  return readContract('/api/run-memory', 'RunMemory', { signal });
+}
+
+/** Sets the memory runs on This Mac may use, in bytes; null returns it to the default. */
+export async function changeRunMemory(limit: number | null): Promise<RunMemory> {
+  const path = '/api/run-memory';
+  try {
+    const reply = await requestJson(path, { method: 'PUT', body: sentBody('RunMemoryChange', { limit }, path, 'PUT') });
+    return parseContract('RunMemory', reply);
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
 }
 
 export function quoteSavedRun(project: string, input: StudioSavedMachineQuoteRequest) {

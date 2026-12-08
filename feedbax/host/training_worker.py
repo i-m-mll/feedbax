@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from feedbax._secure_fs import directory_operation
-from feedbax.host import progress
+from feedbax.host import memory, progress
 from feedbax.host.delivery import current_delivery
 
 if TYPE_CHECKING:
@@ -153,6 +153,30 @@ class _Events:
         return int(result.outcome == "failed")
 
 
+class MemoryRefused(Exception):
+    """The Train's update program needs more memory than runs may use."""
+
+    def __init__(self, refused: memory.Refused) -> None:
+        super().__init__(refused.error()["message"])
+        self.refused = refused
+
+
+def _claim_memory(loop: TrainingLoop, state: TrainingState, schedule: TrainSchedule) -> int | None:
+    """Claim the first block's predicted bytes, its minibatch whole, and return them; the blocks after it differ
+    only in how many updates' metrics they return. None when there is no block to run."""
+    from feedbax.validity.recording import numerical_work
+
+    first = next(schedule.blocks(), None)
+    if first is None:
+        return None
+    with numerical_work():
+        need = loop.block_bytes(state, completed=first.completed, count=first.count)
+    granted = memory.claim(need, need, stopped=lambda: False)
+    if isinstance(granted, memory.Refused):
+        raise MemoryRefused(granted)
+    return need
+
+
 def _error(exc: Exception, phase: str) -> dict[str, str]:
     path = getattr(exc, "path", None)
     diagnostics = getattr(getattr(exc, "record", None), "diagnostics", ())
@@ -162,6 +186,8 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
         path = (diagnostics[0].location or {}).get("path")
     from feedbax.persistence.completion import CompletionFileError
 
+    if isinstance(exc, MemoryRefused):
+        return exc.refused.error()
     if isinstance(exc, CompletionFileError):
         code = "dependency_corrupt"
     elif isinstance(exc, FloatingPointError):
@@ -703,6 +729,7 @@ def _run(
         events.completed_updates = completed
         if resume is not None and launch.collected_resume is None:
             events.checkpoint = resume
+        predicted = _claim_memory(loop, state, prepared.schedule)
         events.phase("running")
         evaluate_checkpoint = None
         if current_delivery().live_evaluate is not None:
@@ -824,8 +851,15 @@ def _run(
             publish_frame()
 
         def run_numerical_block(current, block):
+            nonlocal predicted
+            held = memory.resident_bytes()
             with numerical_work():
-                return loop.run_block(current, completed=block.completed, count=block.count)
+                result = loop.run_block(current, completed=block.completed, count=block.count)
+            if predicted is not None:
+                # The first block's rise in peak memory, against the bytes its claim predicted.
+                events.append("memory_use", {"predicted": predicted, "measured": memory.peak_bytes() - held})
+                predicted = None
+            return result
 
         if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
             commit_checkpoint(False)
