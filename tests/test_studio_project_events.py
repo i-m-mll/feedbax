@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from collections import deque
 from threading import Event
 
@@ -45,14 +44,15 @@ def _job_page(
 class _JobEvents:
     """The Host's job log as a connection reads it: ``pages`` in turn, each a page or an error raised in its place.
 
-    Past the last page the log ends the connection, or with ``idle`` keeps it open with no new event, as a long poll
-    that waits does.
+    Past the last page the log ends the connection, or with ``idle`` holds each long poll open, with no new event,
+    until the test closes the log.
     """
 
     def __init__(self, *pages: tuple[int, StudioJobEventHistory] | Exception, on_poll=None, idle=False) -> None:
         self.pages = deque(pages)
         self.on_poll = on_poll
         self.idle = idle
+        self.closed = Event()
         self.calls = []
 
     def events(self, *, after, projects, wait, machine):
@@ -62,12 +62,23 @@ class _JobEvents:
         if not self.pages:
             if not self.idle:
                 raise FollowerStopped("Stream ended")
-            time.sleep(min(wait, 0.01))
+            assert self.closed.wait(HANG_SECONDS)
             return after, StudioJobEventHistory(cursor=after, oldest_cursor=0, events=[])
         page = self.pages.popleft()
         if isinstance(page, Exception):
             raise page
         return page
+
+    def closing(self, until):
+        """``until``, which also closes the log once it accepts, so that no long poll outlives the connection."""
+
+        def accepted(frames):
+            if until(frames):
+                self.closed.set()
+                return True
+            return False
+
+        return accepted
 
 
 class _FolderObservations:
@@ -119,7 +130,9 @@ def test_folder_revisions_do_not_advance_the_job_cursor(monkeypatch):
     first = _revision("first")
     second = _revision("second")
     folders = _FolderObservations({"first": first, "second": second})
-    job_events = _JobEvents(_job_page(12, 10, 10), _job_page(13, 13, 12, 13), _job_page(14, 14, 14), idle=True)
+    job_events = _JobEvents(
+        _job_page(12, 10, 10), _job_page(13, 13, 12, 13), _job_page(14, 14, 14), _job_page(14, 14), idle=True,
+    )
 
     def until(frames):
         revisions = [frame for frame in frames if frame.event == "project_revision"]
@@ -131,7 +144,7 @@ def test_folder_revisions_do_not_advance_the_job_cursor(monkeypatch):
     frames = asyncio.run(frames_until(
         _app(job_events, folders),
         "after=3&project=training-project&machine=true&folder=first&folder=missing&folder=second&folder=first",
-        until, headers=[(b"last-event-id", b"9")],
+        job_events.closing(until), headers=[(b"last-event-id", b"9")],
     ))
     assert _jobs_from(frames)[:6] == [
         ("message", "10"), ("message", "12"), ("replay_complete", "12"), ("message", "13"), ("message", "14"),
@@ -176,6 +189,7 @@ def test_plan_changes_follow_subscribed_jobs_and_resync_after_replay():
         _job_page(3, 3, 2, 3, kind="progress"),
         _job_page(4, 4, 4, project="other", kind="terminal"),
         _job_page(5, 5, 5, kind="log"),
+        _job_page(5, 5),
         on_poll=hold_live_events, idle=True,
     )
 
@@ -185,7 +199,7 @@ def test_plan_changes_follow_subscribed_jobs_and_resync_after_replay():
         return ("heartbeat", "5") in _jobs_from(frames)
 
     frames = asyncio.run(frames_until(
-        _app(job_events, folders), "folder=training-project&project=training-project", until,
+        _app(job_events, folders), "folder=training-project&project=training-project", job_events.closing(until),
     ))
     notices = [frame.data for frame in frames if frame.event == "project_plan_changed"]
     assert notices == [{"project_id": "training-project"}] * 2
@@ -207,6 +221,7 @@ def test_plan_events_do_not_wait_for_the_hosts_job_log():
         HostError("unavailable", "The Host is not running."),
         _job_page(2, 2, 1, 2),
         _job_page(3, 3, 3),
+        _job_page(3, 3),
         on_poll=load_late, idle=True,
     )
     failed = StudioPlanCheckFailed(
@@ -223,7 +238,8 @@ def test_plan_events_do_not_wait_for_the_hosts_job_log():
         return ("heartbeat", "3") in _jobs_from(frames)
 
     frames = asyncio.run(frames_until(
-        _app(job_events, folders), "machine=true&project=training-project&folder=training-project", until,
+        _app(job_events, folders), "machine=true&project=training-project&folder=training-project",
+        job_events.closing(until),
     ))
     kinds = [frame.event for frame in frames]
     assert kinds.count("folders_ready") == 1
