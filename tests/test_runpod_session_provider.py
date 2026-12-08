@@ -240,7 +240,7 @@ def test_runpod_open_closes_only_definitive_uninitialized_openings(tmp_path, mon
     snapshot = SealedRepoSnapshot("fixture", tmp_path, tmp_path, record)
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
-        uv_version="1.2.3", snapshot=record, backend="gpu",
+        uv_version="1.2.3", snapshot=record, feedbax_wheel_sha256="d" * 64, backend="gpu",
     )
     launch = _launch(resources, environment=environment.digest)
     lost_read = False
@@ -345,7 +345,7 @@ def test_unconfirmed_create_fails_at_startup_but_preserves_cleanup_until_end(tmp
     )
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
-        uv_version="1.2.3", snapshot=snapshot, backend="gpu",
+        uv_version="1.2.3", snapshot=snapshot, feedbax_wheel_sha256="d" * 64, backend="gpu",
     )
     launch = _launch(resources, environment=environment.digest)
     now = launch.acquired_at_ms
@@ -582,7 +582,7 @@ def _runpod_driver(tmp_path: Path, handle, **clock) -> tuple[SessionDriver, RunP
     )
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
-        uv_version="1.2.3", snapshot=record, backend="gpu",
+        uv_version="1.2.3", snapshot=record, feedbax_wheel_sha256="d" * 64, backend="gpu",
     )
     provider = RunPodSessionProvider(
         _provider(tmp_path, handle, FakeRunPodCutoff(("/usr/bin/true",))), environment,

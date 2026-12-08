@@ -72,7 +72,7 @@ Installed files live inside the app bundle. Durable application state lives unde
 
 ## RunPod machines
 
-Each release contains a sealed venue source tree from its own commit and the qualified Linux x86-64 `uv` binary. The build takes the pinned Linux binary as `--runpod-uv`.
+Each release contains a sealed venue source tree from its own commit, the Feedbax wheel it built from that commit, and the qualified Linux x86-64 `uv` binary. The build takes the pinned Linux binary as `--runpod-uv`. A machine running a project installs the project's lock without Feedbax, then the release's wheel, whose SHA-256 the release's `environment.json` records; the project's lock need not name Studio's Feedbax commit.
 
 Connect a RunPod account from the RunPod account item in Activity, or with `feedbax runpod connect` (`status` and `disconnect` beside it; `--home` names a fixture install's instance root). Both paste an API key created in RunPod's console; Studio shows the account's email and balance before it keeps the key. The launcher keeps the key in one login-Keychain item named for the app identifier, and the service adds or drops the RunPod venue as the account is connected or disconnected, without a restart.
 

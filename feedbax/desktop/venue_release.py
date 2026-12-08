@@ -34,8 +34,12 @@ def _require_uv(binary: Path, digest: str, platform: str) -> None:
 
 
 def stage_runpod_venue(source: Path, destination: Path, revision: str) -> None:
-    """Snapshot `source` at `revision` into `destination` beside its staged uv, and describe the RunPod environment."""
+    """Snapshot `source` at `revision` into `destination` beside its staged uv and Feedbax wheel, and describe the
+    RunPod environment."""
     _require_uv(destination / "uv", UV_SHA256, "RunPod (Linux x86-64)")
+    (wheel,) = (destination / "wheel").iterdir()
+    with wheel.open("rb") as stream:
+        wheel_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     with TemporaryDirectory(prefix=".runpod-source-", dir=destination.parent) as directory:
         snapshot = seal_repo_snapshot(
             "feedbax", source, snapshot_parent=directory, exclude_gitlinks=("vendor/window-shell",),
@@ -46,7 +50,7 @@ def stage_runpod_venue(source: Path, destination: Path, revision: str) -> None:
         snapshot.staging_root.rename(destination / "source").chmod(0o555)
     environment = RunPodEnvironment(
         platform=RUNPOD_PLATFORM, workspace="/root/feedbax-m4", bootstrap_python="/usr/bin/python3.12",
-        uv_version=UV_VERSION, uv_sha256=UV_SHA256, snapshot=snapshot.record,
+        uv_version=UV_VERSION, uv_sha256=UV_SHA256, snapshot=snapshot.record, feedbax_wheel_sha256=wheel_sha256,
         backend="gpu", groups=("mjx-warp",), extras=("web",),
     )
     (destination / "environment.json").write_text(environment.model_dump_json() + "\n", encoding="utf-8")
@@ -55,7 +59,9 @@ def stage_runpod_venue(source: Path, destination: Path, revision: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    parser.add_argument("destination", type=Path, help="the release's runpod folder, holding its staged uv")
+    parser.add_argument(
+        "destination", type=Path, help="the release's runpod folder, holding its staged uv and its Feedbax wheel",
+    )
     parser.add_argument("revision")
     parser.add_argument("uv_macos", type=Path, help="the macOS uv staged unsigned beside the runpod folder")
     arguments = parser.parse_args()

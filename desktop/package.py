@@ -676,6 +676,11 @@ def build_uv(build: Build) -> None:
 
 
 def build_venue(build: Build) -> None:
+    """Stage the release's Feedbax wheel, which a machine installs beside a project, and the venue's source."""
+    (wheel,) = build.feedbax_wheel.values()
+    folder = build.contents / "Resources" / "runpod" / "wheel"
+    folder.mkdir(parents=True)
+    shutil.copyfile(build.work / "wheel" / wheel["filename"], folder / wheel["filename"])
     run(
         build_python(build), "-I", "-B", "-c",
         "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -860,6 +865,7 @@ def package(
             build.target = after
             build.numerical = _numerical_wheels(toolchain.numerical_manifest, after.wheels)
         native_build = build.native_build if "launcher" not in kept else base.manifest["native_build"]
+        (feedbax_wheel,) = build.feedbax_wheel.values()
         manifest = {
             "schema": RELEASE_SCHEMA, "service_protocol": 1, "bundle_id": identity.bundle_id,
             "version": identity.version, "build_number": identity.build_number,
@@ -879,6 +885,7 @@ def package(
                 "installer": "Resources/installer",
                 "runpod_environment": "Resources/runpod/environment.json",
                 "runpod_source": "Resources/runpod/source",
+                "runpod_feedbax_wheel": f"Resources/runpod/wheel/{feedbax_wheel['filename']}",
                 "runpod_uv": "Resources/runpod/uv",
                 "uv": "Resources/uv",
             },
