@@ -119,9 +119,16 @@ export interface ExecutionTargets {
   targets: TargetOption[];
 }
 
+export interface VenueObservation {
+  status: string;
+  started_at_ms?: number | null;
+  ssh: "unpublished" | "published" | "answered";
+}
+
 export interface OpeningObservation {
   step: "acquiring" | "connecting" | "copying" | "installing" | "starting_host";
   observed_at_ms: number;
+  venue?: VenueObservation | null;
 }
 
 export interface JobError {
@@ -552,6 +559,7 @@ export interface RunPodMachine {
   gpu: string;
   hourly_microusd: number;
   maximum_microusd?: number | null;
+  compute_slots?: number;
 }
 
 export interface RunPodMachineAdded {
@@ -7508,6 +7516,8 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
+export const gpuComputeSlots = 4;
+
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
 export const firstTrainTask: Document = {
@@ -8048,11 +8058,22 @@ export const ExecutionTargetsSchema: z.ZodType<ExecutionTargets> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<ExecutionTargets>;
 
+export const VenueObservationSchema: z.ZodType<VenueObservation> = z.lazy(() =>
+  z
+    .object({
+      "status": z.string().min(1),
+      "started_at_ms": z.number().int().safe().gt(0).nullable().optional(),
+      "ssh": z.union([z.literal("unpublished"), z.literal("published"), z.literal("answered")]),
+    })
+    .strict()
+) as unknown as z.ZodType<VenueObservation>;
+
 export const OpeningObservationSchema: z.ZodType<OpeningObservation> = z.lazy(() =>
   z
     .object({
       "step": z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]),
       "observed_at_ms": z.number().int().safe().gt(0),
+      "venue": VenueObservationSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<OpeningObservation>;
@@ -8729,6 +8750,7 @@ export const RunPodMachineSchema: z.ZodType<RunPodMachine> = z.lazy(() =>
       "gpu": z.string().min(1),
       "hourly_microusd": z.number().int().safe().gt(0),
       "maximum_microusd": z.number().int().safe().gt(0).nullable().optional(),
+      "compute_slots": z.number().int().safe().gte(1).lte(64).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<RunPodMachine>;
@@ -18967,6 +18989,7 @@ export const contractSchemas = {
   NoAccountTarget: NoAccountTargetSchema,
   TargetOption: TargetOptionSchema,
   ExecutionTargets: ExecutionTargetsSchema,
+  VenueObservation: VenueObservationSchema,
   OpeningObservation: OpeningObservationSchema,
   JobError: JobErrorSchema,
   JobOutcome: JobOutcomeSchema,
@@ -19231,6 +19254,7 @@ export interface ContractTypeMap {
   NoAccountTarget: NoAccountTarget;
   TargetOption: TargetOption;
   ExecutionTargets: ExecutionTargets;
+  VenueObservation: VenueObservation;
   OpeningObservation: OpeningObservation;
   JobError: JobError;
   JobOutcome: JobOutcome;

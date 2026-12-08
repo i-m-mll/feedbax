@@ -25,15 +25,20 @@ class Service:
 
     def __init__(self, installer, destination, control, logs):
         self.installer, self.destination, self.control, self.logs = installer, destination, control, logs
+        self.verified: list[tuple[str, ...]] = []
         self.state, self.registered = "unavailable", False
         self.start_seconds, self.crashing, self.old_launchers = {}, set(), set()
         self.starts = []
+        self.live_work = False
+        self.controls: dict[str, Path] = {}
+        """A control directory other than the installation's that a release's launcher reports, by commit."""
 
     def __call__(self, app, action, *args, lock=None, limit=None):
         if action == "paths":
-            return {"control": str(self.control), "logs": str(self.logs)}
+            control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
+            return {"control": str(control), "logs": str(self.logs)}
         assert app == self.destination
-        commit = self.installer.json.loads((app / "verify.json").read_bytes())["source_commit"]
+        commit = _manifest(self.installer, app)["source_commit"]
         old = commit in self.old_launchers
         if action == "register":
             assert lock is not None
@@ -50,11 +55,10 @@ class Service:
                 if self.start_seconds.get(commit, 0) <= float(args[1]):
                     self.state = "ready"
             if self.state == "ready":
-                current = self.installer.json.loads((app / "verify.json").read_bytes())
                 return {
-                    "status": "ready", "release": current["manifest_sha256"],
+                    "status": "ready", "release": importlib.import_module("seal").sha256(app / "Contents" / self.installer.MANIFEST),
                     "installed_path": str(self.destination / "Contents"),
-                    "runtime": {"source_commit": current["source_commit"]},
+                    "runtime": {"source_commit": commit},
                 }
             return {"status": "unavailable" if old else self.state}
         if action == "stop":
@@ -68,6 +72,8 @@ class Service:
                 raise self.installer.ServiceFailed(f"`service stop {args[0]}` exited with 1: stop requires --wait")
             if waits:
                 assert args[1] == "--wait" and limit > float(args[2])
+            if self.live_work and args[0] == "defer":
+                return {"status": "deferred", "jobs": 1}
             if old and self.state == "starting":
                 raise self.installer.ServiceFailed(
                     f"`service stop {args[0]}` exited with 1: Studio retire-host failed: Traceback (most recent call "
@@ -87,7 +93,27 @@ class Service:
 
 
 READY = {"state": "ready", "registered": True}
+BUILT = ["feedbax", "venue", "release"]
 ABSENT = {"state": "unavailable", "registered": False}
+
+
+def _manifest(installer, app):
+    return installer.json.loads((app / "Contents" / installer.MANIFEST).read_bytes())
+
+
+def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requirement="same"):
+    """Write a release whose manifest carries what the fake seal and signature report."""
+    (app / "Contents" / "Resources").mkdir(parents=True)
+    (app / "Contents" / installer.MANIFEST).write_bytes(installer.json_bytes({
+        "schema": schema or importlib.import_module("seal").RELEASE_SCHEMA, "bundle_id": bundle, "source_commit": revision,
+        "requirement": requirement,
+    }))
+    source = app / "Contents" / "Resources" / "runpod" / "source"
+    source.mkdir(parents=True)
+    source_file = source / "pyproject.toml"
+    source_file.write_text("[project]\nname = 'fixture'\n")
+    source_file.chmod(0o444)
+    source.chmod(0o555)
 
 
 @pytest.fixture
@@ -115,32 +141,23 @@ def installation(tmp_path, monkeypatch, request):
         else:
             registrations.discard(app)
 
-    def stage(_archive, expected, directory):
-        app = directory / installer.APP_NAME
-        app.mkdir()
-        (app / "verify.json").write_bytes(installer.json_bytes({
-            key: value for key, value in expected.items() if key != "archive"
-        }))
-        source = app / "Contents" / "Resources" / "runpod" / "source"
-        source.mkdir(parents=True)
-        source_file = source / "pyproject.toml"
-        source_file.write_text("[project]\nname = 'fixture'\n")
-        source_file.chmod(0o444)
-        source.chmod(0o555)
-        registrations.add(app)
-        return app
-
-    def verify(app):
-        return installer.json.loads((app / "verify.json").read_bytes())
+    def verify(app, built=installer.COMPONENTS):
+        service.verified.append(tuple(built))
+        manifest = _manifest(installer, app)
+        if manifest["schema"] != importlib.import_module("seal").RELEASE_SCHEMA:
+            raise ValueError("unsupported desktop release manifest")
+        return {
+            "bundle_id": manifest["bundle_id"], "source_commit": manifest["source_commit"],
+            "manifest_sha256": importlib.import_module("seal").sha256(app / "Contents" / installer.MANIFEST),
+        }
 
     bundle_hosts = installer._bundle_hosts
     monkeypatch.setattr(installer, "_launch_services", launch_services)
     monkeypatch.setattr(installer, "_service", service)
-    monkeypatch.setattr(installer, "_stage_archive", stage)
+    monkeypatch.setattr(installer, "_requirement", lambda app: _manifest(installer, app)["requirement"])
     monkeypatch.setattr(installer, "_require_closed_gui", lambda app: None)
     monkeypatch.setattr(installer, "_bundle_hosts", lambda app: {})
     monkeypatch.setattr(installer, "verify", verify)
-    monkeypatch.setattr(installer, "_installed_release", verify)
     monkeypatch.setattr(installer, "_forget_preferences", lambda identifier: None)
     return installer, destination, control, unrelated, registrations, service, bundle_hosts
 
@@ -177,12 +194,14 @@ def test_cleanup_accepts_only_an_absent_exact_registration(tmp_path, monkeypatch
     assert calls == expected
 
 
-def _release(installer, receipt, revision, bundle=PRODUCTION):
-    receipt.write_bytes(installer.json_bytes({
-        "bundle_id": bundle, "signing": {"team": "same"}, "archive": {},
-        "manifest_sha256": revision, "source_commit": revision,
-    }))
-    return receipt
+def _release(installer, releases, revision, bundle=PRODUCTION, requirement="same"):
+    """A staged release: its bundle under a name Launch Services ignores, and the receipt its build verified."""
+    release = releases / revision
+    staged = release / installer.STAGED_BUNDLE
+    _bundle(installer, staged, revision, bundle, requirement=requirement)
+    (release / "receipt.json").write_bytes(installer.json_bytes(installer.verify(staged)))
+    (release / "build.json").write_bytes(installer.json_bytes({"built": BUILT}))
+    return release
 
 
 def _settled(installer, app, control):
@@ -191,9 +210,12 @@ def _settled(installer, app, control):
 
 def test_install_replacement_and_uninstall_only_touch_owned_registrations(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
+    releases = tmp_path / "releases"
     for revision in ("first", "second"):
-        assert installer.install(_release(installer, receipt, revision), receipt, "checkpoint")["status"] == "installed"
+        release = _release(installer, releases, revision)
+        service.verified.clear()
+        assert installer.install(release, "checkpoint")["status"] == "installed"
+        assert service.verified == [tuple(BUILT)], "the clone is verified as its build was"
         assert registrations == {app, unrelated}
         assert service.summary == READY
         assert not (control / "installation.json").exists()
@@ -210,9 +232,9 @@ def test_install_replacement_and_uninstall_only_touch_owned_registrations(instal
 
 def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
-    installer.install(_release(installer, receipt, "first"), receipt, "defer")
-    _release(installer, receipt, "second")
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    second = _release(installer, releases, "second")
 
     def open_studio(_app):
         raise RuntimeError("Quit the installed Studio GUI before replacing or removing it")
@@ -220,9 +242,9 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
     with monkeypatch.context() as injected:
         injected.setattr(installer, "_require_closed_gui", open_studio)
         with pytest.raises(RuntimeError, match="Quit the installed Studio"):
-            installer.install(receipt, receipt, "defer")
+            installer.install(second, "defer")
     assert installer.verify(app)["source_commit"] == "first"
-    assert installer.install(receipt, receipt, "defer")["status"] == "installed"
+    assert installer.install(second, "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "second"
     assert registrations == {app, unrelated}
     assert _settled(installer, app, control)
@@ -233,13 +255,13 @@ def test_replacement_refused_by_an_open_studio_can_be_retried(installation, tmp_
 def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, launcher, retiring):
     """The new release starts after 41 s, as a freshly unpacked one did; the retiring one may itself be starting."""
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
+    releases = tmp_path / "releases"
     if launcher == "old":
         service.old_launchers.add("first")
-    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    installer.install(_release(installer, releases, "first"), "defer")
     service.state = retiring
     service.start_seconds["second"] = 41
-    assert installer.install(_release(installer, receipt, "second"), receipt, "defer")["status"] == "installed"
+    assert installer.install(_release(installer, releases, "second"), "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "second"
     assert service.summary == READY
     assert registrations == {app, unrelated}
@@ -251,15 +273,15 @@ def test_a_release_that_becomes_ready_late_installs(installation, tmp_path, laun
 def test_a_release_that_fails_to_start_leaves_the_previous_installation(installation, tmp_path, previous, launcher):
     """The failed release is still being relaunched when it is rolled back."""
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
+    releases = tmp_path / "releases"
     if previous:
         if launcher == "old":
             service.old_launchers.add("first")
         service.start_seconds["first"] = 41
-        installer.install(_release(installer, receipt, "first"), receipt, "defer")
+        installer.install(_release(installer, releases, "first"), "defer")
     service.crashing.add("broken")
     with pytest.raises(installer.InstallationFailed, match="ImportError: broken cannot start"):
-        installer.install(_release(installer, receipt, "broken"), receipt, "defer")
+        installer.install(_release(installer, releases, "broken"), "defer")
     if previous:
         assert installer.verify(app)["source_commit"] == "first"
         assert service.summary == READY
@@ -268,14 +290,14 @@ def test_a_release_that_fails_to_start_leaves_the_previous_installation(installa
         assert not app.exists() and service.summary == ABSENT
         assert registrations == {unrelated}
     assert _settled(installer, app, control)
-    assert installer.install(_release(installer, receipt, "fixed"), receipt, "defer")["status"] == "installed"
+    assert installer.install(_release(installer, releases, "fixed"), "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "fixed"
 
 
 def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
-    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
 
     def interrupted(*_args):
         raise KeyboardInterrupt
@@ -283,9 +305,9 @@ def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, 
     with monkeypatch.context() as injected:
         injected.setattr(installer, "_activate", interrupted)
         with pytest.raises(KeyboardInterrupt):
-            installer.install(_release(installer, receipt, "second"), receipt, "defer")
+            installer.install(_release(installer, releases, "second"), "defer")
     assert (control / "installation.json").exists()
-    assert installer.install(_release(installer, receipt, "third"), receipt, "defer")["status"] == "installed"
+    assert installer.install(_release(installer, releases, "third"), "defer")["status"] == "installed"
     assert installer.verify(app)["source_commit"] == "third"
     assert service.summary == READY
     assert registrations == {app, unrelated}
@@ -294,8 +316,8 @@ def test_an_interrupted_install_does_not_block_the_next(installation, tmp_path, 
 
 def test_an_interrupted_install_of_the_same_release_is_completed(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
-    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
 
     def interrupted(*_args):
         raise KeyboardInterrupt
@@ -303,8 +325,8 @@ def test_an_interrupted_install_of_the_same_release_is_completed(installation, t
     with monkeypatch.context() as injected:
         injected.setattr(installer, "_activate", interrupted)
         with pytest.raises(KeyboardInterrupt):
-            installer.install(_release(installer, receipt, "second"), receipt, "defer")
-    assert installer.install(receipt, receipt, "defer")["status"] == "installed"
+            installer.install(_release(installer, releases, "second"), "defer")
+    assert installer.install(releases / "second", "defer")["status"] == "installed"
     assert service.starts == ["first", "second"]
     assert installer.verify(app)["source_commit"] == "second"
     assert service.summary == READY
@@ -314,8 +336,8 @@ def test_an_interrupted_install_of_the_same_release_is_completed(installation, t
 
 def test_failed_uninstall_registration_is_recoverable(installation, tmp_path, monkeypatch):
     installer, app, control, unrelated, registrations, service, _ = installation
-    receipt = tmp_path / "receipt.json"
-    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
     update = installer._launch_services
 
     def fail_after_move(path, *, register):
@@ -343,15 +365,15 @@ def test_a_retiring_host_must_exit_after_its_release_acknowledges_the_stop(
     installation, tmp_path, monkeypatch, python_flags, exits,
 ):
     installer, app, control, unrelated, registrations, service, bundle_hosts = installation
-    receipt = tmp_path / "receipt.json"
-    installer.install(_release(installer, receipt, "first"), receipt, "defer")
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
 
     python = app / "Contents" / "Resources" / "Python Runtime" / "bin" / "python"
     python.parent.mkdir(parents=True)
     python.touch()
-    (app / "Contents" / "Resources" / "release.json").write_bytes(installer.json_bytes({
-        "resources": {"python": "Resources/Python Runtime/bin/python"},
-    }))
+    (app / "Contents" / installer.MANIFEST).write_bytes(installer.json_bytes(
+        _manifest(installer, app) | {"resources": {"python": "Resources/Python Runtime/bin/python"}},
+    ))
     host = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
     other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
 
@@ -402,8 +424,8 @@ def test_fixture_lives_and_ends_in_its_own_folder(installation, tmp_path):
     installer, app, control, unrelated, registrations, service, _ = installation
     bundle = PRODUCTION + ".fixture.qa-one"
     assert app == tmp_path / ".feedbax-fixtures" / "qa-one" / installer.APP_NAME
-    receipt = _release(installer, tmp_path / "receipt.json", "first", bundle)
-    assert installer.install(receipt, receipt, "defer")["status"] == "installed"
+    release = _release(installer, tmp_path / "releases", "first", bundle)
+    assert installer.install(release, "defer")["status"] == "installed"
     assert registrations == {app, unrelated} and not (tmp_path / "Applications").exists()
     library = tmp_path / "Library"
     owned = [
@@ -417,3 +439,73 @@ def test_fixture_lives_and_ends_in_its_own_folder(installation, tmp_path):
     assert installer.uninstall(app, "force") == {"status": "uninstalled", "data": "removed"}
     assert registrations == {unrelated}
     assert not app.parent.exists() and not any(path.exists() for path in owned) and other.is_dir()
+
+
+def test_an_install_deferred_by_live_work_stages_nothing(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    service.live_work = True
+    assert installer.install(_release(installer, releases, "second"), "defer")["status"] == "deferred"
+    assert sorted(path.name for path in app.parent.iterdir()) == [installer.APP_NAME]
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY and registrations == {app, unrelated}
+    assert _settled(installer, app, control)
+    service.live_work = False
+    assert installer.install(releases / "second", "defer")["status"] == "installed"
+    assert installer.verify(app)["source_commit"] == "second"
+
+
+def test_a_release_with_another_designated_requirement_is_refused_before_the_stop(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    with pytest.raises(ValueError, match="designated requirement"):
+        installer.install(_release(installer, releases, "second", requirement="other"), "defer")
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY and service.starts == ["first"]
+    assert _settled(installer, app, control)
+
+
+def test_a_staged_release_that_fails_verification_restarts_the_stopped_release(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    second = _release(installer, releases, "second")
+    altered = installer.json.loads((second / "receipt.json").read_bytes()) | {"manifest_sha256": "0" * 64}
+    (second / "receipt.json").write_bytes(installer.json_bytes(altered))
+    with pytest.raises(installer.InstallationFailed, match="does not match its receipt"):
+        installer.install(second, "defer")
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY and registrations == {app, unrelated}
+    assert _settled(installer, app, control)
+
+
+def test_a_release_that_keeps_its_state_elsewhere_is_rolled_back_before_it_registers(installation, tmp_path):
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    installer.install(_release(installer, releases, "first"), "defer")
+    service.controls["second"] = tmp_path / "elsewhere"
+    with pytest.raises(installer.InstallationFailed, match="restored build first"):
+        installer.install(_release(installer, releases, "second"), "defer")
+    assert "second" not in service.starts
+    assert installer.verify(app)["source_commit"] == "first"
+    assert service.summary == READY and registrations == {app, unrelated}
+    assert _settled(installer, app, control)
+
+
+def test_a_release_installs_over_one_of_the_earlier_schema(installation, tmp_path):
+    """The installed release is identified by its manifest, never by verifying it with this release's verifier."""
+    installer, app, control, unrelated, registrations, service, _ = installation
+    releases = tmp_path / "releases"
+    _bundle(installer, app, "earlier", schema="feedbax.desktop.release.v1")
+    registrations.add(app)
+    service.registered, service.state = True, "ready"
+    service.crashing.add("broken")
+    with pytest.raises(installer.InstallationFailed, match="restored build earlier"):
+        installer.install(_release(installer, releases, "broken"), "defer")
+    assert _manifest(installer, app)["source_commit"] == "earlier" and service.summary == READY
+    assert installer.install(_release(installer, releases, "second"), "defer")["status"] == "installed"
+    assert installer.verify(app)["source_commit"] == "second"
+    assert service.summary == READY and registrations == {app, unrelated}
+    assert _settled(installer, app, control)

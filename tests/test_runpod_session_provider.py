@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -11,6 +12,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from feedbax.contracts.execution_target import VenueObservation
 from feedbax.orchestration import runpod, runpod_session_provider
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, SealedRepoSnapshot
 from feedbax.orchestration.runpod_session import RunPodEnvironment, RunPodSessionProvider
@@ -18,8 +20,8 @@ from feedbax.orchestration.runpod_session_provider import (
     RunPodAcquisition, RunPodResources, SshIdentity, _BOOT_COMMAND, _BOOT_KEY, _fresh_boot_host_key,
 )
 from feedbax.orchestration.session import (
-    KeepOpen, ProviderResource, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
-    SessionRequest,
+    KeepOpen, ProviderBill, ProviderResource, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionLaunch,
+    SessionOpeningFailed, SessionOpeningRejected, SessionRequest,
 )
 from tests.support.runpod_session import FakeRunPod, FakeRunPodCutoff, runpod_platform, runpod_resources
 from tests.support.hang import HANG_SECONDS
@@ -101,12 +103,17 @@ def test_machine_status_reports_runpods_pod_billing_once_off_and_never_treats_pr
     running = provider.machine_observation(resource)
     assert running.state == "on"
     assert running.billing_started_at_ms == 1767225600000
-    assert running.billed_microusd is None and billed_reads == []
+    assert running.bill is None and billed_reads == []
     body["status"] = "EXITED"
     off = provider.machine_observation(resource)
-    assert (off.state, off.billed_microusd, billed_reads) == ("off", 623_457, ["pod"])
-    billing = httpx.Response(403, json={"title": "Forbidden"})
-    assert provider.machine_observation(resource).billed_microusd is None
+    assert (off.state, off.bill, billed_reads) == ("off", ProviderBill(microusd=623_457, billed_ms=3_000_000), ["pod"])
+    body["status"] = "ERROR"
+    for unreadable in (
+        httpx.Response(403, json={"title": "Forbidden"}),
+        httpx.Response(200, json={"records": [{"podId": "pod", "totalAmount": "n/a"}]}),
+    ):
+        billing = unreadable
+        assert (provider.machine_observation(resource).state, provider.machine_observation(resource).bill) == ("off", None)
     body["name"] = "foreign"
     with pytest.raises(SessionError, match="intent changed"):
         provider.machine_observation(resource)
@@ -434,21 +441,29 @@ def test_runpod_waits_for_direct_ssh_on_the_same_running_pod(tmp_path, monkeypat
     pod = fake.pods[venue.id]
     ready = pod["ssh"]
     pod["ssh"] = {"direct": None}
+    pod["status"] = "PROVISIONING"
     sleeps = []
 
     def publish_direct_endpoint(seconds: float) -> None:
         sleeps.append(seconds)
         after_cold_pull = launch.acquired_at_ms + 91_000
         monkeypatch.setattr(runpod_session_provider, "_epoch_ms", lambda: after_cold_pull)
-        pod["ssh"] = ready
+        pod.update(ssh=ready, status="RUNNING", startedAt="2026-01-01T00:01:30Z")
 
     monkeypatch.setattr(runpod_session_provider.time, "sleep", publish_direct_endpoint)
     probe = f"{resources.gpu_id}, 570.86.10, 8.9, GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"
     monkeypatch.setattr(runpod, "_run_command", lambda *_args, **_kwargs: runpod.CommandResult(0, probe, ""))
 
-    endpoint = provider.endpoint(venue, opening=True)
+    observed: list[VenueObservation] = []
+    endpoint = provider.endpoint(venue, opening=True, observe=observed.append)
     assert endpoint.host == "root@127.0.0.1" and endpoint.opening_deadline is not None
     assert len(sleeps) == 1
+    started = 1_767_225_690_000
+    assert observed == [
+        VenueObservation(status="PROVISIONING", ssh="unpublished"),
+        VenueObservation(status="RUNNING", ssh="published", started_at_ms=started),
+        VenueObservation(status="RUNNING", ssh="answered", started_at_ms=started),
+    ]
     assert fake.requests.count(("POST", "/v2/pods")) == 1
     assert not any(method == "DELETE" for method, _ in fake.requests)
 
@@ -559,3 +574,108 @@ def test_a_quote_refusal_names_the_condition_that_failed(tmp_path, host_cuda, st
     with pytest.raises(SessionError, match=failed):
         provider.acquire(launch)
     assert not fake.pods and cutoff.launches == []
+
+
+def _runpod_driver(tmp_path: Path, handle, **clock) -> tuple[SessionDriver, RunPodEnvironment]:
+    record = RepoSnapshotRecord(
+        commit="a" * 40, dirty=False, content_sha256="b" * 64, source_state_sha256="c" * 64, file_count=0,
+    )
+    environment = RunPodEnvironment(
+        platform=runpod_platform(), workspace=str(tmp_path), bootstrap_python="/usr/bin/python3", uv="/usr/bin/uv",
+        uv_version="1.2.3", snapshot=record, backend="gpu",
+    )
+    provider = RunPodSessionProvider(
+        _provider(tmp_path, handle, FakeRunPodCutoff(("/usr/bin/true",))), environment,
+        SealedRepoSnapshot("fixture", tmp_path, tmp_path, record),
+    )
+    return SessionDriver(tmp_path / "driver", provider, verify_authorization=lambda _: None, **clock), environment
+
+
+def test_a_machine_runs_to_its_own_end_and_an_expired_approval_opens_nothing(tmp_path):
+    resources = runpod_resources()
+    fake = FakeRunPod(resources)
+    launch = _launch(resources)
+    last_moment = launch.model_copy(update={"acquired_at_ms": launch.authorization.expires_at_ms - 1_000})
+    _provider(tmp_path, fake.handle, FakeRunPodCutoff(("/usr/bin/true",))).acquire(last_moment)
+    # US$0.10 at US$0.75 an hour runs 480 s, past the approval's expiry.
+    assert fake.created_pod["fixtureRunningCutoffMs"] == last_moment.acquired_at_ms + 480_000
+
+    unused = FakeRunPod(resources)
+    driver, environment = _runpod_driver(tmp_path / "expired", unused.handle, clock_ms=lambda: expiry)
+    late = _launch(resources, environment=environment.digest)
+    expiry = late.authorization.expires_at_ms
+    with pytest.raises(SessionOpeningRejected, match="expired"):
+        driver.open(late.request, late.authorization, adoption_token="x" * 32)
+    assert unused.requests == [] and driver.records() == ()
+
+
+def test_no_pod_is_created_with_less_than_its_startup_allowance_left(tmp_path, monkeypatch):
+    slow = RunPodResources.model_validate(runpod_resources().model_dump() | {"startup_seconds": 600})
+    fake = FakeRunPod(slow)
+    launch = _launch(slow)
+    provider = _provider(tmp_path, fake.handle, FakeRunPodCutoff(("/usr/bin/true",)))
+    with pytest.raises(SessionError, match="runs it for 480 s, less than the 600 s"):
+        provider.review_quote(launch.request)
+    with pytest.raises(SessionOpeningFailed, match="600 s"):
+        provider.acquire(launch)
+    assert fake.requests == []
+
+    resources = runpod_resources()
+    fake = FakeRunPod(resources)
+    launch = _launch(resources)
+
+    def late_secret(request: httpx.Request) -> httpx.Response:
+        if (request.method, request.url.path) == ("POST", "/v2/account/secrets"):
+            monkeypatch.setattr(runpod_session_provider, "_epoch_ms", lambda: launch.ends_at_ms - 59_000)
+        return fake.handle(request)
+
+    with pytest.raises(SessionOpeningFailed, match="60 s"):
+        _provider(tmp_path / "late", late_secret, FakeRunPodCutoff(("/usr/bin/true",))).acquire(launch)
+    assert set(fake.secrets) == {fake.secret_id} and ("POST", "/v2/pods") not in fake.requests
+
+
+def test_a_pod_still_waiting_for_ssh_can_be_removed(tmp_path, monkeypatch):
+    resources = runpod_resources()
+    fake = FakeRunPod(resources)
+    provider = _provider(tmp_path, fake.handle, FakeRunPodCutoff(("/usr/bin/true",)))
+    venue = provider.acquire(_launch(resources))
+    fake.pods[venue.id].update(status="PROVISIONING", ssh={"direct": None})
+    monkeypatch.setattr(runpod_session_provider, "_SSH_POLL_SECONDS", 0.05)
+    polled = threading.Event()
+    failures: list[SessionError] = []
+
+    def wait_for_ssh() -> None:
+        try:
+            provider.endpoint(venue, opening=True, observe=lambda _venue: polled.set())
+        except SessionError as error:
+            failures.append(error)
+
+    waiting = threading.Thread(target=wait_for_ssh)
+    waiting.start()
+    assert polled.wait(HANG_SECONDS)
+    provider.remove(venue)
+    waiting.join(HANG_SECONDS)
+    assert not fake.pods and [str(error) for error in failures] == ["RunPod venue is absent."]
+
+
+def test_an_opening_whose_boot_secret_was_never_created_closes_owning_nothing(tmp_path):
+    resources = runpod_resources()
+    fake = FakeRunPod(resources)
+    lost = False
+
+    def lose_secret(request: httpx.Request) -> httpx.Response:
+        nonlocal lost
+        if (request.method, request.url.path) == ("POST", "/v2/account/secrets") and not lost:
+            lost = True
+            raise httpx.ConnectError("lost before RunPod received it", request=request)
+        return fake.handle(request)
+
+    driver, environment = _runpod_driver(tmp_path, lose_secret)
+    launch = _launch(resources, environment=environment.digest)
+    with pytest.raises(ProviderUnreachable):
+        driver.open(launch.request, launch.authorization, adoption_token="x" * 32)
+    with pytest.raises(SessionOpeningFailed, match="did not create the boot secret"):
+        driver.open(launch.request, launch.authorization, adoption_token="x" * 32)
+    record = driver.record(launch.request.id)
+    assert record.phase == "closed" and record.close_evidence is not None and record.close_evidence.owned == ()
+    assert not fake.secrets and not fake.pods and ("POST", "/v2/pods") not in fake.requests

@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile, attempt_target
+from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.project import Project
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
@@ -237,9 +238,10 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
             release_ssh.set()
             machine = wait_until(activity_with_region)
             assert machine["region"] == "EU-TEST-2"
-            assert [item["step"] for item in machine["opening_observations"]] == [
-                "acquiring", "connecting", "copying", "installing", "starting_host",
-            ]
+            observations = machine["opening_observations"]
+            steps = [item["step"] for item in observations]
+            assert list(dict.fromkeys(steps)) == ["acquiring", "connecting", "copying", "installing", "starting_host"]
+            assert observations[steps.index("copying") - 1]["venue"]["ssh"] == "answered"
             opened = driver.record(UUID(session_id))
             assert opened.realization.probe["placement"]["region"] == "EU-TEST-2"
             assert opened.realization.probe["placement"]["realized_hourly_usd"] == 0.75
@@ -381,6 +383,8 @@ def observe(state, ctx):
             record = run.driver.record(request.id)
             assert record.realization.probe["project"] == request.project.model_dump(mode="json")
             session = provider.jobs(run.driver, request.id)
+            assert session.host.policy()["compute"] == GPU_COMPUTE_SLOTS
+            assert record.realization.probe["placement"]["compute_slots"] == GPU_COMPUTE_SLOTS
             (job,) = session.host.jobs_snapshot()["jobs"]
             store = ImmutableArtifactBlobProvider(run.venue / "stores" / reviewed.project_id)
             ref = ContentObjectRef.model_validate(job["outcome"]["store_success"])
@@ -402,7 +406,8 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     provider, driver, verifier = run.provider, run.driver, run.verifier
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
-        resources=run.resources.model_dump(mode="json"), lifecycle=KeepOpen(), maximum_microusd=750_000,
+        resources=run.resources.model_copy(update={"compute_slots": 6}).model_dump(mode="json"),
+        lifecycle=KeepOpen(), maximum_microusd=750_000,
     )
     targets = TargetRegistry((profile,), (provider,))
     request = targets.session_request(profile.id, session_id=uuid4(), environment=run.environment.digest)
@@ -441,6 +446,8 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     seal = run.environment.snapshot
     assert snapshot_tree_identity(venue / "repo") == (seal.content_sha256, seal.file_count)
     session = provider.jobs(driver, request.id)
+    assert session.host.policy()["compute"] == 6
+    assert opened.realization.probe["placement"]["compute_slots"] == 6
 
     def submit_to_venue(selected, folders, reviewed, *, run_keys, token, reuse_completed):
         assert selected == profile and not reuse_completed
@@ -544,8 +551,10 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
 def test_runpod_native_cutoff_removes_only_its_pod_after_host_and_controller_detach(native_execution):
     run = native_execution
     driver, fake = run.driver, run.fake
+    # An 18 s machine is created only when its pod may take less than that to open.
+    resources = run.resources.model_copy(update={"startup_seconds": 10})
     request = SessionRequest(
-        id=uuid4(), target=run.provider.target, resources=run.resources.model_dump(mode="json"),
+        id=uuid4(), target=run.provider.target, resources=resources.model_dump(mode="json"),
         environment=run.environment.digest, lifecycle=KeepOpen(), maximum_microusd=3_750,
     )
     opened = driver.open(request, _authorization(request), adoption_token=secrets.token_urlsafe())

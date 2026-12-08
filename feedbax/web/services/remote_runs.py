@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 import logging
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic, time_ns
 from typing import Literal, Protocol
 from uuid import UUID, uuid4
@@ -37,14 +37,14 @@ from feedbax.orchestration.project_lock import ProjectLock
 from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
 from feedbax.host import HostError
-from feedbax.host.protocol import JsonObject
+from feedbax.host.protocol import LIVE_STATES, JsonObject
 from feedbax.jobs import JobConflict, JobNotFound, JobService, can_resume_job
 from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
 from feedbax.orchestration.session_jobs import (
-    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, SessionJobs,
-    continued_attempts, freeze_saved_delegation, queue_session_stops,
+    ApprovedRowStatus, ApprovedRunClosed, ApprovedRunVisibility, ApprovedSessionRuns, Delegation, LiveSession,
+    SessionJobs, continued_attempts, freeze_saved_delegation, queue_session_stops, recorded_live_sessions,
 )
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_history import VenueHistory
@@ -115,6 +115,10 @@ class SpendingApproval(Protocol):
     def spending(self) -> StudioSpending: ...
 
     def change_spending(self, change: StudioSpendingChange) -> None: ...
+
+
+_BILL_TOLERANCE_MS = 60_000
+"""How much of a machine's run its bill may leave out and still be taken as the machine's cost."""
 
 
 def estimated_cost_microusd(start_ms: int, end_ms: int, cutoff_ms: int, hourly_microusd: int) -> int:
@@ -194,6 +198,10 @@ class RemoteRunsOwner(Protocol):
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None: ...
 
     def stop_collection(self) -> None: ...
+
+    def live_sessions(self) -> tuple[UUID, ...]:
+        """The sessions that keep Studio from being replaced: being approved, opening, open or closing."""
+        ...
 
 
 def remote_catalog(state: RemoteRunsState, kinds: Sequence[TargetRunKind]) -> ExecutionTargets:
@@ -290,6 +298,14 @@ def _advanced_entries(rows: Sequence[JsonObject], custody: dict[str, str]) -> di
     return advanced
 
 
+def _live_entries(rows: Sequence[JsonObject]) -> dict[str, str]:
+    """The Train entry digest each live attempt last published."""
+    return {
+        str(row["id"]): ContentObjectRef.model_validate(entry).sha256
+        for row in rows if row["state"] in LIVE_STATES and (entry := row.get("train_entry")) is not None
+    }
+
+
 def remote_job(state: RemoteRunsState, job_id: str) -> tuple[RemoteMachine, StudioActivityJob] | None:
     for machine in state.machines:
         for job in machine.jobs:
@@ -359,16 +375,18 @@ class StudioRemoteRuns:
         self, profiles: Iterable[SessionTargetProfile], venues: Iterable[StudioVenue],
         *, attest: Callable[[StudioMachineQuote, SessionRequest], SessionAuthorization],
         spending: SpendingApproval | None = None, runpod: RunPodConnection | None = None,
-        machines: MachineStore | None = None,
+        machines: MachineStore | None = None, controllers: Iterable[Path] = (),
         refresh_seconds: float = 0.75, provider_retry_seconds: float = 5,
     ) -> None:
         """``spending`` shows and changes how ``attest`` approves spending; without it, the window cannot change it.
 
         ``runpod`` connects the RunPod account and adds its venue to ``venues`` while it is connected.
         ``machines`` adds its profiles to ``profiles`` and keeps the RunPod machines a person adds.
+        ``controllers`` are session drivers' roots whose live sessions count even while no venue of theirs is composed.
         ``refresh_seconds`` paces opening and observation; ``provider_retry_seconds`` paces outage probes.
         """
         self._fixed_profiles = tuple(profiles)
+        self._controllers = tuple(root.resolve() for root in controllers)
         self._machines = machines
         self._fixed_venues = tuple(venues)
         self._account_venues: tuple[StudioVenue, ...] = ()
@@ -383,6 +401,7 @@ class StudioRemoteRuns:
         self._lock = Lock()
         self._observations: dict[UUID, _VenueObservation] = {}
         self._opening_errors: dict[UUID, str] = {}
+        self._advancing: set[UUID] = set()
         self._reconciled_openings: set[str] = set()
         self._awaiting_ack: set[UUID] = set()
         self._visible_openings: tuple[ApprovedRunVisibility, ...] = ()
@@ -391,10 +410,11 @@ class StudioRemoteRuns:
         self._version = 0
         self._transfer_progress: dict[tuple[UUID, str], StoreTransferProgress] = {}
         self._collecting: set[tuple[UUID, str]] = set()
+        self._sessions: dict[UUID, tuple[SessionRecord, SessionJobs]] = {}
         self._document: RemoteRunsState | None = None
         self._local_host = None
         self._known_mirrors: set[str] = set()
-        self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=2, thread_name_prefix="venue-collection")
+        self._collector: ThreadPoolExecutor | None = ThreadPoolExecutor(max_workers=8, thread_name_prefix="venue-collection")
         if runpod is not None:
             runpod.bind(self._compose_account, self._account_changed)
             runpod.start()
@@ -432,6 +452,9 @@ class StudioRemoteRuns:
                 self._composed = composed
                 self._reconciled_openings.discard(target)
                 self._unreachable.pop(target, None)
+                self._sessions = {
+                    session: held for session, held in self._sessions.items() if held[0].launch.request.target != target
+                }
                 if target not in composed.venues:
                     self._observations = {
                         session: observation for session, observation in self._observations.items()
@@ -471,22 +494,38 @@ class StudioRemoteRuns:
             self._version += 1
 
     def _account_in_use(self) -> bool:
-        """Whether a machine of the RunPod venue is opening, open or not yet seen off."""
         assert self._runpod is not None
-        target = self._runpod.target
+        return bool(self.live_sessions(self._runpod.target))
+
+    def live_sessions(self, target: str | None = None) -> tuple[UUID, ...]:
+        """The sessions on ``target``, or on any venue, that are being approved, approved and not yet opened, opening,
+        open or closing, except open sessions whose machine was last seen off.
+
+        A session being opened or closed counts whatever was last seen of its machine: an opening is observed only
+        when its record changes, so one off reading during boot would otherwise hide a machine that is billing.
+        """
+        roots = {*self._controllers, *(venue.driver.root for venue in self._composed.venues.values())}
         with self._lock:
-            observations = tuple(self._observations.values())
-            openings = self._visible_openings
+            observations = dict(self._observations)
             pending = tuple(self._quotes.values())
-        if any(entry.request.target == target for entry in openings):
-            return True
-        if any(item.request.target == target and item.authorization is not None for item in pending):
-            return True
-        return any(
-            observation.record.launch.request.target == target and observation.record.phase != "closed"
-            and not (observation.provider is not None and observation.provider.state == "off")
-            for observation in observations
-        )
+        live = [
+            LiveSession(item.request, "approved") for item in pending
+            if item.authorization is not None or item.lock.locked()
+        ]
+        for root in roots:
+            live.extend(recorded_live_sessions(root))
+
+        def open_and_seen_off(session: LiveSession) -> bool:
+            observation = observations.get(session.request.id)
+            return (
+                session.phase == "open" and observation is not None and observation.provider is not None
+                and observation.provider.state == "off"
+            )
+
+        return tuple(dict.fromkeys(
+            session.request.id for session in live
+            if (target is None or session.request.target == target) and not open_and_seen_off(session)
+        ))
 
     def send_runpod_email_code(self, body: RunPodEmailCode) -> RunPodEmailCodeSent | RunPodAccountProblem:
         if self._runpod is None:
@@ -653,23 +692,36 @@ class StudioRemoteRuns:
                 self._version += 1
 
     def advance_openings(self, folders: ProjectFolder) -> None:
+        """Start advancing each pending opening on a thread of its own, so one machine's opening waits on no other."""
         for openings in self._openings.values():
             for session_id in openings.pending():
                 with self._lock:
-                    if session_id in self._awaiting_ack:
+                    if session_id in self._awaiting_ack or session_id in self._advancing:
                         continue
-                try:
-                    openings.resume(folders, session_id)
-                except ApprovedRunClosed as error:
-                    self._opening_error(session_id, None)
-                    log.warning("Approved runs %s were not confirmed: %s", session_id, error)
-                    self.acknowledge_opening(session_id)
-                except (HostError, OSError, SessionError) as error:
-                    if self._opening_error(session_id, str(error)):
-                        log.warning("Approved runs %s await recovery: %s", session_id, error)
-                else:
-                    self._opening_error(session_id, None)
-                    self.acknowledge_opening(session_id)
+                    self._advancing.add(session_id)
+                Thread(
+                    target=self._advance_opening, args=(openings, folders, session_id),
+                    name=f"opening-{session_id}", daemon=True,
+                ).start()
+
+    def _advance_opening(self, openings: ApprovedSessionRuns, folders: ProjectFolder, session_id: UUID) -> None:
+        try:
+            openings.resume(folders, session_id)
+        except ApprovedRunClosed as error:
+            self._opening_error(session_id, None)
+            log.warning("Approved runs %s were not confirmed: %s", session_id, error)
+            self.acknowledge_opening(session_id)
+        except (HostError, OSError, SessionError) as error:
+            if self._opening_error(session_id, str(error)):
+                log.warning("Approved runs %s await recovery: %s", session_id, error)
+        except Exception:
+            log.exception("Could not advance approved runs %s.", session_id)
+        else:
+            self._opening_error(session_id, None)
+            self.acknowledge_opening(session_id)
+        finally:
+            with self._lock:
+                self._advancing.discard(session_id)
 
     def _opening_error(self, session_id: UUID, message: str | None) -> bool:
         """Record why an approved opening has not delivered its runs; returns whether the reason changed."""
@@ -702,8 +754,25 @@ class StudioRemoteRuns:
                     self._version += 1
 
         def collect() -> None:
+            """Collect ``pending``, then again each live Train that advanced meanwhile, until none did."""
+            wanted = dict(pending)
             try:
-                session.collect_delegated(project=project, store=store, progress=report, pending=pending)
+                while wanted:
+                    before = session.history.custody(session_id)
+                    collected = {
+                        attempt.attempt_id for attempt in
+                        session.collect_delegated(project=project, store=store, progress=report, pending=wanted)
+                    }
+                    after = session.history.custody(session_id)
+                    _, snapshot = session.observation()
+                    with self._lock:
+                        if self._collector is None or snapshot is None:
+                            return
+                    live = _live_entries(snapshot["jobs"])
+                    advanced = {job for job in collected if after.get(job) != before.get(job)}
+                    # A newer pass recorded a different entry than the one queued: take that one instead.
+                    stale = {job for job in wanted if job not in collected and live.get(job, wanted[job]) != wanted[job]}
+                    wanted = {job: live[job] for job in advanced | stale if job in live}
             except (HostError, OSError, JobConflict, SessionError, ValueError):
                 log.exception("Result collection is unresolved for %s on %s", project, session_id)
             finally:
@@ -769,6 +838,22 @@ class StudioRemoteRuns:
             history.destination_stores(session_id), provider=provider,
         )
 
+    def _session_jobs(self, venue: StudioVenue, record: SessionRecord) -> SessionJobs:
+        """The open session's jobs, attached once while its record is unchanged."""
+        session_id = record.launch.request.id
+        with self._lock:
+            held = self._sessions.get(session_id)
+        if held is not None and held[0] == record:
+            return held[1]
+        session = venue.jobs(venue.driver, session_id)
+        with self._lock:
+            self._sessions[session_id] = record, session
+        return session
+
+    def _forget_session(self, session_id: UUID) -> None:
+        with self._lock:
+            self._sessions.pop(session_id, None)
+
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
         """Advance the durable Jobs observations even with no Studio window open."""
         self._local_host = local_jobs.host
@@ -795,16 +880,18 @@ class StudioRemoteRuns:
                 with self._lock:
                     previous = self._observations.get(session_id)
                 if record.phase != "open":
+                    self._forget_session(session_id)
                     if previous is None or record != previous.record:
                         provider = self._provider_state(venue.driver, record, previous) if record.phase == "opening" else None
                         self._publish(self._archived(local_jobs, record, provider))
                     continue
                 provider = self._provider_state(venue.driver, record, previous)
                 if provider is not None and provider.state == "off":
+                    self._forget_session(session_id)
                     self._publish(self._archived(local_jobs, record, provider))
                     continue
                 try:
-                    session = venue.jobs(venue.driver, session_id)
+                    session = self._session_jobs(venue, record)
                     session.replay(folders)
                     page = session.poll()
                     _, snapshot = session.observation()
@@ -816,6 +903,7 @@ class StudioRemoteRuns:
                     if state["session_id"] != str(session_id) or cutoff != record.launch.ends_at_ms:
                         raise SessionError("The machine did not confirm the authorized cutoff.")
                 except (HostError, OSError, SessionError) as error:
+                    self._forget_session(session_id)
                     if previous is None or previous.reachable:
                         log.info("Venue %s is unreachable: %s", session_id, error)
                     self._publish(self._archived(local_jobs, record, provider))
@@ -834,9 +922,10 @@ class StudioRemoteRuns:
                     record, activity, stores, True, not (state["live_jobs"] or pending or state["expired"] or state["closing"]),
                     state.get("idle_since_ms"), provider, cutoff,
                 ))
-                if page["cursor"] < page["head"]:
-                    continue
-                collectable = state["pending"] | _advanced_entries(snapshot["jobs"], session.history.custody(session_id))
+                # Finished jobs are collected once their terminal events are replayed; live Trains from any pass.
+                collectable = (state["pending"] if page["cursor"] >= page["head"] else {}) | _advanced_entries(
+                    snapshot["jobs"], session.history.custody(session_id),
+                )
                 for project, store in stores.items():
                     collect = {job.job_id: collectable[job.job_id] for job in activity
                                if job.project_id == project and job.job_id in collectable}
@@ -924,7 +1013,7 @@ class StudioRemoteRuns:
                     can_close=observation.can_close,
                     region=region if isinstance(region, str) else None,
                     opening_observations=record.opening_observations, opening_failure=opening_failure,
-                    billed_cost_microusd=provider.billed_microusd if provider is not None else None,
+                    billed_cost_microusd=provider.bill.microusd if provider is not None and provider.bill is not None else None,
                     provider_observed_at_ms=provider.observed_at_ms if provider is not None else None,
                     power_state=provider.state if provider is not None else None,
                 ),
@@ -1083,7 +1172,10 @@ class StudioRemoteRuns:
                         return "unused"
                 continue
             launch = record.launch
+            if record.phase == "closed" and record.venue is None and not record.unconfirmed_create:
+                return "unused"
             provider = observed.provider if observed is not None else None
+            started = provider.billing_started_at_ms if provider is not None else None
             if not (record.phase == "closed" or provider is not None and provider.state == "off"):
                 return "held"
             if (provider is None or provider.state != "off") and record.venue is not None:
@@ -1092,18 +1184,17 @@ class StudioRemoteRuns:
                 except (OSError, ProviderUnreachable, SessionError) as error:
                     log.info("The cost of machine %s is not yet known: %s", session_id, error)
                     return "held"
-            if provider is not None and provider.billed_microusd is not None:
-                return SpendSettled(provider.billed_microusd, "billed")
+            start = (provider.billing_started_at_ms if provider is not None else None) or started or launch.acquired_at_ms
+            ends = [launch.ends_at_ms]
             if provider is not None and provider.state == "off":
-                end = provider.observed_at_ms
-            elif record.close_evidence is not None:
-                end = record.close_evidence.checked_at_ms
-            else:
-                end = launch.ends_at_ms
-            start = (provider.billing_started_at_ms if provider is not None else None) or launch.acquired_at_ms
-            return SpendSettled(
-                estimated_cost_microusd(start, end, launch.ends_at_ms, launch.hourly_microusd), "estimated",
-            )
+                ends.append(provider.observed_at_ms)
+            if record.phase == "closed" and record.close_evidence is not None:
+                ends.append(record.close_evidence.checked_at_ms)
+            end = min(ends)
+            bill = provider.bill if provider is not None else None
+            if bill is not None and bill.billed_ms + _BILL_TOLERANCE_MS >= end - start:
+                return SpendSettled(bill.microusd, "billed")
+            return SpendSettled(estimated_cost_microusd(start, end, launch.ends_at_ms, launch.hourly_microusd), "estimated")
         if self._runpod is not None and self._runpod.target not in composed.venues:
             # The machine may be on the account's venue, which cannot be read until the account is connected.
             return "held"

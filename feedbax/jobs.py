@@ -27,6 +27,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.worker_environment import FORWARDED_KEYS, RESULT_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
     LOCAL_RUN_KINDS, LOCAL_TARGET, LOCAL_TARGET_ID, AttemptTarget, ExecutionTargets,
@@ -599,7 +600,7 @@ class JobService(PlanJobReader):
             argv=(str(runtime.interpreter),),
             env={
                 key: os.environ[key]
-                for key in ("JAX_PLATFORMS", "JAX_ENABLE_X64", "XLA_FLAGS")
+                for key in sorted(FORWARDED_KEYS)
                 if key in os.environ
             },
             cwd=str(Path.cwd()),
@@ -1457,7 +1458,7 @@ class JobService(PlanJobReader):
                 worker = replace(worker, env=original["env"], preload=tuple(original["preload"]))
             else:
                 observed = original["env"]
-                numerical = {key: observed[key] for key in ("JAX_ENABLE_X64", "XLA_FLAGS") if key in observed}
+                numerical = {key: observed[key] for key in sorted(RESULT_KEYS) if key in observed}
                 worker = replace(worker, env=worker.env | numerical)
         return schedule_check(
             self.host, project=plan.project_id, project_root=plan.project_root, store=plan.store_path,
@@ -2693,8 +2694,9 @@ def take_custody(
 ) -> ContentObjectRef:
     """Copy and verify one attempt's content into ``store``, returning what was taken; it reads no project and no registry.
 
-    A live Train is taken at the source's current entry, which can be newer than the observed one. The destination
-    Store answers what custody is already held, so a repeat transfers nothing.
+    A live Train is taken at the source's current entry, which can be newer than the observed one. A succeeded Train
+    also brings its final entry, so ``store`` holds every checkpoint it published. The destination Store answers what
+    custody is already held, so a repeat transfers nothing.
     """
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.store_sync import collect_success
@@ -2706,7 +2708,7 @@ def take_custody(
     attempt_id, request_id = attempt["id"], attempt["request"]
     destination = ImmutableArtifactBlobProvider(store)
     if state != "succeeded":
-        if held_train_job_ref(destination, attempt_id) == ref:
+        if state not in _LIVE_STATES and held_train_job_ref(destination, attempt_id) == ref:
             return ref
         return collect_train_job(
             source, destination, attempt=attempt_id, request_id=request_id,
@@ -2725,6 +2727,10 @@ def take_custody(
         raise JobConflict("The destination Store holds different evidence for this attempt.")
     else:
         view.read_owned_success(ref)
+    if kind == "train" and (entry := attempt.get("train_entry")) is not None:
+        final = ContentObjectRef.model_validate(entry)
+        if held_train_job_ref(destination, attempt_id) != final:
+            collect_train_job(source, destination, attempt=attempt_id, request_id=request_id, expected=final, progress=progress)
     return ref
 
 

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from feedbax.contracts import (
+from feedbax.contracts.value_identity import (
     VALUE_IDENTITY_SCHEMA_ID,
     VALUE_IDENTITY_SCHEMA_VERSION,
     ValueIdentityRecord,

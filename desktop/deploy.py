@@ -1,103 +1,122 @@
 """Keep ~/Applications/Feedbax Studio.app the build of develop.
 
-`deploy.py` reconciles once in the foreground. `deploy.py detach` starts the same reconciliation
-in its own session, logging to the deploy cache and filing failures in the ledger; the post-merge
-hook runs it. `deploy.py inputs` prints the build inputs for a fixture build of its own checkout.
+The post-merge hook runs `deploy.py detach`, which starts `deploy.py run` in its own session through
+`scripts/post_merge.py`. A run sets the deploy's own checkout to develop's head and compares the key of each component
+there with the installed release's. When one differs it builds a staged release from the last one it staged, keeping
+the unchanged components, and installs it with `--jobs defer` once Studio is idle. A later merge ends a build or a wait
+for idle and starts a new run of the newest code; an installation in progress finishes first. Each run appends its
+stages' seconds to `timings.jsonl` in the deploy's state folder.
+
+`deploy.py run` is the same run in the foreground. `deploy.py inputs` prints the build inputs for a fixture build of
+its own checkout. `--fixture <name>` deploys to that fixture, with its own state folder, and records failures, notices and
+the hook runs it counts there instead of in the ledger, Notification Center and the shared hook record.
 """
 
 from __future__ import annotations
 
 import argparse
-import fcntl
+import ast
 import json
-import os
 import re
-import select
 import shlex
-import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
-from fixture import installed as installed_fixtures
-from install import COMMAND_GUARD, INSTALL_LIMIT, UNPACK_GUARD, _discard_stage, gui_processes
-from seal import APP_NAME, LAUNCHER, MANIFEST, PRODUCTION_BUNDLE_ID, installation_path, sha256
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-BRANCH = "refs/heads/develop"
-APP_INPUTS = ("feedbax", "web", "desktop", "vendor/window-shell", "pyproject.toml", "uv.lock", ".python-version")
+import post_merge  # noqa: E402
+from fixture import installed as installed_fixtures  # noqa: E402
+from install import COMMAND_GUARD, INSTALL_LIMIT, gui_processes  # noqa: E402
+from seal import (  # noqa: E402
+    FIXTURE_PREFIX, MANIFEST, PRODUCTION_BUNDLE_ID, RELEASE_SCHEMA, RUNTIME_BUNDLE, STAGED_BUNDLE, discard,
+    installation_path, sha256,
+)
+
+TITLE = "Studio deploy of develop"
+COMMAND = ("uv", "run", "--offline", "--no-project", "python", "desktop/deploy.py", "run")
 SIGNING_TEAM = "5N6K6Y3R5N"
+UV_PINS = "feedbax/desktop/venue_release.py"
 UV_URL = "https://github.com/astral-sh/uv/releases/download/{version}/uv-{target}.tar.gz"
 JOB_RECHECK_SECONDS = 60
 STALE_FIXTURE_SECONDS = 86400
-FAILURE_TITLE = "Studio deploy of develop failed"
+BUILD_LIMIT = 5400
+"""A build without a base and with a cold Cargo target; measured 200 s."""
+ENVIRONMENT_LIMIT = 600
+"""Installing a checkout's Bun environment, which may download packages."""
 PACKAGER = ("uv", "run", "--no-project", "--with", "packaging==26.3", "python")
-UNPACKED = "Feedbax Studio"
+INSTALLER = "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module('install', run_name='__main__')"
+"""How the launcher's `install` runs a release's installer (`service.rs`)."""
+BUILDING = ".studio-package-"
+"""The prefix of `package.py build`'s unfinished stage beside its output."""
 
 
-def state() -> Path:
-    return Path.home() / ".cache" / "feedbax-deploy"
-
-
-def repository() -> Path:
-    common = subprocess.check_output(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=Path(__file__).resolve().parent, text=True, timeout=10,
-    )
-    return Path(common.strip()).parent
-
-
-def git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=30).strip()
+def state(fixture: str | None = None) -> Path:
+    root = Path.home() / ".cache" / "feedbax-deploy"
+    return root if fixture is None else root / "fixtures" / fixture
 
 
 @dataclass(frozen=True)
-class Release:
-    commit: str
-    directory: Path
+class FileLedger:
+    """A fixture deploy's ledger: one JSON line per filing in its state folder."""
 
-    @property
-    def archive(self) -> Path:
-        return self.directory / "Feedbax-Studio-macos-arm64.zip"
+    path: Path
 
-    @property
-    def receipt(self) -> Path:
-        return self.directory / "receipt.json"
+    def file(self, title: str, body: str) -> None:
+        with self.path.open("a") as ledger:
+            ledger.write(json.dumps({"title": title, "body": body, "time": time.time()}) + "\n")
+
+
+def job(fixture: str | None = None) -> post_merge.Job:
+    folder = state(fixture)
+    if fixture is None:
+        return post_merge.Job(TITLE, folder, COMMAND)
+    return post_merge.Job(
+        f"{TITLE} to fixture {fixture}", folder, (*COMMAND, "--fixture", fixture), FileLedger(folder / "ledger.jsonl"),
+        folder / "hooks.jsonl",
+    )
 
 
 @dataclass(frozen=True)
 class Inputs:
+    """What a build takes from outside its checkout."""
+
     signing_identity: str
     numerical_manifest: Path
     runpod_uv: Path
     studio_uv: Path
 
     @classmethod
-    def resolve(cls, root: Path, cache: Path) -> Inputs:
-        from feedbax.desktop.venue_release import UV_MACOS_SHA256, UV_SHA256
-
+    def resolve(cls, checkout: Path, cache: Path) -> Inputs:
+        pins = _uv_pins(checkout)
         return cls(
-            _signing_identity(), _numerical_manifest(root, cache),
-            _uv_binary(cache, "x86_64-unknown-linux-gnu", UV_SHA256),
-            _uv_binary(cache, "aarch64-apple-darwin", UV_MACOS_SHA256),
+            _signing_identity(), _numerical_manifest(checkout, cache),
+            _uv_binary(cache, pins["UV_VERSION"], "x86_64-unknown-linux-gnu", pins["UV_SHA256"]),
+            _uv_binary(cache, pins["UV_VERSION"], "aarch64-apple-darwin", pins["UV_MACOS_SHA256"]),
+        )
+
+    def arguments(self) -> tuple[str | Path, ...]:
+        return (
+            "--numerical-manifest", self.numerical_manifest, "--runpod-uv", self.runpod_uv,
+            "--studio-uv", self.studio_uv, "--signing-identity", self.signing_identity,
         )
 
 
-def package(root: Path, output: Path, inputs: Inputs, build_number: str, fixture: str | None = None) -> None:
-    """Build the native resources and bundle the release of `root`'s checkout into `output`."""
-    packager = root / "desktop" / "package.py"
-    subprocess.run([*PACKAGER, packager, "native", "--timeout", "3600"], cwd=root, check=True, timeout=3700)
-    subprocess.run(
-        [*PACKAGER, packager, "bundle", "--output", output, "--build-number", build_number,
-         *(("--fixture-name", fixture) if fixture else ()),
-         "--numerical-manifest", inputs.numerical_manifest, "--runpod-uv", inputs.runpod_uv,
-         "--studio-uv", inputs.studio_uv, "--signing-identity", inputs.signing_identity],
-        cwd=root, check=True, timeout=1800,
-    )
+def _uv_pins(checkout: Path) -> dict[str, str]:
+    """The pinned uv version and digests, read from their module without importing Feedbax."""
+    module = ast.parse((checkout / UV_PINS).read_text())
+    return {
+        statement.targets[0].id: statement.value.value for statement in module.body
+        if isinstance(statement, ast.Assign) and isinstance(statement.targets[0], ast.Name)
+        and statement.targets[0].id in ("UV_VERSION", "UV_SHA256", "UV_MACOS_SHA256")
+    }
 
 
 def _signing_identity() -> str:
@@ -130,18 +149,16 @@ def _signing_identity() -> str:
     return matches.pop()
 
 
-def _numerical_manifest(root: Path, cache: Path) -> Path:
+def _numerical_manifest(checkout: Path, cache: Path) -> Path:
     output = subprocess.check_output(
-        [*PACKAGER, root / "desktop" / "package.py", "wheels", "--cache", cache / "wheels"],
-        cwd=root, text=True, timeout=900,
+        [*PACKAGER, checkout / "desktop" / "package.py", "wheels", "--cache", cache / "wheels"],
+        cwd=checkout, text=True, timeout=900,
     )
     return Path(output.strip().splitlines()[-1])
 
 
-def _uv_binary(cache: Path, target: str, digest: str) -> Path:
-    from feedbax.desktop.venue_release import UV_VERSION
-
-    binary = cache / "uv" / UV_VERSION / target / "uv"
+def _uv_binary(cache: Path, version: str, target: str, digest: str) -> Path:
+    binary = cache / "uv" / version / target / "uv"
     if binary.is_file() and sha256(binary) == digest:
         return binary
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -149,220 +166,304 @@ def _uv_binary(cache: Path, target: str, digest: str) -> Path:
         archive = Path(directory) / "uv.tar.gz"
         subprocess.run(
             ["/usr/bin/curl", "--fail", "--location", "--silent", "--show-error", "--output", archive,
-             UV_URL.format(version=UV_VERSION, target=target)],
+             UV_URL.format(version=version, target=target)],
             check=True, timeout=600,
         )
         with tarfile.open(archive) as package:
             package.extract(f"uv-{target}/uv", directory, filter="data")
         extracted = Path(directory) / f"uv-{target}" / "uv"
         if sha256(extracted) != digest:
-            raise RuntimeError(f"the uv {UV_VERSION} release does not match the qualified {target} binary")
+            raise RuntimeError(f"the uv {version} release does not match the qualified {target} binary")
         extracted.replace(binary)
     return binary
 
 
+@dataclass(frozen=True)
+class Source:
+    """The deploy's checkout at a run's commit, with what a build of it takes."""
+
+    checkout: Path
+    inputs: Inputs
+    build_number: str
+
+
+@dataclass(frozen=True)
+class Release:
+    """A staged release: the signed bundle, its receipt and its build record."""
+
+    directory: Path
+
+    @property
+    def bundle(self) -> Path:
+        return self.directory / STAGED_BUNDLE
+
+    @property
+    def receipt(self) -> dict:
+        return json.loads((self.directory / "receipt.json").read_bytes())
+
+    @property
+    def build(self) -> dict:
+        return json.loads((self.directory / "build.json").read_bytes())
+
+    @property
+    def commit(self) -> str:
+        return self.build["commit"]
+
+
+class Machine(Protocol):
+    """The machine-facing steps of a deploy."""
+
+    def prepare(self, run: post_merge.Run) -> Source: ...
+
+    def keys(self, source: Source) -> dict[str, str]: ...
+
+    def installed(self) -> dict[str, str] | None:
+        """The key of each component of the installed release; None without one of this schema."""
+        ...
+
+    def staged(self) -> Release | None:
+        """The last release this deploy staged."""
+        ...
+
+    def build(self, run: post_merge.Run, source: Source, base: Release | None) -> Release | None:
+        """Stage the release of `source`, keeping what `base` shares with it; None when a later request ended it."""
+        ...
+
+    def gui(self) -> list[int]: ...
+
+    def install(self, release: Release) -> dict: ...
+
+    def notify(self, message: str) -> None: ...
+
+
 class Effects:
-    """The machine-facing steps of a deployment."""
+    """The deploy's machine: its state folder, its checkout and the installed release it replaces."""
 
-    def __init__(self, root: Path, cache: Path) -> None:
-        self.root = root
-        self.cache = cache
-        self.app = installation_path(PRODUCTION_BUNDLE_ID)
+    def __init__(self, folder: Path, fixture: str | None = None) -> None:
+        self.folder = folder
+        self.fixture = fixture
+        self.releases = folder / "releases"
+        self.runtime = folder / "runtime"
+        """The build's copy of the runtime at a fixed path, one per runtime key."""
+        self.app = installation_path(PRODUCTION_BUNDLE_ID if fixture is None else FIXTURE_PREFIX + fixture)
 
-    def target(self) -> str:
-        return git(self.root, "rev-parse", f"{BRANCH}^{{commit}}")
+    def prepare(self, run: post_merge.Run) -> Source:
+        checkout = run.checkout(self.folder / "checkout")
+        for environment in ("web", "desktop"):
+            subprocess.run(
+                ["bun", "install", "--frozen-lockfile", "--silent"], cwd=checkout / environment, check=True,
+                timeout=ENVIRONMENT_LIMIT,
+            )
+        count = subprocess.check_output(["git", "rev-list", "--count", run.commit], cwd=checkout, text=True, timeout=30)
+        return Source(checkout, Inputs.resolve(checkout, self.folder), count.strip())
 
-    def installed(self) -> str | None:
-        manifest = self.app / "Contents" / MANIFEST
-        return json.loads(manifest.read_bytes())["source_commit"] if manifest.is_file() else None
+    def _package(self, source: Source, action: str, *arguments: str | Path) -> list[str | Path]:
+        return [
+            *PACKAGER, source.checkout / "desktop" / "package.py", action, "--build-number", source.build_number,
+            *(("--fixture-name", self.fixture) if self.fixture else ()), *source.inputs.arguments(), *arguments,
+        ]
 
-    def current(self, installed: str, target: str) -> bool:
-        known = subprocess.run(
-            ["git", "cat-file", "-e", f"{installed}^{{commit}}"], cwd=self.root, capture_output=True, timeout=10,
+    def keys(self, source: Source) -> dict[str, str]:
+        return json.loads(subprocess.check_output(
+            self._package(source, "keys"), cwd=source.checkout, text=True, timeout=COMMAND_GUARD,
+        ))
+
+    def installed(self) -> dict[str, str] | None:
+        path = self.app / "Contents" / MANIFEST
+        if not path.is_file():
+            return None
+        manifest = json.loads(path.read_bytes())
+        if manifest.get("schema") != RELEASE_SCHEMA:
+            return None
+        return {name: component["key"] for name, component in manifest["components"].items()}
+
+    def staged(self) -> Release | None:
+        found = [Release(entry) for entry in self.releases.iterdir() if (entry / "build.json").is_file()] \
+            if self.releases.is_dir() else []
+        return max(found, key=lambda release: (release.directory / "build.json").stat().st_mtime, default=None)
+
+    def build(self, run: post_merge.Run, source: Source, base: Release | None) -> Release | None:
+        self.releases.mkdir(parents=True, exist_ok=True)
+        keep = base.directory if base is not None else None
+        for entry in self.releases.iterdir():
+            if entry != keep:
+                discard(entry)
+        output = self.releases / run.commit
+        result = run.command(
+            self._package(
+                source, "build", "--output", output, "--native-timeout", "3600", "--runtime-cache", self.runtime,
+                *(("--base", base.directory) if base is not None else ()),
+            ),
+            timeout=BUILD_LIMIT, cwd=source.checkout,
         )
-        if known.returncode != 0:
-            return False
-        changed = subprocess.run(
-            ["git", "diff", "--quiet", installed, target, "--", *APP_INPUTS], cwd=self.root, timeout=30,
-        )
-        if changed.returncode not in (0, 1):
-            changed.check_returncode()
-        return changed.returncode == 0
-
-    def build(self, target: str) -> Release:
-        head = git(self.root, "rev-parse", "HEAD")
-        if head != target:
-            raise RuntimeError(f"the repository root {self.root} is at {head[:8]}, not develop's {target[:8]}")
-        release = Release(target, self.cache / "releases" / target)
-        if release.receipt.is_file():
-            return release
-        if release.directory.exists():
-            _discard_stage(release.directory)
-        package(
-            self.root, release.directory, Inputs.resolve(self.root, self.cache),
-            git(self.root, "rev-list", "--count", target),
-        )
-        return release
+        if isinstance(result, post_merge.Superseded):
+            for entry in self.releases.iterdir():
+                if entry.name.startswith(BUILDING):
+                    discard(entry)
+            return None
+        if isinstance(result, post_merge.TimedOut):
+            raise RuntimeError(f"the build of {run.commit[:8]} did not finish within {BUILD_LIMIT} s")
+        if result.returncode != 0:
+            raise RuntimeError(f"the build of {run.commit[:8]} exited with {result.returncode}; see the log")
+        if keep is not None:
+            discard(keep)
+        return Release(output)
 
     def gui(self) -> list[int]:
         return gui_processes(self.app) if self.app.exists() else []
 
     def install(self, release: Release) -> dict:
-        """Run the release's own installer from an unpacked copy that Launch Services never sees."""
-        unpack = self.cache / "unpack"
-        if unpack.exists():
-            _discard_stage(unpack)
-        unpack.mkdir(parents=True)
-        try:
-            subprocess.run(["/usr/bin/ditto", "-x", "-k", release.archive, unpack], check=True, timeout=UNPACK_GUARD)
-            # Executing a program inside a folder named *.app registers that folder with Launch Services.
-            launcher = (unpack / APP_NAME).rename(unpack / UNPACKED) / "Contents" / LAUNCHER
-            output = subprocess.run(
-                [launcher, "install", "--archive", release.archive, "--receipt", release.receipt, "--jobs", "defer"],
-                check=True, capture_output=True, text=True, timeout=INSTALL_LIMIT + COMMAND_GUARD,
-            )
-        finally:
-            _discard_stage(unpack)
-        outcome = json.loads(output.stdout.strip().splitlines()[-1])
-        if outcome["status"] == "installed":
-            for retired in (self.cache / "releases").iterdir():
-                if retired != release.directory:
-                    _discard_stage(retired)
-        return outcome
+        """Run the staged release's own installer, which never moves it, as its launcher's `install` runs it.
+
+        The installer runs on the build's copy of the release's runtime instead of the staged bundle's: macOS scans
+        the runtime the first time its Python runs at a new path, and every staged release has a new path.
+        """
+        contents = release.bundle / "Contents"
+        manifest = json.loads((contents / MANIFEST).read_bytes())
+        python = self.runtime / manifest["components"]["runtime"]["key"] / Path(
+            manifest["resources"]["python"],
+        ).relative_to(RUNTIME_BUNDLE)
+        output = subprocess.run(
+            [python, "-I", "-B", "-c", INSTALLER, contents / manifest["resources"]["installer"],
+             "install", "--release", release.directory, "--jobs", "defer"],
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}, check=True, capture_output=True, text=True,
+            timeout=INSTALL_LIMIT + COMMAND_GUARD,
+        )
+        return json.loads(output.stdout.strip().splitlines()[-1])
 
     def notify(self, message: str) -> None:
+        if self.fixture is not None:
+            with (self.folder / "notices.jsonl").open("a") as notices:
+                notices.write(json.dumps({"message": message, "time": time.time()}) + "\n")
+            return
         script = f"display notification {json.dumps(message)} with title \"Feedbax Studio\""
         subprocess.run(["/usr/bin/osascript", "-e", script], check=False, timeout=10)
 
 
-def _await(cache: Path, pids: Sequence[int], timeout: float | None) -> None:
-    """Return when a process exits, a newer deploy is requested, or the timeout passes."""
-    queue = select.kqueue()
-    directory = os.open(cache, os.O_RDONLY)
-    try:
-        events = [select.kevent(directory, select.KQ_FILTER_VNODE, select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                                select.KQ_NOTE_WRITE)]
-        queue.control(events, 0, 0)
-        for pid in pids:
-            try:
-                queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
-                                             select.KQ_NOTE_EXIT)], 0, 0)
-            except ProcessLookupError:
-                return
-        if (cache / "pending").exists():
+@dataclass
+class Timings:
+    """One line of `timings.jsonl`: what a run did and the seconds of each stage."""
+
+    commit: str
+    seconds: dict[str, float] = field(default_factory=dict)
+    start: float = field(default_factory=time.monotonic)
+
+    @contextmanager
+    def __call__(self, stage: str) -> Iterator[None]:
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            self.seconds[stage] = round(self.seconds.get(stage, 0.0) + time.monotonic() - start, 2)
+
+    def write(self, folder: Path, outcome: str, **record: object) -> None:
+        line = {
+            "commit": self.commit, "time": time.time(), "outcome": outcome, "seconds": self.seconds,
+            "total_seconds": round(time.monotonic() - self.start, 2), **record,
+        }
+        with (folder / "timings.jsonl").open("a") as timings:
+            timings.write(json.dumps(line, sort_keys=True) + "\n")
+
+
+def current(installed: dict[str, str] | None, keys: dict[str, str]) -> bool:
+    """Whether the installed release has every component of `keys`; the release component carries the commit."""
+    return installed is not None and all(
+        installed.get(name) == key for name, key in keys.items() if name != "release"
+    )
+
+
+def reconcile(run: post_merge.Run, machine: Machine) -> None:
+    """Install the build of the run's commit unless the installed release has its components."""
+    timings = Timings(run.commit)
+    folder = run.job.state
+    with timings("prepare"):
+        source = machine.prepare(run)
+    with timings("keys"):
+        keys = machine.keys(source)
+    if current(machine.installed(), keys):
+        timings.write(folder, "current")
+        return
+    release = machine.staged()
+    if release is None or release.commit != run.commit:
+        with timings("build"):
+            release = machine.build(run, source, release)
+        if release is None:
+            timings.write(folder, "superseded")
             return
-        queue.control(None, 1, timeout)
-    finally:
-        os.close(directory)
-        queue.close()
+    record = release.build
+    built = {"built": record["built"], "build": record["seconds"]}
+    outcome = _install_when_idle(run, machine, release, timings)
+    if outcome is None:
+        timings.write(folder, "superseded", **built)
+        return
+    timings.write(folder, "installed", install=outcome["seconds"], **built)
 
 
-def _install_when_settled(effects: Effects, release: Release, cache: Path) -> bool:
-    """Install the release once Studio is closed and no runs are active; False if superseded."""
-    notified = False
-    while True:
-        if (cache / "pending").exists():
-            return False
-        if windows := effects.gui():
-            if not notified:
-                effects.notify(f"Build {release.commit[:8]} of develop installs when you quit Studio.")
-                notified = True
-            _await(cache, windows, None)
+def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, timings: Timings) -> dict | None:
+    """Install `release` once no window is open and no job or remote session is live; None if a request ends the wait."""
+    notified = None
+    while not run.requested():
+        if windows := machine.gui():
+            message = f"Build {release.commit[:8]} of develop installs when you quit Studio."
+            if notified != message:
+                machine.notify(message)
+                notified = message
+            with timings("wait"):
+                run.wait(None, windows)
             continue
         try:
-            outcome = effects.install(release)
+            with timings("install"):
+                outcome = machine.install(release)
         except subprocess.CalledProcessError:
-            if effects.gui():
+            if machine.gui():
                 continue
             raise
         if outcome["status"] == "installed":
-            return True
+            return outcome
         if outcome["status"] != "deferred":
             raise RuntimeError(f"the Studio installer returned {outcome}")
-        if not notified:
-            effects.notify(f"Build {release.commit[:8]} of develop installs when the active runs finish.")
-            notified = True
-        _await(cache, (), JOB_RECHECK_SECONDS)
+        message = f"Build {release.commit[:8]} of develop installs {_awaited(outcome['jobs'])}."
+        if notified != message:
+            machine.notify(message)
+            notified = message
+        with timings("wait"):
+            run.wait(JOB_RECHECK_SECONDS)
+    return None
 
 
-def _reconcile(effects: Effects, cache: Path) -> str:
-    while True:
-        (cache / "pending").unlink(missing_ok=True)
-        target = effects.target()
-        installed = effects.installed()
-        if installed is not None and effects.current(installed, target):
-            return installed
+def _awaited(jobs: dict) -> str:
+    """What a deferred install waits for, naming the remote sessions by the start of their ids."""
+    if sessions := jobs.get("remote"):
+        return "when remote sessions " + ", ".join(session[:8] for session in sessions) + " close"
+    return "when the active runs finish"
+
+
+def _notifying(machine: Machine, work: Callable[[post_merge.Run], None]) -> Callable[[post_merge.Run], None]:
+    def run(run: post_merge.Run) -> None:
         try:
-            release = effects.build(target)
-        except subprocess.CalledProcessError:
-            if effects.target() != target:
-                continue
+            work(run)
+        except Exception:
+            machine.notify("Installing the develop build failed; see the ledger.")
             raise
-        if _install_when_settled(effects, release, cache):
-            return target
 
-
-@contextmanager
-def _lock(cache: Path) -> Iterator[bool]:
-    descriptor = os.open(cache / "deploy.lock", os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-            return
-        yield True
-    finally:
-        os.close(descriptor)
-
-
-def deploy(effects: Effects, cache: Path) -> str | None:
-    """Reconcile the installed app toward develop; None when a running deploy takes over the request."""
-    cache.mkdir(parents=True, exist_ok=True)
-    while True:
-        with _lock(cache) as held:
-            if not held:
-                (cache / "pending").touch()
-                return None
-            commit = _reconcile(effects, cache)
-        if not (cache / "pending").exists():
-            return commit
-
-
-def _report_failure(error: BaseException, log: Path) -> None:
-    mandible = shutil.which("mandible") or str(Path.home() / ".local" / "bin" / "mandible")
-    detail = getattr(error, "stderr", None) or ""
-    body = f"`desktop/deploy.py` failed: `{error}`\n\n{detail[-3000:]}\n\nLog: `{log}`".strip()
-    found = json.loads(subprocess.check_output(
-        [mandible, "issue", "search", "Studio", "deploy", "develop", "failed", "--repo", "feedbax",
-         "--status", "open", "--json"], text=True, timeout=30,
-    ))
-    existing = [row["display_id"] for row in found if row["title"] == FAILURE_TITLE]
-    if existing:
-        subprocess.run([mandible, "issue", "comment", "add", existing[0], "-m", body], check=True, timeout=30)
-    else:
-        subprocess.run(
-            [mandible, "issue", "new", "-t", FAILURE_TITLE, "-m", body, "--kind", "bug", "--project", "feedbax"],
-            check=True, timeout=30,
-        )
+    return run
 
 
 def _warn_stale_fixtures() -> None:
-    stale = [fixture for fixture in installed_fixtures() if fixture.age_seconds > STALE_FIXTURE_SECONDS]
-    for fixture in stale:
-        print(f"warning: fixture {fixture.name} has been installed for {fixture.age_seconds / 3600:.0f} h; "
-              f"its session removes it with `desktop/fixture.py remove {fixture.name}`", file=sys.stderr)
+    for fixture in installed_fixtures():
+        if fixture.age_seconds > STALE_FIXTURE_SECONDS:
+            print(f"warning: fixture {fixture.name} has been installed for {fixture.age_seconds / 3600:.0f} h; "
+                  f"its session removes it with `desktop/fixture.py remove {fixture.name}`", file=sys.stderr)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", nargs="?", choices=("run", "detach", "inputs"), default="run")
-    parser.add_argument("--report", action="store_true", help="file a failure in the ledger instead of raising")
+    parser.add_argument("--fixture", help="deploy to this fixture instead of the installed app")
     args = parser.parse_args()
-    root, cache = repository(), state()
-    cache.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
     if args.action == "inputs":
-        inputs = Inputs.resolve(Path(__file__).resolve().parents[1], cache)
+        inputs = Inputs.resolve(here.parent, state())
         for name, value in (
             ("STUDIO_SIGNING_IDENTITY", inputs.signing_identity),
             ("STUDIO_NUMERICAL_MANIFEST", inputs.numerical_manifest),
@@ -371,35 +472,19 @@ def main() -> None:
         ):
             print(f"export {name}={shlex.quote(str(value))}")
         return
+    deploy = job(args.fixture)
     if args.action == "detach":
-        merged = subprocess.run(
-            ["git", "symbolic-ref", "-q", "HEAD"], cwd=Path.cwd(), capture_output=True, text=True, timeout=10,
-        ).stdout.strip()
-        if merged != BRANCH or Path.cwd().resolve() != root.resolve():
-            return
-        log = cache / "deploy.log"
-        with log.open("ab") as output:
-            subprocess.Popen(
-                ["uv", "run", "--offline", "--project", root, "python", root / "desktop" / "deploy.py", "run",
-                 "--report"],
-                cwd=root, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
-                env={name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
-            )
+        post_merge.trigger(deploy, Path.cwd())
         return
-    _warn_stale_fixtures()
-    try:
-        commit = deploy(Effects(root, cache), cache)
-    except Exception as error:
-        if not args.report:
-            raise
-        print(f"deploy failed: {error!r}\n{getattr(error, 'stderr', None) or ''}", file=sys.stderr, flush=True)
-        _report_failure(error, cache / "deploy.log")
-        Effects(root, cache).notify("Installing the develop build failed; see the ledger.")
+    if args.fixture is None:
+        _warn_stale_fixtures()
+    machine = Effects(deploy.state, args.fixture)
+    outcome = post_merge.serve(
+        deploy, post_merge.repository(here), _notifying(machine, lambda run: reconcile(run, machine)),
+    )
+    print(outcome, flush=True)
+    if isinstance(outcome, post_merge.Failed):
         sys.exit(1)
-    if commit is None:
-        print("a running deploy will install the newest develop", flush=True)
-    else:
-        print(f"{installation_path(PRODUCTION_BUNDLE_ID)} is the build of {commit[:8]}", flush=True)
 
 
 if __name__ == "__main__":

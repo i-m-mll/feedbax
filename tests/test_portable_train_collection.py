@@ -20,7 +20,7 @@ from feedbax.contracts.execution_target import SessionTargetProfile
 from feedbax.contracts.method_checkpoint import MethodCheckpointManifest, method_checkpoint_extra_path
 from feedbax.contracts.store_closure import read_store_closure_ref
 from feedbax.jobs import JobConflict, JobNotFound, JobService, take_custody
-from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver
+from feedbax.orchestration.session import KeepOpen, SessionAuthorization, SessionDriver, SessionError
 from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.orchestration.venue_jobs import VenueJobs
@@ -29,7 +29,7 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from feedbax.persistence.train_job import held_train_job_ref, read_train_job
+from feedbax.persistence.train_job import held_train_job_ref, read_held_lineage, read_train_job
 from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -65,7 +65,10 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
     )
     transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
 
+    attached = []
+
     def venue_jobs(driver, session_id):
+        attached.append(session_id)
         directory = provider.directory(driver.record(session_id).venue)
         return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
             transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
@@ -122,6 +125,23 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         control_row = host.jobs(job_id=control_item.job_id)[0]
         control = SuccessView(destination).read_owned_success(ContentObjectRef.model_validate(control_row["outcome"]["store_success"])).receipt
         control_metrics = recorded_metrics(destination, control)
+        for item in (producer_item, control_item):
+            final = read_train_job(destination, item.job_id, expected=ContentObjectRef.model_validate(venue_row(item.job_id)["train_entry"]))
+            assert [c.pointer.completed_updates for c in final.checkpoints] == [0, 16, 32, 48, 64]
+            assert read_held_lineage(destination, final.request.id)[0] == final
+
+        # Observation keeps one attachment to an open machine, and attaches again after a pass that failed.
+        observe()
+        attached.clear()
+        with monkeypatch.context() as unreachable:
+            def unanswered(*args, **kwargs):
+                raise SessionError("The venue Host did not answer.")
+
+            unreachable.setattr(SessionJobs, "poll", unanswered)
+            observe()
+        for _ in range(3):
+            observe()
+        assert len(attached) == 1, "observation attaches to the machine once per reachable stretch"
 
         # A Train that fails after a publication leaves an entry; the machine cannot close until it is collected.
         (gate / "fail-16").touch()
@@ -208,7 +228,29 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         (cut_item,) = session.delegate(folders, reviewed, run_keys=(child,), token="cut").items
         cut = cut_item.job_id
         wait_until(lambda: (gate / "at-16").exists())
-        wait_until(lambda: observe() or entry_at(cut, 16))
+
+        # The machine publishes again while its first checkpoint is collected: the newer one follows with no pass.
+        def published(update):
+            ref = held_train_job_ref(source, cut)
+            return ref is not None and read_train_job(source, cut, expected=ref).recovery.pointer.completed_updates == update
+
+        advanced = []
+        with monkeypatch.context() as advancing:
+            copy = SSHStoreConnection.copy_objects
+
+            def advance_during_collection(connection, source_root, target, objects, *, pull):
+                if not advanced:
+                    advanced.append(True)
+                    released(16)
+                    wait_until(lambda: published(32))
+                return copy(connection, source_root, target, objects, pull=pull)
+
+            advancing.setattr(SSHStoreConnection, "copy_objects", advance_during_collection)
+            wait_until(lambda: venue_row(cut)["train_entry"])
+            observe()
+            wait_until(lambda: advanced)
+            wait_until(lambda: entry_at(cut, 32))
+            wait_until(lambda: not owner._collecting)
         assert venue_row(cut)["state"] == "running"
         held = read_train_job(destination, cut)
         assert wait_until(lambda: session.history.custody(request.id).get(cut)) == held.object_ref.sha256
@@ -217,8 +259,6 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         }
 
         # The venue publishes again between the observation and the transfer: the newer entry is taken.
-        released(16)
-        wait_until(lambda: (gate / "at-32").exists())
         session.poll()
         (observed_row,) = [row for row in session.observation()[1]["jobs"] if row["id"] == cut]
         observed = ContentObjectRef.model_validate(observed_row["train_entry"])

@@ -10,6 +10,7 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.dataset import REPLICATE_DIM, FieldDescriptor, replicate_axis_index
 from feedbax.contracts.graph import ParamSchema
+from feedbax.contracts.worker_environment import worker_environment
 
 
 CHOSEN_FIELD_AXIS = ":axis"
@@ -251,10 +252,7 @@ class JaxOperation(StrictModel):
     floating_point_bits: Literal[32, 64]
 
     def environment(self) -> dict[str, str]:
-        return {
-            "JAX_PLATFORMS": "cuda" if self.backend == "gpu" else "cpu",
-            "JAX_ENABLE_X64": str(int(self.floating_point_bits == 64)),
-        }
+        return worker_environment(self.backend, floating_point_bits=self.floating_point_bits)
 
 
 class OperationDefinition(StrictModel):

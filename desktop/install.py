@@ -7,19 +7,19 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
-import stat
 import subprocess
 import tempfile
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
-from zipfile import ZipFile
+from pathlib import Path
 
 from seal import (
-    APP_NAME, BACKGROUND_APP, FIXTURE_PREFIX, LAUNCHER, allow_owner_write, background_identifier,
-    MANIFEST, installation_path, json_bytes, sha256, verify,
+    APP_NAME, BACKGROUND_APP, COMPONENTS, FIXTURE_PREFIX, LAUNCHER, SEAL_GUARD, STAGED_BUNDLE, allow_owner_write,
+    background_identifier, MANIFEST, clone, command, installation_path, json_bytes, verify,
 )
 
 JOURNAL_SCHEMA = "feedbax.desktop.install.v1"
@@ -30,8 +30,9 @@ LSREGISTER = (
 )
 
 # Guards against a hang, each well beyond the worst time observed; none is an estimate.
-UNPACK_GUARD = 900.0
-"""Unpacking a release archive; measured 42–45 s, and over 120 s under load."""
+STAGE_GUARD = 2.0 * SEAL_GUARD
+"""Cloning a staged release beside the destination and verifying the clone: one whole-bundle `codesign --verify`,
+guarded by `SEAL_GUARD`, and the inventory hash, which reads the bundle once more."""
 START_GUARD = 300.0
 """A registered service becoming ready; a freshly unpacked release's first start measured 41 s."""
 STOP_GUARD = 300.0
@@ -55,10 +56,22 @@ ACTIVATE_LIMIT = 3 * COMMAND_GUARD + HEALTH_LIMIT
 """Registering a release and awaiting its start (`_activate`)."""
 SWAP_LIMIT = RETIRE_LIMIT + ACTIVATE_LIMIT + 4 * COMMAND_GUARD
 """Replacing one installed release with another, including Launch Services updates."""
-INSTALL_LIMIT = UNPACK_GUARD + 2 * COMMAND_GUARD + 3 * SWAP_LIMIT
-"""`install`: unpack, resolve an interrupted installation, replace, and roll back a failed start."""
+INSTALL_LIMIT = STAGE_GUARD + 3 * COMMAND_GUARD + 3 * SWAP_LIMIT
+"""`install`: resolve an interrupted installation, stage, replace, and roll back a failed start."""
 UNINSTALL_LIMIT = COMMAND_GUARD + SWAP_LIMIT
 """`uninstall`."""
+
+SECONDS: dict[str, float] = {}
+"""The seconds of each stage of this process's `install`, reported with its outcome."""
+
+
+@contextmanager
+def _timed(stage: str) -> Iterator[None]:
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        SECONDS[stage] = round(SECONDS.get(stage, 0.0) + time.monotonic() - start, 2)
 
 
 def _launch_services(app: Path, *, register: bool) -> None:
@@ -132,28 +145,22 @@ def _installation(control: Path):
         os.close(lock)
 
 
-def _stage_archive(archive: Path, expected: dict, directory: Path) -> Path:
-    if archive.stat().st_size != expected["archive"]["bytes"] or sha256(archive) != expected["archive"]["sha256"]:
-        raise ValueError("distribution archive does not match its receipt")
-    with ZipFile(archive) as container:
-        for item in container.infolist():
-            path = PurePosixPath(item.filename)
-            if path.is_absolute() or ".." in path.parts or path.parts[0] not in (APP_NAME, "__MACOSX"):
-                raise ValueError(f"unexpected distribution archive member {item.filename!r}")
-            if stat.S_ISLNK(item.external_attr >> 16):
-                link = PurePosixPath(os.fsdecode(container.read(item)))
-                if link.is_absolute():
-                    raise ValueError(f"absolute link in distribution archive: {item.filename}")
-                depth = len(path.parts) - 1
-                for part in link.parts:
-                    depth += -1 if part == ".." else 1
-                    if depth < 1:
-                        raise ValueError(f"escaping link in distribution archive: {item.filename}")
-    subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, directory], check=True, timeout=UNPACK_GUARD)
-    app = directory / APP_NAME
-    if verify(app) != {name: value for name, value in expected.items() if name != "archive"}:
-        raise ValueError("unpacked app does not match its sealed receipt")
-    return app
+def _requirement(app: Path) -> str:
+    """The designated requirement of a signed bundle, which the Keychain's access list for the app is bound to."""
+    found = re.search(r"^designated => (.+)$", command("codesign", "--display", "-r-", app, timeout=COMMAND_GUARD), re.M)
+    if found is None:
+        raise ValueError(f"{app} has no designated requirement")
+    return found[1]
+
+
+def _identity(release: dict) -> dict:
+    """What identifies a release across receipt schemas: its identifier, its commit and its manifest."""
+    return {name: release[name] for name in ("bundle_id", "source_commit", "manifest_sha256")}
+
+
+def _installed(app: Path) -> dict | None:
+    """Identify the release at `app` by its manifest; it was verified when it was installed."""
+    return _identity(_installed_release(app)) if app.exists() else None
 
 
 def _stop(app: Path, disposition: str, lock: int) -> dict | None:
@@ -261,14 +268,19 @@ def _stderr_since(log: Path, mark: int) -> str:
     return b"".join(chunks).decode(errors="replace").strip()[-8000:]
 
 
-def _activate(app: Path, receipt: dict, lock: int) -> dict:
+def _activate(app: Path, receipt: dict, control: Path, lock: int) -> dict:
     _launch_services(app, register=True)
-    log = Path(_service(app, "paths")["logs"]) / "studio.stderr.log"
+    with _timed("installed_paths"):
+        paths = _service(app, "paths")
+    if paths["control"] != str(control):
+        raise ValueError("the release keeps its state somewhere other than the installed release")
+    log = Path(paths["logs"]) / "studio.stderr.log"
     mark = log.stat().st_size if log.exists() else 0
-    registration = _service(app, "register", lock=lock)["status"]
-    if registration != "enabled":
-        raise RuntimeError(f"Studio background service activation returned {registration}")
-    health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
+    with _timed("start"):
+        registration = _service(app, "register", lock=lock)["status"]
+        if registration != "enabled":
+            raise RuntimeError(f"Studio background service activation returned {registration}")
+        health = _service(app, "health", "--wait", f"{START_GUARD:g}", limit=HEALTH_LIMIT)
     if health["status"] != "ready":
         stderr = _stderr_since(log, mark)
         raise RuntimeError(
@@ -300,10 +312,6 @@ def gui_processes(app: Path) -> list[int]:
 def _require_closed_gui(app: Path) -> None:
     if gui_processes(app):
         raise RuntimeError("Quit the installed Studio GUI before replacing or removing it")
-
-
-def _same_line(old: dict, new: dict) -> bool:
-    return old["bundle_id"] == new["bundle_id"] and old["signing"]["team"] == new["signing"]["team"]
 
 
 def _transaction_paths(document: dict, destination: Path) -> tuple[Path, Path, Path]:
@@ -341,98 +349,118 @@ def _finish(journal: Path, document: dict, destination: Path) -> None:
     _sync(journal.parent)
 
 
-def _replace(journal: Path, document: dict, destination: Path, lock: int, *, prepared: bool = False) -> dict:
-    _, candidate, previous = _transaction_paths(document, destination)
-    old, new = document["old"], document["new"]
-    installed = old
-    if not prepared:
-        installed = verify(destination) if destination.exists() else None
-    if installed != new:
-        if installed != old and installed is not None:
-            raise RuntimeError("the destination contains an unexpected signed release")
-        if old is not None and installed == old:
-            _require_closed_gui(destination)
-            blocked = _stop(destination, document["disposition"], lock)
-            if blocked is not None:
-                return blocked
-            _launch_services(destination, register=False)
-            destination.rename(previous)
-            _sync(destination.parent)
-            _sync(previous.parent)
-        if not prepared and (verify(candidate) != new or (old is not None and verify(previous) != old)):
-            raise RuntimeError("staged or rollback bytes changed during installation")
-        _launch_services(candidate, register=False)
-        candidate.rename(destination)
-        _sync(candidate.parent)
-        _sync(destination.parent)
-    health = _activate(destination, new, lock)
-    _finish(journal, document, destination)
-    return {"status": "installed", "release": new, "service": health}
+def _replace(journal: Path, document: dict, destination: Path, lock: int, *, staged: Path | None = None) -> dict:
+    """Put the journal's new release in place and start it.
 
-
-def install(archive: Path, receipt_path: Path, disposition: str) -> dict:
-    """Install a release, or leave the installation as it was and raise.
-
-    A release that does not become ready is rolled back, restoring the previous one. A journal
-    left by an interrupted run is resolved first: an install of this release that already put it
-    in place is completed, any other install rolled back, an uninstall completed.
+    With `staged`, the installed release has already been stopped and the candidate is cloned from `staged` and
+    verified here; without it, the run continues an interrupted one whose candidate is already beside the destination.
     """
-    expected = json.loads(receipt_path.read_bytes())
-    destination = installation_path(expected["bundle_id"])
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=destination.parent))
-    recorded = False
-    try:
-        candidate = _stage_archive(archive, expected, stage)
-        new = {name: value for name, value in expected.items() if name != "archive"}
-        control = Path(_service(candidate, "paths")["control"])
-        journal = control / "installation.json"
-        with _installation(control) as lock:
-            if journal.exists():
-                interrupted = json.loads(journal.read_bytes())
-                _transaction_paths(interrupted, destination)
-                if (
-                    interrupted["phase"] == "prepared" and interrupted["new"] == new
-                    and destination.exists() and verify(destination) == new
-                ):
-                    return _advance(journal, interrupted, destination, lock, prepared=False)
-                blocked = _resolve_interrupted(journal, destination, lock)
+    _, candidate, previous = _transaction_paths(document, destination)
+    old, new = _key(document["old"]), _key(document["new"])
+    installed = _installed(destination)
+    if installed != new:
+        if installed not in (old, None):
+            raise RuntimeError("the destination contains an unexpected release")
+        built = document.get("built", COMPONENTS)
+        if staged is not None:
+            with _timed("stage"):
+                clone(staged, candidate)
+                if verify(candidate, built) != document["new"]:
+                    raise ValueError("the staged release does not match its receipt")
+        elif not candidate.exists() or verify(candidate, built) != document["new"]:
+            raise RuntimeError("the interrupted installation has no verified staged release; recover it with --rollback")
+        if installed is not None:
+            if staged is None:
+                _require_closed_gui(destination)
+                blocked = _stop(destination, document["disposition"], lock)
                 if blocked is not None:
                     return blocked
-            old = verify(destination) if destination.exists() else None
-            if old is not None and (
-                not _same_line(old, new) or _service(destination, "paths")["control"] != str(control)
+            with _timed("swap"):
+                _launch_services(destination, register=False)
+                destination.rename(previous)
+                _sync(destination.parent)
+                _sync(previous.parent)
+        with _timed("swap"):
+            _launch_services(candidate, register=False)
+            candidate.rename(destination)
+            _sync(candidate.parent)
+            _sync(destination.parent)
+    health = _activate(destination, document["new"], journal.parent, lock)
+    _finish(journal, document, destination)
+    return {"status": "installed", "release": document["new"], "service": health}
+
+
+def _key(release: dict | None) -> dict | None:
+    return None if release is None else _identity(release)
+
+
+def install(release: Path, disposition: str) -> dict:
+    """Install a staged release, or leave the installation as it was and raise; the outcome carries `SECONDS`.
+
+    The installed release is stopped first, so an install deferred by live work stages nothing. A release that does not
+    become ready is rolled back, restoring the previous one. A journal left by an interrupted run is resolved first: an
+    install of this release that already put it in place is completed, any other install rolled back, an uninstall
+    completed. The clone of the release is verified as its build verified it: the components it built in full, the
+    others by their records.
+    """
+    SECONDS.clear()
+    with _timed("installer"):
+        outcome = _install(release, disposition)
+    return outcome | {"seconds": dict(SECONDS)}
+
+
+def _install(release: Path, disposition: str) -> dict:
+    staged = release / STAGED_BUNDLE
+    new = json.loads((release / "receipt.json").read_bytes())
+    built = json.loads((release / "build.json").read_bytes())["built"]
+    destination = installation_path(new["bundle_id"])
+    # The installed launcher has run before; the staged one's first run would wait for macOS to scan it.
+    with _timed("paths"):
+        control = Path(_service(destination if _installed(destination) else staged, "paths")["control"])
+    journal = control / "installation.json"
+    with _installation(control) as lock:
+        if journal.exists():
+            interrupted = json.loads(journal.read_bytes())
+            _transaction_paths(interrupted, destination)
+            if (
+                interrupted["phase"] == "prepared" and _key(interrupted["new"]) == _identity(new)
+                and _installed(destination) == _identity(new)
             ):
-                raise ValueError("replacement belongs to a different signing or installation identity")
-            document = {
-                "schema": JOURNAL_SCHEMA, "phase": "prepared", "destination": str(destination),
-                "stage": str(stage), "old": old, "new": new, "disposition": disposition,
-            }
+                return _advance(journal, interrupted, destination, lock)
+            blocked = _resolve_interrupted(journal, destination, lock)
+            if blocked is not None:
+                return blocked
+        old = _installed(destination)
+        if old is not None:
+            if _requirement(destination) != _requirement(staged):
+                raise ValueError("the release's designated requirement differs from the installed release's")
+            _require_closed_gui(destination)
+            with _timed("stop"):
+                blocked = _stop(destination, disposition, lock)
+            if blocked is not None:
+                return blocked
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=destination.parent))
+        document = {
+            "schema": JOURNAL_SCHEMA, "phase": "prepared", "destination": str(destination),
+            "stage": str(stage), "old": old, "new": new, "disposition": disposition, "built": built,
+        }
+        try:
             _record(journal, document)
-            recorded = True
-            return _advance(journal, document, destination, lock, prepared=True)
-    finally:
-        if not recorded and stage.exists():
-            if (candidate := stage / APP_NAME).exists():
-                _launch_services(candidate, register=False)
-            _discard_stage(stage)
+        except BaseException:
+            stage.rmdir()
+            if old is not None:
+                _activate(destination, old, control, lock)
+            raise
+        return _advance(journal, document, destination, lock, staged=staged)
 
 
-def _advance(journal: Path, document: dict, destination: Path, lock: int, *, prepared: bool) -> dict:
-    """Carry a recorded install forward; roll it back if the new release does not start."""
-    _, candidate, previous = _transaction_paths(document, destination)
+def _advance(journal: Path, document: dict, destination: Path, lock: int, *, staged: Path | None = None) -> dict:
+    """Carry a recorded install forward; roll it back if it fails, which restarts a stopped previous release."""
     try:
-        outcome = _replace(journal, document, destination, lock, prepared=prepared)
-    except BaseException as failure:
-        if candidate.exists() and not previous.exists():
-            _finish(journal, document, destination)
-            raise
-        if not isinstance(failure, Exception):
-            raise
+        return _replace(journal, document, destination, lock, staged=staged)
+    except Exception as failure:
         raise _roll_back_failed_install(journal, document, destination, lock, failure) from failure
-    if outcome["status"] == "deferred":
-        _finish(journal, document, destination)
-    return outcome
 
 
 class InstallationFailed(RuntimeError):
@@ -495,8 +523,8 @@ def recover(control: Path, destination: Path, rollback: bool) -> dict:
 
 def _roll_back(journal: Path, document: dict, destination: Path, lock: int) -> dict:
     stage, candidate, previous = _transaction_paths(document, destination)
-    old, new = document["old"], document["new"]
-    installed = verify(destination) if destination.exists() else None
+    old, new = _key(document["old"]), _key(document["new"])
+    installed = _installed(destination)
     if installed not in (old, new, None):
         raise RuntimeError("cannot roll back an unexpected installed release")
     if installed == new:
@@ -509,13 +537,13 @@ def _roll_back(journal: Path, document: dict, destination: Path, lock: int) -> d
         _sync(destination.parent)
         _sync(stage)
     if old is not None and installed != old:
-        if verify(previous) != old:
+        if _installed(previous) != old:
             raise RuntimeError("rollback release does not match the journal")
         _launch_services(previous, register=False)
         previous.rename(destination)
         _sync(destination.parent)
         _sync(stage)
-    health = _activate(destination, old, lock) if old is not None else None
+    health = _activate(destination, document["old"], journal.parent, lock) if old is not None else None
     _finish(journal, document, destination)
     return {"status": "rolled_back", "service": health}
 
@@ -616,11 +644,10 @@ def main() -> None:
         else:
             command.add_argument("--jobs", choices=("defer", "checkpoint", "force"), default="defer")
         if action == "install":
-            command.add_argument("--archive", type=Path, required=True)
-            command.add_argument("--receipt", type=Path, required=True)
+            command.add_argument("--release", type=Path, required=True)
     args = parser.parse_args()
     if args.action == "install":
-        print(json.dumps(install(args.archive, args.receipt, args.jobs)))
+        print(json.dumps(install(args.release.resolve(strict=True), args.jobs)))
         return
     if args.destination.is_symlink() or args.destination.suffix != ".app":
         parser.error("destination must be a real .app bundle path")

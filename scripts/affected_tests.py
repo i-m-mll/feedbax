@@ -5,17 +5,12 @@ from __future__ import annotations
 import argparse
 import ast
 from dataclasses import dataclass
-import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
-import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from typing import Literal, TypedDict
-from urllib.request import urlopen
 
 
 PYTHON_ROOTS = {"feedbax", "scripts", "tests"}
@@ -28,21 +23,7 @@ SHARED_STUDIO_SOURCES = (
     "web/src/types/graph.ts",
     "web/src/utils/canonicalJsonV2.ts",
 )
-PANTS_LAUNCHER_VERSION = "v0.13.2"
-PANTS_LAUNCHERS = {
-    ("Darwin", "arm64"): (
-        "macos-aarch64",
-        "a6f3231413ca1f793caffa621171a4b1a0158e7488cd0b5bb3e742cb99cc72a8",
-    ),
-    ("Linux", "x86_64"): (
-        "linux-x86_64",
-        "74a1e53bc50d6ef6ce1bc67bd9f7b48e549505e0a2453ad4d5ccbc72b0bea874",
-    ),
-    ("Linux", "aarch64"): (
-        "linux-aarch64",
-        "b40b60e50e9cb69e13029e100be995fbfdb3b3799ef1ccff60a81177f78e6b82",
-    ),
-}
+PYTHON_INPUT_FILES = {".python-version", "admit.toml", "pyproject.toml", "uv.lock"}
 
 
 @dataclass(frozen=True, order=True)
@@ -57,8 +38,37 @@ class TestGate(TypedDict):
     reason: str
 
 
+class PythonGate(TestGate):
+    """`scope` and `tests` select the in-process group. `real_process` holds the node ids of the changed tests, a
+    whole file where its shared code changed; the real-process group runs those of them that are real-process."""
+
+    real_process: list[str]
+
+
+@dataclass(frozen=True)
+class Sources:
+    """Reads a path as it was before and after the changes."""
+
+    root: Path
+    before: str
+    after: str | None
+
+    def read(self, path: str, *, after: bool) -> str | None:
+        if after and self.after is None:
+            file = self.root / path
+            return file.read_text(encoding="utf-8") if file.is_file() else None
+        revision = self.after if after else self.before
+        result = subprocess.run(
+            ["git", "-C", str(self.root), "show", f"{revision}:{path}"],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        return result.stdout.decode("utf-8") if result.returncode == 0 else None
+
+
 class GatePlan(TypedDict):
-    python: TestGate
+    python: PythonGate
     studio: TestGate
     browser: bool
     build: bool
@@ -73,13 +83,18 @@ def _git(root: Path, *args: str) -> bytes:
     return subprocess.check_output(["git", "-C", str(root), *args], timeout=10)
 
 
-def _changes(root: Path, base: str, *, replay: bool) -> list[Change]:
-    ref = os.fsdecode(_git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"))
+def _revision(root: Path, name: str) -> str:
+    return os.fsdecode(
+        _git(root, "rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}")
+    ).strip()
+
+
+def _changes(root: Path, ref: str, *, replay: bool) -> list[Change]:
     args = ("diff", "--no-renames", "--name-status", "-z")
     if replay:
-        raw = _git(root, *args, f"{ref.strip()}^", ref.strip(), "--")
+        raw = _git(root, *args, f"{ref}^", ref, "--")
     else:
-        raw = _git(root, *args, ref.strip(), "--")
+        raw = _git(root, *args, ref, "--")
     parts = os.fsdecode(raw).split("\0")[:-1]
     changes = [Change(path, status) for status, path in zip(parts[::2], parts[1::2], strict=True)]
     if not replay:
@@ -96,126 +111,77 @@ def _studio_test(path: str) -> bool:
     return path.startswith("web/src/") and STUDIO_TEST.search(path) is not None
 
 
-def _pants_launcher() -> str:
-    if pants := shutil.which("pants"):
-        return pants
-    platform_key = (platform.system(), platform.machine())
-    if platform_key not in PANTS_LAUNCHERS:
-        raise ValueError(f"Pants launcher does not support {platform_key}")
-    asset, expected_sha256 = PANTS_LAUNCHERS[platform_key]
-    destination = (
-        Path.home() / ".cache" / "feedbax" / "pants-launcher" / PANTS_LAUNCHER_VERSION / "pants"
+def _python_input(path: str) -> bool:
+    return (
+        path.endswith(".py") or path.partition("/")[0] in PYTHON_ROOTS or path in PYTHON_INPUT_FILES
     )
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if (
-        destination.is_file()
-        and hashlib.sha256(destination.read_bytes()).hexdigest() == expected_sha256
-    ):
-        return str(destination)
-    url = (
-        f"https://github.com/pantsbuild/scie-pants/releases/download/"
-        f"{PANTS_LAUNCHER_VERSION}/scie-pants-{asset}"
-    )
-    with TemporaryDirectory(prefix="pants-launcher-", dir=destination.parent) as temporary:
-        candidate = Path(temporary) / "pants"
-        digest = hashlib.sha256()
-        with urlopen(url, timeout=30) as source, candidate.open("wb") as output:
-            while chunk := source.read(1024 * 1024):
-                digest.update(chunk)
-                output.write(chunk)
-        if digest.hexdigest() != expected_sha256:
-            raise ValueError("downloaded Pants launcher did not match its pinned SHA-256")
-        candidate.chmod(0o755)
-        candidate.replace(destination)
-    return str(destination)
 
 
-def _python_related(root: Path, changed: set[str]) -> list[str]:
-    raw = _git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
-    paths = {
-        path
-        for path in os.fsdecode(raw).split("\0")[:-1]
-        if path.endswith(".py")
-        and path.partition("/")[0] in PYTHON_ROOTS
-        and not path.startswith("tests/fixtures/downstream/")
-        and (root / path).is_file()
-    }
-    pants = _pants_launcher()
-    _validate_first_party_imports(root, paths)
-    command = [
-        pants,
-        "--no-pantsrc",
-        "--level=error",
-        "dependents",
-        "--format=json",
-        "::",
-    ]
-    env = {key: value for key, value in os.environ.items() if not key.startswith("PANTS_")}
-    result = subprocess.run(command, cwd=root, env=env, capture_output=True, check=True, timeout=55)
-    addresses = json.loads(result.stdout)
-    if not isinstance(addresses, dict) or any(
-        not isinstance(values, list) or any(not isinstance(value, str) for value in values)
-        for values in addresses.values()
-    ):
-        raise ValueError("Pants returned an invalid dependents graph")
-    owned = {address.partition(":")[0] for address in addresses}
-    if not changed <= owned:
-        raise ValueError("Pants did not resolve all changed Python files")
-    file_graph = {
-        source.partition(":")[0]: {
-            path for value in values if (path := value.partition(":")[0]) in paths
-        }
-        for source, values in addresses.items()
-        if source.partition(":")[0] in paths
-    }
-    selected: set[str] = set()
-    for source in changed:
-        visited = {source}
-        frontier = [source]
-        while frontier:
-            current = frontier.pop()
-            for dependent in file_graph.get(current, ()) - visited:
-                visited.add(dependent)
-                frontier.append(dependent)
-        tests = {path for path in visited if _python_test(path)}
-        if not tests:
-            raise ValueError(f"changed Python source has no test witness: {source}")
-        selected.update(tests)
-    return sorted(selected)
+def _test_units(source: str) -> tuple[str, dict[str, str]]:
+    """The module without its tests, and each test's node id suffix with its syntax, both position-free."""
+    module = ast.parse(source)
+    tests: dict[str, str] = {}
 
-
-def _validate_first_party_imports(root: Path, paths: set[str]) -> None:
-    modules = {
-        (path[:-12] if path.endswith("/__init__.py") else path[:-3]).replace("/", ".")
-        for path in paths
-    }
-    modules.update(PYTHON_ROOTS)
-
-    def owned(name: str) -> bool:
-        return name in modules or any(module.startswith(name + ".") for module in modules)
-
-    for path in paths:
-        syntax = ast.parse((root / path).read_text(encoding="utf-8"), filename=path)
-        package = path.removesuffix("/__init__.py").removesuffix(".py").replace("/", ".")
-        if not path.endswith("/__init__.py"):
-            package = package.rpartition(".")[0]
-        for node in ast.walk(syntax):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                prefix = package.split(".")
-                if node.level:
-                    prefix = prefix[: len(prefix) - node.level + 1]
-                else:
-                    prefix = []
-                names = [".".join((*prefix, node.module or "")).rstrip(".")]
+    def split(body: list[ast.stmt], prefix: str) -> list[ast.stmt]:
+        shared = []
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+                "test"
+            ):
+                tests[prefix + node.name] = ast.dump(node)
             else:
-                continue
-            for name in names:
-                if name.partition(".")[0] in PYTHON_ROOTS and not owned(name):
-                    raise ValueError(
-                        f"unresolved first-party import {name} in {path}:{node.lineno}"
-                    )
+                shared.append(node)
+        return shared
+
+    module.body = split(module.body, "")
+    for node in module.body:
+        if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            node.body = split(node.body, f"{node.name}::")
+    return ast.dump(module), tests
+
+
+def _changed_tests(path: str, before: str | None, after: str | None) -> list[str]:
+    """Node ids of the tests in `path` whose own code changed: the whole file when its shared code changed."""
+    if after is None:
+        return []
+    if before is None:
+        return [path]
+    try:
+        shared_before, tests_before = _test_units(before)
+        shared_after, tests_after = _test_units(after)
+    except SyntaxError:
+        return [path]
+    if shared_before != shared_after:
+        return [path]
+    return [
+        f"{path}::{name}"
+        for name, syntax in tests_after.items()
+        if tests_before.get(name) != syntax
+    ]
+
+
+def _python_gate(changes: list[Change], sources: Sources) -> PythonGate:
+    """The whole in-process group for any changed Python input but a test file, else the changed test files.
+
+    Real-process tests run only where their own code changed.
+    """
+    inputs = [change for change in changes if _python_input(change.path)]
+    shared = [change.path for change in inputs if not _python_test(change.path)]
+    tests = [change.path for change in inputs if _python_test(change.path)]
+    real_process = [
+        node
+        for path in tests
+        for node in _changed_tests(
+            path, sources.read(path, after=False), sources.read(path, after=True)
+        )
+    ]
+    existing = [path for path in tests if sources.read(path, after=True) is not None]
+    return {
+        "scope": "all" if shared else "selected" if existing else "none",
+        "tests": [] if shared else existing,
+        "reason": f"Python input changed: {shared[0]}" if shared else "",
+        "real_process": real_process,
+    }
 
 
 def _studio_related(root: Path, paths: set[str]) -> list[str]:
@@ -232,11 +198,11 @@ def _studio_related(root: Path, paths: set[str]) -> list[str]:
     return sorted(set(files))
 
 
-def _capabilities(root: Path, tests: list[str]) -> list[str]:
+def _capabilities(sources: Sources, tests: list[str]) -> list[str]:
     markers = {"optional_mjx"}
     required: set[str] = set()
     for path in tests:
-        syntax = ast.parse((root / path).read_text(encoding="utf-8"), filename=path)
+        syntax = ast.parse(sources.read(path, after=True) or "", filename=path)
         for node in ast.walk(syntax):
             if (
                 isinstance(node, ast.Attribute)
@@ -347,10 +313,10 @@ def _component_literal_witnesses(root: Path, ids: set[str]) -> list[str]:
     return sorted(witnesses)
 
 
-def _selection(root: Path, changes: list[Change], *, external: bool) -> GatePlan:
-    python, studio = set(), set()
+def _selection(root: Path, changes: list[Change], sources: Sources, *, external: bool) -> GatePlan:
+    """The Python gate follows `_python_gate`; the rules below decide Studio, browser, build and wheel checks."""
+    studio: set[str] = set()
     fixtures: set[str] = set()
-    python_reason = ""
     studio_reason = ""
     browser = build = contracts = clean_wheel = False
     component_ids: set[str] = set()
@@ -360,7 +326,7 @@ def _selection(root: Path, changes: list[Change], *, external: bool) -> GatePlan
         else {}
     )
     if external:
-        python_reason = studio_reason = "external project or plugin source changed"
+        studio_reason = "external project or plugin source changed"
         browser = build = contracts = clean_wheel = True
     for path, status in ((change.path, change.status) for change in changes):
         if (
@@ -368,21 +334,18 @@ def _selection(root: Path, changes: list[Change], *, external: bool) -> GatePlan
             or not (root / path).is_file()
             or (root / path).is_symlink()
         ):
-            python_reason = studio_reason = f"missing, removed or replaced path: {path}"
+            studio_reason = f"missing, removed or replaced path: {path}"
             browser = build = contracts = clean_wheel = True
         elif path.startswith("feedbax/") and path.endswith(".py"):
-            python.add(path)
             clean_wheel = True
             if projection is None or any(sources is None for sources in projection.values()):
-                python_reason = studio_reason = "component-source projection is incomplete"
+                studio_reason = "component-source projection is incomplete"
                 browser = build = contracts = True
             else:
                 owners = {type_id for type_id, sources in projection.items() if path in sources}
                 if owners:
                     component_ids.update(owners)
-                    python_reason = studio_reason = (
-                        f"component source requires reference coverage: {path}"
-                    )
+                    studio_reason = f"component source requires reference coverage: {path}"
                     browser = build = contracts = True
             if path.startswith(
                 (
@@ -393,14 +356,14 @@ def _selection(root: Path, changes: list[Change], *, external: bool) -> GatePlan
                     "feedbax/runtime/",
                 )
             ):
-                python_reason = studio_reason = f"shared Python contract: {path}"
+                studio_reason = f"shared Python contract: {path}"
                 browser = build = contracts = True
         elif (
             path.startswith("tests/")
             and path.endswith(".py")
             and not path.startswith("tests/fixtures/downstream/")
         ):
-            python.add(path)
+            continue
         elif path.startswith("tests/fixtures/") and Path(path).suffix in {".json", ".yaml", ".yml"}:
             fixtures.add(path)
         elif (
@@ -412,37 +375,32 @@ def _selection(root: Path, changes: list[Change], *, external: bool) -> GatePlan
             studio.add(path)
             browser = build = True
             if path.startswith(SHARED_STUDIO_SOURCES) and not _studio_test(path):
-                python_reason = studio_reason = f"shared Studio contract: {path}"
+                studio_reason = f"shared Studio contract: {path}"
                 contracts = True
         elif path.startswith("docs/") or path.endswith(".md"):
             continue
         else:
-            python_reason = studio_reason = f"shared or unproved dependency: {path}"
+            studio_reason = f"shared or unproved dependency: {path}"
             browser = build = contracts = clean_wheel = True
     for fixture in fixtures:
-        python_consumers, studio_consumers, unresolved_python, unresolved_studio = (
-            _fixture_consumers(root, fixture)
-        )
-        if not python_consumers or unresolved_python:
-            python_reason = f"fixture has unresolved Python consumers: {fixture}"
-        else:
-            python.update(python_consumers)
+        _, studio_consumers, _, unresolved_studio = _fixture_consumers(root, fixture)
         if not studio_consumers or unresolved_studio:
             studio_reason = f"fixture has unresolved Studio consumers: {fixture}"
         else:
             studio.update(studio_consumers)
-    python_tests = _python_related(root, python) if python and not python_reason else []
+    python = _python_gate(changes, sources)
+    if external:
+        python = {
+            **python,
+            "scope": "all",
+            "tests": [],
+            "reason": "external project or plugin source changed",
+        }
     studio_tests = _studio_related(root, studio) if studio and not studio_reason else []
-    if python and not python_tests and not python_reason:
-        python_reason = "changed Python source has no known test witness"
     if studio and not studio_tests and not studio_reason:
         studio_reason = "changed Studio source has no known test witness"
     return {
-        "python": {
-            "scope": "all" if python_reason else "selected" if python_tests else "none",
-            "tests": python_tests,
-            "reason": python_reason,
-        },
+        "python": python,
         "studio": {
             "scope": "all" if studio_reason else "selected" if studio_tests else "none",
             "tests": studio_tests,
@@ -454,10 +412,8 @@ def _selection(root: Path, changes: list[Change], *, external: bool) -> GatePlan
         "clean_wheel": clean_wheel,
         "capabilities": (
             ["optional_mjx"]
-            if python_reason
-            else _capabilities(root, python_tests)
-            if python_tests
-            else []
+            if python["scope"] == "all"
+            else _capabilities(sources, python["tests"])
         ),
         "component_ids": sorted(component_ids),
         "component_witnesses": _component_literal_witnesses(root, component_ids),
@@ -480,19 +436,34 @@ def main() -> int:
     parser.add_argument(
         "--source-only", action="store_true", help="Omit changed tests from a historical replay."
     )
+    parser.add_argument(
+        "--python-only", action="store_true", help="Report only the Python gate, which `make test` reads."
+    )
     args = parser.parse_args()
     if not args.replay and (args.replay_repo or args.source_only):
         parser.error("--replay-repo and --source-only require --replay")
+    if args.python_only and args.replay_repo:
+        parser.error("--python-only cannot judge an external project's changes")
     root = Path(__file__).resolve().parents[1]
     input_root = args.replay_repo.resolve() if args.replay_repo else root
-    changes = _changes(input_root, args.replay or args.base, replay=bool(args.replay))
+    revision = _revision(input_root, args.replay or args.base)
+    changes = _changes(input_root, revision, replay=bool(args.replay))
+    sources = (
+        Sources(input_root, f"{revision}^", revision)
+        if args.replay
+        else Sources(input_root, revision, None)
+    )
     if args.source_only:
         changes = [
             change
             for change in changes
             if not (_python_test(change.path) or _studio_test(change.path))
         ]
-    decision = _selection(root, changes, external=input_root != root)
+    decision = (
+        {"python": _python_gate(changes, sources)}
+        if args.python_only
+        else _selection(root, changes, sources, external=input_root != root)
+    )
     print(
         json.dumps(
             {

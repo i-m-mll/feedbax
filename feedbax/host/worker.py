@@ -1,5 +1,6 @@
 """Detached worker that accepts each delivery before touching its payload."""
 
+import fcntl
 import importlib
 import json
 import os
@@ -15,9 +16,9 @@ from pathlib import Path
 from typing import Protocol
 
 from .delivery import Delivery
-from .io import EVIDENCE_FILE, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
+from .io import EVIDENCE_FILE, GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
 from .jax_cache import install_when_imported
-from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, VALIDITY_CHECK_ENTRYPOINT
+from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT, VALIDITY_CHECK_ENTRYPOINT
 from .source_roster import SourceRoster
 
 MAX_DELIVERIES = 50
@@ -57,6 +58,8 @@ def main(control_fd: str, report_fd: str, profile_path: str) -> int:
     site = Process(int(report_fd))
     if cache := os.environ.get(JAX_CACHE_ENV):
         install_when_imported(Path(cache))
+    gpu_training = profile["warm_entrypoint"] == TRAINING_ENTRYPOINT and os.environ.get("JAX_PLATFORMS") == GPU_PLATFORMS
+    device_lock = Path(profile_path).parent.parent / "device.lock" if gpu_training else None
     if profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS | {VALIDITY_CHECK_ENTRYPOINT}:
         boot_ns = time.time_ns()
         with SourceRoster(3, "Feedbax executed source") as entered:
@@ -65,8 +68,20 @@ def main(control_fd: str, report_fd: str, profile_path: str) -> int:
 
             recorder = WorkerRecorder(entered, boot_ns=boot_ns)
             with recorder.monitor():
-                return serve(profile, control, site, recorder)
-    return serve(profile, control, site, None)
+                return serve(profile, control, site, recorder, device_lock=device_lock)
+    return serve(profile, control, site, None, device_lock=device_lock)
+
+
+def initialize_device(lock: Path) -> None:
+    """Initialize this process's GPU while no other worker of the Host initializes its own.
+
+    JAX processes that initialize one GPU together race in cuDNN handle setup, and all but one fail.
+    """
+    import jax
+
+    with lock.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        jax.jit(lambda x: x * x + 1)(2).block_until_ready()
 
 
 class Site(Protocol):
@@ -155,11 +170,16 @@ class Process:
         return None
 
 
-def serve(profile: dict, control: socket.socket, site: Site, recorder) -> int:
-    """Serve the Host's deliveries on `control` until it closes, the worker's source changes, or it retires."""
+def serve(profile: dict, control: socket.socket, site: Site, recorder, *, device_lock: Path | None = None) -> int:
+    """Serve the Host's deliveries on `control` until it closes, the worker's source changes, or it retires.
+
+    With `device_lock`, the worker initializes its GPU under that lock before it imports anything else.
+    """
     entrypoint, import_error = None, None
     with site.exclusive():
         try:
+            if device_lock is not None:
+                initialize_device(device_lock)
             for module in profile["preload"]:
                 importlib.import_module(module)
             if ref := profile["warm_entrypoint"]:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from base64 import b64encode
 import json
+import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_urlsafe
@@ -209,6 +211,39 @@ def _create_journal(driver: SessionDriver) -> None:
         )
 
 
+_UNSETTLED_OPENINGS = """FROM session_openings a
+    JOIN session_delegations d ON d.session=a.session AND d.token=a.session
+    WHERE a.failure IS NULL AND (d.submission IS NULL OR a.close_reason IS NOT NULL) ORDER BY a.rowid"""
+"""Approved openings that have not yet delivered their runs, or are closing after they could not."""
+
+
+class LiveSession(NamedTuple):
+    request: SessionRequest
+    phase: Literal["approved", "opening", "open", "closing"]
+    """``approved``: an approved opening with no session record yet."""
+
+
+def recorded_live_sessions(root: Path) -> tuple[LiveSession, ...]:
+    """The sessions recorded at the controller ``root`` that are approved and not yet opened, opening, open or
+    closing, read without writing or taking ownership of them, whichever process recorded them."""
+    database = root / "sessions.sqlite3"
+    if not database.exists():
+        return ()
+    live: dict[UUID, LiveSession] = {}
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "sessions" in tables:
+            for (state,) in db.execute("SELECT state FROM sessions ORDER BY rowid"):
+                record = strict_model_validate_json(SessionRecord, state)
+                if record.phase != "closed":
+                    live[record.launch.request.id] = LiveSession(record.launch.request, record.phase)
+        if {"session_openings", "session_delegations"} <= tables:
+            for (request,) in db.execute(f"SELECT json_extract(a.approval,'$.request') {_UNSETTLED_OPENINGS}"):
+                approved = strict_model_validate_json(SessionRequest, request)
+                live.setdefault(approved.id, LiveSession(approved, "approved"))
+    return tuple(live.values())
+
+
 def queue_session_stops(driver: SessionDriver, session_id: UUID, job_ids: Sequence[str], mode: StopMode) -> None:
     """Acknowledge the exact stop intents once they are durable in the controller's journal."""
     with driver.connection() as db:
@@ -327,11 +362,7 @@ class ApprovedSessionRuns:
 
     def pending(self) -> tuple[UUID, ...]:
         with self.driver.connection() as db:
-            return tuple(UUID(session) for (session,) in db.execute(
-                """SELECT a.session FROM session_openings a
-                   JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                   WHERE a.failure IS NULL AND (d.submission IS NULL OR a.close_reason IS NOT NULL) ORDER BY a.rowid""",
-            ))
+            return tuple(UUID(session) for (session,) in db.execute(f"SELECT a.session {_UNSETTLED_OPENINGS}"))
 
     def visibility(self, records: Mapping[UUID, SessionRecord]) -> tuple[ApprovedRunVisibility, ...]:
         """Read approved row state from the staged delegation, before a Host attempt is visible."""

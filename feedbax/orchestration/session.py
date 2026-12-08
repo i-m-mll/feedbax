@@ -20,7 +20,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.execution_target import (
     LOCAL_TARGET_ID, CloseWhenIdle as CloseWhenIdle, KeepOpen as KeepOpen, OpeningObservation, OpeningStep,
-    SessionLifecycle, SessionTarget, TargetId, TargetRealization,
+    SessionLifecycle, SessionTarget, TargetId, TargetRealization, VenueObservation,
 )
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
@@ -31,6 +31,12 @@ from feedbax.orchestration.project_lock import ProjectLock
 
 class SessionError(RuntimeError):
     pass
+
+
+class OpeningReport(Protocol):
+    """Record the step an opening reached, with what the provider reported about the machine."""
+
+    def __call__(self, step: OpeningStep, venue: VenueObservation | None = None, /) -> None: ...
 
 
 class ProviderUnreachable(SessionError):
@@ -93,12 +99,17 @@ class SessionAuthorization(SessionModel):
     ceiling_microusd: Nonnegative
 
 
+def running_ms(maximum_microusd: int, hourly_microusd: int) -> int:
+    """How long ``maximum_microusd`` keeps a machine running at ``hourly_microusd``."""
+    return maximum_microusd * 3_600_000 // hourly_microusd
+
+
 class SessionLaunch(SessionModel):
     request: SessionRequest
     authorization: SessionAuthorization
     adoption_sha256: Digest
     acquired_at_ms: Positive
-    hourly_microusd: Nonnegative
+    hourly_microusd: Positive
 
     @property
     def intent(self) -> str:
@@ -106,11 +117,11 @@ class SessionLaunch(SessionModel):
 
     @property
     def ends_at_ms(self) -> int:
-        expiry = self.authorization.expires_at_ms
-        if not self.hourly_microusd:
-            return expiry
-        budget_ms = self.request.maximum_microusd * 3_600_000 // self.hourly_microusd
-        return min(expiry, self.acquired_at_ms + budget_ms)
+        """The machine's own end: its maximum spent at its hourly rate from acquisition.
+
+        The approval's expiry bounds only when acquisition may begin.
+        """
+        return self.acquired_at_ms + running_ms(self.request.maximum_microusd, self.hourly_microusd)
 
 
 class ProviderResource(SessionModel):
@@ -119,10 +130,17 @@ class ProviderResource(SessionModel):
     kind: Literal["venue", "volume", "secret"]
 
 
+class ProviderBill(SessionModel):
+    """What the provider billed for a machine, and for how much of its running time."""
+
+    microusd: Nonnegative
+    billed_ms: Positive
+
+
 class ProviderMachineObservation(SessionModel):
     state: Literal["starting", "on", "off"]
     observed_at_ms: Positive
-    billed_microusd: Nonnegative | None = None
+    bill: ProviderBill | None = None
     billing_started_at_ms: Positive | None = None
 
 
@@ -198,7 +216,7 @@ class SessionProvider(Protocol):
 
     def realize(
         self, resource: ProviderResource, launch: SessionLaunch, *,
-        adoption_token: str, controller_token: str, opening: Callable[[OpeningStep], None],
+        adoption_token: str, controller_token: str, opening: OpeningReport,
     ) -> SessionRealization: ...
 
     def realization(self, resource: ProviderResource) -> SessionRealization: ...
@@ -379,17 +397,18 @@ class SessionDriver:
                     raise SessionError("The machine rate differs from the recorded quote.")
                 self._check_owner(state.launch, adoption_token)
                 if state.phase != "opening":
-                    if authorization.expires_at_ms <= self._clock_ms():
-                        raise SessionError("Session authorization has expired.")
+                    if state.launch.ends_at_ms <= self._clock_ms():
+                        raise SessionError("The machine has reached its time or cost limit.")
                     return state
 
             launch = state.launch
 
-            def report_opening(step: OpeningStep) -> None:
+            def report_opening(step: OpeningStep, venue: VenueObservation | None = None, /) -> None:
                 nonlocal state
                 last = state.opening_observations[-1] if state.opening_observations else None
-                if last is None or last.step != step:
-                    events = (*state.opening_observations, OpeningObservation(step=step, observed_at_ms=self._clock_ms()))
+                if last is None or (last.step, last.venue) != (step, venue):
+                    observed = OpeningObservation(step=step, observed_at_ms=self._clock_ms(), venue=venue)
+                    events = (*state.opening_observations, observed)
                     state = state.model_copy(update={"opening_observations": events})
                     self._write(state, token)
 
@@ -452,7 +471,7 @@ class SessionDriver:
     def adopt(
         self, request: SessionRequest, authorization: SessionAuthorization, *, adoption_token: str,
     ) -> SessionRecord:
-        self._validate(request, authorization)
+        self._validate(request, authorization, require_current=False)
         with self._exclusive(request.id):
             existing = self._read(request.id)
             if existing is not None and existing.session.opening_failure is not None:
