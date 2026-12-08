@@ -152,22 +152,7 @@ export function sharedSeen(runs: readonly PlanRunView[]): SeenRun | undefined {
 
 const settled = new Set<StudioRunStatusId>(["succeeded", "stale"]);
 
-export function runResultState(
-  status: StudioRunStatusId, results: readonly PlanResultView[], checking: ReadonlySet<string>,
-): StudioResultState {
+export function runResultState(status: StudioRunStatusId, results: readonly PlanResultView[]): StudioResultState {
   if (!settled.has(status) || !results.length) return status;
-  if (results.some(({ requestId }) => checking.has(requestId))) return "checking";
-  const states = new Set(results.map(({ validity }) => validity.state));
-  return states.has("stale") ? "stale" : states.has("unchecked") ? "unchecked" : status;
-}
-
-/** Whether Check can run on a result: the backend lists the checks it would perform. */
-export function resultCheckable({ validity }: PlanResultView) {
-  return validity.state !== "current" && (validity.checks?.length ?? 0) > 0;
-}
-
-/** The code differences an Accept must name: every one the result's current reasons list. */
-export function resultCodeDifferences({ validity }: PlanResultView) {
-  if (validity.state === "current") return [];
-  return (validity.reasons ?? []).flatMap((reason) => "basis" in reason ? reason.differences : []);
+  return results.some(({ validity }) => validity.state === "stale") ? "stale" : status;
 }

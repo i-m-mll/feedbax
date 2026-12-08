@@ -1523,16 +1523,13 @@ class ProjectPlanService:
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
 
-        def read(reads: StoreReads | None) -> ProjectPlanRead:
-            return read_settled_project_plan(
-                settled, self.jobs, remote_attempts=remote,
-                openings=openings, reads=reads, steps=batch, checked=check.read,
-            )
-
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
         if check.first is None:
             check.first = reads.view
-        view = read(reads)
+        view = read_settled_project_plan(
+            settled, self.jobs, remote_attempts=remote,
+            openings=openings, reads=reads, steps=batch, checked=check.read,
+        )
         if reads.validity is not None:
             requests = {
                 node.request_id for node in chain(settled.plan.runs, settled.plan.light_requests.values())
@@ -1541,10 +1538,7 @@ class ProjectPlanService:
             own = replace(view.jobs, by_request=MappingProxyType({
                 request: attempts for request, attempts in view.jobs.by_request.items() if request in requests
             }))
-            maintained = self.jobs.maintain_plan_validity(self.folders, settled, own, reads, steps=batch)
-            if maintained.settled:
-                view = read(None)
-            check.automatic |= maintained.automatic
+            check.automatic |= self.jobs.choose_automatic_runs(settled, own, reads, steps=batch)
         evaluation_tasks = self.jobs.registries.python_tasks
         shares = {
             at: view.response(include_window_map=True, evaluation_tasks=evaluation_tasks, steps={at}, planned=map)
@@ -1579,10 +1573,7 @@ class ProjectPlanService:
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
         view = read_settled_project_plan(settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads)
         if maintain_validity:
-            maintained = self.jobs.maintain_plan_validity(self.folders, settled, view.jobs, reads)
-            if maintained.settled:
-                return read_settled_project_plan(settled, self.jobs, remote_attempts=remote, openings=openings)
-            self.jobs.admit_automatic(self.folders, settled, maintained.automatic)
+            self.jobs.admit_automatic(self.folders, settled, self.jobs.choose_automatic_runs(settled, view.jobs, reads))
         return view
 
     def stopped_checkpoint(self, project_id: str, *, revision: str, job_id: str) -> StudioStoppedCheckpoint:

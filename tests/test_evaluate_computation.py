@@ -2,7 +2,6 @@
 
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -25,7 +24,6 @@ from feedbax.contracts.live_evaluate import (
     EVALUATE_DRIVER, REPLICATE, TRIAL, ScoredEvaluationPoint, block_slot, reduction_slot, require_evaluation_coverage,
 )
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
-from feedbax.contracts.receipt_validity import CheckOutcome, CodeReason, ValidityAssessment, ValidityCheckEvidence
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ResolvedRolloutMember, RolloutParameters
@@ -516,7 +514,7 @@ def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, 
     assert evaluate_bytes < 1_000_000, evaluate_bytes
 
 
-def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, initial_rollout, monkeypatch):
+def test_a_rollout_notice_places_a_scoring_edit_inside_and_a_product_wrapper_edit_outside_the_computation(tmp_path, initial_rollout, monkeypatch):
     store, params, prepare = initial_rollout
     project = tmp_path / "project"
     project.mkdir()
@@ -561,7 +559,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
     monkeypatch.setattr(TrialExecution, "evaluate_trial", load(score, original_score))
 
     def compare():
-        conditions, files = observe_differences(
+        notice, files = observe_differences(
             (trace,), catalog=source_catalog(project), registry=registry, environment=trace.environment,
             read_object=store.get_object,
         )
@@ -570,22 +568,21 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
         _record_rollouts(prepare(), replay, None)
         former, current = trace.computation, replay.snapshot()
         assert isinstance(compare_computation(former, current), ComputationEqual)
-        assessment = ValidityAssessment(
-            receipt=receipt, conditions=conditions,
-            evidence=ValidityCheckEvidence(code=CheckOutcome(outcome="equal")), assessed_at=datetime.now(UTC),
-        )
-        return decide_validity(receipt, conditions=conditions, records=(assessment,), code_checkable=True)
+        validity = decide_validity(receipt, notice=notice)
+        assert validity.state == "current"
+        return validity.notice
 
-    assert compare().state == "current"
+    def paths(differences):
+        return [difference.path.path for difference in differences]
+
+    scored = compare()
+    assert (paths(scored.code), paths(scored.outside_computation)) == (["scope_score.py"], [])
     wrapper.write_text(
         "def run(*args):\n    dataset, total, member, objective = delegate(*args)\n"
         "    return dataset, total + 1, member, objective\n"
     )
-    checked = compare()
-    assert checked.state == "stale"
-    (reason,) = checked.reasons
-    assert isinstance(reason, CodeReason)
-    assert [change.path.path for change in reason.differences] == ["scope_product.py"]
+    wrapped = compare()
+    assert (paths(wrapped.code), paths(wrapped.outside_computation)) == (["scope_score.py"], ["scope_product.py"])
 
 
 def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):

@@ -16,6 +16,8 @@ class ReceiptRoot(ReferenceValue):
     receipt: ContentObjectRef
     product: ProductRef | None = None
     validity_records: tuple[ContentObjectRef, ...] = Field(default=(), exclude_if=lambda refs: not refs)
+    """Judgements and assessments that earlier Feedbax wrote on this receipt. Nothing reads or writes them;
+    a Store keeps the objects they name while the receipt is live."""
 
     @model_validator(mode="after")
     def _whole_receipt_validity(self) -> "ReceiptRoot":

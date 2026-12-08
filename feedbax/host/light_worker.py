@@ -73,6 +73,7 @@ from feedbax.plot.figure_labels import project_figure_task_labels
 
 if TYPE_CHECKING:
     from feedbax.analysis.operations import RegisteredOperation
+    from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.plugins.declarations import ResolvedDeclaration
 
@@ -475,3 +476,24 @@ def main(_argv: list[str]) -> int:
         result["provider"] = asdict(operation.source)
     append(log, "result", result, sync=True)
     return 0
+
+
+def replay_light(replay: ResultReplay, attempt: str) -> ValidityCheckEvidence:
+    """Repeat a quick result's computation and compare its products with the retained ones."""
+    from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
+
+    store = ImmutableArtifactBlobProvider(replay.store_root)
+    view = SuccessView(store)
+    previous = view.read_success(replay.receipt).receipt
+    if previous.request.id != replay.request_id or replay.checks != ("environment",):
+        raise ValueError("Quick replay needs the exact successful request and environment check")
+    view.verify_bindings(previous.request, previous.inputs, excluded=previous.excluded)
+    matches = check_light_environment(
+        store, view.read_request(previous.request), previous.inputs, previous.products,
+        attempt,
+    )
+    return ValidityCheckEvidence(environment=CheckOutcome(
+        outcome="equal" if matches else "different",
+        detail="Quick replay reproduced the retained products within tolerance." if matches
+        else "The quick replay's products differ from the retained products.",
+    ))

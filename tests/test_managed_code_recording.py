@@ -215,10 +215,10 @@ def task_result(tmp_path, monkeypatch):
         plugin_packages.cache_clear()
 
 
-def test_installing_an_unrelated_plugin_keeps_a_retained_result_current(task_result):
+def test_installing_an_unrelated_plugin_gives_a_retained_result_no_notice(task_result):
     project, site, _, unused, unused_metadata, view, result = task_result
     original = ProjectValidity(project, load_application().bundle)
-    assert original.inspect(view, result).decision.state == "current"
+    assert original.inspect(view, result).notice is None
 
     unused.rename(site.parent / unused.name)
     unused_metadata.rename(site.parent / unused_metadata.name)
@@ -226,17 +226,17 @@ def test_installing_an_unrelated_plugin_keeps_a_retained_result_current(task_res
     importlib.invalidate_caches()
 
     assert original.projection.current((read_result_evidence(view.store, result.receipt).trace,))
-    assert ProjectValidity(project, load_application().bundle).inspect(view, result).decision.state == "current"
+    assert ProjectValidity(project, load_application().bundle).inspect(view, result).notice is None
 
 
-def test_editing_an_imported_task_module_makes_its_result_stale(task_result):
+def test_editing_an_imported_task_module_gives_its_current_result_a_notice(task_result):
     project, _, settings, _, _, view, result = task_result
     settings.write_text('CONDITION = "changed"\n')
 
     observed = ProjectValidity(project, load_application().bundle).inspect(view, result)
 
-    assert observed.decision.state == "stale"
-    (difference,) = observed.conditions.code + observed.conditions.outside_computation
+    assert observed.state == "current"
+    (difference,) = observed.notice.code + observed.notice.outside_computation
     assert difference.path == SourcePath(scope="plugin:v2-task", path="settings.py")
 
 

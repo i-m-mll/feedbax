@@ -29,7 +29,6 @@ HANG_SECONDS = 60
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"
 TRAINING_ENTRYPOINT = "feedbax.host.training_worker:main"
 EVALUATE_ENTRYPOINT = "feedbax.host.evaluate_worker:main"
-VALIDITY_CHECK_ENTRYPOINT = "feedbax.host.check_worker:main"
 MANAGED_ENTRYPOINTS = frozenset({LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, EVALUATE_ENTRYPOINT})
 
 VERSION = 1

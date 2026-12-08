@@ -18,7 +18,7 @@ from typing import Protocol
 from .delivery import Delivery
 from .io import EVIDENCE_FILE, GPU_PLATFORMS, JAX_CACHE_ENV, TOKEN_ENV, append, encode, read_worker_result, receive, write_json
 from .jax_cache import install_when_imported
-from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT, VALIDITY_CHECK_ENTRYPOINT
+from .protocol import MANAGED_ENTRYPOINTS, MAX_RPC_BYTES, TRAINING_ENTRYPOINT
 from .source_roster import SourceRoster
 
 MAX_DELIVERIES = 50
@@ -60,7 +60,7 @@ def main(control_fd: str, report_fd: str, profile_path: str) -> int:
         install_when_imported(Path(cache))
     gpu_training = profile["warm_entrypoint"] == TRAINING_ENTRYPOINT and os.environ.get("JAX_PLATFORMS") == GPU_PLATFORMS
     device_lock = Path(profile_path).parent.parent / "device.lock" if gpu_training else None
-    if profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS | {VALIDITY_CHECK_ENTRYPOINT}:
+    if profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS:
         boot_ns = time.time_ns()
         with SourceRoster(3, "Feedbax executed source") as entered:
             entered.enable()
@@ -319,10 +319,7 @@ def _record_execution(message, recorder, log: Path, entrypoint, argv) -> int:
     try:
         with recorder.delivery(message["job_id"], root, log.parent):
             status = int(entrypoint(argv) or 0)
-            if (
-                message["entrypoint"] != VALIDITY_CHECK_ENTRYPOINT
-                and status == 0 and (read_worker_result(log) or {}).get("outcome") == "succeeded"
-            ):
+            if status == 0 and (read_worker_result(log) or {}).get("outcome") == "succeeded":
                 store = ImmutableArtifactBlobProvider(root)
                 ref = stage_evidence(store, lambda: recorder.snapshot(store))
                 try:

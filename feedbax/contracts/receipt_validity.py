@@ -1,9 +1,9 @@
-"""Receipt-bound observations, assessments and judgements."""
+"""Receipt-bound evidence of change and notices of provenance."""
 
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, Field, JsonValue, model_validator
+from pydantic import Field
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import RegistryBinding, SourceDifference, SourcePath
@@ -45,14 +45,6 @@ class InputDifference(ReferenceValue):
 type CheckDomain = Literal["code", "environment"]
 
 
-class CheckConditions(ReferenceValue):
-    """All observed differences in both domains at the time of a replay."""
-
-    code: tuple[CodeDifference, ...]
-    outside_computation: tuple[CodeDifference, ...] = ()
-    environment: tuple[EnvironmentDifference, ...]
-
-
 type EnvironmentChange = Literal[
     "arguments", "rejected_update", "output_shape_or_dtype", "numerical_drift", "nonfinite_outputs",
 ]
@@ -74,97 +66,33 @@ class ValidityCheckEvidence(ReferenceValue):
     environment: CheckOutcome | None = None
 
 
-class ValidityCheckScope(ReferenceValue):
+class ResultReplay(ReferenceValue):
+    """One successful receipt to replay under the present code or environment."""
+
+    store_root: Path
     request_id: RequestId
     receipt: ContentObjectRef
     checks: Annotated[tuple[CheckDomain, ...], Field(min_length=1)]
-    conditions: CheckConditions
 
 
-class ValidityCheckDelivery(ValidityCheckScope):
-    project_root: Path
-    store_root: Path
-    producer_launch: dict[str, JsonValue] | None = None
-    completion_bindings: tuple[dict[str, JsonValue], ...] = ()
+type ValidityReason = Annotated[FileDifference | InputDifference, Field(discriminator="kind")]
+"""Evidence that a result is out of date: an input or a recorded file differs from what its receipt bound."""
 
 
-class ValidityAssessment(ReferenceValue):
-    basis: Literal["computation"] = "computation"
-    receipt: ContentObjectRef
-    conditions: CheckConditions
-    evidence: ValidityCheckEvidence
-    assessed_at: AwareDatetime
+class VersionNotice(ReferenceValue):
+    """What differs between the code and environment that made a result and the present ones.
 
-    @model_validator(mode="after")
-    def _has_checked_difference(self) -> "ValidityAssessment":
-        code, environment = self.evidence.code, self.evidence.environment
-        if (
-            (code is None and environment is None)
-            or (code is not None and not self.conditions.code)
-            or (environment is not None and not self.conditions.environment)
-        ):
-            raise ValueError("An assessment must name the differences it checked")
-        return self
+    A notice is provenance: it never puts a result out of date, starts work or blocks a Run.
+    """
 
-
-class ValidityJudgement(ReferenceValue):
-    basis: Literal["judgement"] = "judgement"
-    receipt: ContentObjectRef
-    differences: Annotated[tuple[CodeDifference, ...], Field(min_length=1)]
-    who: Name
-    when: AwareDatetime
-    why: Name
-
-
-type ValidityRecord = Annotated[
-    ValidityAssessment | ValidityJudgement, Field(discriminator="basis")
-]
-
-
-class CodeReason(ReferenceValue):
-    kind: Literal["code"] = "code"
-    basis: Literal["source", "computation", "unverifiable"]
-    differences: tuple[CodeDifference, ...]
-    changes: tuple[ComputationChange, ...] = ()
-    detail: Name | None = None
-
-
-class EnvironmentReason(ReferenceValue):
-    kind: Literal["environment"] = "environment"
-    differences: tuple[EnvironmentDifference, ...]
-    change: EnvironmentChange | None = None
-    drift: PrefixDrift | None = None
-    detail: Name | None = None
-
-
-type ValidityReason = Annotated[
-    CodeReason | EnvironmentReason | FileDifference | InputDifference, Field(discriminator="kind")
-]
-
-
-class EnvironmentNotice(ReferenceValue):
-    differences: tuple[EnvironmentDifference, ...]
-    check: Literal["pending", "confirmed", "different", "not_checked"]
-    change: EnvironmentChange | None = None
-    drift: PrefixDrift | None = None
-    detail: Name | None = None
+    code: tuple[CodeDifference, ...] = ()
+    outside_computation: tuple[CodeDifference, ...] = ()
+    environment: tuple[EnvironmentDifference, ...] = ()
+    traced: bool = True
 
 
 class ReceiptValidity(ReferenceValue):
     receipt: ContentObjectRef
-    state: Literal["current", "unchecked", "stale"]
+    state: Literal["current", "stale"]
     reasons: tuple[ValidityReason, ...] = ()
-    checks: tuple[CheckDomain, ...] = ()
-    environment: EnvironmentNotice | None = None
-
-
-class ValidityAction(ReferenceValue):
-    revision: Sha256
-    request_id: RequestId
-    receipt: ContentObjectRef
-
-
-class ValidityAcceptance(ValidityAction):
-    differences: Annotated[tuple[CodeDifference, ...], Field(min_length=1)]
-    who: Name
-    why: Name
+    notice: VersionNotice | None = None

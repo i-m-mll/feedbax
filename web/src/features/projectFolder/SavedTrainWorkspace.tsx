@@ -24,7 +24,6 @@ import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/Ste
 import { InspectorRow, StudioRunControls, StudioRuns, StudioStepInspector, type RunMention } from '@/components/pipeline/StudioRuns';
 import type { RunMenu, StepMenu } from '@/components/pipeline/CommandContextMenu';
 import type { ActivityResultState } from '@/components/activity/StudioActivity';
-import { useResultValidity } from './useResultValidity';
 import { useFollowingQuery } from '@/hooks/useFollowingQuery';
 import { StudioMachineApproval, studioRunMachineControl, StudioTrainConfirmation } from '@/components/pipeline/StudioRunMachine';
 import { SweepExceptions } from '@/components/pipeline/SweepExceptions';
@@ -337,10 +336,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (adding && edits === 0 && plans.current) setAdding(undefined);
   }, [adding, edits, plans.current]);
   const refetchPlan = plans.refetch;
-  const refreshProjection = useCallback(() => refetchPlan(), [refetchPlan]);
-  const validity = useResultValidity({
-    projectId: saved.project_id, revision: saved.revision, opened: plans.opened, refresh: refreshProjection, onError: commandFailed,
-  });
   const variants = useMemo(() => planVariants(shown), [shown]);
   const variant = selection.variantId ?? variants[0] ?? null;
   const missingVariant = selection.variantId !== null && !variants.includes(selection.variantId);
@@ -349,13 +344,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
   const plan = useMemo(() => {
-    const read = projectWindowPlan(plans.project, plans.names, plans.drawn, variant, validity.checking);
+    const read = projectWindowPlan(plans.project, plans.names, plans.drawn, variant);
     const drawn = withMethodLabels(plans.whole ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
     return variant === null || !plans.pendingSteps.size ? drawn : { ...drawn, steps: drawn.steps.map((step) => {
       const pending = plans.pendingSteps.get(stepAddressId(variant, step.id));
       return pending ? { ...step, pending } : step;
     }) };
-  }, [plans.project, plans.names, plans.drawn, plans.whole, plans.pendingSteps, saved, variant, validity.checking, authoringCatalog]);
+  }, [plans.project, plans.names, plans.drawn, plans.whole, plans.pendingSteps, saved, variant, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -370,10 +365,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return (job: StudioActivityJob) => job.project_id === saved.project_id && requests.get(job.run_key) === job.request_id
       ? names.get(job.run_key) : undefined;
   }, [shown, saved.project_id]);
-  const runMenu: RunMenu = (runs, anchor) => {
+  const runMenu: RunMenu = (runs) => {
     const owner = runs[0] && plan.steps.find(({ id }) => id === (JSON.parse(runs[0].id) as string[])[1]);
     return [
-      ...validity.commands(runs, anchor), ...owner ? [sets.duplicateRun(owner, runs)] : [],
+      ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner?.kind === 'train' && runs.length === 1 ? [exportModel(runs[0])] : [],
     ];
   };
@@ -2191,7 +2186,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       enabled: !outside,
     }),
     ...runCommands,
-    ...(step ? validity.commands(selectedRuns(step, state.selection)) : []),
     windowState.mode !== 'map' && focusView === 'results' && stoppedNewStep ? stoppedNewStep : nextStep,
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.
@@ -2308,7 +2302,6 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             </Button>)}
           </Dialog>}
           {insertMenu.menu}
-          {validity.popover}
         </>}
         clock={trialClock.clock}
         shelf={trialClock.shelf}

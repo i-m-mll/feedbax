@@ -71,7 +71,7 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
 };
 
 export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
-  'check' | 'accept' | 'newStep' | 'newSweep' | 'useSet' | 'duplicateStep' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'openRun' | 'resume' | 'forceStop' | 'activity' | 'problems' | 'retry' |
+  'newStep' | 'newSweep' | 'useSet' | 'duplicateStep' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'openRun' | 'resume' | 'forceStop' | 'activity' | 'problems' | 'retry' |
   'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'collapseGroup' | 'hideGroup' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
   'addText' | 'addFigure' | 'addTable' | 'moveEarlier' | 'moveLater' | 'remove' |
@@ -79,7 +79,7 @@ export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | Appea
   'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
-  'run', 'stop', 'forceStop', 'resume', 'openRun', 'check', 'accept', 'newStep', 'newSweep', 'useSet', 'pivot',
+  'run', 'stop', 'forceStop', 'resume', 'openRun', 'newStep', 'newSweep', 'useSet', 'pivot',
   'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'moveEarlier', 'moveLater', 'remove',
   'flip', 'arrange', 'enter', 'leave', 'collapseAll', 'lock', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
   'renameStep', 'renameElement', 'duplicateStep', 'duplicateRun', 'split', 'merge', 'group', 'ungroup', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',

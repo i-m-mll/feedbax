@@ -16,7 +16,6 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
 from feedbax.contracts.effective_success import Product
 from feedbax.contracts.jobs import JobReceipt, JobStatus
-from feedbax.contracts.receipt_validity import CheckOutcome, ValidityAssessment, ValidityCheckEvidence
 from feedbax.contracts.report_document import ReportDocument, ReportText
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef
@@ -27,9 +26,7 @@ from feedbax.jobs import PlanJobReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.persistence.evidence import stage_evidence, store_execution_evidence
-from feedbax.persistence.receipt_validity import record_validity
 from feedbax.persistence.store_damage import record_damage
-from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
@@ -166,18 +163,6 @@ def _change_lock(reports):
     reports.lock.write_text('[[package]]\nname = "numpy"\nversion = "2.0"\n')
 
 
-def _record_check(reports):
-    """Record that a Check could not compare the result."""
-    view = SuccessView(reports.store)
-    conditions = ProjectValidity(
-        reports.project, new_application_registry_bundle(),
-    ).inspect(view, reports.other).conditions
-    record_validity(reports.store, reports.other.receipt.request.id, ValidityAssessment(
-        receipt=reports.other.ref, conditions=conditions, assessed_at=datetime.now(UTC),
-        evidence=ValidityCheckEvidence(code=CheckOutcome(outcome="unavailable", detail="No replay start.")),
-    ))
-
-
 def _publish_again(reports):
     reports.publish("newest", "Other")
 
@@ -194,9 +179,8 @@ def _record_damage(reports):
 
 
 @pytest.mark.parametrize(("earlier", "change", "expected"), [
-    (None, _edit_source, ("other", JobStatus.SUCCEEDED, "stale")),
+    (None, _edit_source, ("other", JobStatus.SUCCEEDED, "current")),
     (None, _change_lock, ("other", JobStatus.SUCCEEDED, "current")),
-    (_edit_source, _record_check, ("other", JobStatus.SUCCEEDED, "stale")),
     (None, _publish_again, ("newest", JobStatus.SUCCEEDED, "current")),
     (None, _remove_evidence, ("other", JobStatus.CORRUPT, None)),
     (None, _record_damage, ("other", JobStatus.CORRUPT, None)),

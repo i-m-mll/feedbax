@@ -157,8 +157,6 @@ function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined
   };
 }
 
-const noChecks: ReadonlySet<string> = new Set();
-
 /** The results that decide what each run's status is shown as, by the run's ID. */
 function runResults(plan: ShownPlan | undefined): (id: string) => PlanResultView[] {
   const map = plan?.window_map;
@@ -183,11 +181,11 @@ function runResults(plan: ShownPlan | undefined): (id: string) => PlanResultView
   };
 }
 
-/** Each run of every variant with the status the window shows for it, leaving out checks in progress. */
+/** Each run of every variant with the status the window shows for it. */
 export function shownStatuses(full: StudioSavedTrainRuns): readonly { key: SavedTrainRow['key']; state: StudioResultState }[] {
   const resultsOf = runResults(full);
   return (full.window_map?.rows ?? []).map(({ key, status }) =>
-    ({ key, state: runResultState(status, resultsOf(savedRunId(key)), noChecks) }));
+    ({ key, state: runResultState(status, resultsOf(savedRunId(key))) }));
 }
 
 /**
@@ -306,7 +304,7 @@ const gatheredModelAxis = 'model';
 
 /** The plan of `project`, whose variants label its members as `names` says, as `saved` plans it for `variant`. */
 export function projectWindowPlan(
-  project: Project, names: VariantNames, saved: ShownPlan | undefined, variant: string | null, checking = noChecks,
+  project: Project, names: VariantNames, saved: ShownPlan | undefined, variant: string | null,
 ): PlanView {
   const map = saved?.window_map;
   const resultsOf = runResults(saved);
@@ -447,7 +445,7 @@ export function projectWindowPlan(
         run: rowName(savedRunId(blocking)),
       }) } : undefined,
       change: change && row.status === 'stale' ? change : undefined,
-      state: row.status && runResultState(row.status, results, checking), results,
+      state: row.status && runResultState(row.status, results), results,
       openingReason,
       openingErrors: openingErrors.length ? openingErrors : undefined,
       phase: row.phase ?? undefined,

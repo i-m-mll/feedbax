@@ -19,14 +19,14 @@ from feedbax.contracts.figure_document import FigureBindingError, StoredFigureDo
 from feedbax.contracts.operation import DatasetInputPort, DatasetPort, JaxOperation, ModelPort, TaskPort
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
-from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
+from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.rollout_dataset import listed_set_entry_key, listed_set_family_key
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.dataset import Dataset, Variable
 from feedbax.dataset_sweep import stack_dataset_members
 from feedbax.execution.trial_execution import TrialExecution
 from feedbax.host.light_jobs import dataset_member
-from feedbax.host.check_worker import _check_light
+from feedbax.host.light_worker import replay_light
 from feedbax.host.operation_runtime import run_operation
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -357,10 +357,10 @@ def test_saved_trial_coordinates_feed_analyze_and_use_current_authored_group_nam
 
         current_request = after.plan.row(report).request_id
         published = SuccessView(store).read_attempt(regenerated[current_request])
-        checked = _check_light(ValidityCheckDelivery(
-            project_root=tmp_path / "trials", store_root=store.root,
+        checked = replay_light(ResultReplay(
+            store_root=store.root,
             request_id=current_request, receipt=published.ref,
-            checks=("environment",), conditions=CheckConditions(code=(), environment=()),
+            checks=("environment",),
         ), "trial-coordinate-report-quick-replay")
         assert checked.environment.outcome == "equal", checked
 

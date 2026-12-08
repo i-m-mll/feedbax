@@ -1,4 +1,4 @@
-"""Compare retained observations and apply receipt-scoped validity decisions."""
+"""Compare a receipt's recorded observations with the present project."""
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import CodeTrace, RegistryBinding, SourceDifference, SourcePath
 from feedbax.contracts.receipt_validity import (
-    CheckConditions, CodeDifference, CodeReason, EnvironmentDifference, EnvironmentNotice,
-    EnvironmentReason, FileDifference, InputDifference, ReceiptValidity, RegistryDifference,
-    ValidityAssessment, ValidityJudgement, ValidityReason, ValidityRecord,
+    EnvironmentDifference, FileDifference, InputDifference, ReceiptValidity, RegistryDifference,
+    VersionNotice,
 )
 from feedbax.contracts.request_refs import ReferenceValue
 
@@ -38,7 +37,7 @@ def observe_differences(
     registry: Mapping[tuple[str, str], RegistryBinding],
     environment: Mapping[str, str],
     read_object: Callable[[ContentObjectRef], bytes],
-) -> tuple[CheckConditions, tuple[FileDifference, ...]]:
+) -> tuple[VersionNotice, tuple[FileDifference, ...]]:
     """Read available source, file and metadata observations without imports or execution."""
     code = []
     outside_computation = []
@@ -90,7 +89,7 @@ def observe_differences(
             for name, version in trace.environment.items()
             if environment.get(name) != version
         )
-    return CheckConditions(
+    return VersionNotice(
         code=_canonical_order(code), outside_computation=_canonical_order(outside_computation),
         environment=_canonical_order(versions),
     ), _canonical_order(files)
@@ -105,79 +104,18 @@ def _file_digest(catalog: SourceCatalog, path: SourcePath) -> str | None:
 
 def decide_validity(
     receipt: ContentObjectRef, *,
-    conditions: CheckConditions,
-    records: Sequence[ValidityRecord] = (),
+    notice: VersionNotice,
     input_differences: Sequence[InputDifference] = (),
     file_differences: Sequence[FileDifference] = (),
-    code_checkable: bool = False,
-    code_unavailable: str | None = None,
-    environment_checkable: bool = False,
-    has_trace: bool = True,
 ) -> ReceiptValidity:
-    """Decide freshness independently of actions, runtime duration and request identity."""
-    reasons: list[ValidityReason] = [*input_differences, *file_differences]
-    if not has_trace:
-        reasons.append(CodeReason(basis="unverifiable", differences=(), detail="No recorded code trace."))
-        return ReceiptValidity(receipt=receipt, state="stale", reasons=tuple(reasons))
-
-    scoped = [record for record in records if record.receipt == receipt]
-    assessed_code = assessed_environment = None
-    accepted = set()
-    for record in scoped:
-        if isinstance(record, ValidityJudgement):
-            accepted.update(record.differences)
-        elif isinstance(record, ValidityAssessment) and record.conditions == conditions:
-            assessed_code = record.evidence.code or assessed_code
-            assessed_environment = record.evidence.environment or assessed_environment
-    outside = tuple(difference for difference in conditions.outside_computation if difference not in accepted)
-    if outside:
-        reasons.append(CodeReason(basis="source", differences=outside))
-    code = tuple(difference for difference in conditions.code if difference not in accepted)
-    assess = not input_differences and not file_differences
-    checks = []
-    unchecked_reason = None
-    if code and not (assessed_code and assessed_code.outcome == "equal"):
-        reason = CodeReason(
-            basis="computation" if assessed_code and assessed_code.outcome == "different" else "source",
-            differences=code, changes=assessed_code.changes if assessed_code is not None else (),
-            detail=assessed_code.detail if assessed_code is not None else code_unavailable,
-        )
-        if assess and code_checkable and assessed_code is None:
-            checks.append("code")
-            unchecked_reason = reason
-        else:
-            reasons.append(reason)
-
-    notice = None
-    if conditions.environment:
-        finding = (
-            {"detail": assessed_environment.detail, "change": assessed_environment.change,
-             "drift": assessed_environment.drift}
-            if assessed_environment is not None else {}
-        )
-        outcome = assessed_environment.outcome if assessed_environment is not None else None
-        if outcome == "different":
-            check = "different"
-            reasons.append(EnvironmentReason(differences=conditions.environment, **finding))
-        elif outcome == "equal":
-            check = "confirmed"
-        elif outcome is None and assess and environment_checkable:
-            check = "pending"
-            checks.append("environment")
-        else:
-            check = "not_checked"
-        notice = EnvironmentNotice(differences=conditions.environment, check=check, **finding)
-
-    state = "stale" if reasons else "unchecked" if unchecked_reason else "current"
-    if unchecked_reason:
-        reasons.append(unchecked_reason)
-    return ReceiptValidity(
-        receipt=receipt, state=state, reasons=tuple(reasons), checks=tuple(checks), environment=notice,
-    )
+    """A result is out of date only on evidence; what made it differently is a notice."""
+    reasons = (*input_differences, *file_differences)
+    shown = notice if notice != VersionNotice() else None
+    return ReceiptValidity(receipt=receipt, state="stale" if reasons else "current", reasons=reasons, notice=shown)
 
 
 def validity_reason(validity: ReceiptValidity) -> str | None:
-    """Project structured observations to the existing plain-text reason field."""
+    """Project the evidence that a result is out of date to the plain-text reason field."""
     descriptions: list[str] = []
     for reason in validity.reasons:
         match reason:
@@ -186,33 +124,4 @@ def validity_reason(validity: ReceiptValidity) -> str | None:
             case FileDifference(path=path, status=status):
                 detail = "could not be authenticated" if status == "indeterminate" else "changed"
                 descriptions.append(f"File {path.scope}/{path.path} {detail}.")
-            case EnvironmentReason(differences=changes, detail=detail):
-                descriptions.append(detail or f"Numerical environment changed ({_versions(changes)}).")
-            case CodeReason(differences=changes, detail=detail):
-                names = ", ".join(_code_name(difference) for difference in changes)
-                if detail is not None:
-                    descriptions.append(f"{detail} ({names})" if names else detail)
-                elif names:
-                    descriptions.append(f"Code changed in {names}.")
-    if validity.state == "unchecked":
-        descriptions.append("Checking the lowered computation.")
-    if validity.environment is not None and validity.environment.check != "different":
-        notice = validity.environment
-        descriptions.append(f"Environment changed ({_versions(notice.differences)}).")
-        if notice.detail:
-            descriptions.append(notice.detail)
     return " ".join(descriptions) or None
-
-
-def _versions(changes: Sequence[EnvironmentDifference]) -> str:
-    return ", ".join(f"{change.distribution} {change.before} → {change.after or 'absent'}" for change in changes)
-
-
-def _code_name(difference: CodeDifference) -> str:
-    match difference:
-        case SourceDifference(path=path, statements=statements, functions=functions):
-            named = (*functions, *statements)
-            location = f"{path.scope}/{path.path}"
-            return f"{location} ({', '.join(named)})" if named else location
-        case RegistryDifference(before=binding):
-            return f"{binding.family} {binding.requested_key}"

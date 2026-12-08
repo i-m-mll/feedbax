@@ -303,7 +303,7 @@ function StepNameEdit({ step, rename }: { step: PlanStepView; rename: MapStepRen
 
 function cardStatus(counts: PlanStepView['statusCounts'] = {}): CardStatus | undefined {
   const has = (...states: StudioResultState[]) => states.some((state) => (counts[state] ?? 0) > 0);
-  if (has('running', 'starting', 'collecting', 'stopping', 'checking')) return 'busy';
+  if (has('running', 'starting', 'collecting', 'stopping')) return 'busy';
   if (has('failed', 'corrupt', 'cannot_run', 'blocked', 'interrupted')) return 'failure';
   const states = Object.keys(counts);
   return states.length && states.every((state) => state === 'succeeded') ? 'success' : undefined;

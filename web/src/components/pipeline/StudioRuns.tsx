@@ -5,8 +5,8 @@ import type { RuleChoice } from "@/features/projectWindow/elementSelection";
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type RegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
-  studioAccessibleName, studioChangeDetail, studioCountOf, studioEnvironmentNotice, studioMentionReason, studioName, studioPlaceName, studioProblemName,
-  studioReason, studioRunReason, studioRunStatus, studioValidityReason, type StudioPlace, type StudioResultState, type StudioValidityRows,
+  studioAccessibleName, studioChangeDetail, studioCountOf, studioMentionReason, studioName, studioPlaceName, studioProblemName,
+  studioReason, studioRunReason, studioRunStatus, studioValidityReason, studioVersionNotice, type StudioPlace, type StudioResultState, type StudioValidityRows,
 } from "@/components/activity/studioVocabulary";
 import { StatusMark } from "@/components/ui/StatusMark";
 import { StepKindMark } from "./StepKindMark";
@@ -263,15 +263,13 @@ export function StudioStepInspector({
     ];
     for (const mention of named) mentions.set(studioMentionReason(mention.name, mention.detail), { run, mention });
     if (run.reason && !named.length && !run.results.some(({ validity }) => validity.reasons?.length)) reasons.add(run.reason);
-    for (const { validity: { state, reasons: typed = [], environment } } of run.results) {
-      const mark = state === "current" ? "succeeded" : state;
+    for (const { validity: { reasons: typed = [], notice } } of run.results) {
       for (const reason of typed) {
         const rows = studioValidityReason(reason);
-        validity.set(JSON.stringify(rows), { state: mark, rows });
+        validity.set(JSON.stringify(rows), { state: "stale", rows });
       }
-      if (environment) {
-        const rows = studioEnvironmentNotice(environment);
-        validity.set(JSON.stringify(rows), { state: "environment", rows });
+      for (const rows of notice ? studioVersionNotice(notice) : []) {
+        validity.set(JSON.stringify(rows), { state: "version", rows });
       }
     }
   }

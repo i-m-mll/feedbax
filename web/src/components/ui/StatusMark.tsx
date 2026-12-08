@@ -1,14 +1,10 @@
 import { appTip } from '@window-shell/browser/tooltip';
 import clsx from 'clsx';
 import type { HTMLAttributes } from 'react';
-import type { ReceiptValidity, StudioActivityJob, StudioSeenRun } from '@/generated/studioContracts';
+import type { StudioActivityJob, StudioSeenRun } from '@/generated/studioContracts';
 
-/** A run's status with its result's validity folded in. */
-export type ResultStatus =
-  | StudioActivityJob['status']
-  | Exclude<ReceiptValidity['state'], 'current' | 'stale'>
-  | 'checking'
-  | 'environment';
+/** A run's status, or `version` for a result made with other code or another environment. */
+export type ResultStatus = StudioActivityJob['status'] | 'version';
 
 /** A machine's state that draws a mark; a ready machine draws none. */
 export type MachineMarkStatus = 'busy' | 'unreachable' | 'off';
@@ -35,9 +31,7 @@ const marks = {
   stopped: ['text-shell-status-neutral', 'solid', 'M3 6h6M6 3v6'],
   interrupted: ['text-shell-status-warning', 'solid', 'M4 8l4-4'],
   corrupt: ['text-shell-status-failure', 'solid', 'M3 9l3-6 3 6z'],
-  unchecked: ['text-shell-status-success', 'hollow', 'M2.5 6l2.5 2.5 4.5-5'],
-  checking: ['text-shell-status-success', 'hollow', 'M6 2a4 4 0 1 1-4 4'],
-  environment: ['text-shell-status-neutral', 'hollow', 'M6 2v8M2 6h8M3.5 3.5l5 5m0-5-5 5'],
+  version: ['text-shell-status-neutral', 'hollow', 'M6 2v8M2 6h8M3.5 3.5l5 5m0-5-5 5'],
   busy: ['text-shell-status-running', 'hollow', 'M6 2a4 4 0 1 1-4 4'],
   unreachable: ['text-shell-status-failure', 'hollow', 'M2 6h2.5m3 0H10M5 4l2 4'],
   off: ['text-shell-status-idle', 'hollow', 'M6 2v3.5M3.8 4a3.2 3.2 0 1 0 4.4 0'],
@@ -95,7 +89,7 @@ function StatusGlyph({ path, className }: { path: string; className?: string }) 
   );
 }
 
-const spinning: ReadonlySet<StatusMarkStatus> = new Set(['checking', 'busy']);
+const spinning: ReadonlySet<StatusMarkStatus> = new Set(['busy']);
 
 export function StatusMark({ status, label, tip, className, ...props }: StatusMarkProps) {
   const [tone, fill, path] = marks[status];
@@ -135,8 +129,8 @@ export const uncountedRun = 'opacity-50';
 
 /** Statuses from the one that most needs attention to the one that needs none. */
 const severity: readonly ResultStatus[] = [
-  'failed', 'corrupt', 'cannot_run', 'blocked', 'interrupted', 'awaiting_authorization', 'stale', 'environment',
-  'stopping', 'running', 'collecting', 'starting', 'checking', 'queued', 'waiting', 'unchecked', 'stopped', 'not_run', 'succeeded',
+  'failed', 'corrupt', 'cannot_run', 'blocked', 'interrupted', 'awaiting_authorization', 'stale', 'version',
+  'stopping', 'running', 'collecting', 'starting', 'queued', 'waiting', 'stopped', 'not_run', 'succeeded',
 ];
 
 /** The status of a set that most needs attention, with how many members have it. */

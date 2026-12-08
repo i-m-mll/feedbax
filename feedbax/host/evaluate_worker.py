@@ -81,7 +81,7 @@ from feedbax.validity.recording import numerical_work, record_computation, set_e
 if TYPE_CHECKING:
     from feedbax.execution.trial_resolution import PreparedTrialExecution
     from feedbax.contracts.graph import GraphSpec
-    from feedbax.contracts.receipt_validity import ValidityCheckDelivery, ValidityCheckEvidence
+    from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
     from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
     from feedbax.contracts.training import DocumentTrainingRequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
@@ -813,7 +813,7 @@ def _replay_preparations(
         )
 
 
-def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
+def check_evaluate(replay: ResultReplay) -> ValidityCheckEvidence:
     """Re-lower the successful receipt's exact frozen rollout inputs."""
     from feedbax.contracts.computation_validity import ComputationDifferent, ComputationTrace, ComputationUnconfirmable
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
@@ -822,10 +822,10 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
     from feedbax.validity.computation import UnrecordableArguments, compare_computation
 
     code = None
-    if "code" in delivery.checks:
-        store = ImmutableArtifactBlobProvider(delivery.store_root)
-        receipt = SuccessView(store).read_owned_success(delivery.receipt).receipt
-        if receipt.request.id != delivery.request_id or not delivery.request_id.startswith("evaluate:"):
+    if "code" in replay.checks:
+        store = ImmutableArtifactBlobProvider(replay.store_root)
+        receipt = SuccessView(store).read_owned_success(replay.receipt).receipt
+        if receipt.request.id != replay.request_id or not replay.request_id.startswith("evaluate:"):
             raise ValueError("Validity check names a different Evaluate receipt")
         evidence = read_result_evidence(store, receipt)
         former = evidence.trace.computation if evidence is not None else None
@@ -856,7 +856,7 @@ def check_evaluate(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
                     code = CheckOutcome(outcome="equal")
     environment = (
         CheckOutcome(outcome="unavailable", detail="Evaluate has no qualified environment comparison profile")
-        if "environment" in delivery.checks else None
+        if "environment" in replay.checks else None
     )
     return ValidityCheckEvidence(code=code, environment=environment)
 

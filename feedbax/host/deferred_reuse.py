@@ -49,7 +49,6 @@ CREATE INDEX IF NOT EXISTS reuse_projection ON deferred_reuses(projection);
 
 _RESERVATION = TypeAdapter(DeferredReuse)
 _UNAVAILABLE = (KeyError, OSError, TypeError, ValueError)
-_RETRY_MESSAGE = "The result changed during admission. Check the current result and retry Run."
 
 
 class DeferredAdmissions:
@@ -205,7 +204,7 @@ class DeferredAdmissions:
             traces = receipt_traces(view, published.receipt)
             if projection.current(traces):
                 observer = ProjectValidity(root, projection, quick_duration=threshold)
-                validity = observer.inspect(view, published, origins=origins).decision
+                validity = observer.inspect(view, published, origins=origins)
                 disposition = reuse_disposition(validity, pending["policy"], quick=quick)
             else:
                 disposition = "unavailable"
@@ -225,8 +224,6 @@ class DeferredAdmissions:
                 self.store.finished(row, {"outcome": "reused", "retained_attempt": pending["attempt"]})
             case "execute":
                 self.execute(row)
-            case "check":
-                self._block(row, "admission_changed", _RETRY_MESSAGE)
             case "explicit_run":
                 self._block(row, "explicit_run_required", "This request requires explicit Run.")
             case "unavailable":
