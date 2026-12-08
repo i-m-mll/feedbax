@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.contracts.method_checkpoint import MethodCheckpointClock
-    from feedbax.contracts.receipt_validity import ValidityCheckDelivery, ValidityCheckEvidence
+    from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
     from feedbax.runtime.graph import Graph
     from feedbax.execution.trial_execution import TrialExecution
@@ -866,11 +866,11 @@ def _run(
         return _Result("failed", receipt=receipt, error=error)
 
 
-def check_train(delivery: ValidityCheckDelivery) -> ValidityCheckEvidence:
+def check_train(replay: ResultReplay) -> ValidityCheckEvidence:
     """Re-prepare the exact recorded Train start for code or environment confirmation."""
     from feedbax.host.train_validity import recheck_train
 
     if _warm_registries is None:
         prewarm()
     assert _warm_registries is not None
-    return recheck_train(delivery, _warm_registries)
+    return recheck_train(replay, _warm_registries)

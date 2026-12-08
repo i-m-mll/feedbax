@@ -3,6 +3,13 @@
 import pytest
 
 from feedbax.cli import main
+from feedbax.contracts.code_validity import SourcePath
+from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
+from feedbax.jobs import JobService
+from feedbax.validity.project_admission import ProjectValidity
+from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
+from tests.support.host import token
+from tests.support.managed_train_fixture import managed_evaluation_step
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -194,5 +201,51 @@ def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_produ
 
     rerun = _run_budgets(private_host, folders, review)
     assert {_trained_arm(review, job): job["state"] for job in rerun if job["request"].startswith("train:")} == {
-        "a-high": "succeeded", "a-low": "succeeded",
+        "a-high": "succeeded",
     }, [job["outcome"] for job in rerun]
+
+
+def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(budget_bundle, tmp_path, monkeypatch):
+    """Caught: a Train whose reuse waits on a re-running calibration is asked about as one to start (d4b46be)."""
+    raw = budget_project(arms=_ARMS)
+    raw["steps"]["responses"] = managed_evaluation_step("campaign") | {"sweep": {"axes": {"trained": {"input": "subject"}}}}
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(
+        projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
+    )
+    _save_project(folders, "budgets", Project.model_validate(raw))
+    review = folders.read_plan("budgets", revision=None)
+    assert not review.plan.diagnostics, review.plan.diagnostics
+    with inline_host_at(tmp_path / "host") as host:
+        monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+        host.policy(compute=1, light=1)
+        made = _run_budgets(host, folders, review)
+        assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
+        trains = {run.request_id for run in review.plan.runs if run.kind == "train"}
+        calibration = next(
+            job["id"] for job in made
+            if any(element.request_id == job["request"] and element.key.run.step == "calibration-high"
+                   for element in review.plan.elements.values())
+        )
+        inspect = ProjectValidity.inspect
+
+        def changed_calibration_data(observer, view, published, **kwargs):
+            if published.receipt.attempt != calibration:
+                return inspect(observer, view, published, **kwargs)
+            return ReceiptValidity(receipt=published.ref, state="stale", reasons=(FileDifference(
+                path=SourcePath(scope="project", path="calibration.csv"), before="a" * 64, after="b" * 64,
+            ),))
+
+        monkeypatch.setattr(ProjectValidity, "inspect", changed_calibration_data)
+        jobs = JobService(host, budget_bundle)
+        read = read_settled_project_plan(review, jobs)
+        targets = tuple(run.key for run in review.plan.runs if run.key.step == "responses")
+        before = {job["id"] for job in host.jobs(project=review.project_id)}
+        submission = admit_run_selection(read, targets, folders, jobs, token=token("responses-behind-calibration"))
+        assert {item.disposition for item in submission.items} <= {"admitted", "reused", "attached"}
+        started = wait_until(lambda: (
+            rows if (rows := [job for job in host.jobs(project=review.project_id) if job["id"] not in before])
+            and all(job["outcome"] for job in rows) else None
+        ))
+    assert any(job["request"] != calibration and job["state"] == "succeeded" for job in started)
+    assert not [job for job in started if job["request"] in trains and job["state"] == "succeeded"], started

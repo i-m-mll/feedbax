@@ -184,15 +184,6 @@ async function recordedFrom(planned: StudioPlanStructure, reply: StudioSavedTrai
   return (JSON.parse(localStorage.getItem(recordKey)!) as StudioLastSeen).runs;
 }
 
-// Catches: a result shown as Unchecked that comes back as Done.
-it('records no status for a run whose result is unchecked', async () => {
-  const planned = structureOf(hex(1), { a: 'request-a', b: 'request-b' });
-  const reply = fullOf(planned, { a: 'succeeded', b: 'succeeded' });
-  reply.rows = [{ key: runKey('a'), result: { request_id: 'request-a', job_id: 'job-a', validity: { state: 'unchecked' } } },
-  ] as StudioSavedTrainRuns['rows'];
-  expect(await recordedFrom(planned, reply)).toEqual([{ key: runKey('b'), status: 'succeeded' }]);
-});
-
 // Catches: a failed run that comes back as Not run, because the Host that knows its attempts did not answer.
 it('records no status while the Host does not answer', async () => {
   const planned = structureOf(hex(1), { a: 'request-a' });

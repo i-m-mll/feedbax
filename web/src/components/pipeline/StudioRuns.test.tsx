@@ -130,24 +130,23 @@ it("names pivot cells from both axes and retains explicit rows without coordinat
   expect(rows.getByRole("button", { name: /^\d+ Custom reach$/ })).toBeDefined();
 });
 
-it("draws a Results differ reason as one row per change", () => {
+// Catches: a result made with other code shown as out of date, or its notice dropped from the listing.
+it("lists a current result's version notice without putting the run out of date", () => {
   const receipt: ContentObjectRef = ["a".repeat(64), 1];
+  const path = { scope: "feedbax", path: "feedbax/graph.py" };
   const run = {
-    ...train.runs[0], status: "succeeded" as const, state: "stale" as const,
-    results: [{ requestId: "r", jobId: "j", validity: { receipt, state: "stale" as const, reasons: [{
-      kind: "code" as const, basis: "computation" as const, differences: [],
-      changes: [
-        { kind: "driver" as const, previous: { name: "train", revision: 1 }, present: { name: "train", revision: 2 } },
-        { kind: "steps" as const, previous: 2, present: 6 },
-      ],
-    }] } }],
+    ...train.runs[0], status: "succeeded" as const, state: "succeeded" as const,
+    results: [{ requestId: "r", jobId: "j", validity: { receipt, state: "current" as const, notice: {
+      code: [{ kind: "source" as const, path, before: "b".repeat(64), after: "c".repeat(64), status: "changed" as const, functions: ["keyed_nodes"] }],
+      environment: [{ distribution: "jax", before: "0.7.0", after: "0.7.1" }],
+    } } }],
   };
   render(<StudioStepInspector plan={plan} step={{ ...train, runs: [run] }} onChooseStep={() => {}}
     state={{ ...selectStep(emptyPipelineSelection, "train"), selection: { kind: "rows", stepId: "train", runIds: [run.id] } }} />);
   const reasons = within(screen.getByRole("list", { name: "Reason" }));
-  expect(reasons.getByText("Results differ")).toBeDefined();
-  expect(reasons.getAllByRole("listitem").slice(1).map(({ textContent }) => textContent))
-    .toEqual(["train revision 1 → 2", "Updates 2 → 6"]);
+  expect(reasons.getAllByRole("listitem").map(({ textContent }) => textContent))
+    .toEqual(expect.arrayContaining([expect.stringContaining("keyed_nodes"), expect.stringContaining("jax 0.7.0 → 0.7.1")]));
+  expect(screen.queryByRole("img", { name: "Out of date" })).toBeNull();
 });
 
 it("titles the inspector by step and kind, then by the chosen run's values, and reveals a run's problem from its row", () => {

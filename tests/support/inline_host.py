@@ -35,7 +35,7 @@ from feedbax.host.delivery import Delivery, current_delivery, delivering
 from feedbax.host.executor import Executor
 from feedbax.host.io import append
 from feedbax.host.launcher import record_terminal
-from feedbax.host.protocol import MANAGED_ENTRYPOINTS, VALIDITY_CHECK_ENTRYPOINT
+from feedbax.host.protocol import MANAGED_ENTRYPOINTS
 from feedbax.host.source_roster import SourceRoster
 from feedbax.host.worker import serve
 from tests.support.hang import HANG_SECONDS
@@ -175,7 +175,7 @@ class InlineExecutor:
         if (reason := _unmet(profile)) is not None:
             control.close()
             raise OSError(f"This test process cannot run the job inline: {reason}.")
-        managed = profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS | {VALIDITY_CHECK_ENTRYPOINT}
+        managed = profile["warm_entrypoint"] in MANAGED_ENTRYPOINTS
         site = _Site(token, None)
         worker = next(_ids)
         thread = threading.Thread(

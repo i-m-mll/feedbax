@@ -66,7 +66,6 @@ from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_analyze import MAX_OPERATION_DATASET_PAGE, StudioOperationDatasetPage
 from feedbax.contracts.studio_project import StudioProjectPlanChanged
 from feedbax.planner.project_plan import RunKey
-from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptance, ValidityAction
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import HostError
@@ -211,40 +210,6 @@ def run_saved_train(
     _activity(request).advance()
     background.add_task(_jobs(request).warm)
     return submission
-
-
-def _result_validity_action(
-    project_id: ProjectName, body: ValidityAction, request: Request, response: Response, *,
-    judgement: ValidityAcceptance | None = None,
-) -> ReceiptValidity:
-    def perform() -> ReceiptValidity:
-        plan = request.app.state.project_folders.read_plan(project_id, revision=body.revision)
-        return _jobs(request).result_validity_action(
-            plan, body.request_id, body.receipt,
-            judgement=(judgement.differences, judgement.who, judgement.why) if judgement is not None else None,
-        )
-    try:
-        return _project_response(response, perform)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="No successful receipt for this request in the saved Plan.") from exc
-    except JobConflict as exc:
-        raise HTTPException(409, detail=str(exc)) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
-@router.post("/projects/{project_id}/result-validity/check", status_code=202)
-def check_saved_result(
-    project_id: ProjectName, body: ValidityAction, request: Request, response: Response,
-) -> ReceiptValidity:
-    return _result_validity_action(project_id, body, request, response)
-
-
-@router.post("/projects/{project_id}/result-validity/accept")
-def accept_saved_result(
-    project_id: ProjectName, body: ValidityAcceptance, request: Request, response: Response,
-) -> ReceiptValidity:
-    return _result_validity_action(project_id, body, request, response, judgement=body)
 
 
 def _remote_runs(request: Request) -> ProjectRemoteRuns:

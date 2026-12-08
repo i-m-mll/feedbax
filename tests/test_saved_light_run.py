@@ -24,7 +24,7 @@ from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.receipt_validity import (
-    CheckConditions, EnvironmentDifference, FileDifference, ReceiptValidity, ValidityCheckDelivery,
+    FileDifference, ReceiptValidity, ResultReplay,
 )
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.contracts.request_identity import decode_request
@@ -32,7 +32,7 @@ from feedbax.contracts.studio_figure import FigureProduct
 from feedbax.jobs import JobService, plan_attempt_key
 from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem, HostError
-from feedbax.host.check_worker import _check_light
+from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.store import Store
@@ -43,7 +43,7 @@ from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
-from tests.support.checked_runs import requested_train_runs, whole_train_runs
+from tests.support.checked_runs import whole_train_runs
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
@@ -204,10 +204,10 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
         published = SuccessView(store).read_attempt(regenerated["result"]["job_id"])
         assert published is not None
-        replay = _check_light(ValidityCheckDelivery(
-            project_root=tmp_path / project, store_root=store.root,
+        replay = replay_light(ResultReplay(
+            store_root=store.root,
             request_id=published.receipt.request.id, receipt=published.ref,
-            checks=("environment",), conditions=CheckConditions(code=(), environment=()),
+            checks=("environment",),
         ), "report-quick-replay")
         assert replay.environment.outcome == "equal", replay
 
@@ -722,67 +722,6 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
                                         token=token(edge), start_trains=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
-
-
-def test_saved_run_can_be_admitted_while_a_receipt_check_is_live(host, tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    host.policy(light=1)
-    titles = {"previous": "Previous report", "next": "Next report"}
-    project = Project.model_validate({
-        "documents": {
-            step: {"schema": "feedbax.report_document.v1", "label": title,
-                   "payload": {"title": title, "blocks": [{"markdown": title}]}}
-            for step, title in titles.items()
-        },
-        "steps": {step: {"kind": "report", "label": title, "base": {"document": step}} for step, title in titles.items()},
-    })
-    _save_project(ProjectFolderService(tmp_path), "reports", project)
-    app = create_app(projects_dir=tmp_path, quick_duration=timedelta(0))
-    with TestClient(app) as client:
-        url = "/api/projects/reports"
-        snapshot = client.get(url).json()
-        project_id, revision = snapshot["project_id"], snapshot["revision"]
-
-        def run(step):
-            response = client.post(f"{url}/train-runs", json={
-                "revision": revision, "token": token(step),
-                "run_keys": [{"variant": "default", "step": step, "row": "default"}],
-            })
-            assert response.status_code == 202, response.text
-            item, = response.json()["items"]
-            assert item["disposition"] == "admitted", item
-            return item["job_id"]
-
-        previous = run("previous")
-        wait_until(lambda: job_row(host, previous, "succeeded"))
-        inspect = ProjectValidity.inspect
-
-        def changed_environment(observer, view, published, **kwargs):
-            observation = inspect(observer, view, published, **kwargs)
-            if published.receipt.attempt != previous:
-                return observation
-            return replace(observation, decision=ReceiptValidity(
-                receipt=published.ref, state="unchecked", checks=("environment",),
-            ), conditions=CheckConditions(code=(), environment=(
-                EnvironmentDifference(distribution="fixture", before="1", after="2"),
-            )))
-
-        monkeypatch.setattr(ProjectValidity, "inspect", changed_environment)
-        release = tmp_path / "release-light"
-        gate = inline_job("light-gate", held_until_released(release), project=project_id, slot="light")
-        admit(host, token("light-gate"), gate)
-        try:
-            wait_until(lambda: job_row(host, gate.id, "running"))
-            requested_train_runs(client, project_id, revision)
-            check, = (job for job in host.jobs(project=project_id) if "validity_check" in job["data"])
-            assert check["state"] == "queued"
-
-            requested_train_runs(client, project_id, revision)
-            assert job_row(host, check["id"], "queued") is not None
-            assert job_row(host, run("next"), "queued") is not None
-            assert [job["id"] for job in host.jobs(project=project_id) if "validity_check" in job["data"]] == [check["id"]]
-        finally:
-            release.touch()
 
 
 def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, monkeypatch):
@@ -1362,13 +1301,13 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
             observation = inspect(observer, view, published, **kwargs)
             if published.receipt.request.id != old_train["previous"]["request_id"]:
                 return observation
-            return replace(observation, decision=ReceiptValidity(
+            return ReceiptValidity(
                 receipt=published.ref, state="stale",
                 reasons=(FileDifference(
                     kind="file", path=SourcePath(scope="project", path="train.py"),
                     before="a" * 64, after="b" * 64,
                 ),),
-            ))
+            )
 
         monkeypatch.setattr(ProjectValidity, "inspect", inspect_with_changed_train_source)
         expect(client.post(f"{path}/history/replay", json=_replay_body(

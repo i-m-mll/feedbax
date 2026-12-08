@@ -18,7 +18,7 @@ from feedbax.contracts.model_origin import ModelProductKey, SynthesizedModelOrig
 from feedbax.contracts.operation import DatasetPort, JaxOperation
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import model_field_path
-from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
+from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_specs import SynthesisRequestSpec
 from feedbax.contracts.rollout import EveryCondition, RolloutParameters
@@ -265,9 +265,9 @@ def test_saved_synthesize_model_runs_evaluation_train_start_and_export(host, tmp
     assert training is not None
     (start,) = training.receipt.inputs["checkpoint"]
     assert start.content == product.content and start.selection.receipt == view.attempt_ref(admitted.job_id)
-    evidence = recheck_train(ValidityCheckDelivery(
-        project_root=plan.project_root, store_root=store.root, request_id=training.receipt.request.id,
-        receipt=training.ref, checks=("code",), conditions=CheckConditions(code=(), environment=()),
+    evidence = recheck_train(ResultReplay(
+        store_root=store.root, request_id=training.receipt.request.id,
+        receipt=training.ref, checks=("code",),
     ), registry)
     assert evidence.code.outcome == "equal", evidence
 

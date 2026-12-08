@@ -263,7 +263,7 @@ _Events.append = append
     ]
     assert second_evidence.trace.prefixes == ()
     from feedbax.contracts.live_evaluate import BoundLiveEvaluationPoint
-    from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
+    from feedbax.contracts.receipt_validity import ResultReplay
     from feedbax.persistence.content_retention import require_active_root
     from feedbax.persistence.live_evaluate import read_live_evaluation_evidence
     from feedbax.host.evaluate_worker import check_evaluate
@@ -278,10 +278,9 @@ _Events.append = append
         adopted = read_live_evaluation_evidence(store, accepted, active_root=previous_view)
         assert adopted.attempt == evaluation
 
-    checked = check_evaluate(ValidityCheckDelivery(
-        project_root=folders.root / project, store_root=plan.store_path,
+    checked = check_evaluate(ResultReplay(
+        store_root=plan.store_path,
         request_id=rows["baseline"].request_id, receipt=first.ref, checks=("code", "environment"),
-        conditions=CheckConditions(code=(), environment=()),
     ))
     assert checked.code is not None and checked.code.outcome == "equal"
     assert checked.environment is not None and checked.environment.outcome == "unavailable"

@@ -192,7 +192,7 @@ from feedbax.contracts.studio_api import (
     TrainingTrajectoryPayload,
 )
 from feedbax.contracts.base import ParentRef
-from feedbax.contracts.receipt_validity import ReceiptValidity, ValidityAcceptance, ValidityAction
+from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.jobs import (
     GPU_COMPUTE_SLOTS,
     JobError,
@@ -656,8 +656,6 @@ JOB_MODELS = (
 AUTHORED_CONTRACT_MODELS = (
     RolloutSettings,
     ReceiptValidity,
-    ValidityAction,
-    ValidityAcceptance,
     AnalysisDocument,
     FigureDocument,
     StoredFigureDocument,

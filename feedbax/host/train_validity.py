@@ -34,7 +34,7 @@ from feedbax.validity.computation import (
 if TYPE_CHECKING:
     from feedbax.contracts.code_validity import ComputationUnavailable
     from feedbax.contracts.effective_success import Bindings
-    from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckDelivery, ValidityCheckEvidence
+    from feedbax.contracts.receipt_validity import CheckOutcome, ResultReplay, ValidityCheckEvidence
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.runtime.graph import Graph
@@ -356,16 +356,16 @@ def _check_environment(
     return CheckOutcome(outcome="unavailable", detail=measured.reason)
 
 
-def recheck_train(delivery: ValidityCheckDelivery, registries: ApplicationRegistryBundle) -> ValidityCheckEvidence:
+def recheck_train(replay: ResultReplay, registries: ApplicationRegistryBundle) -> ValidityCheckEvidence:
     """Read the exact receipt and inspect every contributing Train segment."""
     from feedbax.contracts.receipt_validity import CheckOutcome, ValidityCheckEvidence
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.persistence.evidence import read_execution_evidence, read_result_evidence
 
-    store = ImmutableArtifactBlobProvider(delivery.store_root)
-    receipt = SuccessView(store).read_receipt(delivery.receipt)
-    if receipt.request.id != delivery.request_id:
+    store = ImmutableArtifactBlobProvider(replay.store_root)
+    receipt = SuccessView(store).read_receipt(replay.receipt)
+    if receipt.request.id != replay.request_id:
         raise ValueError("Train recheck receipt differs from the selected request")
 
     def outcomes():
@@ -376,22 +376,22 @@ def recheck_train(delivery: ValidityCheckDelivery, registries: ApplicationRegist
             previous = trace.computation
             if previous is None or len(previous.starts) != 1 or previous.starts[0].binding is None:
                 unavailable = CheckOutcome(outcome="unavailable", detail=f"Train segment {owner} has no exact replay start")
-                yield {domain: unavailable for domain in delivery.checks}
+                yield {domain: unavailable for domain in replay.checks}
             else:
                 start = previous.starts[0]
                 assert start.binding is not None
-                replay = TrainReplay.model_validate_json(store.get_object(start.binding))
-                if replay.request != receipt.request or start.binding_inputs != replay.contents:
+                recipe = TrainReplay.model_validate_json(store.get_object(start.binding))
+                if recipe.request != receipt.request or start.binding_inputs != recipe.contents:
                     raise ValueError("Train recheck recipe differs from its retained request and input closure")
                 with ExitStack() as views:
-                    prepared = _reprepare(store, replay, registries, views, owner=owner, inputs=receipt.inputs)
+                    prepared = _reprepare(store, recipe, registries, views, owner=owner, inputs=receipt.inputs)
                     arguments = capture_train_start(prepared.loop, prepared.state, next(prepared.schedule.blocks()))
                     present = previous.model_copy(update={
                         "driver": TRAIN_DRIVER, "starts": (start.model_copy(update={"arguments": arguments}),),
                         "prefix": None,
                     })
                     observed = {}
-                    for domain in delivery.checks:
+                    for domain in replay.checks:
                         try:
                             result = (_check_code(previous, present, prepared, store) if domain == "code" else
                                       _check_environment(previous, present, prepared, store))
@@ -405,7 +405,7 @@ def recheck_train(delivery: ValidityCheckDelivery, registries: ApplicationRegist
             inherited = read_execution_evidence(store, ref)
             trace, owner = inherited.trace, inherited.attempt
 
-    by_domain = {domain: [] for domain in delivery.checks}
+    by_domain = {domain: [] for domain in replay.checks}
     for segment in outcomes():
         for domain, result in segment.items():
             by_domain[domain].append(result)

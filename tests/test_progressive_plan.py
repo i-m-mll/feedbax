@@ -342,7 +342,7 @@ def test_the_early_read_reads_the_results_and_writes_nothing(tmp_path, monkeypat
     account = ResultView.account
     monkeypatch.setattr(ResultView, "account", lambda *args: read.update(("account",)) or account(*args))
     submitted = []
-    monkeypatch.setattr(JobService, "maintain_plan_validity", lambda *args, **kwargs: submitted.append(args))
+    monkeypatch.setattr(JobService, "choose_automatic_runs", lambda *args, **kwargs: submitted.append(args))
     threads = []
     start = Thread.start
 

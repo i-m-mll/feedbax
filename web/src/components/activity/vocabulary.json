@@ -1,6 +1,5 @@
 {
   "name": {
-    "accept": "Accept",
     "activity": "Activity",
     "add": "Add",
     "addComponent": "Add Component",
@@ -631,7 +630,6 @@
     "selectedValue": "Selected Value",
     "spacing": "Spacing",
     "reload": "Reload",
-    "check": "Check",
     "mixed": "Mixed",
     "completions": "Completions",
     "addAttachment": "Add Attachment",
@@ -670,7 +668,6 @@
     "runsAtOnce": "Runs at once"
   },
   "help": {
-    "accept": "Keeps the selected results despite code changes since they were made, with a reason you give.",
     "activity": "What Studio is running or has run, with machines and status.",
     "add": "Adds the value to the signal.",
     "addComponent": "Adds a component from the library to the graph.",
@@ -755,7 +752,7 @@
     "newProject": "Start an empty project.",
     "examples": "Start a project from an example.",
     "openFolder": "Open a project folder on disk.",
-    "reason": "Why the result is kept.",
+    "reason": "Why the result is out of date, or what made it differently.",
     "removeException": "Removes the exception, so its runs take the step's values again.",
     "removalThreshold": "An edit that removes runs whose results took at least this many seconds asks first; Train results always ask.",
     "group": "Puts the selected steps in a group.",
@@ -1108,7 +1105,6 @@
     "shape": "A profile over the trial's time steps.",
     "applyTo": "Where the edit is stored: which steps or runs it changes.",
     "spacing": "Even steps between values, or equal ratios.",
-    "check": "Reruns the selected results to see whether changed code still gives the same values.",
     "addAttachment": "Places a delay, hold, intervention or probe here.",
     "help": "Show a line of help in tooltips.",
     "editHelp": "Edit the help shown in tooltips; click a labelled thing to change its text.",
@@ -1171,9 +1167,7 @@
       "stopped": "Stopped",
       "interrupted": "Interrupted",
       "corrupt": "Damaged",
-      "unchecked": "Unchecked",
-      "checking": "Checking",
-      "environment": "Environment changed"
+      "version": "Other version"
     },
     "machine": {
       "queued": "Queued",
@@ -1197,19 +1191,7 @@
       "invalid": "Invalid",
       "indeterminate": "Undetermined",
       "source": "Source changed",
-      "computation": "Results differ",
-      "unverifiable": "Can't be checked",
-      "pending": "Not yet checked",
-      "confirmed": "Same results",
-      "different": "Different results",
-      "not_checked": "Not checked"
-    },
-    "environmentChange": {
-      "arguments": "Starting arguments differ",
-      "rejected_update": "An update was rejected",
-      "output_shape_or_dtype": "Output shapes differ",
-      "numerical_drift": "Outputs drifted",
-      "nonfinite_outputs": "Outputs not finite"
+      "unverifiable": "Can't be checked"
     },
     "power": {
       "starting": "Starting",
@@ -1336,12 +1318,6 @@
     "fitMismatched": "{address} {detail} · {replica}",
     "fitModel": "{address} {detail}",
     "unreadableArchive": "{path} unreadable: {detail}",
-    "validityDriver": "{driver} revision {previous} → {present}",
-    "validityArguments": "Arguments of {slots}",
-    "validityProgram": "Program of {slots}",
-    "validitySteps": "Updates {previous} → {present}",
-    "validityLossDrift": "Loss drift {value}",
-    "validityParameterDrift": "Parameter drift {value}",
     "fieldSource": "{kind} · {name}",
     "reasonedName": "{name} · {reason}",
     "lastSeen": "{status} · Last seen {date}",

@@ -661,7 +661,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from fastapi.testclient import TestClient
 
     from feedbax.contracts.artifact_custody import ContentObjectRef
-    from feedbax.contracts.receipt_validity import CheckConditions, ValidityCheckDelivery
+    from feedbax.contracts.receipt_validity import ResultReplay
     from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
     from feedbax.persistence.completion import read_completion_bindings
     from feedbax.host.job_completion import verify_bound_training_completion
@@ -896,9 +896,9 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
 
     with monkeypatch.context() as patch:
         patch.setattr(TrainingLoop, "run_block", unexpected_update)
-        evidence = check_train(ValidityCheckDelivery(
-            project_root=tmp_path, store_root=store.root, request_id=stopped["request"],
-            receipt=reference, checks=("code",), conditions=CheckConditions(code=(), environment=()),
+        evidence = check_train(ResultReplay(
+            store_root=store.root, request_id=stopped["request"],
+            receipt=reference, checks=("code",),
         ))
     assert evidence.code.outcome == "equal", evidence
     from feedbax.validity.admission import decide_validity, observe_differences
@@ -909,15 +909,15 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         "sources": tuple(source for source in trace.sources if source.path.scope == "project"),
         "indeterminate": tuple(path for path in trace.indeterminate if path.scope == "project"),
     })
-    conditions, _ = observe_differences(
+    notice, _ = observe_differences(
         (project_trace,), catalog=SourceCatalog({"project": project_root}), read_object=store.get_object,
         registry={(item.family, item.requested_key): item for item in trace.registry}, environment=trace.environment,
     )
-    observed = decide_validity(reference, conditions=conditions, code_checkable=True)
-    assert observed.state == "stale" and "code" not in observed.checks
+    observed = decide_validity(reference, notice=notice)
+    assert observed.state == "current"
     assert any(
         change.path.path == wrapper.name and "add_metric" in change.functions
-        for change in conditions.outside_computation if getattr(change, "path", None) is not None
+        for change in observed.notice.outside_computation if getattr(change, "path", None) is not None
     )
     pinned = wait_until(lambda: _bound_edge(host) or job_row(host, consumer.id, "blocked"))
     assert "completion" in pinned, (pinned, finished["outcome"])

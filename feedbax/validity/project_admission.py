@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
@@ -13,11 +12,9 @@ from packaging.utils import canonicalize_name
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import CodeTrace, ReceiptEvidence
-from feedbax.contracts.computation_validity import NORMALIZATION_VERSION, ComputationTrace
 from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_product
-from feedbax.contracts.receipt_validity import CheckConditions, InputDifference, ReceiptValidity
+from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
-from feedbax.persistence.receipt_validity import read_validity_records
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION, decide_validity, observe_differences
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.environment import InstalledInventory, read_environment
@@ -31,23 +28,11 @@ if TYPE_CHECKING:
     from feedbax.application.bundle import ApplicationRegistryBundle
 
 
-@dataclass(frozen=True)
-class ObservedReceiptValidity:
-    decision: ReceiptValidity
-    conditions: CheckConditions
-
-
 def reuse_disposition(
     validity: ReceiptValidity, policy: ReusePolicy, *, quick: Callable[[], bool],
-) -> Literal["reuse", "execute", "check", "explicit_run"]:
+) -> Literal["reuse", "execute", "explicit_run"]:
     if validity.state == "current":
         return "reuse"
-    if policy == "prerequisite" and all(reason.kind in ("code", "environment") for reason in validity.reasons) and (
-        validity.state == "unchecked" or not quick()
-    ):
-        return "reuse"
-    if policy != "automatic" and validity.state == "unchecked":
-        return "check"
     if policy == "automatic" and not quick():
         return "explicit_run"
     return "execute"
@@ -115,39 +100,16 @@ class ProjectValidity:
         self, view: SuccessView, published: PublishedSuccess, *,
         origins: Mapping[str, ContentObjectRef | ExcludedProduct] | None = None,
         checkpoint_differences: Sequence[InputDifference] = (),
-    ) -> ObservedReceiptValidity:
+    ) -> ReceiptValidity:
         receipt = published.receipt
         inputs = (*checkpoint_differences, *current_input_differences(view, receipt, origins=origins))
         if receipt.evidence is None:
-            conditions = CheckConditions(code=(), environment=())
-            return ObservedReceiptValidity(decide_validity(
-                published.ref, conditions=conditions, has_trace=False, input_differences=inputs,
-            ), conditions)
-
-        traces = receipt_traces(view, receipt)
-
-        conditions, files = observe_differences(
-            traces, catalog=self._sources, registry=self._registry, environment=self._environment,
-            read_object=view.read_source,
+            return decide_validity(published.ref, notice=VersionNotice(traced=False), input_differences=inputs)
+        notice, files = observe_differences(
+            receipt_traces(view, receipt), catalog=self._sources, registry=self._registry,
+            environment=self._environment, read_object=view.read_source,
         )
-        computations = tuple(trace.computation for trace in traces)
-        opaque = next((trace.computation_unavailable for trace in traces if trace.computation_unavailable), None)
-        code_unavailable = (
-            f"Starting arguments for {opaque.driver.name} are unavailable for comparison."
-            if opaque is not None else _unavailable_computation(computations)
-        )
-        code_checkable = code_unavailable is None and all(computation is not None for computation in computations)
-        environment_checkable = (
-            all(computation is not None and computation.prefix is not None for computation in computations)
-            or (receipt.request.id.partition(":")[0] in ("analyze", "render", "report") and is_quick(receipt, self.quick_duration, view))
-        )
-        records = read_validity_records(view.store, receipt.request.id, published.ref)
-        return ObservedReceiptValidity(decide_validity(
-            published.ref, conditions=conditions, records=records,
-            input_differences=inputs, file_differences=files,
-            code_checkable=code_checkable, code_unavailable=code_unavailable,
-            environment_checkable=environment_checkable,
-        ), conditions)
+        return decide_validity(published.ref, notice=notice, input_differences=inputs, file_differences=files)
 
 
 class RequestValidity(ProjectValidity):
@@ -156,22 +118,6 @@ class RequestValidity(ProjectValidity):
     @cached_property
     def _sources(self) -> SourceCatalog:
         return RequestSources(self._catalog)
-
-
-def _unavailable_computation(computations: tuple[ComputationTrace | None, ...]) -> str | None:
-    for computation in computations:
-        if computation is None:
-            continue
-        for identity in computation.programs:
-            for program in (identity.reference, identity.execution):
-                if program is None:
-                    return "The fixed reference-platform program is unavailable."
-                unidentified = tuple(call.target for call in program.calls if call.kind == "unidentified")
-                if unidentified:
-                    return f"Unidentified foreign calls prevent an exact check ({', '.join(unidentified)})."
-                if computation.normalization_version != NORMALIZATION_VERSION and program.raw_program is None:
-                    return "The retained program cannot be compared under the current normalization."
-    return None
 
 
 def receipt_traces(view: SuccessView, receipt: Success) -> tuple[CodeTrace, ...]:

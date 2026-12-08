@@ -3461,8 +3461,6 @@ export type Cell = {
   "value": Expression;
 };
 
-export type CheckDomain = "code" | "environment";
-
 export type CheckpointBatches = {
   "batches": Array<number>;
 };
@@ -3484,22 +3482,12 @@ export type CheckpointRulePath = "{@subject.checkpoint}";
 
 export type CodeDifference = SourceDifference | RegistryDifference;
 
-export type CodeReason = {
-  "kind"?: "code";
-  "basis": "source" | "computation" | "unverifiable";
-  "differences": Array<CodeDifference>;
-  "changes"?: Array<ComputationChange>;
-  "detail"?: string | null;
-};
-
 export type ColorEncoding = {
   "field": Name | VariableBinding;
   "scale": Name;
 };
 
 export type Combination = "cross" | "zip" | ManualCombination | GroupCombination;
-
-export type ComputationChange = DriverChanged | StartsChanged | ProgramsChanged | StepCountChanged;
 
 export type ContentRef = {
   "sha256": string;
@@ -3664,17 +3652,6 @@ export type DrawValue = {
   "weights"?: Array<WeightPart> | null;
 };
 
-export type DriverChanged = {
-  "kind"?: "driver";
-  "previous": DriverIdentity;
-  "present": DriverIdentity;
-};
-
-export type DriverIdentity = {
-  "name": string;
-  "revision": number;
-};
-
 export type DuplicateMember = {
   "kind": "duplicate";
   "family": MemberFamily;
@@ -3707,28 +3684,10 @@ export type EnsureDocumentCollection = {
   "collection": "object" | "array";
 };
 
-export type EnvironmentChange = "arguments" | "rejected_update" | "output_shape_or_dtype" | "numerical_drift" | "nonfinite_outputs";
-
 export type EnvironmentDifference = {
   "distribution": string;
   "before": string;
   "after": string | null;
-};
-
-export type EnvironmentNotice = {
-  "differences": Array<EnvironmentDifference>;
-  "check": "pending" | "confirmed" | "different" | "not_checked";
-  "change"?: EnvironmentChange | null;
-  "drift"?: PrefixDrift | null;
-  "detail"?: string | null;
-};
-
-export type EnvironmentReason = {
-  "kind"?: "environment";
-  "differences": Array<EnvironmentDifference>;
-  "change"?: EnvironmentChange | null;
-  "drift"?: PrefixDrift | null;
-  "detail"?: string | null;
 };
 
 export type Epoch = {
@@ -4312,11 +4271,6 @@ export type PointsStyle = {
   "marker_size"?: number | null;
 };
 
-export type PrefixDrift = {
-  "max_relative_loss": number | null;
-  "relative_parameter_l2": number | null;
-};
-
 export type PresentationCamera = {
   "x": number;
   "y": number;
@@ -4344,11 +4298,6 @@ export type Problem = {
 };
 
 export type ProblemCode = "parse" | "unknown_name" | "duplicate_name" | "unknown_function" | "plugin_missing" | "arity" | "type_mismatch" | "unit_mismatch" | "level_too_fine" | "out_of_scope" | "cycle" | "unbounded_length" | "length_budget" | "missing_limit" | "list_count" | "structure";
-
-export type ProgramsChanged = {
-  "kind"?: "program";
-  "slots": Array<string>;
-};
 
 export type Project = {
   "documents"?: Record<string, Document>;
@@ -4387,10 +4336,9 @@ export type RangeValues = {
 
 export type ReceiptValidity = {
   "receipt": ContentObjectRef;
-  "state": "current" | "unchecked" | "stale";
+  "state": "current" | "stale";
   "reasons"?: Array<ValidityReason>;
-  "checks"?: Array<CheckDomain>;
-  "environment"?: EnvironmentNotice | null;
+  "notice"?: VersionNotice | null;
 };
 
 export type Reduction = "mean" | "sum" | "last" | "max";
@@ -4966,11 +4914,6 @@ export type SplitCard = {
 
 export type StackCoordinateKind = "member" | "axis" | "axis_value" | "step_identity";
 
-export type StartsChanged = {
-  "kind"?: "arguments";
-  "slots": Array<string>;
-};
-
 export type StateReset = "trial" | "epoch";
 
 export type Step = {
@@ -4990,12 +4933,6 @@ export type StepBase = {
   "step": string;
   "row"?: string | null;
   "unresolved"?: true | null;
-};
-
-export type StepCountChanged = {
-  "kind"?: "steps";
-  "previous": number;
-  "present": number;
 };
 
 export type StepInput = {
@@ -7281,22 +7218,7 @@ export type ValidationTrialV2 = {
   "combination"?: "cross" | "zip";
 };
 
-export type ValidityAcceptance = {
-  "revision": string;
-  "request_id": string;
-  "receipt": ContentObjectRef;
-  "differences": Array<CodeDifference>;
-  "who": string;
-  "why": string;
-};
-
-export type ValidityAction = {
-  "revision": string;
-  "request_id": string;
-  "receipt": ContentObjectRef;
-};
-
-export type ValidityReason = CodeReason | EnvironmentReason | FileDifference | InputDifference;
+export type ValidityReason = FileDifference | InputDifference;
 
 export type ValueBase = "real" | "integer" | "boolean";
 
@@ -7323,6 +7245,13 @@ export type VariableBinding = {
 };
 
 export type VariationEdits = Array<OverridePatch> | Record<string, OverridePatch>;
+
+export type VersionNotice = {
+  "code"?: Array<CodeDifference>;
+  "outside_computation"?: Array<CodeDifference>;
+  "environment"?: Array<EnvironmentDifference>;
+  "traced"?: boolean;
+};
 
 export type WeightPart = number;
 
@@ -13746,10 +13675,6 @@ export const CellSchema: z.ZodType<Cell> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<Cell>;
 
-export const CheckDomainSchema: z.ZodType<CheckDomain> = z.lazy(() =>
-  z.union([z.literal("code"), z.literal("environment")])
-) as unknown as z.ZodType<CheckDomain>;
-
 export const CheckpointBatchesSchema: z.ZodType<CheckpointBatches> = z.lazy(() =>
   z.object({
     "batches": z.array(z.number().int().safe().min(0).max(9007199254740991)).min(1).max(64),
@@ -13783,16 +13708,6 @@ export const CodeDifferenceSchema: z.ZodType<CodeDifference> = z.lazy(() =>
   z.union([SourceDifferenceSchema, RegistryDifferenceSchema])
 ) as unknown as z.ZodType<CodeDifference>;
 
-export const CodeReasonSchema: z.ZodType<CodeReason> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("code").optional(),
-    "basis": z.union([z.literal("source"), z.literal("computation"), z.literal("unverifiable")]),
-    "differences": z.array(CodeDifferenceSchema),
-    "changes": z.array(ComputationChangeSchema).optional(),
-    "detail": z.union([z.string().min(1), z.null()]).optional(),
-  }).strict()
-) as unknown as z.ZodType<CodeReason>;
-
 export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
   z.object({
     "field": z.union([NameSchema, VariableBindingSchema]),
@@ -13803,10 +13718,6 @@ export const ColorEncodingSchema: z.ZodType<ColorEncoding> = z.lazy(() =>
 export const CombinationSchema: z.ZodType<Combination> = z.lazy(() =>
   z.union([z.union([z.literal("cross"), z.literal("zip")]), ManualCombinationSchema, GroupCombinationSchema])
 ) as unknown as z.ZodType<Combination>;
-
-export const ComputationChangeSchema: z.ZodType<ComputationChange> = z.lazy(() =>
-  z.union([DriverChangedSchema, StartsChangedSchema, ProgramsChangedSchema, StepCountChangedSchema])
-) as unknown as z.ZodType<ComputationChange>;
 
 export const ContentRefSchema: z.ZodType<ContentRef> = z.lazy(() =>
   z.object({
@@ -14029,21 +13940,6 @@ export const DrawValueSchema: z.ZodType<DrawValue> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<DrawValue>;
 
-export const DriverChangedSchema: z.ZodType<DriverChanged> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("driver").optional(),
-    "previous": DriverIdentitySchema,
-    "present": DriverIdentitySchema,
-  }).strict()
-) as unknown as z.ZodType<DriverChanged>;
-
-export const DriverIdentitySchema: z.ZodType<DriverIdentity> = z.lazy(() =>
-  z.object({
-    "name": z.string().min(1),
-    "revision": z.number().int().safe().gt(0),
-  }).strict()
-) as unknown as z.ZodType<DriverIdentity>;
-
 export const DuplicateMemberSchema: z.ZodType<DuplicateMember> = z.lazy(() =>
   z.object({
     "kind": z.literal("duplicate"),
@@ -14088,10 +13984,6 @@ export const EnsureDocumentCollectionSchema: z.ZodType<EnsureDocumentCollection>
   }).strict()
 ) as unknown as z.ZodType<EnsureDocumentCollection>;
 
-export const EnvironmentChangeSchema: z.ZodType<EnvironmentChange> = z.lazy(() =>
-  z.union([z.literal("arguments"), z.literal("rejected_update"), z.literal("output_shape_or_dtype"), z.literal("numerical_drift"), z.literal("nonfinite_outputs")])
-) as unknown as z.ZodType<EnvironmentChange>;
-
 export const EnvironmentDifferenceSchema: z.ZodType<EnvironmentDifference> = z.lazy(() =>
   z.object({
     "distribution": z.string().min(1),
@@ -14099,26 +13991,6 @@ export const EnvironmentDifferenceSchema: z.ZodType<EnvironmentDifference> = z.l
     "after": z.union([z.string().min(1), z.null()]),
   }).strict()
 ) as unknown as z.ZodType<EnvironmentDifference>;
-
-export const EnvironmentNoticeSchema: z.ZodType<EnvironmentNotice> = z.lazy(() =>
-  z.object({
-    "differences": z.array(EnvironmentDifferenceSchema),
-    "check": z.union([z.literal("pending"), z.literal("confirmed"), z.literal("different"), z.literal("not_checked")]),
-    "change": z.union([EnvironmentChangeSchema, z.null()]).optional(),
-    "drift": z.union([PrefixDriftSchema, z.null()]).optional(),
-    "detail": z.union([z.string().min(1), z.null()]).optional(),
-  }).strict()
-) as unknown as z.ZodType<EnvironmentNotice>;
-
-export const EnvironmentReasonSchema: z.ZodType<EnvironmentReason> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("environment").optional(),
-    "differences": z.array(EnvironmentDifferenceSchema),
-    "change": z.union([EnvironmentChangeSchema, z.null()]).optional(),
-    "drift": z.union([PrefixDriftSchema, z.null()]).optional(),
-    "detail": z.union([z.string().min(1), z.null()]).optional(),
-  }).strict()
-) as unknown as z.ZodType<EnvironmentReason>;
 
 export const EpochSchema: z.ZodType<Epoch> = z.lazy(() =>
   z.object({
@@ -14907,13 +14779,6 @@ export const PointsStyleSchema: z.ZodType<PointsStyle> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<PointsStyle>;
 
-export const PrefixDriftSchema: z.ZodType<PrefixDrift> = z.lazy(() =>
-  z.object({
-    "max_relative_loss": z.union([z.number().finite(), z.null()]),
-    "relative_parameter_l2": z.union([z.number().finite(), z.null()]),
-  }).strict()
-) as unknown as z.ZodType<PrefixDrift>;
-
 export const PresentationCameraSchema: z.ZodType<PresentationCamera> = z.lazy(() =>
   z.object({
     "x": z.number().finite(),
@@ -14951,13 +14816,6 @@ export const ProblemSchema: z.ZodType<Problem> = z.lazy(() =>
 export const ProblemCodeSchema: z.ZodType<ProblemCode> = z.lazy(() =>
   z.union([z.literal("parse"), z.literal("unknown_name"), z.literal("duplicate_name"), z.literal("unknown_function"), z.literal("plugin_missing"), z.literal("arity"), z.literal("type_mismatch"), z.literal("unit_mismatch"), z.literal("level_too_fine"), z.literal("out_of_scope"), z.literal("cycle"), z.literal("unbounded_length"), z.literal("length_budget"), z.literal("missing_limit"), z.literal("list_count"), z.literal("structure")])
 ) as unknown as z.ZodType<ProblemCode>;
-
-export const ProgramsChangedSchema: z.ZodType<ProgramsChanged> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("program").optional(),
-    "slots": z.array(z.string().min(1)),
-  }).strict()
-) as unknown as z.ZodType<ProgramsChanged>;
 
 export const ProjectSchema: z.ZodType<Project> = z.lazy(() =>
   z.object({
@@ -15011,10 +14869,9 @@ export const RangeValuesSchema: z.ZodType<RangeValues> = z.lazy(() =>
 export const ReceiptValiditySchema: z.ZodType<ReceiptValidity> = z.lazy(() =>
   z.object({
     "receipt": ContentObjectRefSchema,
-    "state": z.union([z.literal("current"), z.literal("unchecked"), z.literal("stale")]),
+    "state": z.union([z.literal("current"), z.literal("stale")]),
     "reasons": z.array(ValidityReasonSchema).optional(),
-    "checks": z.array(CheckDomainSchema).optional(),
-    "environment": z.union([EnvironmentNoticeSchema, z.null()]).optional(),
+    "notice": z.union([VersionNoticeSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReceiptValidity>;
 
@@ -15775,13 +15632,6 @@ export const StackCoordinateKindSchema: z.ZodType<StackCoordinateKind> = z.lazy(
   z.union([z.literal("member"), z.literal("axis"), z.literal("axis_value"), z.literal("step_identity")])
 ) as unknown as z.ZodType<StackCoordinateKind>;
 
-export const StartsChangedSchema: z.ZodType<StartsChanged> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("arguments").optional(),
-    "slots": z.array(z.string().min(1)),
-  }).strict()
-) as unknown as z.ZodType<StartsChanged>;
-
 export const StateResetSchema: z.ZodType<StateReset> = z.lazy(() =>
   z.union([z.literal("trial"), z.literal("epoch")])
 ) as unknown as z.ZodType<StateReset>;
@@ -15808,14 +15658,6 @@ export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StepBase>;
-
-export const StepCountChangedSchema: z.ZodType<StepCountChanged> = z.lazy(() =>
-  z.object({
-    "kind": z.literal("steps").optional(),
-    "previous": z.number().int().safe().gt(0),
-    "present": z.number().int().safe().gt(0),
-  }).strict()
-) as unknown as z.ZodType<StepCountChanged>;
 
 export const StepInputSchema: z.ZodType<StepInput> = z.lazy(() =>
   z.object({
@@ -18820,27 +18662,8 @@ export const ValidationTrialV2Schema: z.ZodType<ValidationTrialV2> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<ValidationTrialV2>;
 
-export const ValidityAcceptanceSchema: z.ZodType<ValidityAcceptance> = z.lazy(() =>
-  z.object({
-    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
-    "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
-    "receipt": ContentObjectRefSchema,
-    "differences": z.array(CodeDifferenceSchema).min(1),
-    "who": z.string().min(1),
-    "why": z.string().min(1),
-  }).strict()
-) as unknown as z.ZodType<ValidityAcceptance>;
-
-export const ValidityActionSchema: z.ZodType<ValidityAction> = z.lazy(() =>
-  z.object({
-    "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
-    "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
-    "receipt": ContentObjectRefSchema,
-  }).strict()
-) as unknown as z.ZodType<ValidityAction>;
-
 export const ValidityReasonSchema: z.ZodType<ValidityReason> = z.lazy(() =>
-  z.union([CodeReasonSchema, EnvironmentReasonSchema, FileDifferenceSchema, InputDifferenceSchema])
+  z.union([FileDifferenceSchema, InputDifferenceSchema])
 ) as unknown as z.ZodType<ValidityReason>;
 
 export const ValueBaseSchema: z.ZodType<ValueBase> = z.lazy(() =>
@@ -18878,6 +18701,15 @@ export const VariableBindingSchema: z.ZodType<VariableBinding> = z.lazy(() =>
 export const VariationEditsSchema: z.ZodType<VariationEdits> = z.lazy(() =>
   z.union([z.array(OverridePatchSchema), z.record(z.string(), OverridePatchSchema)])
 ) as unknown as z.ZodType<VariationEdits>;
+
+export const VersionNoticeSchema: z.ZodType<VersionNotice> = z.lazy(() =>
+  z.object({
+    "code": z.array(CodeDifferenceSchema).optional(),
+    "outside_computation": z.array(CodeDifferenceSchema).optional(),
+    "environment": z.array(EnvironmentDifferenceSchema).optional(),
+    "traced": z.boolean().optional(),
+  }).strict()
+) as unknown as z.ZodType<VersionNotice>;
 
 export const WeightPartSchema: z.ZodType<WeightPart> = z.lazy(() =>
   z.number().finite().min(0)
@@ -19101,8 +18933,6 @@ export const contractSchemas = {
   ModelUndoRequest: ModelUndoRequestSchema,
   RolloutSettings: RolloutSettingsSchema,
   ReceiptValidity: ReceiptValiditySchema,
-  ValidityAction: ValidityActionSchema,
-  ValidityAcceptance: ValidityAcceptanceSchema,
   AnalysisDocument: AnalysisDocumentSchema,
   FigureDocument: FigureDocumentSchema,
   StoredFigureDocument: StoredFigureDocumentSchema,
@@ -19366,8 +19196,6 @@ export interface ContractTypeMap {
   ModelUndoRequest: ModelUndoRequest;
   RolloutSettings: RolloutSettings;
   ReceiptValidity: ReceiptValidity;
-  ValidityAction: ValidityAction;
-  ValidityAcceptance: ValidityAcceptance;
   AnalysisDocument: AnalysisDocument;
   FigureDocument: FigureDocument;
   StoredFigureDocument: StoredFigureDocument;

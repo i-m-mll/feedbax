@@ -266,6 +266,15 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     review = folders.read_plan(project, revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
     jobs = JobService(host, registry, quick_duration=timedelta(seconds=60), runtime=WorkerRuntime(Path(sys.executable), review.project_root))
+    source = tmp_path / "installed" / witness.PACKAGE / "__init__.py"
+    data_file = review.project_root / "assemble-calibration.txt"
+    data_file.write_text("first calibration")
+    marker = "    ((actuation,),) = task.parameters.disturbance_matrix"
+    assert marker in source.read_text()
+    reading = source.read_text().replace(
+        marker, f"    with open({str(data_file)!r}) as calibration:\n        calibration.read()\n{marker}", 1,
+    )
+    source.write_text(reading)
     selected = tuple(RunKey("default", step, "default") for step in ("rollout", "fixed", "gain"))
     launch = jobs.admit_plan(folders, review, run_keys=selected, token="derivative-witness")
     assert len(launch.items) == 5, launch
@@ -319,51 +328,44 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
         assert estimate.item() == pytest.approx(3.0 * (1 + np.sqrt(2)), rel=1e-10)
 
     gain_key = ElementKey(selected[2], "gain")
+    assemble_key = ElementKey(selected[2], "assemble")
 
     def retained():
         return read_settled_project_plan(review, jobs).light[gain_key]
 
+    def assembled():
+        return read_settled_project_plan(review, jobs).light[assemble_key]
+
     initial = retained()
     assert initial.status is JobStatus.SUCCEEDED
-    assert initial.result.validity.state == "current"
+    assert (initial.result.validity.state, initial.result.validity.notice) == ("current", None)
     calibration = tmp_path / "installed" / _CALIBRATION_PLUGIN / "__init__.py"
     baseline_calibration = calibration.read_bytes()
     calibration.write_text("GAIN_SCALE = 2\n")
-    edited = retained().result.validity
-    assert edited.state == "stale"
+    edited = retained()
+    assert edited.status is JobStatus.SUCCEEDED and edited.result.validity.state == "current"
+    notice = edited.result.validity.notice
     assert {
-        (change.path.scope, change.path.path, change.status)
-        for reason in edited.reasons if reason.kind == "code"
-        for change in reason.differences
+        (change.path.scope, change.path.path, change.status) for change in (*notice.code, *notice.outside_computation)
     } == {("plugin:feedbax-witness-calibration", "__init__.py", "changed")}
     calibration.write_bytes(baseline_calibration)
     restored = retained()
-    assert restored.status is JobStatus.SUCCEEDED
+    assert restored.result.validity.notice is None
     assert restored.result.receipt == initial.result.receipt
-    source = tmp_path / "installed" / witness.PACKAGE / "__init__.py"
-    original = source.read_text()
     body = "    def forward(disturbance):"
-    assert body in original
-    source.write_text(original.replace(body, "    scale = 2\n" + body, 1))
-    stale = retained()
-    assert stale.status is JobStatus.STALE
-    assert stale.result.receipt == initial.result.receipt
-    (reason,) = stale.result.validity.reasons
-    assert reason.kind == "code"
-    assert any("power_iteration" in change.functions for change in reason.differences)
-
-    judgement = jobs.result_validity_action(
-        review, gain, stale.result.validity.receipt,
-        judgement=(reason.differences, "Scientist", "Reviewed an unused local."),
+    assert body in reading
+    source.write_text(reading.replace(body, "    scale = 2\n" + body, 1))
+    noticed = retained()
+    assert noticed.status is JobStatus.SUCCEEDED
+    assert noticed.result.receipt == initial.result.receipt
+    assert noticed.result.validity.reasons == ()
+    assert any(
+        "power_iteration" in change.functions
+        for change in (*noticed.result.validity.notice.code, *noticed.result.validity.notice.outside_computation)
     )
-    assert judgement.state == "current"
-    assert retained().result.receipt == initial.result.receipt
-    source.write_text(original.replace(body, "    scale = 3\n" + body, 1))
-    assert retained().status is JobStatus.STALE
     assert set(row["id"] for row in host.jobs(project=review.project_id)) == job_ids
 
-    source.write_text(original)
-    assert retained().status is JobStatus.SUCCEEDED
+    source.write_text(reading)
     versions = installed_versions() | {"numpy": "0.0"}
     lock = review.project_root / "uv.lock"
     lock.write_text("".join(
@@ -372,20 +374,8 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     ))
     observed = retained().result.validity
     assert observed.state == "current"
-    assert observed.environment.check == "pending"
-    jobs.result_validity_action(review, gain, observed.receipt)
-
-    def completed_check():
-        return next((row for row in host.jobs(project=review.project_id) if (
-            row["request"].startswith("validity-check:") and row["outcome"] is not None
-        )), None)
-
-    check = wait_until(completed_check)
-    assert "store_success" not in check["outcome"]
-    decided = jobs.result_validity_action(review, gain, observed.receipt)
-    assert decided.state == "current" and decided.environment.check == "not_checked"
-    assert "numpy" in decided.environment.detail
-    assert set(row["id"] for row in host.jobs(project=review.project_id)) == job_ids | {check["id"]}
+    assert [change.distribution for change in observed.notice.environment] == ["numpy"]
+    assert set(row["id"] for row in host.jobs(project=review.project_id)) == job_ids
 
     lock.unlink()
     settings = registry.operations.resolve(f"{witness.PACKAGE}.power_iteration").value.parameter_model
@@ -404,23 +394,10 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     old_system = view.authored(assemble).receipt.products["system"]
     old_gain = view.authored(gain)
     retained_id = old_gain.receipt.attempt
-    data_file = review.project_root / "assemble-calibration.txt"
-    data_file.write_text("first calibration")
-    marker = "    ((actuation,),) = task.parameters.disturbance_matrix"
-    assert marker in original
-    same_output = original.replace(
-        marker, f"    with open({str(data_file)!r}) as calibration:\n        calibration.read()\n{marker}", 1,
-    )
-    source.write_text(same_output)
-
-    assemble_key = ElementKey(selected[2], "assemble")
-    changed_assemble = read_settled_project_plan(review, jobs).light[assemble_key].result
-    assert changed_assemble.validity.state == "stale"
-    assert any(
-        "assemble" in difference.functions
-        for reason in changed_assemble.validity.reasons if reason.kind == "code"
-        for difference in reason.differences
-    )
+    data_file.write_text("second calibration")
+    file_change = assembled().result.validity
+    assert file_change.state == "stale"
+    assert {(reason.kind, reason.path.path) for reason in file_change.reasons} == {("file", data_file.name)}
     assert retained().status is JobStatus.SUCCEEDED
 
     def run_together(token):
@@ -455,8 +432,9 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     assert still_current.result.job_id == retained_id
     assert still_current.result.receipt == initial.result.receipt
 
-    source.write_text(same_output.replace(marker, f"{marker}\n    actuation *= 2", 1))
-    assert read_settled_project_plan(review, jobs).light[assemble_key].status is JobStatus.STALE
+    source.write_text(reading.replace(marker, f"{marker}\n    actuation *= 2", 1))
+    data_file.write_text("third calibration")
+    assert assembled().status is JobStatus.STALE
     assert retained().status is JobStatus.SUCCEEDED
     producer_id, gain_attempts = run_together("refresh-assemble-changed-output")
     changed = SuccessView(store)
@@ -472,11 +450,6 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     (product,) = rebuilt_gain.products["gain"]
     with open_stored_dataset(store, dataset_member(product)) as dataset:
         assert dataset.data("gain").item() == pytest.approx(6.0 * (1 + np.sqrt(2)), rel=1e-10)
-
-    data_file.write_text("second calibration")
-    file_change = read_settled_project_plan(review, jobs).light[assemble_key].result.validity
-    assert file_change.state == "stale"
-    assert {(reason.kind, reason.path.path) for reason in file_change.reasons} == {("file", data_file.name)}
 
 
 def test_the_library_of_an_analyze_step_without_states_lists_the_operations(inline_host, tmp_path, monkeypatch):

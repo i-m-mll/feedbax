@@ -2,7 +2,7 @@ import { BarChart3, FileText, FlaskConical, PlayCircle, Wand2 } from 'lucide-rea
 import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
   ValueType,
-  ComputationChange, DriverChanged, EnvironmentDifference, ProgramsChanged, StepCountChanged, EnvironmentNotice, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource,
+  CodeDifference, EnvironmentDifference, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource, VersionNotice,
   StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioSavedEvaluationResult,
   StudioSavedTrainChange, ValidityReason, RunPodAccountProblem,
 } from '@/generated/studioContracts';
@@ -192,37 +192,6 @@ function environmentChange({ distribution, before, after }: EnvironmentDifferenc
   return `${distribution} ${before} → ${after ?? studioValidity('removed')}`;
 }
 
-const drift = new Intl.NumberFormat(undefined, { style: 'percent', maximumSignificantDigits: 2 });
-
-function computationChange(change: ComputationChange) {
-  switch (change.kind) {
-    case 'driver': {
-      const { previous, present } = change as DriverChanged;
-      return studioFormat('validityDriver', { driver: present.name, previous: previous.revision, present: present.revision });
-    }
-    case 'steps': {
-      const { previous, present } = change as StepCountChanged;
-      return studioFormat('validitySteps', { previous, present });
-    }
-    case 'program':
-    case 'arguments':
-      return studioFormat(change.kind === 'program' ? 'validityProgram' : 'validityArguments', {
-        slots: (change as ProgramsChanged).slots.join(', '),
-      });
-    default:
-      throw new Error(`Computation change without a kind: ${JSON.stringify(change)}`);
-  }
-}
-
-function prefixFinding({ change, drift: measured }: Pick<EnvironmentNotice, 'change' | 'drift'>) {
-  return [
-    change && vocabulary.status.environmentChange[change],
-    measured?.max_relative_loss != null && studioFormat('validityLossDrift', { value: drift.format(measured.max_relative_loss) }),
-    measured?.relative_parameter_l2 != null &&
-      studioFormat('validityParameterDrift', { value: drift.format(measured.relative_parameter_l2) }),
-  ].filter((line): line is string => !!line);
-}
-
 /** A reason as the inspector draws it: its title, then one row per change. */
 export interface StudioValidityRows {
   readonly title: string;
@@ -230,22 +199,10 @@ export interface StudioValidityRows {
 }
 
 /**
- * One reason a result is unchecked or out of date. The wire omits defaulted `kind` fields, so reasons
+ * One piece of evidence that a result is out of date. The wire omits defaulted `kind` fields, so reasons
  * are told apart by their required fields.
  */
 export function studioValidityReason(reason: ValidityReason): StudioValidityRows {
-  if ('basis' in reason) {
-    return {
-      title: studioValidity(reason.basis),
-      changes: [
-        ...reason.differences.map((difference) => 'path' in difference
-          ? [difference.path.path, studioValidity(difference.status), ...(difference.functions ?? [])].join(' ')
-          : `${difference.before ? binding(difference.before) : '—'} → ${difference.after ? binding(difference.after) : studioValidity('removed')}`),
-        ...(reason.changes ?? []).map(computationChange),
-        ...(reason.detail ? [reason.detail] : []),
-      ],
-    };
-  }
   if ('role' in reason) {
     return {
       title: studioValidity('input'),
@@ -253,20 +210,24 @@ export function studioValidityReason(reason: ValidityReason): StudioValidityRows
         ...(reason.detail ? [reason.detail] : [])],
     };
   }
-  if ('path' in reason) {
-    return { title: studioValidity('file'), changes: [`${reason.path.path} ${studioValidity(reason.status ?? 'changed')}`] };
-  }
-  return {
-    title: studioValidity('environment'),
-    changes: [...reason.differences.map(environmentChange), ...prefixFinding(reason), ...(reason.detail ? [reason.detail] : [])],
-  };
+  return { title: studioValidity('file'), changes: [`${reason.path.path} ${studioValidity(reason.status ?? 'changed')}`] };
 }
 
-export function studioEnvironmentNotice(notice: EnvironmentNotice): StudioValidityRows {
-  return {
-    title: `${studioValidity('environment')} · ${studioValidity(notice.check)}`,
-    changes: [...notice.differences.map(environmentChange), ...prefixFinding(notice), ...(notice.detail ? [notice.detail] : [])],
-  };
+function codeChange(difference: CodeDifference) {
+  return 'path' in difference
+    ? [difference.path.path, studioValidity(difference.status), ...(difference.functions ?? [])].join(' ')
+    : `${binding(difference.before)} → ${difference.after ? binding(difference.after) : studioValidity('removed')}`;
+}
+
+/** What made a result that differs from the present code and environment, which leaves the result current. */
+export function studioVersionNotice(notice: VersionNotice): StudioValidityRows[] {
+  const code = [...notice.code ?? [], ...notice.outside_computation ?? []];
+  return [
+    ...notice.traced === false ? [{ title: studioValidity('code'), changes: [studioValidity('unverifiable')] }] : [],
+    ...code.length ? [{ title: studioValidity('source'), changes: code.map(codeChange) }] : [],
+    ...notice.environment?.length
+      ? [{ title: studioValidity('environment'), changes: notice.environment.map(environmentChange) }] : [],
+  ];
 }
 
 export function studioMachineStatus(status: keyof typeof vocabulary.status.machine) {

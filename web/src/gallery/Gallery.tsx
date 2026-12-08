@@ -55,7 +55,7 @@ const optimizers: Option<string>[] = [
 
 const statuses: [StatusMarkStatus, string][] = [
   ['succeeded', 'Done'], ['running', 'Running'], ['queued', 'Queued'], ['failed', 'Failed'], ['cannot_run', "Can't run"],
-  ['stale', 'Out of date'], ['unchecked', 'Unchecked'], ['checking', 'Checking'], ['environment', 'Environment'],
+  ['stale', 'Out of date'], ['version', 'Other version'],
   ['not_run', 'Not run'], ['starting', 'Starting'], ['stopping', 'Stopping'], ['collecting', 'Downloading'],
   ['awaiting_authorization', 'Needs approval'], ['blocked', 'Blocked'], ['stopped', 'Stopped'],
   ['interrupted', 'Interrupted'], ['corrupt', 'Damaged'],

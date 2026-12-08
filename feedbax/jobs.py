@@ -8,7 +8,7 @@ import shutil
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
@@ -27,7 +27,7 @@ from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.artifact_custody import ContentObjectRef, StoreTransferProgress
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.worker_environment import FORWARDED_KEYS, RESULT_KEYS
+from feedbax.contracts.worker_environment import FORWARDED_KEYS
 from feedbax.contracts.code_validity import AttemptProvenance
 from feedbax.contracts.execution_target import (
     LOCAL_RUN_KINDS, LOCAL_TARGET, LOCAL_TARGET_ID, AttemptTarget, ExecutionTargets,
@@ -74,7 +74,7 @@ from feedbax.planner.project_plan import (
     planned_input_groups,
 )
 from feedbax.contracts.request_identity import decode_request, encode_request
-from feedbax.contracts.receipt_validity import CodeDifference, InputDifference, ReceiptValidity, ValidityJudgement
+from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity
 from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, TerminalTrainSubject,
 )
@@ -111,7 +111,7 @@ if TYPE_CHECKING:
     from feedbax.persistence.train_metric_intervals import TrainMetricIntervalHistory
     from feedbax.persistence.effective_success import PublishedSuccess
     from feedbax.result_accounts import ResultAccount
-    from feedbax.validity.project_admission import ObservedReceiptValidity, ProjectValidity
+    from feedbax.validity.project_admission import ProjectValidity
     from feedbax.persistence.store_sync import StoreEndpoint
     from feedbax.training.validation_placement import ValidationQualification
     from feedbax.component_registry import ComponentRegistry
@@ -293,7 +293,6 @@ class PlanJobAttempts:
     """The checkpoint coordinates each Train producer published on its way to success, once no attempt of it is live."""
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
-    validity_checks: tuple[dict[str, Any], ...] = ()
 
     def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s."""
@@ -305,7 +304,6 @@ class PlanJobAttempts:
             MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
             MappingProxyType({**self.retained_checkpoints, **later.retained_checkpoints}),
             MappingProxyType({**self.by_address, **later.by_address}),
-            later.validity_checks,
         )
 
 
@@ -322,13 +320,6 @@ class AutomaticRuns:
             (*self.keys, *other.keys), MappingProxyType({**self.receipts, **other.receipts}),
             MappingProxyType({**self.reasons, **other.reasons}),
         )
-
-
-@dataclass(frozen=True)
-class PlanValidityMaintained:
-    settled: bool
-    """Whether a check settled with a decision other than the one read, so the statuses read are out of date."""
-    automatic: AutomaticRuns = AutomaticRuns()
 
 
 def host_absent(error: HostError) -> bool:
@@ -469,7 +460,7 @@ class PlanJobReader:
                         validity = observer.inspect(
                             view, PublishedSuccess(account.ref, account.success),
                             checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
-                        ).decision
+                        )
                         provenance = account.provenance
                     except (KeyError, OSError, ValueError) as error:
                         damage, receipt = f"Cannot assess the committed result: {error}", None
@@ -554,7 +545,6 @@ class PlanJobReader:
                 for request, coordinates in snapshot.get("retained_checkpoints", {}).items()
             }),
             by_address=MappingProxyType({address: tuple(rows) for address, rows in addressed_attempts.items()}),
-            validity_checks=tuple(job for job in by_id.values() if "validity_check" in job["data"]),
         )
 
 
@@ -718,16 +708,6 @@ class JobService(PlanJobReader):
             return previous
         if expanded is not None and expanded.trains_to_confirm:
             raise TrainsUnconfirmed(expanded.trains_to_confirm)
-
-        if not automatic and (reuse_completed or expanded is not None):
-            reads = self.open_store(reviewed.store_path, reviewed.project_root)
-            reusable = (
-                directly_selected if reuse_completed
-                else _selected_requests(reviewed.plan, set(run_keys) - refused.keys())
-            )
-            for request in reusable:
-                if reuse_completed or request not in directly_selected:
-                    reads = self._check_before_run(reviewed, request, reads)
 
         items = {plan_attempt_key(key): _rejected(plan_attempt_key(key), reason) for key, reason in refused.items()}
         runs = {}
@@ -1386,159 +1366,22 @@ class JobService(PlanJobReader):
             ),
         )
 
-    def _check_before_run(self, plan: SettledProjectPlan, request: RequestId, reads: StoreReads) -> StoreReads:
-        """Settle the check a result needs, and return reads that see its outcome."""
-        from feedbax.host.validity_checks import settle_check, wait_for_check
-        from feedbax.persistence.effective_success import PublishedSuccess
-
-        try:
-            if (ref := reads.view.authored_ref(request)) is None:
-                return reads
-            account = reads.view.account(request, ref)
-        except (OSError, KeyError, ValueError):
-            return reads
-        if isinstance(account, str):
-            return reads
-        published = PublishedSuccess(ref, account.success)
-        observation = self._inspect_result(plan, published, reads)
-        if observation.decision.state != "unchecked":
-            return reads
-        check = self._submit_check(plan, published, observation)
-        result = wait_for_check(self.host, project=plan.project_id, job_id=check)
-        reads = self.open_store(plan.store_path, plan.project_root)
-        assert reads.validity is not None
-        try:
-            if reads.view.authored(request) is None:
-                return reads
-        except (OSError, KeyError, ValueError):
-            return reads
-        settle_check(
-            reads.view, reads.validity, result, current_checkpoints=partial(self._result_checkpoints, plan),
-        )
-        return reads
-
-    def _inspect_result(
-        self, plan: SettledProjectPlan, published: PublishedSuccess, reads: StoreReads,
-    ) -> ObservedReceiptValidity:
-        assert reads.validity is not None
-        receipt = published.receipt
-        return reads.validity.inspect(
-            reads.view, published,
-            checkpoint_differences=self._result_checkpoints(plan, receipt.request.id, receipt.attempt),
-        )
-
-    def _result_checkpoints(
-        self, plan: SettledProjectPlan, request: RequestId, attempt: str,
-    ) -> tuple[InputDifference, ...]:
-        if not request.startswith(("analyze:", "evaluate:")):
-            return ()
-        snapshot = self.host.jobs_snapshot(
-            project=plan.project_id, job_id=attempt, start_host=False,
-            checkpoint_admission=(str(plan.store_path), [request]),
-        )
-        return _checkpoint_differences(snapshot, attempt)
-
-    def _submit_check(
-        self, plan: SettledProjectPlan, result: PublishedSuccess, observation: ObservedReceiptValidity,
-    ) -> str:
-        from feedbax.host.validity_checks import schedule_check
-
-        request_id = result.receipt.request.id
-        prior = cast(list[dict[str, Any]], self.host.jobs(
-            project=plan.project_id, job_id=result.receipt.attempt, include_launch=True,
-        ))
-        producer = prior[0] if prior else None
-        kind = request_id.partition(":")[0]
-        worker = {
-            "train": self._training_worker,
-            "evaluate": self._evaluation_worker,
-        }.get(kind, self._light_worker)
-        if producer is not None and (original := producer.get("launch")):
-            if _is_light_request(request_id):
-                worker = replace(worker, env=original["env"], preload=tuple(original["preload"]))
-            else:
-                observed = original["env"]
-                numerical = {key: observed[key] for key in sorted(RESULT_KEYS) if key in observed}
-                worker = replace(worker, env=worker.env | numerical)
-        return schedule_check(
-            self.host, project=plan.project_id, project_root=plan.project_root, store=plan.store_path,
-            observation=observation, request_id=request_id, producer=producer, worker=worker,
-            slot="light" if _is_light_request(request_id) and not worker.preload else "compute",
-        )
-
-    def result_validity_action(
-        self, plan: SettledProjectPlan, request: RequestId, expected_receipt: ContentObjectRef, *,
-        judgement: tuple[tuple[CodeDifference, ...], str, str] | None = None,
-    ) -> ReceiptValidity:
-        from feedbax.persistence.receipt_validity import record_validity
-
-        visible = {run.request_id for run in plan.plan.runs} | {
-            node.request_id for node in plan.plan.light_requests.values()
-        }
-        reads = self.open_store(plan.store_path, plan.project_root)
-        view, observer = reads.view, reads.validity
-        assert observer is not None
-        try:
-            published = view.authored(request) if request in visible else None
-        except (OSError, KeyError, ValueError):
-            published = None
-        if published is None:
-            raise JobNotFound(request)
-        observation = self._inspect_result(plan, published, reads)
-        if published.ref != expected_receipt:
-            raise JobConflict("The latest successful receipt changed.")
-        if judgement is None:
-            if observation.decision.checks:
-                from feedbax.host.validity_checks import settle_check
-
-                check = self._submit_check(plan, published, observation)
-                (row,) = self.host.jobs(project=plan.project_id, job_id=check)
-                decided = settle_check(view, observer, row, current_checkpoints=partial(self._result_checkpoints, plan))
-                if decided is not None:
-                    return decided
-            return observation.decision
-        differences, who, why = judgement
-        pending = {
-            difference
-            for reason in observation.decision.reasons if reason.kind == "code"
-            for difference in reason.differences
-        }
-        if not differences or not set(differences) <= pending:
-            raise JobConflict("Judgement must name the exact current code differences.")
-        record_validity(view.store, request, ValidityJudgement(
-            receipt=published.ref, differences=differences, who=who, when=datetime.now(UTC), why=why,
-        ))
-        return observer.refresh().inspect(
-            view, published, checkpoint_differences=self._result_checkpoints(plan, request, published.receipt.attempt),
-        ).decision
-
-    def maintain_plan_validity(
-        self, folders: SavedProjectPlans, plan: SettledProjectPlan, attempts: PlanJobAttempts, reads: StoreReads,
+    def choose_automatic_runs(
+        self, plan: SettledProjectPlan, attempts: PlanJobAttempts, reads: StoreReads,
         steps: Collection[tuple[str, str]] | None = None,
-    ) -> PlanValidityMaintained:
-        """Settle the finished checks of the results ``attempts`` read, then start the checks and choose the quick
-        automatic runs of the rows of ``steps``, or of every row. Admits none of them: see `admit_automatic`."""
+    ) -> AutomaticRuns:
+        """Choose the quick automatic runs of the rows of ``steps``, or of every row, whose results ``attempts``
+        read as out of date. Admits none of them: see `admit_automatic`."""
         from feedbax.persistence.effective_success import PublishedSuccess
-        from feedbax.host.validity_checks import settle_check
         from feedbax.validity.project_admission import is_quick
 
-        view, observer = reads.view, reads.validity
-        assert observer is not None
-        available = 2 - sum(row["state"] in _LIVE_STATES for row in attempts.validity_checks)
-        checked = False
+        if self._automatic_run == "off":
+            return AutomaticRuns()
+        view = reads.view
         results = {
             request: result for request, history in attempts.by_request.items()
             if (result := next((item for item in reversed(history) if item.validity is not None), None)) is not None
         }
-        for row in attempts.validity_checks:
-            scope = row["data"]["validity_check"]
-            attempt = results.get(scope["request_id"])
-            if attempt is not None and attempt.validity is not None and attempt.validity.checks:
-                decided = settle_check(view, observer, row, current_checkpoints=partial(self._result_checkpoints, plan))
-                checked |= decided is not None and decided != attempt.validity
-        if checked or self._automatic_run == "off":
-            return PlanValidityMaintained(checked)
-
         holds = plan.configuration.settings.get("run_only_on_request", [])
         held_steps = set(holds) if isinstance(holds, list) and all(isinstance(name, str) for name in holds) else set()
         automatic = []
@@ -1555,45 +1398,25 @@ class JobService(PlanJobReader):
         for row in plan.plan.rows:
             if steps is not None and (row.key.variant, row.key.step) not in steps:
                 continue
-            requests = _selected_requests(plan.plan, {row.key})
-            step = plan.plan.steps[row.key.variant, row.key.step]
-            allow_run = row.key.step not in held_steps and (row.kind != "train" or self._automatic_run != "no_train")
-            needed = []
-            for request in requests:
-                attempt = results.get(request)
-                validity = attempt.validity if attempt is not None else None
-                if validity is None or validity.state != "current":
-                    needed.append(request)
-                if available > 0 and step.sweep is None and validity is not None and validity.checks:
-                    if any(
-                        prior["state"] in _LIVE_STATES
-                        and ContentObjectRef.model_validate(prior["data"]["validity_check"]["receipt"]) == validity.receipt
-                        for prior in attempts.validity_checks
-                    ):
-                        continue
-                    if (result := authorized_success(request)) is not None:
-                        quick_run = allow_run and validity.state != "current" and is_quick(result.receipt, self._quick_duration, view)
-                        if not quick_run:
-                            differences = self._result_checkpoints(plan, request, result.receipt.attempt)
-                            observation = observer.inspect(view, result, checkpoint_differences=differences)
-                            if observation.decision.checks:
-                                self._submit_check(plan, result, observation)
-                                available -= 1
-            if allow_run and needed:
-                candidates = [authorized_success(request) for request in needed]
-                if all(
-                    candidate is not None and is_quick(candidate.receipt, self._quick_duration, view)
-                    and attempts.by_request[request][-1] is results.get(request)
-                    for request, candidate in zip(needed, candidates, strict=True)
-                ):
-                    automatic.append(row.key)
-                    sources.update({
-                        request: results[request].validity.receipt.sha256 for request in needed
-                    })
-        return PlanValidityMaintained(False, AutomaticRuns(
+            if row.key.step in held_steps or (row.kind == "train" and self._automatic_run == "no_train"):
+                continue
+            needed = [
+                request for request in _selected_requests(plan.plan, {row.key})
+                if (attempt := results.get(request)) is None or attempt.validity is None
+                or attempt.validity.state != "current"
+            ]
+            if needed and all(
+                (candidate := authorized_success(request)) is not None
+                and is_quick(candidate.receipt, self._quick_duration, view)
+                and attempts.by_request[request][-1] is results.get(request)
+                for request in needed
+            ):
+                automatic.append(row.key)
+                sources.update({request: results[request].validity.receipt.sha256 for request in needed})
+        return AutomaticRuns(
             tuple(automatic), MappingProxyType(sources),
             MappingProxyType({request: results[request].validity.model_dump(mode="json") for request in sources}),
-        ))
+        )
 
     def admit_automatic(self, folders: SavedProjectPlans, plan: SettledProjectPlan, runs: AutomaticRuns) -> None:
         """Admit the quick automatic runs that maintenance chose, of the whole plan ``plan``."""
@@ -1759,7 +1582,7 @@ class JobService(PlanJobReader):
                 else:
                     if (
                         unconfirmed_trains is not None and item.run_key in unconfirmed_trains
-                        and job.request.startswith("train:")
+                        and job.request.startswith("train:") and reusable is None
                         and not any(row["state"] in _LIVE_STATES for row in history.get(job.request, ()))
                     ):
                         needs_confirmation.append(unconfirmed_trains[item.run_key])
@@ -2220,24 +2043,13 @@ class JobService(PlanJobReader):
         if not visible:
             return [], {}
         ids = tuple(dict.fromkeys(event["job_id"] for event in visible))
-        rows = {
-            row["id"]: row
-            for row in self.host.jobs_snapshot(job_ids=ids)["jobs"]
-            if _is_studio_job(row) or "validity_check" in row["data"]
-        }
+        rows = {row["id"]: row for row in self.host.jobs_snapshot(job_ids=ids)["jobs"] if _is_studio_job(row)}
         projected = []
         for event in visible:
             row = rows.get(event["job_id"])
             if row is None:
                 continue
-            scope = row["data"].get("validity_check")
-            if scope is not None:
-                if event["kind"] == "terminal":
-                    projected.append(event | {
-                        "kind": "validity", "request": scope["request_id"],
-                        "data": {"receipt": scope["receipt"], "checks": scope["checks"]},
-                    })
-            elif event["kind"] != "dependency_bound" or row["data"].get("placement_detail"):
+            if event["kind"] != "dependency_bound" or row["data"].get("placement_detail"):
                 projected.append(event)
         return projected, rows
 
@@ -2337,21 +2149,16 @@ class JobService(PlanJobReader):
                 return None
         if job is not None:
             old_parents = {edge["job_id"] for edge in job["edges"] if not edge.get("authenticated_completion")}
-            if (
-                terminal_receipt is None and old_parents != parent_ids
-                and (not _is_light_request(candidate.request) or len(origins) < len(parents))
-            ):
+            if terminal_receipt is None and old_parents != parent_ids and len(origins) < len(parents):
                 return None
         published = PublishedSuccess(ref, retained)
         result = observer.inspect(
             view, published, origins=origins,
             checkpoint_differences=_checkpoint_differences(snapshot, retained.attempt),
-        ).decision
+        )
         match reuse_disposition(result, policy, quick=lambda: is_quick(retained, self._quick_duration, view)):
             case "reuse":
                 return published
-            case "check":
-                raise JobConflict("The result changed during admission. Check the current result and retry Run.")
             case "explicit_run" | "execute":
                 return None
 
@@ -2841,7 +2648,7 @@ def _retained_plan_attempt(
         completed_updates=clock.completed_updates, total_updates=clock.completed_updates,
     ) if clock is not None else None
     try:
-        validity = observer.inspect(view, PublishedSuccess(ref, success)).decision if observer is not None else None
+        validity = observer.inspect(view, PublishedSuccess(ref, success)) if observer is not None else None
     except (OSError, KeyError, ValueError) as error:
         return corrupt(success.attempt, f"Cannot assess the committed result: {error}")
     return PlanJobAttempt(
