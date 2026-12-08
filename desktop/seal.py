@@ -52,7 +52,6 @@ _ROOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("installer", ("Resources", "installer")),
     ("venue", ("Resources", "runpod", "source")),
     ("venue", ("Resources", "runpod", "environment.json")),
-    ("venue", ("Resources", "runpod", "wheel")),
     ("launcher", ("Resources", "icon.icns")),
     ("launcher", ("Resources", "rust-notices.json")),
     ("launcher", ("Resources", "rust-standard-library-notices")),
