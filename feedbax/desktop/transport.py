@@ -8,13 +8,15 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
+from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
+from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -61,12 +63,105 @@ _BROWSER_HEADERS = {
 }
 
 
+class ScriptedClient(StrictModel):
+    """A process that drives Studio through the control socket, holding its window's ticket connection open."""
+
+    name: str = Field(min_length=1, max_length=256)
+    pid: int = Field(gt=0)
+
+
 class _TicketRequest(StrictModel):
     project_folder: Path | None = None
     project_file: Path | None = None
     project_id: str | None = None
     folder_identity: tuple[int, int] | None = None
     activity: bool = False
+    client: ScriptedClient | None = None
+
+
+@dataclass(eq=False)
+class _ScriptedWindow:
+    client: ScriptedClient
+    project: str | None = None
+
+
+@dataclass(eq=False)
+class ScriptedWindows:
+    """The windows scripted clients hold open through the service's control socket, and the gate a stop decides behind.
+
+    A window is open from its ticket request's arrival until the client closes the connection, or the ticket is
+    refused or fails. No ticket becomes ready while a stop holds ``deciding``.
+    """
+
+    deciding: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _open: set[_ScriptedWindow] = field(default_factory=set)
+    _ended: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def listed(self) -> list[dict]:
+        return [
+            {"client": window.client.name, "pid": window.client.pid, "project": window.project}
+            for window in self._open
+        ]
+
+    def end(self) -> None:
+        """Close every held window, so that a stopping server need not wait for its clients."""
+        self._ended.set()
+
+
+class _HeldTicket(Response):
+    """A ticket stream that stays open after its ``ready`` line until the client disconnects.
+
+    The disconnect is read from ``receive``: under ASGI spec 2.4 Starlette does not cancel a streaming body when its
+    client goes away, and uvicorn's ``send`` to a closed connection returns without error.
+    """
+
+    def __init__(self, windows: ScriptedWindows, client: ScriptedClient, states: AsyncGenerator[dict]) -> None:
+        self.status_code = 200
+        self.background = None
+        self.raw_headers = [(b"content-type", b"application/x-ndjson")]
+        self.windows = windows
+        self.window = _ScriptedWindow(client)
+        self.states = states
+
+    async def __call__(self, scope, receive, send) -> None:
+        self.windows._open.add(self.window)
+        try:
+            streaming = asyncio.create_task(self._stream(send))
+            closed = asyncio.create_task(_disconnected(receive))
+            ended = asyncio.create_task(self.windows._ended.wait())
+            try:
+                done, _ = await asyncio.wait((streaming, closed, ended), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in (streaming, closed, ended):
+                    task.cancel()
+                await asyncio.gather(streaming, closed, ended, return_exceptions=True)
+            if streaming in done:
+                streaming.result()
+            if closed not in done:
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            self.windows._open.discard(self.window)
+
+    async def _stream(self, send: Callable[[dict], Awaitable[None]]) -> None:
+        await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+        ready = False
+        async with aclosing(self.states) as states:
+            async for state in states:
+                if "project" in state:
+                    self.window.project = state["project"]["title"]
+                await send({"type": "http.response.body", "body": _line(state), "more_body": True})
+                ready = state["state"] == "ready"
+        if ready:
+            await asyncio.Event().wait()
+
+
+async def _disconnected(receive) -> None:
+    while (await receive())["type"] != "http.disconnect":
+        pass
+
+
+def _line(state: dict) -> bytes:
+    return (json.dumps(state, separators=(",", ":")) + "\n").encode()
 
 
 class _RepresentedProject(StrictModel):
@@ -107,18 +202,30 @@ class DesktopTransport:
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
         *, rebind_arrangement: Callable[[str, ProjectFolderLocation], None] | None = None,
-        backends: Backends | None = None,
+        backends: Backends | None = None, windows: ScriptedWindows | None = None,
     ) -> None:
+        """Serve tickets on the control socket; with ``windows``, a ticket that names its client holds a window."""
         endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation}
 
-        def ready(destination: str | _SpecialWindow) -> dict:
-            return {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
+        async def admit(state: Callable[[], dict]) -> dict:
+            """The ready ``state``, made only while no stop is deciding and the server is not stopping."""
+            if windows is None:
+                if is_stopping():
+                    raise TicketRefused(TicketFault.STOPPING)
+                return state()
+            async with windows.deciding:
+                if is_stopping():
+                    raise TicketRefused(TicketFault.STOPPING)
+                return state()
+
+        def ready(destination: str | _SpecialWindow) -> Callable[[], dict]:
+            return lambda: {"state": "ready", **endpoint, "ticket": self.issue_ticket(destination)}
 
         async def open_project(request: _TicketRequest) -> AsyncIterator[dict]:
             if is_stopping():
                 raise TicketRefused(TicketFault.STOPPING)
             if request.activity:
-                yield ready(_SpecialWindow.ACTIVITY)
+                yield await admit(ready(_SpecialWindow.ACTIVITY))
                 return
             folders = self.app.state.project_folders
             declaration = None
@@ -138,7 +245,7 @@ class DesktopTransport:
                 else:
                     location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.identity)
             else:
-                yield ready(_SpecialWindow.START)
+                yield await admit(ready(_SpecialWindow.START))
                 return
 
             path = await run_in_threadpool(location.verify_declaration, expected=declaration)
@@ -171,9 +278,7 @@ class DesktopTransport:
                 if isinstance(routed, Exception):
                     raise routed
                 if routed is not None:
-                    if is_stopping():
-                        raise TicketRefused(TicketFault.STOPPING)
-                    yield routed
+                    yield await admit(lambda: routed)
                     return
 
             yield {"state": "starting"}
@@ -182,10 +287,26 @@ class DesktopTransport:
                 raise TicketRefused(TicketFault.STOPPING)
             if rebind_arrangement is not None and location.path.parent == folders.root:
                 await run_in_threadpool(rebind_arrangement, project_id, location)
-            yield ready(project_id) | identified | {"declaration": str(path)}
+            yield await admit(lambda: ready(project_id)() | identified | {"declaration": str(path)})
+
+        async def states(request: _TicketRequest) -> AsyncGenerator[dict]:
+            try:
+                async for state in open_project(request):
+                    yield state
+                return
+            except TicketRefused as error:
+                fault = error.fault
+            except ProjectFolderNotFound:
+                fault = TicketFault.NOT_FOUND
+            except (OSError, ValueError) as error:
+                _LOG.info("Could not open Studio project: %s", error)
+                fault = TicketFault.PROJECT_INVALID
+            yield {"state": "refused", "fault": fault}
 
         @self.app.post(CONTROL_ROUTE + "/ticket")
-        async def ticket(request: _TicketRequest) -> StreamingResponse:
+        async def ticket(request: _TicketRequest) -> Response:
+            if request.client is not None and windows is None:
+                raise HTTPException(422, "This socket holds no scripted windows.")
             if sum((
                 request.project_folder is not None, request.project_file is not None,
                 request.project_id is not None, request.activity,
@@ -195,19 +316,12 @@ class DesktopTransport:
             ):
                 raise HTTPException(422, "Select one folder, declaration, project, or Activity.")
 
-            async def lines() -> AsyncIterator[str]:
-                try:
-                    async for state in open_project(request):
-                        yield json.dumps(state, separators=(",", ":")) + "\n"
-                    return
-                except TicketRefused as error:
-                    fault = error.fault
-                except ProjectFolderNotFound:
-                    fault = TicketFault.NOT_FOUND
-                except (OSError, ValueError) as error:
-                    _LOG.info("Could not open Studio project: %s", error)
-                    fault = TicketFault.PROJECT_INVALID
-                yield json.dumps({"state": "refused", "fault": fault}, separators=(",", ":")) + "\n"
+            if request.client is not None and windows is not None:
+                return _HeldTicket(windows, request.client, states(request))
+
+            async def lines() -> AsyncIterator[bytes]:
+                async for state in states(request):
+                    yield _line(state)
 
             return StreamingResponse(lines(), media_type="application/x-ndjson")
 

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.jobs import RemoteQuoteRequest, StudioMachineQuoteRow, StudioSavedTrainKey
 from feedbax.desktop.__main__ import _register_stop
+from feedbax.desktop.transport import ScriptedWindows
 from feedbax.orchestration.session import (
     ProviderResource, SessionAuthorization, SessionDriver, SessionLaunch, SessionRecord, SessionRequest,
 )
@@ -163,7 +164,7 @@ def test_a_deferred_stop_waits_for_a_session_being_opened(private_host, tmp_path
     )
     _, control, _ = _desktop_clients(app)
     server = SimpleNamespace(should_exit=False)
-    _register_stop(app, server)
+    _register_stop(app, server, ScriptedWindows())
     host = private_host.ping()["pid"]
     with TestClient(app):
         remote.observe(app.state.project_folders, app.state.job_service)

@@ -88,7 +88,7 @@ from feedbax.planner.project_plan import (
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
 from feedbax.plugins.declarations import declaration_package
-from feedbax.project_environment import PackageAvailability
+from feedbax.project_environment import CompileCode, PackageAvailability
 from feedbax.contracts.project_sweep import GeneratedAxis, NamedAxis, Sweep, model_field_path, model_field_target
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID, ReportDocument
 from feedbax.contracts.result_address import ANALYSIS_SCHEMA, analysis_elements, payload_elements
@@ -1359,7 +1359,7 @@ class ProjectFolder:
     ) -> None:
         """``compile_cache`` is the folder where compile work is kept for a later process; without it none is."""
         self.root = root.resolve()
-        self._kept = KeptCompiles(compile_cache) if compile_cache is not None else None
+        self._kept = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
         self.packages = packages
         self._local_folder = local_folder
         self.operations = operations

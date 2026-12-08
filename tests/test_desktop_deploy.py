@@ -76,6 +76,8 @@ class Machine:
     keys_of: dict[str, dict[str, str]] = field(default_factory=dict)
     installed_keys: dict[str, str] | None = None
     statuses: list[str] = field(default_factory=list)
+    windows: list[dict] = field(default_factory=list)
+    """The windows scripts hold while an install is deferred."""
     builds: list[tuple[str, str | None]] = field(default_factory=list)
     installs: list[str] = field(default_factory=list)
     notices: list[str] = field(default_factory=list)
@@ -119,7 +121,8 @@ class Machine:
         status = self.statuses.pop(0) if self.statuses else "installed"
         if status == "installed":
             self.installed_keys = self.keys(release.commit)
-        return {"status": status, "seconds": {}, "jobs": {"hosted": ["job"], "remote": []}}
+        outcome = {"status": status, "seconds": {}, "jobs": {"hosted": ["job"], "remote": []}}
+        return outcome | {"windows": self.windows} if status == "deferred" and self.windows else outcome
 
     def notify(self, message):
         self.notices.append(message)
@@ -228,3 +231,28 @@ def test_a_deferred_deploy_installs_the_newest_staged_release_once_idle(deploy, 
     assert machine.builds == [(first, None), (newest, first)]
     assert machine.installs == [first, newest] and machine.installed_keys == machine.keys(newest)
     assert [path.name for path in (job.state / "releases").iterdir()] == [newest]
+
+
+def test_a_deploy_deferred_by_a_scripts_window_names_it_and_installs_when_the_script_exits(
+    deploy, root, tmp_path, restarts, monkeypatch,
+):
+    """Mistake: the owner is not told which script holds Studio, or the install waits out a recheck after the script
+    has exited."""
+    monkeypatch.setattr(deploy, "JOB_RECHECK_SECONDS", 10 * HANG_SECONDS)
+    job = make_job(deploy, tmp_path, Ledger())
+    first = merge(root, "one")
+    with subprocess.Popen(["/bin/sleep", str(HANG_SECONDS)]) as script:
+        window = {"client": "remote_resume_smoke.py", "pid": script.pid, "project": "Point-mass reaching"}
+        machine = Machine(job.state, deploy.post_merge.Exited, statuses=["deferred"], windows=[window])
+        running = threading.Thread(target=serve, args=(deploy, job, root, machine), daemon=True)
+        running.start()
+        try:
+            assert machine.in_install.wait(HANG_SECONDS)
+        finally:
+            script.kill()
+        running.join(HANG_SECONDS)
+    assert not running.is_alive(), "the install waited for the recheck after the script exited"
+    assert machine.notices == [
+        f"Build {first[:8]} of develop installs when remote_resume_smoke.py (pid {script.pid}) closes Point-mass reaching.",
+    ]
+    assert machine.installs == [first, first] and machine.installed_keys == machine.keys(first)
