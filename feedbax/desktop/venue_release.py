@@ -30,11 +30,7 @@ One measured opening took 221 s; a pod is allowed 600 s from creation to answeri
 
 
 def stage_runpod_venue(source: Path, destination: Path, revision: str) -> None:
-    """Snapshot `source` at `revision` into `destination` beside its Feedbax wheel, and describe the RunPod
-    environment."""
-    (wheel,) = (destination / "wheel").iterdir()
-    with wheel.open("rb") as stream:
-        wheel_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    """Snapshot `source` at `revision` into `destination`, and describe the RunPod environment."""
     with TemporaryDirectory(prefix=".runpod-source-", dir=destination.parent) as directory:
         snapshot = seal_repo_snapshot(
             "feedbax", source, snapshot_parent=directory, exclude_gitlinks=("vendor/window-shell",),
@@ -46,7 +42,7 @@ def stage_runpod_venue(source: Path, destination: Path, revision: str) -> None:
     environment = RunPodEnvironment(
         platform=RUNPOD_PLATFORM, workspace="/root/feedbax-m4", bootstrap_python="/usr/bin/python3.12",
         uv_version=UV_VERSION, uv_url=UV_URL.format(version=UV_VERSION, target="x86_64-unknown-linux-gnu"),
-        uv_sha256=UV_SHA256, snapshot=snapshot.record, feedbax_wheel_sha256=wheel_sha256,
+        uv_sha256=UV_SHA256, snapshot=snapshot.record,
         backend="gpu", groups=("mjx-warp",), extras=("web",),
     )
     (destination / "environment.json").write_text(environment.model_dump_json() + "\n", encoding="utf-8")
@@ -56,7 +52,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument(
-        "destination", type=Path, help="the release's runpod folder, holding its Feedbax wheel",
+        "destination", type=Path, help="the release's runpod folder",
     )
     parser.add_argument("revision")
     parser.add_argument("uv_macos", type=Path, help="the macOS uv staged unsigned beside the runpod folder")

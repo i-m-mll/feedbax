@@ -120,19 +120,12 @@ def _terminate_local_venue(venue):
 
 @pytest.fixture(scope="module")
 def release_venue(tmp_path_factory):
-    """This checkout's sealed venue source and the Feedbax wheel built from it, as a release carries them."""
-    parent = tmp_path_factory.mktemp("release-venue")
-    snapshot = seal_repo_snapshot(
-        "feedbax", Path(__file__).resolve().parents[1], snapshot_parent=parent / "snapshots",
+    """This checkout's sealed venue source, as a release carries it."""
+    return seal_repo_snapshot(
+        "feedbax", Path(__file__).resolve().parents[1],
+        snapshot_parent=tmp_path_factory.mktemp("release-venue") / "snapshots",
         exclude_gitlinks=("vendor/window-shell",),
     )
-    subprocess.run(
-        ["uv", "build", "--wheel", "--offline", "--out-dir", str(parent / "dist"), str(snapshot.staging_root)],
-        env=os.environ | {"VIRTUAL_ENV": ""}, check=True, capture_output=True, timeout=HANG_SECONDS,
-    )
-    (built,) = (parent / "dist").glob("feedbax-*.whl")
-    (parent / "wheel").mkdir()
-    return snapshot, built.rename(parent / "wheel" / built.name)
 
 
 @pytest.fixture(scope="module")
@@ -168,12 +161,12 @@ def native_execution(tmp_path, release_venue, uv_release):
     uv = shutil.which("uv")
     assert uv is not None
     uv_version = subprocess.check_output([uv, "--version"], text=True, timeout=HANG_SECONDS).split()[1]
-    snapshot, wheel = release_venue
+    snapshot = release_venue
     uv_url, uv_sha256 = uv_release
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace=str(workspace), bootstrap_python=sys._base_executable,
         uv_url=uv_url, uv_sha256=uv_sha256, uv_version=uv_version,
-        snapshot=snapshot.record, feedbax_wheel_sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),
+        snapshot=snapshot.record,
         backend="cpu", extras=("web",),
     )
     with fake.serve_scoped() as origin:
@@ -184,7 +177,7 @@ def native_execution(tmp_path, release_venue, uv_release):
             ssh_executable=str(ssh),
         )
         provider = RunPodSessionProvider(
-            acquisition, environment, snapshot, feedbax_wheel=wheel, lock_uv=Path(uv),
+            acquisition, environment, snapshot, lock_uv=Path(uv),
         )
         verifier = partial(verify_authorization, key=ISSUER_KEY)
         driver = SessionDriver(controller / "sessions", provider, verify_authorization=verifier)
@@ -287,8 +280,8 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
 
 
 @pytest.mark.real_process(
-    "A local RunPod rehearsal installs the project's lock and the wheel built at its sealed commit beside Studio's "
-    "Feedbax wheel, and trains with it."
+    "A local RunPod rehearsal installs the project's lock, the wheel built at its sealed commit and the wheel of the "
+    "Feedbax checkout it locks, and trains with them."
 )
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
@@ -298,11 +291,11 @@ def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_e
 
     run = native_execution
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    feedbax_root = Path(__file__).resolve().parents[1]
-    feedbax_commit = run_fixture_git(feedbax_root, "rev-parse", "HEAD").strip()
-    locked_commit = run_fixture_git(feedbax_root, "rev-parse", "HEAD~1").strip()
-    mirror = run.controller / "feedbax-mirror.git"
-    run_fixture_git(feedbax_root, "clone", "--quiet", "--bare", "--shared", str(feedbax_root), str(mirror))
+    checkout = run.controller / "feedbax"
+    run_fixture_git(
+        Path(__file__).resolve().parents[1], "clone", "--quiet", "--shared", ".", str(checkout),
+    )
+    feedbax_commit = run_fixture_git(checkout, "rev-parse", "HEAD").strip()
     repository = run.controller / "custom-source"
     project = repository / "method-package"
     module = project / "remote_method_probe" / "__init__.py"
@@ -321,7 +314,7 @@ remote = ["feedbax[web]"]
 dev = ["pytest"]
 
 [tool.uv.sources]
-feedbax = {{ git = "{mirror.as_uri()}", rev = "{locked_commit}", group = "remote" }}
+feedbax = {{ path = "{checkout}", editable = true }}
 
 [build-system]
 requires = ["uv_build>=0.7,<1"]
@@ -411,7 +404,7 @@ def observe(state, ctx):
                 "method-package", commit, feedbax_commit,
             )
             module.write_text(original.replace("27.5", "99.0"))
-            shutil.rmtree(mirror)
+            shutil.rmtree(checkout)
             approved = client.post(f"{route}/approve", json={"quote": quote.json()["id"]})
             assert approved.status_code == 202, approved.text
 

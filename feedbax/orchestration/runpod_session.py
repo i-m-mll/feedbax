@@ -51,8 +51,6 @@ class RunPodEnvironment(SessionModel):
     uv_sha256: Digest | None = None
     uv_version: Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$")]
     snapshot: RepoSnapshotRecord
-    feedbax_wheel_sha256: Digest
-    """The release's Feedbax wheel, built from ``snapshot``'s commit, which a venue installs beside a project."""
     backend: Literal["cpu", "gpu"]
     groups: tuple[DependencyName, ...] = ()
     extras: tuple[DependencyName, ...] = ()
@@ -86,19 +84,6 @@ class RunPodEnvironment(SessionModel):
         return worker_environment(self.backend, floating_point_bits=64 if self.enable_x64 else 32)
 
 
-def _checked_wheel(wheel: Path, digest: str) -> Path:
-    """The release's Feedbax wheel, alone in its directory, which is copied whole to a venue."""
-    wheel = wheel.resolve(strict=True)
-    if not re.fullmatch(r"feedbax-[^/]+\.whl", wheel.name) or not wheel.is_file():
-        raise SessionError("RunPod requires the release's Feedbax wheel file.")
-    if [entry.name for entry in wheel.parent.iterdir()] != [wheel.name]:
-        raise SessionError("The release's Feedbax wheel must be alone in its folder.")
-    with wheel.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-            raise SessionError("The release's Feedbax wheel differs from the authorized SHA-256.")
-    return wheel
-
-
 @dataclass(frozen=True)
 class _Layout:
     root: PurePosixPath
@@ -122,7 +107,7 @@ class RunPodSessionProvider:
     def __init__(
         self, acquisition: RunPodAcquisition, environment: RunPodEnvironment,
         snapshot: SealedRepoSnapshot, *,
-        feedbax_wheel: Path | None = None, lock_uv: Path | None = None,
+        lock_uv: Path | None = None,
         rsync_executable: str = "rsync", install_timeout: Positive = 300,
     ):
         if snapshot.record != environment.snapshot:
@@ -130,10 +115,7 @@ class RunPodSessionProvider:
         if type(install_timeout) is not int or install_timeout <= 0:
             raise ValueError("RunPod environment installation timeout must be positive.")
         self._lock_uv = lock_uv
-        """This Mac's uv, which checks a project's lock and builds its wheel before it is sealed."""
-        self._feedbax_wheel: Path | None = None
-        if feedbax_wheel is not None:
-            self._feedbax_wheel = _checked_wheel(feedbax_wheel, environment.feedbax_wheel_sha256)
+        """This Mac's uv, which checks a project's lock and builds its wheels before it is sealed."""
         cutoff = acquisition.running_cutoff
         self._native_cutoff = cutoff if isinstance(cutoff, NativeRunPodCutoff) else None
         if self._native_cutoff is not None and (
@@ -177,27 +159,21 @@ class RunPodSessionProvider:
     def seal_project(self, root: Path) -> ProjectLock:
         if self._lock_uv is None:
             raise SessionError("This RunPod venue has no uv on This Mac to seal a project.")
-        self._wheel()
         return seal_project_lock(root, private_directory(self._project_cache), uv=self._lock_uv)
 
     def _sync(self, project: ProjectLock | None) -> dict[str, object]:
-        """What the venue ships and syncs: the project's lock and wheel, or this venue's own Feedbax."""
+        """What the venue ships and syncs: the project's lock and wheels, or this venue's own Feedbax."""
         if project is None:
             options = [option for group in self.environment.groups for option in ("--group", group)]
             options += [option for extra in self.environment.extras for option in ("--extra", extra)]
             record = self.environment.snapshot
             return {"directory": ".", "sync_options": options, "feedbax": record.commit,
                     "content_sha256": record.content_sha256, "file_count": record.file_count}
-        return {"directory": project.project_dir,
-                "sync_options": ["--group", REMOTE_GROUP, "--no-install-project", "--no-install-package", "feedbax"],
-                "feedbax": project.feedbax, "content_sha256": project.snapshot.content_sha256,
-                "file_count": project.snapshot.file_count,
-                "feedbax_wheel": {"filename": self._wheel().name, "sha256": self.environment.feedbax_wheel_sha256}}
-
-    def _wheel(self) -> Path:
-        if self._feedbax_wheel is None:
-            raise SessionError("This RunPod venue has no Feedbax wheel to install beside a project.")
-        return self._feedbax_wheel
+        options = ["--group", REMOTE_GROUP, "--no-install-project"]
+        if project.feedbax is not None:
+            options += ["--no-install-package", "feedbax"]
+        return {"directory": project.project_dir, "sync_options": options, "feedbax": project.feedbax,
+                "content_sha256": project.snapshot.content_sha256, "file_count": project.snapshot.file_count}
 
     def inventory(self) -> tuple[ProviderResource, ...]:
         return tuple(self.acquisition.inventory())
@@ -326,8 +302,6 @@ class RunPodSessionProvider:
                 )
                 verify_repo_snapshot(local, content_sha256=record.content_sha256, file_count=record.file_count)
                 self._send(connection, local, layout.root / "incoming", remaining)
-                if project is not None:
-                    self._send(connection, self._wheel().parent, layout.root / runpod_bootstrap.FEEDBAX_WHEEL, remaining)
             opening("installing")
             install_seconds = remaining()
             probe = self._call(replace(connection, timeout_seconds=install_seconds), layout, "install", {
