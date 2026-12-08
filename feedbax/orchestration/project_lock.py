@@ -13,6 +13,7 @@ import zipfile
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from feedbax.contracts.base import StrictModel
+from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.orchestration.repo_snapshot import (
     RepoSnapshotError, RepoSnapshotRecord, RepoSnapshotSourceFault, repo_snapshot_path, seal_tracked_files,
     tracked_object_ids, verify_repo_snapshot,
@@ -161,7 +162,7 @@ def _require_tracked_members(wheel: Path, top: Path) -> None:
 def _cached(cache: Path, parent: Path) -> RepoSnapshotRecord | None:
     """The record of the sealed tree in ``cache``, while that tree is intact."""
     try:
-        record = RepoSnapshotRecord.model_validate_json(cache.read_bytes())
+        record = strict_model_validate_json(RepoSnapshotRecord, cache.read_bytes())
         verify_repo_snapshot(
             repo_snapshot_path(parent, "project", record.content_sha256),
             content_sha256=record.content_sha256, file_count=record.file_count,
