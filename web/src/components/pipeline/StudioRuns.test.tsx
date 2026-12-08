@@ -225,6 +225,18 @@ it("draws a running Evaluate's share done and a starting one's wait for memory i
   expect(waiting.textContent).toBe(studioRunPhase("waiting_for_memory"));
 });
 
+it("draws a running Analyze's share done and count, and a starting one's wait for memory, in its Progress column", () => {
+  const progress = { fraction: 0.5, completed: 1, total: 2 };
+  showRuns({ ...train, kind: "analyze", runs: [
+    { ...train.runs[0], status: "running", state: "running", progress, runningSinceMs: 0 },
+    { ...train.runs[0], id: "waiting", status: "starting", state: "starting", phase: "waiting_for_memory" },
+  ] });
+  const [running, waiting] = [...screen.getByRole("table", { name: "Runs" }).querySelectorAll("[data-run]")] as HTMLElement[];
+  expect(within(running).getByRole("progressbar").getAttribute("value")).toBe("0.5");
+  expect(within(running).getByText("1 / 2")).toBeDefined();
+  expect(within(waiting).getByText(studioRunPhase("waiting_for_memory")!)).toBeDefined();
+});
+
 it("draws a running run's share done, count and time left, and a stopped run's share without times", () => {
   const progress = { fraction: 0.25, completed: 50, total: 200, remaining_seconds: 90 };
   showRuns({ ...train, runs: [

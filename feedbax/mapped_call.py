@@ -13,6 +13,10 @@ written into the product's arrays as it finishes.
 A declared reduction runs once, in its own call, on the whole product of one output, so it gives the same result
 however the call was blocked.
 
+A call may declare outputs that its `Stream` consumes block by block, in the order blocks run, in place of keeping
+them in the product: the product holds only the other outputs, and a streamed output adds one block's bytes, never the
+whole call's.
+
 A call whose function reports its loop's iterations through `feedbax.progress.step` declares them as `steps`; each
 block's iterations then move the fraction done within that block.
 
@@ -20,7 +24,7 @@ Nothing compiles until a call needs its prediction or runs, so a call can be low
 (`Prepared.blocks`) to record its programs without compiling them.
 
 Bytes a call adds: on a CPU, where the product shares memory with the call, a blocked call adds the whole product and
-one block's arguments, outputs and temporaries; an unblocked call's outputs are the product. On another device the
+one block's arguments, outputs and temporaries; an unblocked call's kept outputs are the product. On another device the
 product is in host memory and only the call is counted.
 """
 
@@ -60,6 +64,16 @@ class Reduction:
 
 
 @dataclass(frozen=True)
+class Stream:
+    """Outputs that `consume` receives as each block finishes, with the block's real elements of each dimension and
+    those outputs' values for them, and that the product does not keep. An output is passed once for each block of
+    the dimensions it carries, with every other streamed output passed for the same block."""
+
+    outputs: frozenset[str]
+    consume: Callable[[Mapping[str, range], Mapping[str, Any]], None]
+
+
+@dataclass(frozen=True)
 class MappedCall:
     """`fn` maps one element's inputs to named outputs; it reduces over no dimension that may be blocked.
 
@@ -67,7 +81,7 @@ class MappedCall:
     of inputs and outputs. `blocking` names the dimensions that may be split, first split first; the others are never
     split. `carries` names the dimensions each output varies along; an output absent from it carries every dimension,
     and one that carries fewer is returned once along the others. `steps` is the number of loop iterations each call
-    reports through `feedbax.progress.step`.
+    reports through `feedbax.progress.step`. `stream` names the outputs consumed per block and not kept.
     """
 
     fn: Callable[[Any], Mapping[str, Any]]
@@ -77,6 +91,7 @@ class MappedCall:
     carries: Mapping[str, frozenset[str]] = field(default_factory=dict)
     reductions: Mapping[str, Reduction] = field(default_factory=dict)
     steps: int = 0
+    stream: Stream | None = None
 
 
 @dataclass(frozen=True)
@@ -94,7 +109,7 @@ class Block:
 
 @dataclass(frozen=True)
 class Ran:
-    """The product, the reductions' results, the elements per block of each dimension, and the bytes the call was
+    """The product of the kept outputs, the reductions' results, the elements per block of each dimension, and the bytes the call was
     predicted to add against the rise it made in the process's peak (resident memory, or the device's peak in use)."""
 
     outputs: Mapping[str, Any]
@@ -136,11 +151,79 @@ def stack(elements: Sequence[Any], dim: str) -> Any:
     for column in zip(*(leaves for leaves, _ in flats)):
         first = column[0]
         arrays = [_array(leaf) for leaf in column]
-        if all(array is arrays[0] or np.array_equal(array, arrays[0]) for array in arrays[1:]):
+        if all(array is arrays[0] or np.array_equal(_raw(array), _raw(arrays[0])) for array in arrays[1:]):
             leaves.append(first)
+        elif _is_key(arrays[0]):
+            leaves.append(Along(jax.numpy.stack(arrays), (dim, *_dims(first))))
         else:
             leaves.append(Along(np.stack([np.asarray(array) for array in arrays]), (dim, *_dims(first))))
     return structure.unflatten(leaves)
+
+
+def _is_key(value: Any) -> bool:
+    import jax
+
+    return jax.dtypes.issubdtype(getattr(value, "dtype", None), jax.dtypes.prng_key)
+
+
+def _raw(value: Any) -> Any:
+    """An array's values, a key array's as its key data."""
+    import jax
+    import numpy as np
+
+    return np.asarray(jax.random.key_data(value)) if _is_key(value) else np.asarray(value)
+
+
+def stack_calls(calls: Sequence[MappedCall], dim: str) -> MappedCall:
+    """One call over a new leading dimension `dim`, one element per call, blocked after the calls' own dimensions.
+
+    The calls must differ only in their inputs: the first call's function serves every element, so the second's is
+    traced and refused if its program or the arrays it closes over differ. Every output carries `dim`, and a stream
+    passes each element's values to its own call's stream.
+    """
+    first = calls[0]
+    if len(calls) > 1 and not _same_function(first, calls[1]):
+        raise ValueError("Stacked calls differ in more than their inputs: a call's function closes over its arrays")
+    for other in calls[1:]:
+        if (other.dimensions, other.blocking, other.carries, other.steps) != (
+                first.dimensions, first.blocking, first.carries, first.steps) \
+                or other.reductions.keys() != first.reductions.keys() \
+                or (other.stream is None) != (first.stream is None) \
+                or (other.stream is not None and other.stream.outputs != first.stream.outputs):
+            raise ValueError("Stacked calls must declare the same dimensions, outputs and reductions")
+    stream = None
+    if first.stream is not None:
+        streams = [call.stream for call in calls]
+
+        def consume(elements: Mapping[str, range], values: Mapping[str, Any]) -> None:
+            import jax
+
+            rest = {name: elements for name, elements in elements.items() if name != dim}
+            start = elements[dim].start
+            for element in elements[dim]:
+                streams[element].consume(rest, jax.tree.map(lambda value: value[element - start], values))
+
+        stream = Stream(first.stream.outputs, consume)
+    return MappedCall(
+        fn=first.fn, inputs=stack([call.inputs for call in calls], dim), dimensions=(dim, *first.dimensions),
+        blocking=(*first.blocking, dim), carries={name: dims | {dim} for name, dims in first.carries.items()},
+        reductions=first.reductions, steps=first.steps, stream=stream,
+    )
+
+
+def _same_function(first: MappedCall, second: MappedCall) -> bool:
+    import jax
+    import numpy as np
+
+    def traced(call: MappedCall):
+        leaves, structure = jax.tree.flatten(call.inputs, is_leaf=_is_along)
+        specs = [jax.ShapeDtypeStruct(_array(leaf).shape[len(_dims(leaf)):], _array(leaf).dtype) for leaf in leaves]
+        return jax.make_jaxpr(lambda *values: call.fn(structure.unflatten(values)))(*specs)
+
+    one, two = traced(first), traced(second)
+    return str(one.jaxpr) == str(two.jaxpr) and len(one.consts) == len(two.consts) and all(
+        np.shape(a) == np.shape(b) and np.array_equal(_raw(a), _raw(b)) for a, b in zip(one.consts, two.consts)
+    )
 
 
 def prepare(call: MappedCall, *, compile: Compile | None = None) -> Prepared:
@@ -186,7 +269,8 @@ class Prepared:
             name: tuple(dim for dim in call.dimensions if dim in call.carries.get(name, call.dimensions))
             for name in self.outputs
         }
-        _check(call, self.outputs, self.carries)
+        self._streamed = call.stream.outputs if call.stream is not None else frozenset()
+        _check(call, self.outputs, self.carries, self._streamed)
         mapped = self._element
         for dim in reversed(call.dimensions):
             mapped = jax.vmap(
@@ -198,13 +282,16 @@ class Prepared:
         self._programs: dict[tuple[int, ...], _Program] = {}
         self.cpu = jax.default_backend() == "cpu"
         self._product = self.lowered(self.sizes).out_info
+        self.kept = tuple(name for name in self.outputs if name not in self._streamed)
         self.reductions = {
             name: jax.jit(_reduction(reduction, self.carries[reduction.output])).lower(self._product[reduction.output])
             for name, reduction in call.reductions.items()
         }
         """Each reduction's program, lowered for the whole product of its output."""
         self._compiled_reductions: dict[str, _Program] = {}
-        self.product_bytes = sum(spec.size * spec.dtype.itemsize for spec in jax.tree.leaves(self._product))
+        self.product_bytes = sum(
+            spec.size * spec.dtype.itemsize for name in self.kept for spec in jax.tree.leaves(self._product[name])
+        )
 
     @property
     def need(self) -> int:
@@ -272,9 +359,14 @@ class Prepared:
                 raw = jax.block_until_ready(program.compiled(*self._arrays))
             if observe is not None:
                 observe(Block(self._elements({}), program.lowered, self._arrays, raw))
-            outputs = jax.tree.map(np.asarray, raw)
+            self._consume({}, raw)
+            outputs = {name: jax.tree.map(np.asarray, raw[name]) for name in self.kept}
+            del raw
         else:
-            outputs = jax.tree.map(lambda spec: np.empty(spec.shape, spec.dtype), self._product)
+            outputs = {
+                name: jax.tree.map(lambda spec: np.empty(spec.shape, spec.dtype), self._product[name])
+                for name in self.kept
+            }
             if not self._walk(split, sizes, program, outputs, {}, 1, observe, stopped):
                 return Stopped()
         reductions = {
@@ -404,16 +496,37 @@ class Prepared:
         raw = jax.block_until_ready(program.compiled(*operands))
         if observe is not None:
             observe(Block(self._elements(chosen), program.lowered, operands, raw))
-        for name, carried in self.carries.items():
-            if any(elements.start != 0 for dim, elements in chosen.items() if dim not in carried):
+        self._consume(chosen, raw)
+        for name in self.kept:
+            carried = self.carries[name]
+            if not self._first(chosen, carried):
                 continue
             into = tuple(slice(chosen[dim].start, chosen[dim].stop) if dim in chosen else slice(None) for dim in carried)
-            take = tuple(slice(0, len(chosen[dim])) if dim in chosen else slice(None) for dim in carried)
+            take = _take(chosen, carried)
 
             def write(product, block, into=into, take=take):
                 product[into] = np.asarray(block)[take]
 
             jax.tree.map(write, outputs[name], raw[name])
+
+    @staticmethod
+    def _first(chosen: Mapping[str, range], carried: tuple[str, ...]) -> bool:
+        """Whether this block is the first along every split dimension an output does not carry."""
+        return all(elements.start == 0 for dim, elements in chosen.items() if dim not in carried)
+
+    def _consume(self, chosen: Mapping[str, range], raw: Mapping[str, Any]) -> None:
+        import jax
+        import numpy as np
+
+        stream = self.call.stream
+        if stream is None:
+            return
+        names = [name for name in sorted(stream.outputs) if self._first(chosen, self.carries[name])]
+        if names:
+            stream.consume(self._elements(chosen), {
+                name: jax.tree.map(lambda block, take=_take(chosen, self.carries[name]): np.asarray(block)[take], raw[name])
+                for name in names
+            })
 
 
 class Admission:
@@ -479,12 +592,21 @@ def _sizes(call: MappedCall, arrays: Sequence[Any], dims: Sequence[tuple[str, ..
     return {dim: sizes[dim] for dim in call.dimensions}
 
 
-def _check(call: MappedCall, outputs: Sequence[str], carries: Mapping[str, tuple[str, ...]]) -> None:
-    if unknown := set(call.carries) - set(outputs):
+def _check(
+    call: MappedCall, outputs: Sequence[str], carries: Mapping[str, tuple[str, ...]], streamed: frozenset[str],
+) -> None:
+    if unknown := (set(call.carries) | streamed) - set(outputs):
         raise ValueError(f"No output is named {sorted(unknown)}")
     for name, reduction in call.reductions.items():
         if reduction.output not in carries or reduction.over not in carries[reduction.output]:
             raise ValueError(f"Reduction {name!r} is over a dimension its output does not carry")
+        if reduction.output in streamed:
+            raise ValueError(f"Reduction {name!r} is over a streamed output")
+
+
+def _take(chosen: Mapping[str, range], carried: tuple[str, ...]) -> tuple[slice, ...]:
+    """The real elements of a block's output, without its padding."""
+    return tuple(slice(0, len(chosen[dim])) if dim in chosen else slice(None) for dim in carried)
 
 
 def _reduction(reduction: Reduction, carried: tuple[str, ...]) -> Callable[[Any], Any]:
@@ -523,6 +645,6 @@ def _enter(name: str) -> None:
 
 
 __all__ = [
-    "Admission", "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Refused", "Stopped", "prepare", "run",
-    "run_admitted", "stack",
+    "Admission", "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Refused", "Stopped",
+    "Stream", "prepare", "run", "run_admitted", "stack", "stack_calls",
 ]

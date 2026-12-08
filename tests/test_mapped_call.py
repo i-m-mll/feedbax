@@ -12,7 +12,9 @@ import pytest
 
 from feedbax.host.delivery import Delivery, delivering
 from tests.support.hang import HANG_SECONDS
-from feedbax.mapped_call import Along, DoesNotFit, MappedCall, Ran, Reduction, prepare, run, stack
+from dataclasses import replace
+
+from feedbax.mapped_call import Along, DoesNotFit, MappedCall, Ran, Reduction, Stream, prepare, run, stack
 
 REPLICATES, TRIALS, WIDTH, STEPS = 5, 13, 8, 6
 
@@ -89,6 +91,28 @@ def test_the_product_is_the_same_unblocked_and_blocked_along_either_dimension_or
     assert by_both.block == {"replicates": 2, "trials": 2}
     for blocked in (by_trials, by_replicates, by_both):
         assert _bytes(blocked) == _bytes(whole)
+
+
+def test_a_streamed_output_is_consumed_block_by_block_and_held_by_neither_product_nor_prediction():
+    whole = _ran(_call(), 2**40)
+    received = np.full_like(whole.outputs["states"], np.nan)
+    blocks = []
+
+    def consume(elements, values):
+        blocks.append(elements)
+        received[elements["replicates"].start:elements["replicates"].stop,
+                 elements["trials"].start:elements["trials"].stop] = values["states"]
+
+    streamed = replace(_call(), stream=Stream(frozenset({"states"}), consume))
+    kept, prepared = prepare(_call()), prepare(streamed)
+    assert prepared.product_bytes == kept.product_bytes - whole.outputs["states"].nbytes
+    least = _least(prepared)
+    assert least < _least(kept)
+    result = prepared.run(least)
+    assert isinstance(result, Ran) and result.block == {"replicates": 2, "trials": 2}
+    assert "states" not in result.outputs and len(blocks) == 3 * 7
+    np.testing.assert_array_equal(received, whole.outputs["states"])
+    assert _bytes(result) == {name: value for name, value in _bytes(whole).items() if name != "states"}
 
 
 def test_the_first_dimension_in_the_order_is_halved_through_before_the_second():

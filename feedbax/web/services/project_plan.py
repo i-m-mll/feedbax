@@ -43,6 +43,7 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.operation import DatasetPort
 from feedbax.contracts.intent_diff import first_request_change
 from feedbax.contracts.jobs import (
+    JobProgress,
     StudioActivityJob,
     StudioBoundBestSubject,
     StudioJobSubmission,
@@ -321,12 +322,35 @@ class ProjectPlanRead:
                 reason = None if row_problems or row.problems else "No request could be planned."
                 yield PlanStatusRow(row.key, label, JobStatus.CANNOT_RUN, reason)
 
-    def latest_attempt(self, key: RunKey) -> PlanJobAttempt | None:
-        """The run's latest attempt, of its Train or Evaluate request or of its Analyze request."""
-        attempts = self.attempts_by_run.get(key)
+    def latest_attempt(self, key: RunKey | ElementKey) -> PlanJobAttempt | None:
+        """The latest attempt of a run's Train or Evaluate request, or of a Report, Synthesize or Analyze element's."""
+        attempts = self.attempts_by_run.get(key) if isinstance(key, RunKey) else None
         if not attempts and (node := self.settled.plan.light_requests.get(key)) is not None:
             attempts = self.jobs.by_request.get(node.request_id)
         return attempts[-1] if attempts else None
+
+    def live(self, key: RunKey) -> tuple[str | None, JobProgress | None, int | None]:
+        """The phase, progress and running start of the run's live work. An Analyze run's is that of its requests:
+        one request's own, or of several, the share of requests done with each running one's share counted in."""
+        row = self.settled.plan.row(key)
+        if not isinstance(row, PlannedAnalyzeRun):
+            latest = self.latest_attempt(key)
+            return (latest.phase, latest.progress, latest.running_since_ms) if latest is not None else (None, None, None)
+        latest = {element: self.latest_attempt(element) for element in row.elements}
+        live = [attempt for attempt in latest.values() if attempt is not None and attempt.status in _LIVE_ANALYSIS]
+        if not live:
+            return None, None, None
+        started = [attempt.running_since_ms for attempt in live if attempt.running_since_ms is not None]
+        since = min(started) if started else None
+        if len(latest) == 1:
+            return live[0].phase, live[0].progress, since
+        done = sum(
+            (observed := self.light.get(element)) is not None and observed.status is JobStatus.SUCCEEDED
+            for element in latest
+        )
+        running = sum(attempt.progress.fraction for attempt in live if attempt.progress is not None)
+        progress = JobProgress(fraction=(done + running) / len(latest), completed=done, total=len(latest))
+        return live[0].phase, progress, since
 
     def live_target(self, key: RunKey, status: PlanStatusRow) -> TargetId | None:
         if status.on_run != "live":
@@ -445,15 +469,13 @@ class ProjectPlanRead:
         def row_results(row: StudioPlanMapRow) -> StudioProjectWindowMapRow:
             key = RunKey(row.key.variant, row.key.step, row.key.row)
             status, light, opening = statuses[key], self.light.get(key), self.openings.get(key)
-            latest = self.latest_attempt(key)
+            phase, progress, since = self.live(key)
             return _with_results(
                 StudioProjectWindowMapRow, row,
                 status=status.status, on_run=status.on_run, reason=status.reason,
                 live_target=self.live_target(key, status),
                 opening_step=opening.opening_step if opening is not None else None,
-                phase=latest.phase if latest is not None else None,
-                progress=latest.progress if latest is not None else None,
-                running_since_ms=latest.running_since_ms if latest is not None else None,
+                phase=phase, progress=progress, running_since_ms=since,
                 collection_progress=next((
                     attempt.collection_progress for attempt in reversed(self.attempts_by_run.get(key, ()))
                     if attempt.status == JobStatus.COLLECTING
@@ -610,6 +632,7 @@ def plan_step_structure(
 
 
 _HEADER_ONLY = frozenset({"variants", "regroup_refused"})
+_LIVE_ANALYSIS = frozenset({JobStatus.STARTING, JobStatus.RUNNING})
 
 
 def joined_structure(

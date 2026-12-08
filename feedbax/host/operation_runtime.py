@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -18,6 +18,12 @@ from feedbax.contracts.objective_document import ObjectiveDocument
 from feedbax.contracts.retained_state import STATE_FIELD, state_field_components
 from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.dataset import Dataset, Variable
+from feedbax.analysis.operations import DatasetCall
+from feedbax.host import progress
+from feedbax.host.delivery import current_delivery
+from feedbax.host.io import append
+from feedbax.host.memory import Refused, Stopped
+from feedbax.mapped_call import Admission, Ran, prepare, stack_calls
 from feedbax.analysis.operation_inputs import (
     OperationParametersInvalid,
     dataset_port,
@@ -35,6 +41,7 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
     from feedbax.analysis.operations import RegisteredOperation
+    from feedbax.mapped_call import MappedCall
     from feedbax.contracts.effective_success import Bindings
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.application.bundle import ApplicationRegistryBundle
@@ -61,6 +68,21 @@ def _check_members(role: str, source: Dataset, ids: tuple[str, ...]) -> None:
         raise ValueError(f"The members of input {role!r} differ from the sampled Task")
 
 
+class OperationStopped(Exception):
+    """The job was asked to stop while an operation's call waited for memory."""
+
+
+class OperationRefused(Exception):
+    """An operation's call needs more memory than runs may use."""
+
+    def __init__(self, refused: Refused) -> None:
+        super().__init__(refused.error()["message"])
+        self.refused = refused
+
+
+REPLICATE = "replicate"
+
+
 def run_operation(
     operation: ResolvedDeclaration[RegisteredOperation],
     parameters: BaseModel,
@@ -69,7 +91,13 @@ def run_operation(
     *,
     registry: ApplicationRegistryBundle,
     artifacts: ImmutableArtifactBlobProvider,
+    admission: Admission | None = None,
 ) -> Dataset:
+    """Run an operation on every replicate of its inputs.
+
+    An operation that returns a Dataset runs once per replicate, counted. One that returns a `DatasetCall` runs as
+    one mapped call over every replicate, in the blocks `admission`'s memory allows, which reports its own progress.
+    """
     definition = operation.value.definition
     if numerical := definition.numerical:
         import jax
@@ -176,7 +204,7 @@ def run_operation(
     ((output_role, output),) = definition.outputs.items()
     choices = parameters.model_dump(mode="json", by_alias=True) if operation.value.setting_paths else {}
 
-    def execute(inputs) -> Dataset:
+    def begin(inputs) -> tuple[Dataset | DatasetCall, Callable[[Dataset], Dataset]]:
         ports = {}
         for name, value in inputs.items():
             if isinstance(value, Dataset):
@@ -189,7 +217,7 @@ def run_operation(
         fitted = operation.value.resolve_output(ports, parameters)
         if isinstance(fitted, tuple):
             raise OperationParametersInvalid(fitted)
-        sampled = None
+        sampled = seed = None
         if prepared is not None:
             role = prepared[0]
             task_port = definition.inputs[role]
@@ -204,9 +232,13 @@ def run_operation(
             assert pair is not None
             if pair.retained_state.opaque_owners:
                 raise ValueError("The Model has a state without a declared layout.")
-        result = operation.defining_object(params=parameters, **inputs)
-        if not isinstance(result, Dataset):
-            raise TypeError(f"Operation {definition.key!r} returned a value that is not a Dataset")
+        returned = operation.defining_object(params=parameters, **inputs)
+        expected = DatasetCall if operation.value.returns_call else Dataset
+        if not isinstance(returned, expected):
+            raise TypeError(f"Operation {definition.key!r} returned a value that is not a {expected.__name__}")
+        return returned, lambda result: finish(result, inputs, sampled, fitted, seed)
+
+    def finish(result: Dataset, inputs, sampled, fitted, seed) -> Dataset:
         if output.member_dimension is not None:
             assert sampled is not None and pair is not None
             import numpy as np
@@ -245,10 +277,7 @@ def run_operation(
                         raise ValueError(f"Operation output field {name!r} does not match its resolved values")
         return result
 
-    if ids is None:
-        return execute(arguments)
-    results = []
-    for position, key in enumerate(ids):
+    def replicate(position: int, key: str) -> dict:
         inputs = dict(arguments)
         for role, positions in mapped.items():
             dataset = select_replicate(datasets[role], positions[key])
@@ -261,5 +290,54 @@ def run_operation(
             inputs[model_role] = graph
             if pair is not None and prepared is not None and prepared[1] is PreparedTrialExecution:
                 inputs[prepared[0]] = replace(pair, executable=replace(pair.executable, graph=graph))
-        results.append(execute(inputs))
+        return inputs
+
+    if operation.value.returns_call:
+        begun = [begin(arguments)] if ids is None else [begin(replicate(*item)) for item in enumerate(ids)]
+        calls = [call for call, _ in begun]
+        assert all(isinstance(call, DatasetCall) for call in calls)
+        results = _run_calls(calls, admission or Admission())  # type: ignore[arg-type]
+        finished = [complete(result) for (_, complete), result in zip(begun, results, strict=True)]
+        return finished[0] if ids is None else stack_replicates(ids, finished)
+    if ids is None:
+        returned, complete = begin(arguments)
+        assert isinstance(returned, Dataset)
+        return complete(returned)
+    results = []
+    for position, key in progress.track(tuple(enumerate(ids))):
+        returned, complete = begin(replicate(position, key))
+        assert isinstance(returned, Dataset)
+        results.append(complete(returned))
     return stack_replicates(ids, results)
+
+
+def _run_calls(calls: list[DatasetCall], admission: Admission) -> list[Dataset]:
+    """Run the replicates' calls as one call over the replicates, and finish each replicate's Dataset."""
+    call: MappedCall = calls[0].call if len(calls) == 1 else stack_calls([each.call for each in calls], REPLICATE)
+    ran = admission.run(prepare(call))
+    if isinstance(ran, Refused):
+        raise OperationRefused(ran)
+    if isinstance(ran, Stopped):
+        raise OperationStopped()
+    assert isinstance(ran, Ran)
+    try:
+        log = current_delivery().event_log
+    except KeyError:
+        pass
+    else:
+        append(log, "memory_use", {"predicted": ran.predicted, "measured": ran.measured})
+    if len(calls) == 1:
+        return [calls[0].finish(ran.outputs, ran.reductions)]
+    return [
+        each.finish(
+            {name: _element(value, index) for name, value in ran.outputs.items()},
+            {name: _element(value, index) for name, value in ran.reductions.items()},
+        )
+        for index, each in enumerate(calls)
+    ]
+
+
+def _element(tree, index: int):
+    import jax
+
+    return jax.tree.map(lambda value: value[index], tree)

@@ -4,6 +4,7 @@ import jax
 import numpy as np
 import pytest
 
+from feedbax.analysis.operations import computed
 from feedbax.analysis.linear_dataset import linearization_dataset
 from feedbax.analysis.operation_inputs import sample_operation_task
 from feedbax.application.composition import load_application
@@ -97,9 +98,9 @@ _LEADER = semantic_key("model", "state", ("leader",), "vector")
 def test_holding_a_state_solves_only_the_remaining_residual():
     with jax.enable_x64(True):
         pair = _pair()
-        roots = fixed_points(pair.executable.graph, sample_operation_task(pair, seed=0), FixedPointParameters(
+        roots = computed(fixed_points(pair.executable.graph, sample_operation_task(pair, seed=0), FixedPointParameters(
             held_states=(_LEADER,), max_updates=1200, loss_tolerance=1e-12,
-        ))
+        )))
     assert roots.data("accepted").item()
     row = dict(zip(roots.data(STATE_FIELD), roots.data("fixed_points")[0, 0], strict=True))
     assert row[_LEADER] == 2
@@ -110,7 +111,7 @@ def test_spectrum_linearizes_each_finite_root_and_selects_the_principal_block():
     with jax.enable_x64(True):
         pair = _pair(task=_validation_task())
         sampled = sample_operation_task(pair, seed=0)
-        roots = fixed_points(pair.executable.graph, sampled, FixedPointParameters(max_updates=1800))
+        roots = computed(fixed_points(pair.executable.graph, sampled, FixedPointParameters(max_updates=1800)))
         settings = LinearizeFixedPointsParameters(
             inputs=(_port("inputs", "force", "input"),),
             outputs=(_port("outputs", "leader-state", "output"),),
@@ -175,11 +176,11 @@ def _validation_task():
 def test_linearization_and_induced_gain_keep_each_validation_member():
     with jax.enable_x64(True):
         pair = _pair(task=_validation_task())
-        transitions = linearize(pair.executable.graph, sample_operation_task(pair), LinearizeParameters(
+        transitions = computed(linearize(pair.executable.graph, sample_operation_task(pair), LinearizeParameters(
             inputs=(_port("inputs", "force", "input"),),
             outputs=(_port("outputs", "leader-state", "output"),),
             about=0,
-        ))
+        )))
         gains = induced_gain(transitions, InducedGainParameters())
     np.testing.assert_allclose(transitions.data("nominal_output")[:, 0, 0], [2.1, 2.5, 3.1], atol=1e-9, rtol=0)
     np.testing.assert_allclose(transitions.data("D"), np.ones((3, 1, 1, 1)), atol=1e-9, rtol=0)
@@ -390,13 +391,13 @@ def test_plan_exposes_state_components_and_refuses_unknown_spectrum_settings():
 
     with jax.enable_x64(True):
         pair = _pair(model=model)
-        roots = fixed_points(pair.executable.graph, sample_operation_task(pair, seed=0), FixedPointParameters(
+        roots = computed(fixed_points(pair.executable.graph, sample_operation_task(pair, seed=0), FixedPointParameters(
             held_states=(_LEADER,), max_updates=1,
-        ))
-        transition = linearize(pair.executable.graph, sample_operation_task(pair), LinearizeParameters(
+        )))
+        transition = computed(linearize(pair.executable.graph, sample_operation_task(pair), LinearizeParameters(
             inputs=(_port("inputs", "force", "input"),),
             outputs=(_port("outputs", "leader-state", "output"),),
-        ))
+        )))
     for product in (roots, transition):
         assert product.data(STATE_FIELD).tolist() == [_FOLLOWER, _FOLLOWER, _LEADER]
         assert "state_layout" not in product.descriptor.attrs

@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 import equinox as eqx
 from equinox.nn import State
 from functools import cache, partial
-from itertools import batched, chain
 from math import prod
 from typing import Literal
 
@@ -29,6 +28,7 @@ from feedbax.contracts.model_address import (
 )
 from feedbax.contracts.model_values import SignalLeafPath
 from feedbax.execution.trial_execution import sample_evaluation_trials, sample_trial, trial_model_key
+from feedbax.mapped_call import Along, DoesNotFit, MappedCall, Stopped, Stream, prepare
 from feedbax.execution.trial_resolution import PreparedTrialExecution
 from feedbax.objectives.document import ObjectiveExecutor
 from feedbax.runtime._signal_schedule import ScopedPort, SignalSchedule, SignalScheduleError, resolve_signal_schedule
@@ -69,9 +69,6 @@ class Linearization:
 
 type LinearOutput = ModelAddress | Literal["objective"]
 LinearNoise = Literal["off", "realised"]
-
-_TRAJECTORY_MEMORY_BOUND = 96 * 2**20
-_MAX_TRAJECTORY_CHUNK = 8
 
 
 @dataclass(frozen=True)
@@ -206,73 +203,87 @@ def _probe_agrees(probe, constant, gradient, value, slope, change):
     )
 
 
-def _step_quadratic(score: Callable[..., jax.Array]):
-    """Build reusable probes for a chunk of stage-separable quadratics."""
-    scalar_and_gradient = jax.value_and_grad(score)
-    gradient_at = jax.grad(score)
+def _sample_directions(shape, dtype):
+    """The unit seeds and three random probes of a quadratic over values of `shape` (steps, width)."""
+    width = shape[1]
+    basis = jnp.eye(width, dtype=dtype)
+    seeds = jnp.broadcast_to(basis[:, None, :], (width, *shape))
+    key = jax.random.key(0)
+    probes = jnp.stack([jax.random.normal(jax.random.fold_in(key, index), shape, dtype=dtype) for index in range(3)])
+    return basis, seeds, probes
 
-    def direction_at(base, direction, *args):
-        return jax.jvp(lambda point: gradient_at(point, *args), (base,), (direction,))[1]
 
-    hessian_direction = jax.jit(direction_at)
+class _Quadratics:
+    """Probes of a stage-separable quadratic `score(values, *args)`: `measure` is traceable for one member's values,
+    `judge` reads one member's measurement on the host, and calling it does both for a stack of members."""
 
-    @jax.jit
-    def step_row(base, basis, step, *args):
-        directions = jnp.zeros((len(basis), *base.shape), dtype=base.dtype).at[:, step, :].set(basis)
-        return jax.vmap(lambda direction: direction_at(base, direction, *args))(directions)
+    def __init__(self, score: Callable[..., jax.Array]):
+        self._scalar_and_gradient = jax.value_and_grad(score)
+        gradient_at = jax.grad(score)
 
-    @jax.jit
-    def quadratic_probes(bases, seeds, probes, *member_args):
-        def one(base, *args):
-            constant, gradient = scalar_and_gradient(base, *args)
-            hv = jax.vmap(lambda direction: direction_at(base, direction, *args))(seeds)
-            h = jnp.moveaxis(hv, 0, -1)
-            blocks = (h + h.swapaxes(-1, -2)) / 4
-            values, slopes = jax.vmap(lambda probe: scalar_and_gradient(base + probe, *args))(probes)
-            changes = jnp.einsum("tij,ptj->pti", blocks, probes)
-            return blocks, gradient, constant, values, slopes, changes
-        return jax.vmap(one)(bases, *member_args)
+        def direction_at(base, direction, *args):
+            return jax.jvp(lambda point: gradient_at(point, *args), (base,), (direction,))[1]
 
-    @cache
-    def sample_directions(shape, dtype):
-        width = shape[1]
-        basis = jnp.eye(width, dtype=dtype)
-        seeds = jnp.broadcast_to(basis[:, None, :], (width, *shape))
-        key = jax.random.key(0)
-        probes = jnp.stack([jax.random.normal(jax.random.fold_in(key, index), shape, dtype=dtype) for index in range(3)])
-        return basis, seeds, probes
+        self._direction_at = direction_at
+        self._hessian_direction = jax.jit(direction_at)
 
-    def solve(bases: jax.Array, *member_args, count: int):
-        basis, seeds, probes = sample_directions(bases.shape[1:], bases.dtype)
-        measured = jax.device_get(quadratic_probes(bases, seeds, probes, *member_args))
+        @jax.jit
+        def step_row(base, basis, step, *args):
+            directions = jnp.zeros((len(basis), *base.shape), dtype=base.dtype).at[:, step, :].set(basis)
+            return jax.vmap(lambda direction: direction_at(base, direction, *args))(directions)
+
+        self._step_row = step_row
+        self._measure_all = jax.jit(lambda bases, seeds, probes, *args: jax.vmap(
+            lambda base, *member: self.measure(base, seeds, probes, *member),
+        )(bases, *args))
+        self._directions = cache(_sample_directions)
+
+    def directions(self, shape, dtype):
+        return self._directions(tuple(shape), jnp.dtype(dtype))
+
+    def measure(self, base, seeds, probes, *args):
+        """Blocks, gradient, constant, and each probe's value, slope and predicted change, at one member's `base`."""
+        constant, gradient = self._scalar_and_gradient(base, *args)
+        hv = jax.vmap(lambda direction: self._direction_at(base, direction, *args))(seeds)
+        h = jnp.moveaxis(hv, 0, -1)
+        blocks = (h + h.swapaxes(-1, -2)) / 4
+        values, slopes = jax.vmap(lambda probe: self._scalar_and_gradient(base + probe, *args))(probes)
+        changes = jnp.einsum("tij,ptj->pti", blocks, probes)
+        return blocks, gradient, constant, values, slopes, changes
+
+    def judge(self, measured, base, args) -> _StepQuadratic | Problem:
+        """One member's quadratic from its measurement, or why it is not one."""
+        basis, _, probes = self.directions(base.shape, base.dtype)
+        blocks, gradient, constant, values, slopes, changes = measured
         host_probes = np.asarray(probes)
-        tolerance = 128 * np.finfo(bases.dtype).eps
-        for index in range(count):
-            blocks, gradient, constant, values, slopes, changes = (part[index] for part in measured)
-            failed = next((
-                i for i, (probe, value, slope, change) in enumerate(zip(host_probes, values, slopes, changes, strict=True))
-                if not _probe_agrees(probe, constant, gradient, value, slope, change)
-            ), None)
-            if failed is None:
-                yield _StepQuadratic(blocks, gradient, constant)
-                continue
-            base = bases[index]
-            args = jax.tree.map(lambda value: value[index], member_args)
-            true_change = np.asarray(hessian_direction(base, probes[failed], *args)) / 2
-            if _probe_agrees(host_probes[failed], constant, gradient, values[failed], slopes[failed], true_change):
-                if (pair := _coupled_steps(step_row, basis, base, tolerance, args)) is not None:
-                    first, second = pair
-                    yield Problem(
-                        code=ProblemCode.STRUCTURE, path=("objective",),
-                        reason=f"The Objective couples steps {first} and {second}.",
-                    )
-                    continue
-            yield Problem(
-                code=ProblemCode.STRUCTURE, path=("objective",),
-                reason="The Objective is not a stage-separable quadratic in its signals.",
-            )
+        failed = next((
+            i for i, (probe, value, slope, change) in enumerate(zip(host_probes, values, slopes, changes, strict=True))
+            if not _probe_agrees(probe, constant, gradient, value, slope, change)
+        ), None)
+        if failed is None:
+            return _StepQuadratic(blocks, gradient, constant)
+        true_change = np.asarray(self._hessian_direction(base, probes[failed], *args)) / 2
+        if _probe_agrees(host_probes[failed], constant, gradient, values[failed], slopes[failed], true_change):
+            tolerance = 128 * np.finfo(base.dtype).eps
+            if (pair := _coupled_steps(self._step_row, basis, base, tolerance, args)) is not None:
+                first, second = pair
+                return Problem(
+                    code=ProblemCode.STRUCTURE, path=("objective",),
+                    reason=f"The Objective couples steps {first} and {second}.",
+                )
+        return Problem(
+            code=ProblemCode.STRUCTURE, path=("objective",),
+            reason="The Objective is not a stage-separable quadratic in its signals.",
+        )
 
-    return solve
+    def __call__(self, bases: jax.Array, *member_args, count: int):
+        _, seeds, probes = self.directions(bases.shape[1:], bases.dtype)
+        measured = jax.device_get(self._measure_all(bases, seeds, probes, *member_args))
+        for index in range(count):
+            yield self.judge(
+                tuple(part[index] for part in measured), bases[index],
+                jax.tree.map(lambda value: value[index], member_args),
+            )
 
 
 def _coupled_steps(step_row, basis, base, tolerance, args):
@@ -305,7 +316,7 @@ def quadratic_cost(
         states, commands = values[:, :state_width], values[:-1, state_width:]
         return objective.trial_loss(observe(states, commands), task, key, key)
 
-    quadratic = next(_step_quadratic(score)(base[None], count=1))
+    quadratic = next(_Quadratics(score)(base[None], count=1))
     if isinstance(quadratic, Problem):
         return (quadratic,)
     blocks, gradient = quadratic.blocks, quadratic.gradient
@@ -544,10 +555,14 @@ def linearize(
     The Objective channel measures the quadratic part of the loss change.
     """
     try:
-        return next(linearize_trajectories(
+        trajectories = linearize_trajectories(
             model, (task,), (jax.random.key(0),), inputs=tuple(inputs), outputs=tuple(outputs),
             openings=tuple(openings), about=about,
-        ))
+        )
+        prepared = prepare(trajectories.call())
+        ran = prepared.run(prepared.need)
+        assert not isinstance(ran, DoesNotFit | Stopped)
+        return next(trajectories.results(ran.outputs, range(1)))
     except _Refused as error:
         return (error.problem(),)
     except ModelResetError as error:
@@ -606,103 +621,95 @@ def _objective_variables(
     return frozenset(trace.selector for trace in observations if varies(trace))
 
 
-def _objective_factors(model: PreparedTrialExecution, variables: frozenset[str]):
-    """Compile coverage and quadratic kernels for one prepared trajectory sequence."""
-    objective = model.objective
-    assert objective is not None
-    origins = model.execution.observation_origins
-    order = tuple(trace.selector for trace in model.execution.observations if trace.selector in variables)
-    terms = tuple(objective.report_keys)
+class _ObjectiveFactors:
+    """The Objective's coverage and stage quadratic along one trajectory: `measure` is traceable on one member's
+    observations, and `judge` turns its measurement into the quadratic's square-root weights or a Problem."""
 
-    def bind(observations):
-        return {operand: observations[source] for operand, source in origins}
-
-    def active(observations):
-        return {
-            name: value for name in order
+    def __init__(self, model: PreparedTrialExecution, variables: frozenset[str], observations: Mapping[str, jax.Array]):
+        objective = model.objective
+        assert objective is not None
+        self.objective = objective
+        self._origins = model.execution.observation_origins
+        self._order = tuple(trace.selector for trace in model.execution.observations if trace.selector in variables)
+        self.terms = tuple(objective.report_keys)
+        self.real = tuple(
+            name for name in self._order
             if (value := observations[name]).size and jnp.issubdtype(value.dtype, jnp.floating)
-        }
-
-    def readings_at(flat, observations):
-        real = active(observations)
-        boundaries = tuple(map(int, np.cumsum([prod(value.shape[1:]) for value in real.values()])[:-1]))
-        readings = observations | {
-            name: value.reshape(real[name].shape)
-            for name, value in zip(real, jnp.split(flat, boundaries, axis=1), strict=True)
-        }
-        return bind(readings)
-
-    @jax.jit
-    def coverage(retained, trials, keys):
-        return jax.vmap(lambda values, trial, key: objective.trial_term_coverage(values, trial, key, key))(
-            retained, trials, keys,
         )
+        self.names = tuple(
+            label for name in self.real
+            for label in _channel_coordinates(f"objective:{name}", observations[name].shape[1:])
+        )
+        self._quadratic = _Quadratics(self._score)
+        self._term_quadratic = cache(lambda term: _Quadratics(partial(self._score_term, term)))
+        if self.real:
+            width = sum(prod(observations[name].shape[1:]) for name in self.real)
+            self._directions = self._quadratic.directions((objective.n_steps, width), observations[self.real[0]].dtype)
 
-    def score(flat, observations, trial, key):
-        return objective.trial_loss(readings_at(flat, observations), trial, key, key)
+    def _bind(self, observations):
+        return {operand: observations[source] for operand, source in self._origins}
 
-    quadratic_at = _step_quadratic(score)
+    def _base(self, observations):
+        return jnp.concatenate([observations[name].reshape(self.objective.n_steps, -1) for name in self.real], axis=-1)
 
-    @cache
-    def term_quadratic(term):
-        def score_term(flat, observations, trial, key):
-            return objective.evaluate_trial(readings_at(flat, observations), trial, key, key)[term].value
+    def _readings_at(self, flat, observations):
+        boundaries = tuple(map(int, np.cumsum([prod(observations[name].shape[1:]) for name in self.real])[:-1]))
+        readings = observations | {
+            name: value.reshape(observations[name].shape)
+            for name, value in zip(self.real, jnp.split(flat, boundaries, axis=1), strict=True)
+        }
+        return self._bind(readings)
 
-        return _step_quadratic(score_term)
+    def _score(self, flat, observations, trial, key):
+        return self.objective.trial_loss(self._readings_at(flat, observations), trial, key, key)
 
-    def factors(trials: Trial, observations: dict[str, jax.Array], keys: jax.Array, *, count: int):
-        covered = np.asarray(coverage(bind(observations), trials, keys)) if terms else np.empty((0, len(keys)), bool)
-        real = active(observations)
-        if real:
-            base = jnp.concatenate([value.reshape(len(keys), objective.n_steps, -1) for value in real.values()], axis=-1)
-            quadratics = quadratic_at(base, observations, trials, keys, count=count)
-            names = tuple(
-                label for name, value in real.items()
-                for label in _channel_coordinates(f"objective:{name}", value.shape[2:])
+    def _score_term(self, term, flat, observations, trial, key):
+        return self.objective.evaluate_trial(self._readings_at(flat, observations), trial, key, key)[term].value
+
+    def measure(self, observations, trial, key):
+        """Which terms one member's trial covers, and the probes of its quadratic."""
+        covered = (
+            self.objective.trial_term_coverage(self._bind(observations), trial, key, key) if self.terms
+            else jnp.zeros((0,), bool)
+        )
+        if not self.real:
+            return {"covered": covered}
+        _, seeds, probes = self._directions
+        return {"covered": covered, "probes": self._quadratic.measure(self._base(observations), seeds, probes,
+                                                                       observations, trial, key)}
+
+    def judge(self, measured, observations, trial, key):
+        """One member's square-root weights and their channel names, or the Problem that refuses it."""
+        uncovered = next((term for term, present in zip(self.terms, measured["covered"], strict=True) if not present), None)
+        if uncovered is not None:
+            return Problem(
+                code=ProblemCode.STRUCTURE, path=("objective", "terms", uncovered),
+                reason=f"Objective term {uncovered!r} is uncovered under the selected Task.",
             )
-        else:
-            quadratics = (None for _ in range(count))
-            names = ()
-
-        for index, quadratic in enumerate(quadratics):
-            uncovered = next((term for term, present in zip(terms, covered[:, index], strict=True) if not present), None)
-            if uncovered is not None:
-                yield Problem(
-                    code=ProblemCode.STRUCTURE, path=("objective", "terms", uncovered),
-                    reason=f"Objective term {uncovered!r} is uncovered under the selected Task.",
-                )
-                continue
-            if quadratic is None:
-                yield np.zeros((objective.n_steps, 0, 0), dtype=float), ()
-                continue
-            if isinstance(quadratic, Problem):
-                sample = jax.tree.map(lambda value: value[index:index + 1], (base, observations, trials, keys))
-                received = jax.tree.map(lambda value: value[index], (bind(observations), trials, keys))
-                retained, trial, key = received
-                for term in objective.evaluate_trial(retained, trial, key, key):
-                    problem = next(term_quadratic(term)(*sample, count=1))
-                    if isinstance(problem, Problem):
-                        quadratic = problem.model_copy(update={
-                            "path": ("objective", "terms", term),
-                            "reason": f"Objective term {term!r}: {problem.reason}",
-                        })
-                        break
-                yield quadratic
-                continue
-
-            eigenvalues, eigenvectors = np.linalg.eigh(quadratic.blocks)
-            tolerance = 128 * np.finfo(eigenvalues.dtype).eps * np.max(np.abs(eigenvalues), axis=1)
-            if (indefinite := np.flatnonzero(eigenvalues[:, 0] < -tolerance)).size:
-                yield Problem(
-                    code=ProblemCode.STRUCTURE, path=("objective",),
-                    reason=f"The Objective is not positive semidefinite at step {indefinite[0]}.",
-                )
-                continue
-            # Values within the roundoff bound are a zero eigenvalue of the PSD form.
-            roots = (eigenvectors * np.sqrt(np.maximum(eigenvalues, 0))[:, None, :]) @ eigenvectors.swapaxes(1, 2)
-            yield roots, names
-
-    return factors
+        if not self.real:
+            return np.zeros((self.objective.n_steps, 0, 0), dtype=float), ()
+        base = self._base(observations)
+        quadratic = self._quadratic.judge(measured["probes"], base, (observations, trial, key))
+        if isinstance(quadratic, Problem):
+            sample = jax.tree.map(lambda value: value[None], (base, observations, trial, key))
+            for term in self.objective.evaluate_trial(self._bind(observations), trial, key, key):
+                problem = next(self._term_quadratic(term)(*sample, count=1))
+                if isinstance(problem, Problem):
+                    return problem.model_copy(update={
+                        "path": ("objective", "terms", term),
+                        "reason": f"Objective term {term!r}: {problem.reason}",
+                    })
+            return quadratic
+        eigenvalues, eigenvectors = np.linalg.eigh(quadratic.blocks)
+        tolerance = 128 * np.finfo(eigenvalues.dtype).eps * np.max(np.abs(eigenvalues), axis=1)
+        if (indefinite := np.flatnonzero(eigenvalues[:, 0] < -tolerance)).size:
+            return Problem(
+                code=ProblemCode.STRUCTURE, path=("objective",),
+                reason=f"The Objective is not positive semidefinite at step {indefinite[0]}.",
+            )
+        # Values within the roundoff bound are a zero eigenvalue of the PSD form.
+        roots = (eigenvectors * np.sqrt(np.maximum(eigenvalues, 0))[:, None, :]) @ eigenvectors.swapaxes(1, 2)
+        return roots, self.names
 
 
 def _linear_transition(
@@ -764,6 +771,42 @@ def _linear_transition(
     return differentiate, transition, zero, observations, variables, input_names, output_names
 
 
+MEMBER = "member"
+"""The dimension of a trajectory linearization's mapped call: one element per Task member."""
+
+
+@dataclass(frozen=True)
+class Trajectories:
+    """The linearization of each Task member's trajectory, as one mapped call over the members.
+
+    `call` differentiates every member's transitions; `results` turns some members' outputs of it into their
+    linearizations, or the Problems that refuse them.
+    """
+
+    _fn: Callable[[Mapping[str, object]], Mapping[str, object]]
+    _inputs: Mapping[str, object]
+    _finish: Callable[[Mapping[str, object], range], Iterator[Linearization | tuple[Problem, ...]]]
+    outputs: tuple[str, ...]
+
+    def call(
+        self, stream: Callable[[range, Iterator[Linearization | tuple[Problem, ...]]], None] | None = None,
+    ) -> MappedCall:
+        """The mapped call; with `stream`, its outputs are not kept, and `stream` receives each block's members and
+        their results as the block finishes."""
+        consume = None
+        if stream is not None:
+            def receive(elements, values):
+                members = elements[MEMBER]
+                stream(members, self.results(values, members))
+
+            consume = Stream(frozenset(self.outputs), receive)
+        return MappedCall(fn=self._fn, inputs=self._inputs, dimensions=(MEMBER,), blocking=(MEMBER,), stream=consume)
+
+    def results(self, outputs: Mapping[str, object], members: range) -> Iterator[Linearization | tuple[Problem, ...]]:
+        """The linearizations of `members`, from their rows of the call's `outputs`."""
+        return self._finish(outputs, members)
+
+
 def linearize_trajectories(
     model: PreparedTrialExecution,
     trials: Iterable[Trial],
@@ -775,9 +818,11 @@ def linearize_trajectories(
     about: int | None,
     noise: LinearNoise = "off",
     hold: tuple[ModelAddress, ...] = (),
-    memory_bound: int = _TRAJECTORY_MEMORY_BOUND,
-) -> Iterator[Linearization | tuple[Problem, ...]]:
-    """Differentiate each Task trajectory with one compiled transition."""
+) -> Trajectories:
+    """Differentiate each Task trajectory with one compiled transition, mapped over the members.
+
+    The call's function reads the Model only from its inputs, so one call can serve every replicate of a Model.
+    """
     graph = model.executable.graph
     if noise == "off":
         graph = _without_model_noise(graph)
@@ -792,6 +837,7 @@ def linearize_trajectories(
             raise _Refused("Linearization requires an Objective.", path=("objective",))
         if outputs.count("objective") > 1:
             raise _Refused("Select the Objective output once.", path=("objective",))
+    authored = model.executable.resolved.graph
 
     def prepare(trial, key):
         external = {
@@ -803,92 +849,82 @@ def linearize_trajectories(
         )
         return trial, key, external, reset.state, reset.cycle_init
 
-    prepared = (prepare(trial, key) for trial, key in zip(trials, keys, strict=True))
-    first = next(prepared)
-    layout, capture, restore, states = flatten_step_state(graph, model.executable.resolved.graph, first[3], first[4])
+    members = [prepare(trial, key) for trial, key in zip(trials, keys, strict=True)]
+    first = members[0]
+    layout, capture, restore, states = flatten_step_state(graph, authored, first[3], first[4])
     state_owners = frozenset(state.owner for state in states if state.model_delay is None)
-    differentiate, advance, zero, observations, variables, input_names, output_names = _linear_transition(
-        model, graph, inputs, outputs, openings, capture, restore, hold=hold,
-        state_owners=state_owners,
+
+    def transition(graph, state, carry):
+        _, capture, restore, _ = flatten_step_state(graph, authored, state, carry)
+        differentiate, advance, zero, *_ = _linear_transition(
+            model, graph, inputs, outputs, openings, capture, restore, hold=hold, state_owners=state_owners,
+        )
+        return capture, differentiate, advance, zero
+
+    _, advance, zero, observations, variables, input_names, output_names = _linear_transition(
+        model, graph, inputs, outputs, openings, capture, restore, hold=hold, state_owners=state_owners,
     )
     horizon = n_steps if objective_at is not None else active[-1] + 1
-    x0 = capture(first[3], first[4])
-    step_inputs = jax.tree.map(lambda value: value[0], first[2])
-    (_, y_shape), trace_shape = jax.eval_shape(
-        advance, first[3], first[4], step_inputs, jnp.asarray(0), first[1], x0, zero,
-    )
-    item_bytes = max(x0.dtype.itemsize, y_shape.dtype.itemsize, zero.dtype.itemsize)
-    matrix_bytes = len(active) * item_bytes * (x0.size + y_shape.size) * (x0.size + zero.size)
-    sample_bytes = sum(value.size * value.dtype.itemsize for value in jax.tree.leaves((x0, y_shape, trace_shape)))
-    objective_width = sum(
-        value.size for trace, value in zip(observations, trace_shape[2], strict=True)
-        if trace.selector in variables and np.issubdtype(value.dtype, np.floating)
-    )
-    probe_bytes = 3 * horizon * item_bytes * objective_width**2
-    # Budget the chunk's output matrices, a working copy, and nominal and Hessian samples.
-    member_bytes = max(1, 2 * matrix_bytes + horizon * sample_bytes + probe_bytes)
-    chunk_size = max(1, min(_MAX_TRAJECTORY_CHUNK, memory_bound // member_bytes))
-    nominal, jacobians = _trajectory_kernels(advance, differentiate, capture, zero, horizon, active)
-    factor_objective = _objective_factors(model, variables) if objective_at is not None else None
-
-    for chunk in batched(chain((first,), prepared), chunk_size):
-        count = len(chunk)
-        padded = chunk + (chunk[-1],) * (chunk_size - count)
-        tasks, seed_keys, external, state, carry = jax.tree.map(lambda *values: jnp.stack(values), *padded)
-        pre_states, pre_carries, xs, ys, kept = nominal(state, carry, external, seed_keys)
-        ((a, b), (c, d)) = jacobians(pre_states, pre_carries, external, seed_keys, xs)
-        part = slice(active.start, active.stop)
-        matrices, xs, ys = jax.device_get(((a, b, c, d), xs[:, part], ys[:, part]))
-        if factor_objective is None:
-            factors = (None for _ in range(count))
-        else:
-            time_series = {trace.selector: values for trace, values in zip(observations, kept, strict=True)}
-            factors = factor_objective(tasks, time_series, seed_keys, count=count)
-        for index, result in enumerate(factors):
-            if isinstance(result, Problem):
-                yield (result,)
-                continue
-            member = tuple(block[index] for block in matrices)
-            yield _trajectory_linearization(
-                member, xs[index], ys[index], layout, active, execution.task.period,
-                input_names, output_names, objective_at, len(outputs), result,
-            )
-
-
-def _trajectory_kernels(advance, differentiate, capture, zero, horizon, active):
-    steps = jnp.arange(horizon)
     part = slice(active.start, active.stop)
+    dynamic, static = eqx.partition(graph, eqx.is_array)
+    factors = None
+    if objective_at is not None:
+        step_inputs = jax.tree.map(lambda value: value[0], first[2])
+        _, (_, _, retained) = jax.eval_shape(
+            advance, first[3], first[4], step_inputs, jnp.asarray(0), first[1], capture(first[3], first[4]), zero,
+        )
+        factors = _ObjectiveFactors(model, variables, {
+            trace.selector: jax.ShapeDtypeStruct((horizon, *value.shape), value.dtype)
+            for trace, value in zip(observations, retained, strict=True)
+        })
 
-    @jax.jit
-    def nominal_trajectories(states, carries, external, keys):
-        def trajectory(state, carry, model_inputs, key):
-            def step(pair, sample):
-                state, carry = pair
-                time, inputs = sample
-                x = capture(state, carry)
-                (_, y), (next_state, next_carry, retained) = advance(state, carry, inputs, time, key, x, zero)
-                return (next_state, next_carry if carry is not None else None), (state, carry, x, y, retained)
+    def trajectory(element):
+        graph = eqx.combine(element["graph"], static)
+        trial, key, external, state, carry = element["member"]
+        capture, differentiate, advance, zero = transition(graph, state, carry)
+        steps = jnp.arange(horizon)
 
-            model_inputs = jax.tree.map(lambda value: value[:horizon], model_inputs)
-            _, trajectory = jax.lax.scan(step, (state, carry), (steps, model_inputs))
-            return trajectory
+        def step(pair, sample):
+            state, carry = pair
+            time, inputs = sample
+            x = capture(state, carry)
+            (_, y), (next_state, next_carry, retained) = advance(state, carry, inputs, time, key, x, zero)
+            return (next_state, next_carry if carry is not None else None), (state, carry, x, y, retained)
 
-        return jax.vmap(trajectory)(states, carries, external, keys)
+        model_inputs = jax.tree.map(lambda value: value[:horizon], external)
+        _, (pre_states, pre_carries, xs, ys, kept) = jax.lax.scan(step, (state, carry), (steps, model_inputs))
+        selected = jax.tree.map(lambda value: value[part], (pre_states, pre_carries, model_inputs))
+        jacobians = jax.vmap(differentiate, in_axes=(0, 0, 0, 0, None, 0, None))(
+            *selected, steps[part], key, xs[part], zero,
+        )
+        ((a, b), (c, d)) = jacobians
+        result = {"matrices": (a, b, c, d), "states": xs[part], "outputs": ys[part]}
+        if factors is not None:
+            retained = {trace.selector: value for trace, value in zip(observations, kept, strict=True)}
+            result["objective"] = factors.measure(retained, trial, key)
+            result["observations"] = retained
+        return result
 
-    @jax.jit
-    def trajectory_jacobians(states, carries, external, keys, states_flat):
-        def selected(value):
-            return value[:, part]
+    trials, keys = tuple(member[0] for member in members), tuple(member[1] for member in members)
 
-        def trajectory(states, carries, model_inputs, key, states_flat):
-            return jax.vmap(differentiate, in_axes=(0, 0, 0, 0, None, 0, None))(
-                states, carries, model_inputs, steps[part], key, states_flat, zero,
+    def finish(values, members):
+        for index, member in enumerate(members):
+            factor = None
+            if factors is not None:
+                row = jax.tree.map(lambda value: value[index], (values["objective"], values["observations"]))
+                factor = factors.judge(*row, trials[member], keys[member])
+                if isinstance(factor, Problem):
+                    yield (factor,)
+                    continue
+            matrices = tuple(block[index] for block in values["matrices"])
+            yield _trajectory_linearization(
+                matrices, values["states"][index], values["outputs"][index], layout, active, execution.task.period,
+                input_names, output_names, objective_at, len(outputs), factor,
             )
 
-        selected_inputs = jax.tree.map(selected, (states, carries, external))
-        return jax.vmap(trajectory)(*selected_inputs, keys, states_flat[:, part])
-
-    return nominal_trajectories, trajectory_jacobians
+    stacked = jax.tree.map(lambda *values: Along(jnp.stack(values), (MEMBER,)), *members)
+    names = ("matrices", "states", "outputs") + (("objective", "observations") if factors is not None else ())
+    return Trajectories(trajectory, {"graph": dynamic, "member": stacked}, finish, names)
 
 
 def _trajectory_linearization(

@@ -267,6 +267,7 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                   </TableCell>
                 )) : <TableCell tabIndex={-1} className={cellFocus}>
                   {run.status === "running" && <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />}
+                  {run.status === "starting" && <span className="text-xs text-shell-muted">{studioRunPhase(run.phase)}</span>}
                   {run.status === "stopped" && run.progress && <StudioRunProgress progress={run.progress} live={false} />}
                   {run.status === "succeeded" && run.progress && <StudioRunCompleted progress={run.progress} />}
                   {run.status === "collecting" && <StudioCollectionProgress progress={run.collectionProgress} />}

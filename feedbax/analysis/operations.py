@@ -21,6 +21,7 @@ from feedbax.contracts.retained_state import STATE_FIELD
 from feedbax.contracts.trial_bindings import DrivenInputs, InputDriver, input_driver
 from feedbax.dataset import Dataset
 from feedbax.contracts.task_document import TaskDocument
+from feedbax.mapped_call import MappedCall, Ran, prepare
 from feedbax.plugins.declarations import (
     CallableDeclaration, DeclarationRegistry, DistributionSource, ResolvedDeclaration, mark_callable,
     validate_declaration_key,
@@ -54,6 +55,31 @@ class DatasetOutput:
     """The input role whose surviving coordinates and labelled entries this output carries."""
     member_dimension: str | None = None
     model_state_dimension: str | None = None
+
+
+@dataclass(frozen=True)
+class DatasetCall:
+    """What an operation returns in place of its Dataset when its work is one mapped call.
+
+    The runtime runs `call` in the blocks its memory allows, with the call's progress, and `finish` makes the Dataset
+    from the product's kept outputs and the reductions' results. On a Model with replicates the runtime runs one call
+    over every replicate, so `call.fn` reads its replicate's Model only from `call.inputs`.
+    """
+
+    call: MappedCall
+    finish: Callable[[Mapping[str, Any], Mapping[str, Any]], Dataset]
+
+    def dataset(self) -> Dataset:
+        """Run the call whole, outside any job, and finish it."""
+        prepared = prepare(self.call)
+        ran = prepared.run(prepared.need)
+        assert isinstance(ran, Ran)
+        return self.finish(ran.outputs, ran.reductions)
+
+
+def computed(result: Dataset | DatasetCall) -> Dataset:
+    """An operation's Dataset, running its call when it returned one."""
+    return result.dataset() if isinstance(result, DatasetCall) else result
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -106,6 +132,8 @@ class RegisteredOperation:
     named_settings: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     setting_paths: Mapping[str, SettingPath] = field(default_factory=dict)
     driven_inputs: DrivenInputs[Any] = ()
+    returns_call: bool = False
+    """Whether the operation returns a `DatasetCall` in place of its Dataset."""
 
     def input_driver(self, params: BaseModel) -> InputDriver | None:
         """The Model inputs this operation drives under ``params``."""
@@ -277,8 +305,8 @@ class OperationRegistry:
         if undeclared := declaration.variable_refusals.keys() - variable_settings:
             raise TypeError(f"variable predicates require declared variable selectors: {sorted(undeclared)}")
         value_type, output = _port_annotation(annotations.get("return"))
-        if value_type is not Dataset or not isinstance(output, DatasetOutput):
-            raise TypeError("expected a Dataset return annotation with DatasetOutput metadata")
+        if value_type not in (Dataset, DatasetCall) or not isinstance(output, DatasetOutput):
+            raise TypeError("expected a Dataset or DatasetCall return annotation with DatasetOutput metadata")
         if output.port is None and (
             output.resolve is None or not isinstance(inputs.get(output.carries), DatasetInputPort)
             or output.member_dimension is not None or output.model_state_dimension is not None
@@ -381,6 +409,7 @@ class OperationRegistry:
                 model, definition, task_parameters, prepared_task, output.resolve,
                 declaration.signal_predicates, declaration.variable_refusals,
                 declaration.choice_predicates, named_settings, setting_paths, declaration.driven_inputs,
+                returns_call=value_type is DatasetCall,
             ),
             renamed_from=declaration.renamed_from,
         )

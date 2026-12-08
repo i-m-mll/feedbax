@@ -64,10 +64,12 @@ test('a run waiting for memory reads Starting, waiting for memory', { tag: '@job
   const { snapshot, projectPath, configuration } = await seedManagedProject(
     request, await fixture('ordinary-files', '6000', '0.001', '0.002'));
   const [first] = await submit(request, projectPath, snapshot.revision, [0]);
-  await expect.poll(() => jobStatus(request, first), { timeout: jobTimeout }).toBe('running');
-  const claimed = Number(await hostCommand(studio.home, `
-print(max(event["data"]["need"] for event in host.events(0, limit=1024)["events"]
-          if event["kind"] == "memory_claim" and event["job_id"] == sys.argv[2]))`, first));
+  // A Train claims once it has compiled, after it is running.
+  let claimed = 0;
+  await expect.poll(async () => claimed = Number(await hostCommand(studio.home, `
+print(max((event["data"]["need"] for event in host.events(0, limit=1024)["events"]
+           if event["kind"] == "memory_claim" and event["job_id"] == sys.argv[2]), default=0))`, first)),
+  { timeout: jobTimeout }).toBeGreaterThan(0);
   // The second run's claim is about the first's, so it does not fit beside it.
   await setMemory(request, Math.floor(claimed * 1.5));
   const [second] = await submit(request, projectPath, snapshot.revision, [1]);
