@@ -386,6 +386,8 @@ class StudioProjectWindowMapRow(StudioPlanMapRow):
     live_target: TargetId | None = Field(default=None, exclude_if=lambda value: value is None)
     reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     opening_step: OpeningStep | None = Field(default=None, exclude_if=lambda value: value is None)
+    phase: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The phase the run's live attempt is in, such as waiting for memory before it runs."""
     progress: JobProgress | None = Field(default=None, exclude_if=lambda value: value is None)
     """What the run's latest attempt has done."""
     running_since_ms: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)

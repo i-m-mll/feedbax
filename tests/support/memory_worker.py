@@ -67,8 +67,9 @@ def main(args):
             "start": Along(generator.normal(size=(trials, WIDTH)).astype(np.float32), ("trials",)),
         },
     ))
+    need, least = prepared.need, prepared.least  # Compiled first, so that what the process holds includes them.
     (control / f"{job_id}.prepared").write_text(json.dumps({
-        "held": memory.resident_bytes(), "need": prepared.need, "least": prepared.least,
+        "held": memory.resident_bytes(), "need": need, "least": least,
     }))
     _wait(control / f"{job_id}.claim")
     with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a", buffering=1) as events:

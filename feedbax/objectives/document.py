@@ -78,6 +78,14 @@ class ObjectiveResult(NamedTuple):
     trial_losses: jax.Array
 
 
+class TrialValues(NamedTuple):
+    """One trial's value of each term and of each reported term; with traces, each reported term's trace."""
+
+    terms: Mapping[str, TermValue]
+    reported: Mapping[str, TermValue]
+    traces: Mapping[str, TermTrace] | None
+
+
 class ObjectiveUse(Enum):
     """Compile strictly, rebind an inherited Objective, or show the terms that resolve."""
 
@@ -192,18 +200,31 @@ class ObjectiveExecutor(eqx.Module):
         return published
 
     def evaluate_with_traces(self, retained, trials, *, run_key, trial_keys, parameters=None, observed_points=None):
-        members = jax.vmap(
-            lambda kept, trial, key: self._member_traces(
-                kept, trial, run_key, key, parameters=parameters, observed_points=observed_points,
+        values = jax.vmap(
+            lambda kept, trial, key: self.trial_values(
+                kept, trial, run_key, key, parameters=parameters, traced=True, observed_points=observed_points,
             )
         )(retained, trials, trial_keys)
+        return reduce_trials(values, trial_keys.shape[0]), values.traces
+
+    def trial_values(
+        self, retained, trial: Trial, run_key, trial_key, *, parameters=None, traced: bool = False,
+        observed_points: Mapping[str, tuple[NodePath, ...]] | None = None,
+    ) -> TrialValues:
+        """One trial's values, which `reduce_trials` reduces over trials; `traced` keeps each reported term's
+        trace."""
+        if not traced:
+            values = self._member_values(retained, trial, run_key, trial_key, parameters=parameters)
+            return TrialValues(values, self._report_values(values), None)
+        members = self._member_traces(
+            retained, trial, run_key, trial_key, parameters=parameters, observed_points=observed_points,
+        )
         traces = self._report_traces(members)
-        result = _reduce_trials(
+        return TrialValues(
             {term: trace.reduced for term, trace in members.items()},
             {term: trace.reduced for term, trace in traces.items()},
-            trial_keys.shape[0],
+            traces,
         )
-        return result, traces
 
     def evaluate_trial(
         self,
@@ -423,6 +444,12 @@ def _family_trace(members: Iterable[TermTrace]) -> TermTrace:
     )
 
 
+def reduce_trials(values: TrialValues, count: int) -> ObjectiveResult:
+    """The Objective of `count` trials whose `TrialValues` are stacked along a leading axis: their mean loss, and
+    each reported term's mean over the trials it covers."""
+    return _reduce_trials(values.terms, values.reported, count)
+
+
 def _reduce_trials(
     values: Mapping[str, TermValue], reported: Mapping[str, TermValue], batch_size: int,
 ) -> ObjectiveResult:
@@ -441,15 +468,30 @@ def _reduce(values, mask, reduction):
     n = jnp.count_nonzero(mask)
     match reduction:
         case Reduction.SUM:
-            value = jnp.sum(jnp.where(mask, values, 0))
+            value = _ordered_sum(jnp.where(mask, values, 0))
         case Reduction.MEAN:
-            value = jnp.sum(jnp.where(mask, values, 0)) / jnp.maximum(n, 1)
+            value = _ordered_sum(jnp.where(mask, values, 0)) / jnp.maximum(n, 1)
         case Reduction.LAST:
             last = jnp.max(jnp.where(mask, jnp.arange(values.size), -1))
             value = values[jnp.maximum(last, 0)]
         case Reduction.MAX:
             value = jnp.max(jnp.where(mask, values, -jnp.inf))
     return TermValue(jnp.where(n > 0, value, 0), n > 0)
+
+
+def _ordered_sum(values):
+    """The sum of a trial's steps along its first axis, added pairwise in a fixed order.
+
+    XLA chooses the order of a reduction's additions by how it batches and fuses it, so the same trial's sum would
+    change with the number of trials or replicates in a call. Halving the steps with elementwise additions fixes the
+    order, and so the bits, however the call is blocked, with a pairwise sum's rounding error.
+    """
+    count = values.shape[0]
+    values = jnp.pad(values, [(0, (1 << max(count - 1, 0).bit_length()) - count)] + [(0, 0)] * (values.ndim - 1))
+    while values.shape[0] > 1:
+        half = values.shape[0] // 2
+        values = values[:half] + values[half:]
+    return values[0]
 
 
 _SCALAR = ValueType(base=ValueBase.REAL)

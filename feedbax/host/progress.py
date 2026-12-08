@@ -52,6 +52,11 @@ class Count:
     def advance(self, n: int = 1) -> None:
         self._reporter._advance(self._count, n)
 
+    def advance_to(self, completed: int) -> None:
+        """Move the count to `completed` units, if that is more than it has."""
+        if completed > self._count.completed:
+            self.advance(completed - self._count.completed)
+
 
 class Reporter:
     """The phases and counts of one job, reported to `emit`, or to nobody when it is None."""
@@ -207,6 +212,30 @@ def counting(
 
 def advance(n: int = 1) -> None:
     current().advance(n)
+
+
+_stepped: list[Count] = []
+
+
+@contextmanager
+def stepping(total: int, *, span: int = 1) -> Iterator[None]:
+    """Count, without showing it, the `total` iterations that a running compiled loop reports through
+    `feedbax.progress.step`, within the next `span` units of any open count.
+
+    The loop reports from the runtime's own thread, so the count is held here rather than found by context.
+    """
+    with counting(total, span=span, shown=False) as count:
+        _stepped.append(count)
+        try:
+            yield
+        finally:
+            _stepped.remove(count)
+
+
+def stepped(done: Any) -> None:
+    """The host side of `feedbax.progress.step`: `done` iterations of the innermost stepping count are done."""
+    if _stepped:
+        _stepped[-1].advance_to(int(done))
 
 
 def track(items: Iterable[T], total: int | None = None) -> Iterator[T]:

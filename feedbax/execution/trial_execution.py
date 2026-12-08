@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult, TermTrace
+from feedbax.objectives.document import ObjectiveExecutor, ObjectiveResult, TermTrace, TrialValues, reduce_trials
 from feedbax.runtime._graph_key_schedule import (
     derive_key,
     derive_named_keys,
@@ -44,24 +44,49 @@ def sample_trial(task: TrialSource, parameters: TaskParameters, run_key, trial_k
     return task.ahead(parameters, run_key, trial_key)
 
 
-def sample_evaluation_trials(
-    task: TrialSource, parameters: TaskParameters, *, key: jax.Array, trial_ids: tuple[str, ...],
-) -> tuple[Trial | PendingTrial, jax.Array]:
-    """Prepare the same trials for a preview or a rollout of the given Evaluate rows."""
+class EvaluationTrials(NamedTuple):
+    """What carries Evaluate's trials, one row per trial: its key; the position of its condition in the Task's
+    `condition_ids`, when it has conditions; and, when it is paired with another condition's trial, the key of its own
+    entry (`key` is then its pair's)."""
+
+    key: jax.Array
+    position: jax.Array | None = None
+    entry_key: jax.Array | None = None
+
+
+def evaluation_trials(task: TrialSource, *, key: jax.Array, trial_ids: tuple[str, ...]) -> EvaluationTrials:
+    """The rows that carry the given Evaluate trials, derived from their names."""
     if not trial_ids:
         raise ValueError("Evaluate needs at least one trial")
     scope = ("evaluate-trial",)
     keys = derive_named_keys(key, scope, trial_ids)
     if isinstance(task, DocumentTask) and task.paired_trial_ids is not None:
-        trial_indices(trial_ids, task.condition_ids)
         paired_keys = derive_named_keys(key, scope, tuple(task.paired_trial_ids[id] for id in trial_ids))
-        trials = task.evaluation(parameters, key, trial_ids, paired_keys, entry_keys=keys)
-        return trials, paired_keys
+        return EvaluationTrials(paired_keys, _positions(task, trial_ids), keys)
     if task.condition_ids:
-        trials = task.evaluation(parameters, key, trial_ids, keys)
-    else:
-        trials = map_trial_samples(lambda trial_key: sample_trial(task, parameters, key, trial_key), keys, keys)
-    return trials, keys
+        return EvaluationTrials(keys, _positions(task, trial_ids))
+    return EvaluationTrials(keys)
+
+
+def _positions(task: TrialSource, trial_ids: tuple[str, ...]) -> jax.Array:
+    return jnp.asarray(trial_indices(trial_ids, task.condition_ids), dtype=jnp.int32)
+
+
+def sample_evaluation_trial(
+    task: TrialSource, parameters: TaskParameters, key: jax.Array, trial: EvaluationTrials,
+) -> Trial | PendingTrial:
+    """The trial of one row of `EvaluationTrials`."""
+    if trial.position is None:
+        return sample_trial(task, parameters, key, trial.key)
+    return task.evaluation_trial(parameters, key, trial.position, trial.key, entry_key=trial.entry_key)
+
+
+def sample_evaluation_trials(
+    task: TrialSource, parameters: TaskParameters, *, key: jax.Array, trial_ids: tuple[str, ...],
+) -> tuple[Trial | PendingTrial, jax.Array]:
+    """Prepare the same trials for a preview or a rollout of the given Evaluate rows."""
+    rows = evaluation_trials(task, key=key, trial_ids=trial_ids)
+    return map_trial_samples(lambda row: sample_evaluation_trial(task, parameters, key, row), rows, rows.key), rows.key
 
 
 def trial_model_key(trial_key: jax.Array) -> jax.Array:
@@ -122,7 +147,7 @@ class TrialExecution:
             history = (history or {}) | samples
         return {operand: retained[origin] for operand, origin in self.observation_origins}, history, trial
 
-    def _drive(self, graph, pending, key, capture_state, input_overrides):
+    def _drive(self, graph, pending, key, capture_state, input_overrides, progress=False):
         task = self.task
         assert isinstance(task, DocumentTask)
         parameters, prepared, task_state = pending
@@ -164,17 +189,18 @@ class TrialExecution:
             step, reset.state, select_step_inputs(input_overrides, task.n_steps), jnp.arange(task.n_steps), task.n_steps,
             init_step_carry=(reset.cycle_init, task_state, reads(reset.outputs)),
             state_view_fn=view, finish_outputs=finish, checkpoint=graph.checkpoint, save_history=capture_state is not None,
+            progress=progress,
         )
         return self._retained(retained, history, reset, trial)
 
     def _run(
-        self, graph, trial, key, *, capture_state=None, input_overrides=None,
+        self, graph, trial, key, *, capture_state=None, input_overrides=None, progress=False,
     ):
         input_overrides = input_overrides or {}
         if unknown := input_overrides.keys() - set(graph.input_ports):
             raise ValueError(f"Unknown graph input overrides: {', '.join(sorted(unknown))}")
         if isinstance(trial, PendingTrial):
-            return self._drive(graph, trial, key, capture_state, input_overrides)
+            return self._drive(graph, trial, key, capture_state, input_overrides, progress)
         inputs = {port: trial.inputs[signal] for port, signal in self.input_bindings}
         inputs.update({
             port: jnp.broadcast_to(value, (self.task.n_steps, *value.shape))
@@ -192,6 +218,7 @@ class TrialExecution:
             cycle_init=reset.cycle_init,
             trace=self.traces,
             capture_state=capture_state,
+            progress=progress,
         )
         return self._retained(retained, history, reset, trial)
 
@@ -308,8 +335,44 @@ class TrialExecution:
         key: jax.Array, trial_ids: tuple[str, ...], capture_state: Callable | None = None,
         observed_points: Mapping[str, tuple[NodePath, ...]] | None = None,
     ) -> TrialEvaluation:
-        trials, keys = sample_evaluation_trials(self.task, parameters, key=key, trial_ids=trial_ids)
-        return self.score(
-            graph, objective, trials, run_key=key, trial_keys=keys, capture_state=capture_state,
-            observed_points=observed_points,
+        """Evaluate's trials in one batch: each trial as `evaluate_trial`, then the Objective over all of them."""
+        rows = evaluation_trials(self.task, key=key, trial_ids=trial_ids)
+        evaluated = map_trial_samples(
+            lambda row: self.evaluate_trial(
+                graph, objective, parameters, key=key, trial=row, capture_state=capture_state,
+                observed_points=observed_points,
+            ),
+            rows, rows.key,
         )
+        return evaluated.evaluation(None if objective is None else reduce_trials(evaluated.values, len(trial_ids)))
+
+    def evaluate_trial(
+        self, graph: Graph, objective: ObjectiveExecutor | None, parameters: TaskParameters, *,
+        key: jax.Array, trial: EvaluationTrials, capture_state: Callable | None = None,
+        observed_points: Mapping[str, tuple[NodePath, ...]] | None = None, progress: bool = False,
+    ) -> EvaluatedTrial:
+        """One Evaluate trial, from its row of `EvaluationTrials`, and its values of the Objective's terms."""
+        sample = sample_evaluation_trial(self.task, parameters, key, trial)
+        retained, history, sample = self._run(
+            graph, sample, trial_model_key(trial.key), capture_state=capture_state, progress=progress,
+        )
+        values = None
+        if objective is not None:
+            values = objective.trial_values(
+                retained, sample, key, trial.key, traced=capture_state is not None, observed_points=observed_points,
+            )
+        return EvaluatedTrial(sample, retained, history, values)
+
+
+class EvaluatedTrial(NamedTuple):
+    """One Evaluate trial, or trials stacked along leading axes: what the rollout kept and the Objective's values."""
+
+    trial: Trial
+    retained: Mapping[str, jax.Array]
+    history: Mapping[str, jax.Array] | None
+    values: TrialValues | None
+
+    def evaluation(self, objective: ObjectiveResult | None) -> TrialEvaluation:
+        """These trials, stacked along their one leading axis, with the Objective reduced over them."""
+        traces = None if self.values is None else self.values.traces
+        return TrialEvaluation(objective, self.trial, self.retained, self.history, traces)

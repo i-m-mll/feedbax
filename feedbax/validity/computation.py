@@ -383,6 +383,19 @@ def _capture_lowering(
     )
 
 
+def custom_calls(lowered: jax.stages.Lowered) -> tuple[tuple[str, bool], ...]:
+    """The target of each custom call of a lowered program, in the order `capture_program` numbers them, and whether
+    the call returns arrays."""
+    module = lowered.compiler_ir(dialect="stablehlo")
+    return tuple(
+        (
+            ir.StringAttr(op.attributes["call_target_name"]).value,
+            any(str(result.type) != "!stablehlo.token" for result in op.results),
+        )
+        for op in _walk_operations(module.operation) if op.name == "stablehlo.custom_call"
+    )
+
+
 @cache
 def _environment_targets(platform: str) -> frozenset[str]:
     """Own only exact targets registered by the installed numerical environment."""

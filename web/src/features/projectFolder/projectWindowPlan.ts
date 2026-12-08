@@ -450,6 +450,7 @@ export function projectWindowPlan(
       state: row.status && runResultState(row.status, results, checking), results,
       openingReason,
       openingErrors: openingErrors.length ? openingErrors : undefined,
+      phase: row.phase ?? undefined,
       progress: row.progress ?? undefined,
       runningSinceMs: row.running_since_ms ?? undefined,
       collectionProgress: row.collection_progress ?? undefined,

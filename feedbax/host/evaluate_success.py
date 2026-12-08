@@ -11,7 +11,7 @@ from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import AttemptTarget, LOCAL_TARGET
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.contracts.live_evaluate import (
-    BoundLiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage, rollout_slot,
+    BoundLiveEvaluationPoint, ScoredEvaluationPoint, require_evaluation_coverage,
 )
 from feedbax.contracts.request_refs import ContentRef, ProductRef, UpdateSeriesMember, is_synthesized_model_product
 from feedbax.persistence.completion import completion_checkpoint
@@ -89,7 +89,7 @@ def publish_evaluate_success(
 
             verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded), params)
             replicas = manifest.loaded_model.replicas if manifest.loaded_model else ("0",)
-            require_evaluation_coverage(computation, tuple(rollout_slot(None, replica) for replica in replicas))
+            require_evaluation_coverage(computation, ((None, len(replicas), _trial_count(store, manifest)),))
             _, bindings = view.bind(request, origins={})
             return view.publish_bound(
                 request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
@@ -101,7 +101,7 @@ def publish_evaluate_success(
             from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
 
             source = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
-            require_evaluation_coverage(computation, (rollout_slot(None, "0"),))
+            require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
             _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
             return view.publish_bound(
                 request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
@@ -161,9 +161,7 @@ def publish_evaluate_success(
         members = value.resolved.members if value.resolved is not None else ()
         trials = recorded_rollout_trials(value.resolved)
         require_evaluation_coverage(computation, tuple(
-            rollout_slot(item.coordinate, replica)
-            for item in members
-            for replica in item.replica_ids or ("0",)
+            (item.coordinate, len(item.replica_ids) or 1, len(trials)) for item in members
         ))
         observed = [item.coordinate for item in value.resolved.members] if value.resolved else []
         with (
@@ -251,3 +249,5 @@ def _release_adopted_points(store: ImmutableArtifactBlobProvider, receipt: Succe
             release_staged_evidence(store, receipt.attempt, scope=point.root_id)
 
 
+def _trial_count(store: ImmutableArtifactBlobProvider, manifest) -> int:
+    return len(recorded_rollout_trials(read_resolved_evaluation(store, manifest)))

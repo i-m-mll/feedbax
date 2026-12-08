@@ -451,6 +451,7 @@ class ProjectPlanRead:
                 status=status.status, on_run=status.on_run, reason=status.reason,
                 live_target=self.live_target(key, status),
                 opening_step=opening.opening_step if opening is not None else None,
+                phase=latest.phase if latest is not None else None,
                 progress=latest.progress if latest is not None else None,
                 running_since_ms=latest.running_since_ms if latest is not None else None,
                 collection_progress=next((

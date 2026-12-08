@@ -5,10 +5,12 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 import logging
 import sys
 from time import time_ns
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -19,7 +21,9 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import ComputationUnavailable
 from feedbax.contracts.computation_validity import ComputationDifferent, ComputationEqual, EvaluatePrefix
 from feedbax.contracts.expression_values import CallValue, LiteralValue
-from feedbax.contracts.live_evaluate import EVALUATE_DRIVER, ScoredEvaluationPoint, require_evaluation_coverage
+from feedbax.contracts.live_evaluate import (
+    EVALUATE_DRIVER, REPLICATE, TRIAL, ScoredEvaluationPoint, block_slot, reduction_slot, require_evaluation_coverage,
+)
 from feedbax.contracts.model_input import InitialModelSource, encode_document_input
 from feedbax.contracts.receipt_validity import CheckOutcome, CodeReason, ValidityAssessment, ValidityCheckEvidence
 from feedbax.contracts.project import Project
@@ -31,13 +35,14 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.application.composition import load_application
 from feedbax.execution.trial_execution import TrialExecution
-from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables, drive_replicas
+from feedbax.host import progress
+from feedbax.host.delivery import Delivery, delivering
+from feedbax.host.evaluate_computation import EvaluationComputation, RolloutExecutables, lowered_program
+from feedbax.mapped_call import DoesNotFit, Ran, prepare as prepare_call
 from feedbax.host import evaluate_worker
-from feedbax.host.evaluate_worker import _lower_rollouts, _prepare_initial_rollout, _rollouts, _scored_product
+from feedbax.host.evaluate_worker import _prepare_initial_rollout, _record_rollouts, _rollouts, _scored_product
 from feedbax.validity.admission import decide_validity, observe_differences
 from feedbax.planner.project_plan import compile_project
-from feedbax.runtime._graph_key_schedule import derive_key, map_trial_samples
-from feedbax.tasks.document import DocumentTask
 from feedbax.validity.computation import _walk_operations, compare_computation
 from feedbax.validity.recording import WorkerRecorder, numerical_work, record_computation
 from feedbax.validity.source import source_catalog
@@ -52,25 +57,30 @@ def host(inline_host):
 
 
 def test_evaluate_driver_transcript():
+    """The driver's identity is the order and naming of the calls it makes for a checkpoint's replicates and trials."""
+    from feedbax.contracts.live_evaluate import REPLICATE, TRIAL, block_slot, reduction_slot
+    from feedbax.mapped_call import Along, MappedCall, Reduction, prepare
+
     cases = (
-        (None, (("0", 4),), 37, 2),
-        (6, (("south", 4), ("north/1", 7), ("west", 8)), 83, 4),
-        (8, (("west", 8), ("south", 4), ("north/1", 7)), 83, 1),
-        (10, (("south", 4),), 83, 1),
-        (12, (("south", 4),), 83, 0),
+        (None, 1, 5, {TRIAL: 5}),
+        (None, 1, 5, {TRIAL: 2}),
+        (6, 3, 4, {REPLICATE: 3, TRIAL: 4}),
+        (8, 3, 5, {REPLICATE: 2, TRIAL: 2}),
+        (10, 4, 6, {REPLICATE: 4, TRIAL: 3}),
     )
     transcripts = []
-    for coordinate, replicas, seed, stop_after in cases:
-        calls = []
-
-        def record(slot, operand, key):
-            calls.append([slot, operand, key])
-            return operand ** 2 + key + len(calls)
-
-        products = drive_replicas(
-            coordinate, replicas, seed=seed, call=record, stopped=lambda: len(calls) == stop_after,
+    for coordinate, replicates, trials, block in cases:
+        dims = (REPLICATE, TRIAL) if replicates > 1 else (TRIAL,)
+        inputs = {"trial": Along(np.arange(trials, dtype=np.float32), (TRIAL,))}
+        if replicates > 1:
+            inputs["model"] = Along(np.arange(replicates, dtype=np.float32), (REPLICATE,))
+        call = MappedCall(
+            fn=lambda element: {"value": element["trial"] + element.get("model", 0)}, inputs=inputs, dimensions=dims,
+            blocking=tuple(reversed(dims)), reductions={"total": Reduction("value", TRIAL, jnp.sum)},
         )
-        transcripts.append({"calls": calls, "products": list(products) if products is not None else None})
+        prepared = prepare(call)
+        slots = [block_slot(coordinate, planned.elements) for planned in prepared.blocks(block)]
+        transcripts.append({"calls": slots, "reductions": [reduction_slot(coordinate, name) for name in prepared.reductions]})
     transcript = canonical_json_v2_bytes(transcripts)
     assert int(sha256(transcript).hexdigest()[:13], 16) == EVALUATE_DRIVER.revision
 
@@ -143,59 +153,16 @@ def test_placed_trial_rollout_program_has_the_same_operation_count_for_eight_and
     placed_trial_rollout,
 ):
     _, prepared = placed_trial_rollout
+    from feedbax.mapped_call import prepare
+
     op_counts = []
     for trial_count in (8, 64):
         scorer = replace(prepared.scorer, trials=prepared.scorer.trials[:trial_count])
-        (call,) = _lower_rollouts(
-            prepared, lambda: False, consume=lambda _, lowered: lowered,
-            kernel=scorer.kernel(capture_state=prepared.layout.capture),
-        )
-        module = call.lowered.compiler_ir(dialect="stablehlo")
+        mapped = prepare(scorer.kernel(capture_state=prepared.layout.capture).call((prepared.graph,)))
+        module = mapped.lowered(mapped.sizes).compiler_ir(dialect="stablehlo")
         op_counts.append(sum(op.name.startswith("stablehlo.") for op in _walk_operations(module.operation)))
     logging.getLogger(__name__).info("StableHLO operations for 8 and 64 trials: %s", op_counts)
     assert op_counts[0] == op_counts[1], op_counts
-
-
-def test_mapped_evaluate_preserves_exact_rollout_values_but_changes_the_recorded_program(
-    placed_trial_rollout, monkeypatch,
-):
-    store, prepared = placed_trial_rollout
-    scorer = replace(prepared.scorer, trials=prepared.scorer.trials[:8])
-
-    def record():
-        computation = EvaluationComputation()
-        (call,) = _lower_rollouts(
-            prepared, lambda: False, consume=lambda _, lowered: lowered,
-            kernel=scorer.kernel(capture_state=prepared.layout.capture),
-        )
-        result = RolloutExecutables().run(call)
-        computation.observe(call)
-        computation.observe_output(call.slot, result)
-        return computation.snapshot()
-
-    def scalar_sampling(task, parameters, *, key, trial_ids):
-        assert isinstance(task, DocumentTask)
-        keys = jnp.stack([derive_key(key, "evaluate-trial", trial) for trial in trial_ids])
-        indices = tuple(task.condition_ids.index(trial) for trial in trial_ids)
-        batch = jax.tree.map(
-            lambda column: jnp.stack([jnp.asarray(column[index]) for index in indices]), task.validation_rows,
-        )
-        trials = map_trial_samples(
-            lambda item: task.sample(item[0]._replace(fields=parameters.fields), key, item[1]),
-            (batch, keys), keys,
-        )
-        return trials, keys
-
-    with monkeypatch.context() as patch:
-        patch.setattr("feedbax.execution.trial_execution.sample_evaluation_trials", scalar_sampling)
-        former = record()
-    current = record()
-    assert isinstance(former.prefix, EvaluatePrefix)
-    assert current.starts == former.starts
-    assert current.prefix == former.prefix
-    changed = compare_computation(former, current)
-    assert isinstance(changed, ComputationDifferent)
-    assert [(change.kind, change.slots) for change in changed.changes] == [("program", ("/initial/0",))]
 
 
 def test_recorded_trial_matches_preview_and_its_weighted_steps_reduce(initial_rollout, tmp_path):
@@ -407,7 +374,9 @@ def test_managed_rollout_relowers_without_compiling_and_detects_changed_scoring(
     np.testing.assert_allclose(dataset.data("objective/trial_loss").mean(axis=-1), dataset.data("objective/total"))
     previous = execution.snapshot()
     assert previous is not None and isinstance(previous.prefix, EvaluatePrefix)
-    assert tuple(output.slot for output in previous.prefix.outputs) == ("/initial/0",)
+    block = block_slot(None, {TRIAL: range(2)})
+    assert tuple(output.slot for output in previous.prefix.outputs) == (block,)
+    assert [start.slot for start in previous.starts] == [block, reduction_slot(None, "objective")]
 
     def recheck():
         prepared = prepare()
@@ -417,23 +386,22 @@ def test_managed_rollout_relowers_without_compiling_and_detects_changed_scoring(
                 pytest.fail("Validity check compiled the rollout")
 
             probe.setattr(jax.stages.Lowered, "compile", refuse_compile)
-            _lower_rollouts(prepared, lambda: False, consume=lambda _, call: present.observe(call))
+            _record_rollouts(prepared, present, None)
         assert (current := present.snapshot()) is not None
         return compare_computation(previous, current, read_blob=store.get_object)
 
     assert isinstance(recheck(), ComputationEqual)
-    evaluate = TrialExecution.evaluate
+    evaluate = TrialExecution.evaluate_trial
 
     def changed_score(self, *args, **kwargs):
         result = evaluate(self, *args, **kwargs)
-        assert result.objective is not None
-        return result._replace(objective=result.objective._replace(loss=result.objective.loss + 1))
+        return result._replace(retained=jax.tree.map(lambda value: value + 1, result.retained))
 
     with monkeypatch.context() as probe:
-        probe.setattr(TrialExecution, "evaluate", changed_score)
+        probe.setattr(TrialExecution, "evaluate_trial", changed_score)
         difference = recheck()
     assert isinstance(difference, ComputationDifferent)
-    assert [(item.kind, item.slots) for item in difference.changes] == [("program", ("/initial/0",))]
+    assert [(item.kind, item.slots) for item in difference.changes] == [("program", (block,))]
 
     class OpaqueStateView:
         def __call__(self, state):
@@ -450,29 +418,16 @@ def test_managed_rollout_relowers_without_compiling_and_detects_changed_scoring(
     unavailable = opaque.snapshot()
     assert isinstance(unavailable, ComputationUnavailable)
     assert unavailable.reason == "arguments"
-    require_evaluation_coverage(unavailable, ("/initial/0",))
+    require_evaluation_coverage(unavailable, ((None, 1, 2),))
 
 
 def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
     from struct import pack
 
-    from feedbax.contracts.computation_validity import ComputationStart
-    from feedbax.execution.trial_execution import TrialEvaluation
-    from feedbax.host.rollout_scoring import LoweredRollout
-    from feedbax.runtime.epoch_windows import EpochRecord
-    from feedbax.tasks.document import Trial
-    from feedbax.validity.computation import capture_arguments, capture_program
+    from feedbax.mapped_call import Block
 
-    slot = "/initial/0"
     argument = jnp.int32(0)
-    arguments = capture_arguments((argument,))
     lowered = jax.jit(lambda x: x).lower(argument)
-    program = capture_program(
-        lowered, slot=slot, specialization=arguments.signature, execution_platform=jax.default_backend(),
-    )
-    call = LoweredRollout(lowered, (argument,), slot, (ComputationStart(slot=slot, arguments=arguments), program))
-    empty = jnp.empty((0,), dtype=jnp.int32)
-    trial = Trial({}, {}, {}, {}, EpochRecord(empty, empty, empty))
     retained = {
         "matrix": np.array([[1, 2], [3, 4]], dtype=">i4", order="F"),
         "key": jax.random.wrap_key_data(jnp.asarray([7, 11], dtype=jnp.uint32)),
@@ -482,8 +437,7 @@ def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
 
     def record(signals):
         computation = EvaluationComputation()
-        computation.observe(call)
-        computation.observe_output(slot, TrialEvaluation(None, trial, signals, None, None))
+        computation.observe(None, Block({TRIAL: range(1)}, lowered, (argument,), {"rollout": signals}), None)
         trace = computation.snapshot()
         assert isinstance(trace.prefix, EvaluatePrefix)
         assert not trace.content_references()
@@ -493,10 +447,10 @@ def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
     assert record(retained) == prefix
     (output,) = prefix.outputs
     digests = dict(zip((leaf.path for leaf in prefix.layout), output.leaf_sha256, strict=True))
-    assert digests[".retained['matrix']"] == sha256(pack("<4i", 1, 2, 3, 4)).hexdigest()
-    assert digests[".retained['key']"] == sha256(pack("<2I", 7, 11)).hexdigest()
-    assert digests[".retained['half']"] == sha256(bytes.fromhex("803f0040")).hexdigest()
-    assert digests[".retained['mask']"] == sha256(b"\x00\x01").hexdigest()
+    assert digests["['rollout']['matrix']"] == sha256(pack("<4i", 1, 2, 3, 4)).hexdigest()
+    assert digests["['rollout']['key']"] == sha256(pack("<2I", 7, 11)).hexdigest()
+    assert digests["['rollout']['half']"] == sha256(bytes.fromhex("803f0040")).hexdigest()
+    assert digests["['rollout']['mask']"] == sha256(b"\x00\x01").hexdigest()
 
     changed = record(retained | {"matrix": np.array([[1, 2], [3, 5]], dtype=">i4", order="F")})
     assert changed.layout == prefix.layout
@@ -504,7 +458,7 @@ def test_prefix_digests_use_canonical_leaf_bytes_and_change_independently():
     assert [
         leaf.path for leaf, before, after in zip(prefix.layout, output.leaf_sha256, changed_output.leaf_sha256, strict=True)
         if before != after
-    ] == [".retained['matrix']"]
+    ] == ["['rollout']['matrix']"]
 
 
 def test_saved_evaluate_of_256_trials_does_not_duplicate_states_in_prefix(host, tmp_path, monkeypatch, record_property):
@@ -579,7 +533,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
         spec.loader.exec_module(module)
         return module.run
 
-    original_score = TrialExecution.evaluate
+    original_score = TrialExecution.evaluate_trial
     original_product = evaluate_worker._rollout_product
     execution = EvaluationComputation()
     with SourceRoster(3, "test Evaluate source") as roster:
@@ -587,7 +541,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
         recorder = WorkerRecorder(roster, boot_ns=time_ns())
         with recorder.monitor():
             recorder.bind_project(project, environment_root=project)
-            monkeypatch.setattr(TrialExecution, "evaluate", load(score, original_score))
+            monkeypatch.setattr(TrialExecution, "evaluate_trial", load(score, original_score))
             monkeypatch.setattr(evaluate_worker, "_rollout_product", load(wrapper, original_product))
             with recorder.delivery("evaluate", store.root, tmp_path / "scratch"):
                 with numerical_work():
@@ -604,7 +558,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
     trace = recorded.trace
     registry = {(binding.family, binding.requested_key): binding for binding in trace.registry}
     score.write_text("def run(*args, **kwargs):\n    scored = delegate(*args, **kwargs)\n    return scored\n")
-    monkeypatch.setattr(TrialExecution, "evaluate", load(score, original_score))
+    monkeypatch.setattr(TrialExecution, "evaluate_trial", load(score, original_score))
 
     def compare():
         conditions, files = observe_differences(
@@ -613,7 +567,7 @@ def test_equal_rollout_check_preserves_protected_wrapper_staleness(tmp_path, ini
         )
         assert not files
         replay = EvaluationComputation()
-        _lower_rollouts(prepare(), lambda: False, consume=lambda _, call: replay.observe(call))
+        _record_rollouts(prepare(), replay, None)
         former, current = trace.computation, replay.snapshot()
         assert isinstance(compare_computation(former, current), ComputationEqual)
         assessment = ValidityAssessment(
@@ -659,3 +613,108 @@ def test_live_checkpoint_preserves_the_replica_coordinate_and_mean(tmp_path):
         assert mean == 2.0
         with pytest.raises(ValueError, match="summary differs"):
             _scored_product(opened, store, point.model_copy(update={"total": 3.0}), 4, params)
+
+
+BLOCKED_REPLICATES = 4
+
+
+def _replicas(graph):
+    """Replicates that differ in every floating-point array."""
+    return tuple(
+        jax.tree.map(lambda x: x * (1 + 0.03 * index) if eqx.is_inexact_array(x) else x, graph)
+        for index in range(BLOCKED_REPLICATES)
+    )
+
+
+def _least(prepared):
+    refused = prepared.run(0)
+    assert isinstance(refused, DoesNotFit)
+    return refused.needed
+
+
+def _bytes(evaluation):
+    return [np.asarray(leaf).tobytes() for leaf in jax.tree.leaves(evaluation)]
+
+
+def _ran(call, limit=None, observe=None) -> Ran:
+    mapped = prepare_call(call)
+    ran = mapped.run(mapped.need if limit is None else limit(mapped), observe=observe)
+    assert isinstance(ran, Ran)
+    return ran
+
+
+def test_an_evaluate_is_byte_identical_whole_and_in_trial_blocks_replicate_blocks_or_both(placed_trial_rollout):
+    _, prepared = placed_trial_rollout
+    trials = len(prepared.scorer.trials)
+    captured = prepared.scorer.kernel(capture_state=prepared.layout.capture)
+    single = captured.call((prepared.graph,))
+    (alone,) = captured.evaluations(_ran(single), 1)
+    (alone_blocked,) = captured.evaluations(_ran(single, _least), 1)
+    assert _bytes(alone_blocked) == _bytes(alone)
+
+    # Without captured states the product is small enough beside the rollout's temporaries that a limit can force
+    # blocks of replicates; with them, only blocks of trials.
+    for capture, blocks in (
+        (prepared.layout.capture, {(TRIAL,): {REPLICATE: BLOCKED_REPLICATES, TRIAL: 2}}),
+        (None, {
+            (TRIAL,): {REPLICATE: BLOCKED_REPLICATES, TRIAL: 2},
+            (REPLICATE,): {REPLICATE: 2, TRIAL: trials},
+            (TRIAL, REPLICATE): {REPLICATE: 2, TRIAL: 2},
+        }),
+    ):
+        kernel = prepared.scorer.kernel(capture_state=capture)
+        call = kernel.call(_replicas(prepared.graph))
+        whole = [_bytes(evaluation) for evaluation in kernel.evaluations(_ran(call), BLOCKED_REPLICATES)]
+        for blocking, block in blocks.items():
+            programs = []
+            ran = _ran(replace(call, blocking=blocking), _least, observe=lambda planned: programs.append(planned.lowered))
+            assert ran.block == block, blocking
+            assert len(programs) > 1 and len({id(lowered) for lowered in programs}) == 1, blocking
+            assert [_bytes(evaluation) for evaluation in kernel.evaluations(ran, BLOCKED_REPLICATES)] == whole, blocking
+
+
+def test_an_evaluate_reports_its_fraction_from_inside_the_rollout_and_a_blocked_one_a_count(
+    placed_trial_rollout, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(progress, "INTERVAL", 0.0)
+    _, prepared = placed_trial_rollout
+    kernel = prepared.scorer.kernel(capture_state=prepared.layout.capture)
+    trials = len(prepared.scorer.trials)
+
+    def events(limit):
+        log = tmp_path / f"events-{limit is None}"
+        log.touch()
+        delivery = Delivery(
+            job_id="job", input=tmp_path / "input", event_log=log, stop_file=tmp_path / "stop", scratch=tmp_path,
+            stdout=tmp_path / "out", stderr=tmp_path / "err",
+        )
+        with delivering(delivery):
+            _ran(kernel.call((prepared.graph,)), limit)
+        return [event["data"] for line in log.read_text().splitlines()
+                if (event := json.loads(line))["kind"] == "progress"]
+
+    whole = [event["fraction"] for event in events(None)]
+    assert whole == sorted(whole) and whole[-1] == 1.0
+    assert any(0 < fraction < 1 for fraction in whole)
+
+    blocked = events(_least)
+    counts = [(event["completed"], event["total"]) for event in blocked]
+    assert counts[0] == (0, trials) and counts[-1] == (trials, trials)
+    fractions = [event["fraction"] for event in blocked]
+    assert fractions == sorted(fractions)
+    assert any(0 < fraction < 2 / trials for fraction in fractions)
+
+
+def test_a_host_callback_that_returns_arrays_is_never_output_free_and_a_progress_report_is():
+    from feedbax.progress import step
+    from feedbax.validity.computation import capture_program
+
+    returning = jax.jit(lambda x: jax.pure_callback(
+        lambda value: np.asarray(value) * 2, jax.ShapeDtypeStruct((), jnp.float32), x,
+    )).lower(jnp.float32(1))
+    assert [call.kind for call in lowered_program(returning).execution.calls] == ["unidentified"]
+    with pytest.raises(ValueError, match="numerical results"):
+        capture_program(returning, slot="/", specialization=lowered_program(returning).specialization,
+                        execution_platform=jax.default_backend(), output_free_calls=frozenset({0}))
+    reporting = jax.jit(lambda x: jax.lax.scan(lambda total, t: (step(t, 4) or total + 1, None), x, jnp.arange(4))[0])
+    assert [call.kind for call in lowered_program(reporting.lower(jnp.float32(1))).execution.calls] == ["output_free"]

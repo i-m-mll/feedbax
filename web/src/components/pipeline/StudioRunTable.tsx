@@ -2,7 +2,7 @@ import { appTip } from "@window-shell/browser/tooltip";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { StudioCollectionProgress, StudioRunCompleted, StudioRunProgress, StudioRunStatus } from "@/components/activity/StudioRunStatus";
-import { studioBytes, studioDateTime, studioDuration, studioName, studioRunReason, studioRunStatus, type StudioNameId } from "@/components/activity/studioVocabulary";
+import { studioBytes, studioDateTime, studioDuration, studioName, studioRunPhase, studioRunReason, studioRunStatus, type StudioNameId } from "@/components/activity/studioVocabulary";
 import { StatusMark, statusCounted, uncountedRun } from "@/components/ui/StatusMark";
 import type { PlanEvaluationRecord, PlanRunView, PlanStepView, PlanSweepView } from "@/features/pipeline/planView";
 import {
@@ -261,7 +261,9 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
                         ? <StudioCollectionProgress progress={run.collectionProgress} />
                         : column === "duration" && run.status === "running"
                           ? <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />
-                          : run.record && recordCell(run.record, column)}
+                          : column === "duration" && run.status === "starting"
+                            ? <span className="text-xs text-shell-muted">{studioRunPhase(run.phase)}</span>
+                            : run.record && recordCell(run.record, column)}
                   </TableCell>
                 )) : <TableCell tabIndex={-1} className={cellFocus}>
                   {run.status === "running" && <StudioRunProgress progress={run.progress} runningSinceMs={run.runningSinceMs} />}

@@ -6,7 +6,7 @@ import type { ContentObjectRef } from "@/generated/studioContracts";
 import type { PlanStepView, PlanView } from "@/features/pipeline/planView";
 import { emptyPipelineSelection, selectStep, type PipelineSelection, type PipelineSelectionState } from "@/features/pipeline/selection";
 import { bindStudioCommand } from "@/features/projectWindow/studioCommands";
-import { studioBytes, studioDateTime, studioDuration } from "@/components/activity/studioVocabulary";
+import { studioBytes, studioDateTime, studioDuration, studioRunPhase } from "@/components/activity/studioVocabulary";
 import { StudioRunControls, StudioRuns, StudioStepInspector } from "./StudioRuns";
 
 const train: PlanStepView = {
@@ -211,6 +211,18 @@ it("draws a running run with no share known as an indeterminate bar and its time
   const cell = row.querySelector('[data-run-record="duration"]') as HTMLElement;
   expect(within(cell).getByRole("progressbar").hasAttribute("value")).toBe(false);
   expect(within(cell).getByLabelText("Duration").textContent).toBe(studioDuration(60));
+});
+
+it("draws a running Evaluate's share done and a starting one's wait for memory in its Duration cell", () => {
+  const progress = { fraction: 0.4, completed: 0, total: 0 };
+  showRuns({ ...evaluate, runs: [
+    { ...evaluate.runs[0], status: "running", state: "running", progress, runningSinceMs: 0 },
+    { ...evaluate.runs[0], id: "waiting", status: "starting", state: "starting", phase: "waiting_for_memory" },
+  ] });
+  const [running, waiting] = [...screen.getByRole("table", { name: "Runs" }).querySelectorAll("[data-run]")]
+    .map((row) => row.querySelector('[data-run-record="duration"]') as HTMLElement);
+  expect(within(running).getByRole("progressbar").getAttribute("value")).toBe("0.4");
+  expect(waiting.textContent).toBe(studioRunPhase("waiting_for_memory"));
 });
 
 it("draws a running run's share done, count and time left, and a stopped run's share without times", () => {

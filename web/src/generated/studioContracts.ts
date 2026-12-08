@@ -6391,6 +6391,7 @@ export type StudioProjectWindowMapRow = {
   "live_target"?: string | null;
   "reason"?: string | null;
   "opening_step"?: "acquiring" | "connecting" | "copying" | "installing" | "starting_host" | null;
+  "phase"?: string | null;
   "progress"?: JobProgress | null;
   "running_since_ms"?: number | null;
   "collection_progress"?: StoreTransferProgress | null;
@@ -17689,6 +17690,7 @@ export const StudioProjectWindowMapRowSchema: z.ZodType<StudioProjectWindowMapRo
     "live_target": z.union([z.string().min(1).regex(new RegExp("^\\S+$")), z.null()]).optional(),
     "reason": z.union([z.string(), z.null()]).optional(),
     "opening_step": z.union([z.union([z.literal("acquiring"), z.literal("connecting"), z.literal("copying"), z.literal("installing"), z.literal("starting_host")]), z.null()]).optional(),
+    "phase": z.union([z.string(), z.null()]).optional(),
     "progress": z.union([JobProgressSchema, z.null()]).optional(),
     "running_since_ms": z.union([z.number().int().safe().min(0), z.null()]).optional(),
     "collection_progress": z.union([StoreTransferProgressSchema, z.null()]).optional(),

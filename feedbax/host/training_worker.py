@@ -153,6 +153,40 @@ class _Events:
         return int(result.outcome == "failed")
 
 
+class _FrameRollout:
+    """The compiled rollout of one sampled trial that a running Train publishes as its frame."""
+
+    def __init__(self, execution, observation_key) -> None:
+        import equinox as eqx
+
+        from feedbax.execution.trial_execution import sample_trial
+        from feedbax.runtime._graph_key_schedule import derive_key
+        from feedbax.tasks.document import TaskParameters
+
+        def rollout(model, completed):
+            key = derive_key(observation_key, "trajectory", index=completed)
+            return execution.rollout(model, sample_trial(execution.task, TaskParameters(), key, key), key)[0]
+
+        self._rollout = eqx.filter_jit(rollout)
+        self._compiled = None
+
+    def _compile(self, model):
+        import jax.numpy as jnp
+
+        if self._compiled is None:
+            self._compiled = self._rollout.lower(model, jnp.uint32(0)).compile()
+        return self._compiled
+
+    def bytes(self, model) -> int:
+        """The bytes the rollout adds when it runs, beside the Model the process holds."""
+        return memory.compiled_bytes(self._compile(model).compiled, arguments=False)
+
+    def __call__(self, model, completed: int):
+        import jax.numpy as jnp
+
+        return self._compile(model)(model, jnp.uint32(completed))
+
+
 class MemoryRefused(Exception):
     """The Train's update program needs more memory than runs may use."""
 
@@ -161,16 +195,19 @@ class MemoryRefused(Exception):
         self.refused = refused
 
 
-def _claim_memory(loop: TrainingLoop, state: TrainingState, schedule: TrainSchedule) -> int | None:
-    """Claim the first block's predicted bytes, its minibatch whole, and return them; the blocks after it differ
-    only in how many updates' metrics they return. None when there is no block to run."""
+def _claim_memory(
+    loop: TrainingLoop, state: TrainingState, schedule: TrainSchedule, frame: Callable[[], int],
+) -> int | None:
+    """Claim the bytes of the largest program the Train runs, and return them: its first update block, its minibatch
+    whole (the blocks after it differ only in how many updates' metrics they return), or its frame rollout, whose
+    bytes `frame` gives. None when there is no block to run."""
     from feedbax.validity.recording import numerical_work
 
     first = next(schedule.blocks(), None)
     if first is None:
         return None
     with numerical_work():
-        need = loop.block_bytes(state, completed=first.completed, count=first.count)
+        need = max(loop.block_bytes(state, completed=first.completed, count=first.count), frame())
     granted = memory.claim(need, need, stopped=lambda: False)
     if isinstance(granted, memory.Refused):
         raise MemoryRefused(granted)
@@ -521,8 +558,6 @@ def _run(
         BoundStudioTrainingJobInput, PinnedTrainCheckpoint, StoredTrainBinding, read_collected_train_job,
         resolve_training_request_binding, train_attempt_path,
     )
-    from feedbax.execution.trial_execution import sample_trial
-    from feedbax.tasks.document import TaskParameters
     from feedbax.host.method_checkpoint import write_method_checkpoint
     from feedbax.training.method_runtime import replica_value
     from feedbax.training.train_driver import drive_train
@@ -729,7 +764,7 @@ def _run(
         events.completed_updates = completed
         if resume is not None and launch.collected_resume is None:
             events.checkpoint = resume
-        predicted = _claim_memory(loop, state, prepared.schedule)
+        frame_rollout = _FrameRollout(execution, observation_key)
         events.phase("running")
         evaluate_checkpoint = None
         if current_delivery().live_evaluate is not None:
@@ -822,9 +857,7 @@ def _run(
             nonlocal last_frame
             if completed == last_frame or completed == start_boundary:
                 return
-            frame_key = derive_key(observation_key, "trajectory", index=completed)
-            trial_sample = sample_trial(execution.task, TaskParameters(), frame_key, frame_key)
-            retained, _ = execution.rollout(replica_value(state.model, 0), trial_sample, frame_key)
+            retained = frame_rollout(replica_value(state.model, 0), completed)
             events.append("frame", {"completed_updates": completed, "trajectory": {
                 "n_steps": execution.task.n_steps, "outputs": {name: value.tolist() for name, value in retained.items()},
             }})
@@ -851,18 +884,16 @@ def _run(
             publish_frame()
 
         def run_numerical_block(current, block):
-            nonlocal predicted
-            held = memory.resident_bytes()
             with numerical_work():
-                result = loop.run_block(current, completed=block.completed, count=block.count)
-            if predicted is not None:
-                # The first block's rise in peak memory, against the bytes its claim predicted.
-                events.append("memory_use", {"predicted": predicted, "measured": memory.peak_bytes() - held})
-                predicted = None
-            return result
+                return loop.run_block(current, completed=block.completed, count=block.count)
 
         if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
             commit_checkpoint(False)
+        # Claimed after the first checkpoint, whose writing the process keeps, so that what it holds includes that.
+        predicted = _claim_memory(
+            loop, state, prepared.schedule, lambda: frame_rollout.bytes(replica_value(state.model, 0)),
+        )
+        held = memory.resident_bytes()
         with progress.counting(target, completed=completed, detail=progress_detail) as updates:
             driven = drive_train(
                 prepared.schedule, state,
@@ -870,6 +901,9 @@ def _run(
                 record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
             )
 
+        if predicted is not None:
+            # The running phase's rise in peak memory, against the bytes its claim predicted.
+            events.append("memory_use", {"predicted": predicted, "measured": memory.peak_bytes() - held})
         events.phase("finalizing")
         if driven.rejected:
             raise FloatingPointError("A training update produced non-finite state and was not committed.")

@@ -1,4 +1,5 @@
-"""A Train claims its update program's predicted bytes before it runs, and reports them beside what it used."""
+"""A Train claims the predicted bytes of the largest program it runs, and reports them beside the rise in peak memory
+over its whole running phase."""
 
 import pytest
 

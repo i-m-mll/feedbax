@@ -1949,12 +1949,13 @@ class Graph(GraphNode):
         capture_state: Callable[[State, dict | None], PyTree] | None = None,
         cycle_init: Optional[dict[tuple[str, str], PyTree]] = None,
         rollout_step_hook: Optional[RolloutStepHook] = None,
+        progress: bool = False,
     ) -> tuple[dict[str, PyTree], State, dict[str, PyTree], PyTree | None]:
         """Capture declared reset-inclusive state in the same scan as post-step traces."""
         outputs, final_state, history, traces = self._scan_rollout(
             inputs, state, key=key, n_steps=n_steps, trace=trace,
             cycle_init=cycle_init, rollout_step_hook=rollout_step_hook,
-            save_history=capture_state is not None, capture_state=capture_state,
+            save_history=capture_state is not None, capture_state=capture_state, progress=progress,
         )
         return outputs, final_state, traces, history
 
@@ -1973,6 +1974,7 @@ class Graph(GraphNode):
         trace: tuple[GraphTraceRequest, ...] = (),
         checkpoint: bool | None = None,
         capture_state: Callable[[State, dict | None], PyTree] | None = None,
+        progress: bool = False,
     ) -> tuple[dict[str, PyTree], State, PyTree | None, dict[str, PyTree]]:
         trial_scope_sources = self.trial_initializer_input_names
         scan_inputs = {
@@ -2028,6 +2030,7 @@ class Graph(GraphNode):
             save_history=save_history,
             state_filter=state_filter,
             streaming_loss_fn=streaming_loss_fn,
+            progress=progress,
         )
 
         outputs, traces = output_seq if trace else (output_seq, {})

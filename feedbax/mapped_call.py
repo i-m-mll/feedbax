@@ -13,6 +13,12 @@ written into the product's arrays as it finishes.
 A declared reduction runs once, in its own call, on the whole product of one output, so it gives the same result
 however the call was blocked.
 
+A call whose function reports its loop's iterations through `feedbax.progress.step` declares them as `steps`; each
+block's iterations then move the fraction done within that block.
+
+Nothing compiles until a call needs its prediction or runs, so a call can be lowered block by block
+(`Prepared.blocks`) to record its programs without compiling them.
+
 Bytes a call adds: on a CPU, where the product shares memory with the call, a blocked call adds the whole product and
 one block's arguments, outputs and temporaries; an unblocked call's outputs are the product. On another device the
 product is in host memory and only the call is counted.
@@ -20,7 +26,8 @@ product is in host memory and only the call is counted.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import math
 from typing import TYPE_CHECKING, Any
@@ -59,7 +66,8 @@ class MappedCall:
     `inputs` is a tree whose leaves are arrays, carrying no dimension, or `Along` arrays. `dimensions` orders the axes
     of inputs and outputs. `blocking` names the dimensions that may be split, first split first; the others are never
     split. `carries` names the dimensions each output varies along; an output absent from it carries every dimension,
-    and one that carries fewer is returned once along the others.
+    and one that carries fewer is returned once along the others. `steps` is the number of loop iterations each call
+    reports through `feedbax.progress.step`.
     """
 
     fn: Callable[[Any], Mapping[str, Any]]
@@ -68,11 +76,12 @@ class MappedCall:
     blocking: tuple[str, ...] = ()
     carries: Mapping[str, frozenset[str]] = field(default_factory=dict)
     reductions: Mapping[str, Reduction] = field(default_factory=dict)
+    steps: int = 0
 
 
 @dataclass(frozen=True)
 class Block:
-    """One executed call: its real elements of each split dimension, its program, operands and raw outputs.
+    """One call: its real elements of each dimension, its program, operands and, once executed, raw outputs.
 
     The outputs hold the padded elements after the real ones.
     """
@@ -80,7 +89,7 @@ class Block:
     elements: Mapping[str, range]
     lowered: jax.stages.Lowered
     operands: tuple[Any, ...]
-    outputs: Mapping[str, Any]
+    outputs: Mapping[str, Any] | None
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,9 @@ class _Program:
     bytes: int
 
 
+Compile = Callable[["jax.stages.Lowered"], "jax.stages.Compiled"]
+
+
 def stack(elements: Sequence[Any], dim: str) -> Any:
     """One input tree from `elements` of equal structure: a leaf that differs between them is stacked along `dim`,
     ahead of any dimension it already carries, and one equal in all of them is kept once."""
@@ -131,8 +143,8 @@ def stack(elements: Sequence[Any], dim: str) -> Any:
     return structure.unflatten(leaves)
 
 
-def prepare(call: MappedCall) -> Prepared:
-    return Prepared(call)
+def prepare(call: MappedCall, *, compile: Compile | None = None) -> Prepared:
+    return Prepared(call, compile=compile)
 
 
 def run(
@@ -149,13 +161,17 @@ def run_admitted(
 
 
 class Prepared:
-    """A call compiled for every element, with the bytes it adds whole (`need`) and an estimate of the fewest it can
-    add (`least`), every blockable dimension in its smallest blocks. A refusal states the fewest exactly."""
+    """A call lowered for every element, with the bytes it adds whole (`need`) and an estimate of the fewest it can
+    add (`least`), every blockable dimension in its smallest blocks. A refusal states the fewest exactly.
 
-    def __init__(self, call: MappedCall) -> None:
+    `compile` compiles each lowered program; by default each is compiled on its own.
+    """
+
+    def __init__(self, call: MappedCall, *, compile: Compile | None = None) -> None:
         import jax
 
         self.call = call
+        self._compiler = compile or (lambda lowered: lowered.compile())
         leaves, self._structure = jax.tree.flatten(call.inputs, is_leaf=_is_along)
         self._arrays = tuple(_array(leaf) for leaf in leaves)
         self._dims = tuple(_dims(leaf) for leaf in leaves)
@@ -178,19 +194,59 @@ class Prepared:
                 out_axes={name: 0 if dim in self.carries[name] else None for name in self.outputs},
             )
         self._mapped = jax.jit(mapped)
+        self._lowerings: dict[tuple[int, ...], jax.stages.Lowered] = {}
         self._programs: dict[tuple[int, ...], _Program] = {}
         self.cpu = jax.default_backend() == "cpu"
-        _enter(COMPILING)
-        self._whole = self._program(self.sizes)
-        self._product = self._whole.lowered.out_info
-        self._reductions = {
-            name: self._compile(jax.jit(_reduction(reduction, self.carries[reduction.output])).lower(
-                self._product[reduction.output]))
+        self._product = self.lowered(self.sizes).out_info
+        self.reductions = {
+            name: jax.jit(_reduction(reduction, self.carries[reduction.output])).lower(self._product[reduction.output])
             for name, reduction in call.reductions.items()
         }
+        """Each reduction's program, lowered for the whole product of its output."""
+        self._compiled_reductions: dict[str, _Program] = {}
         self.product_bytes = sum(spec.size * spec.dtype.itemsize for spec in jax.tree.leaves(self._product))
-        self.need = self._whole.bytes
-        self.least = self._estimate({**self.sizes, **self._smallest}, self.sizes, self.need)
+
+    @property
+    def need(self) -> int:
+        return self._whole.bytes
+
+    @property
+    def least(self) -> int:
+        return self._estimate({**self.sizes, **self._smallest}, self.sizes, self.need)
+
+    @property
+    def _whole(self) -> _Program:
+        return self._program(self.sizes)
+
+    def lowered(self, sizes: Mapping[str, int]) -> jax.stages.Lowered:
+        """The program of a call in blocks of `sizes` elements of each dimension."""
+        import jax
+
+        key = tuple(sizes[dim] for dim in self.call.dimensions)
+        if key not in self._lowerings:
+            specs = (
+                jax.ShapeDtypeStruct(
+                    tuple(sizes[dim] for dim in dims) + array.shape[len(dims):], array.dtype)
+                for array, dims in zip(self._arrays, self._dims)
+            )
+            self._lowerings[key] = self._mapped.lower(*specs)
+        return self._lowerings[key]
+
+    def blocks(self, sizes: Mapping[str, int]) -> Iterator[Block]:
+        """The calls, not executed, of a run in blocks of `sizes`, in the order they run."""
+        split = tuple(dim for dim in self.call.blocking if sizes[dim] < self.sizes[dim])
+        lowered = self.lowered(sizes)
+
+        def walk(dims: tuple[str, ...], chosen: dict[str, range]) -> Iterator[Block]:
+            if not dims:
+                elements = self._elements(chosen)
+                yield Block(elements, lowered, self._operands(chosen, sizes), None)
+                return
+            total, size = self.sizes[dims[0]], sizes[dims[0]]
+            for start in range(0, total, size):
+                yield from walk(dims[1:], {**chosen, dims[0]: range(start, min(start + size, total))})
+
+        yield from walk(split, {})
 
     def run(
         self, limit: int, *, observe: Callable[[Block], None] | None = None,
@@ -205,22 +261,24 @@ class Prepared:
             return chosen
         sizes, program = chosen
         stopped = stopped or (lambda: False)
+        reductions = {name: self._reduction(name) for name in self.call.reductions}
         before = memory.peak_bytes()
         _enter(progress.RUNNING)
         split = tuple(dim for dim in self.call.blocking if sizes[dim] < self.sizes[dim])
         if not split:
             if stopped():
                 return Stopped()
-            raw = program.compiled(*self._arrays)
+            with self._stepping(1):
+                raw = jax.block_until_ready(program.compiled(*self._arrays))
             if observe is not None:
-                observe(Block({dim: range(size) for dim, size in self.sizes.items()}, program.lowered, self._arrays, raw))
+                observe(Block(self._elements({}), program.lowered, self._arrays, raw))
             outputs = jax.tree.map(np.asarray, raw)
         else:
             outputs = jax.tree.map(lambda spec: np.empty(spec.shape, spec.dtype), self._product)
             if not self._walk(split, sizes, program, outputs, {}, 1, observe, stopped):
                 return Stopped()
         reductions = {
-            name: jax.tree.map(np.asarray, self._reductions[name].compiled(outputs[reduction.output]))
+            name: jax.tree.map(np.asarray, reductions[name].compiled(outputs[reduction.output]))
             for name, reduction in self.call.reductions.items()
         }
         return Ran(
@@ -231,21 +289,8 @@ class Prepared:
     def run_admitted(
         self, *, observe: Callable[[Block], None] | None = None, stopped: Callable[[], bool] | None = None,
     ) -> Ran | Refused | Stopped:
-        """Claim the call's memory from the Host and run in the blocks its grant allows.
-
-        When the grant covers the estimated least and still no blocks fit, the exact least is claimed again.
-        """
-        least = self.least
-        while True:
-            granted = memory.claim(max(self.need, least), least, stopped=stopped)
-            if not isinstance(granted, memory.Grant):
-                return granted
-            result = self.run(granted.bytes, observe=observe, stopped=stopped)
-            if not isinstance(result, DoesNotFit):
-                return result
-            if result.needed <= least:
-                raise AssertionError(f"A call granted {granted.bytes} bytes for its least {least} did not fit")
-            least = result.needed
+        """Claim the call's memory from the Host and run in the blocks its grant allows."""
+        return Admission().run(self, observe=observe, stopped=stopped)
 
     def _element(self, *leaves):
         return dict(self.call.fn(self._structure.unflatten(leaves)))
@@ -301,22 +346,31 @@ class Prepared:
             base, base_bytes = dict(sizes), program.bytes
 
     def _program(self, sizes: Mapping[str, int]) -> _Program:
-        import jax
-
         key = tuple(sizes[dim] for dim in self.call.dimensions)
         if key not in self._programs:
-            specs = (
-                jax.ShapeDtypeStruct(
-                    tuple(sizes[dim] for dim in dims) + array.shape[len(dims):], array.dtype)
-                for array, dims in zip(self._arrays, self._dims)
-            )
-            self._programs[key] = self._compile(self._mapped.lower(*specs))
+            lowered = self.lowered(sizes)
+            _enter(COMPILING)
+            self._programs[key] = self._compile(lowered)
         return self._programs[key]
 
-    @staticmethod
-    def _compile(lowered: jax.stages.Lowered) -> _Program:
-        compiled = lowered.compile()
+    def _reduction(self, name: str) -> _Program:
+        if name not in self._compiled_reductions:
+            _enter(COMPILING)
+            self._compiled_reductions[name] = self._compile(self.reductions[name])
+        return self._compiled_reductions[name]
+
+    def _compile(self, lowered: jax.stages.Lowered) -> _Program:
+        compiled = self._compiler(lowered)
         return _Program(lowered, compiled, memory.compiled_bytes(compiled))
+
+    def _elements(self, chosen: Mapping[str, range]) -> dict[str, range]:
+        return {dim: chosen.get(dim, range(size)) for dim, size in self.sizes.items()}
+
+    def _operands(self, chosen: Mapping[str, range], sizes: Mapping[str, int]) -> tuple[Any, ...]:
+        return tuple(_select(array, dims, chosen, sizes) for array, dims in zip(self._arrays, self._dims))
+
+    def _stepping(self, span: int):
+        return progress.stepping(self.call.steps, span=span) if self.call.steps else nullcontext()
 
     def _walk(
         self, split: tuple[str, ...], sizes: Mapping[str, int], program: _Program, outputs: dict[str, Any],
@@ -325,7 +379,8 @@ class Prepared:
         if not split:
             if stopped():
                 return False
-            self._block(sizes, program, outputs, chosen, observe)
+            with self._stepping(span):
+                self._block(sizes, program, outputs, chosen, observe)
             return True
         dim, rest = split[0], split[1:]
         total, size = self.sizes[dim], sizes[dim]
@@ -345,10 +400,10 @@ class Prepared:
         import jax
         import numpy as np
 
-        operands = tuple(_select(array, dims, chosen, sizes) for array, dims in zip(self._arrays, self._dims))
-        raw = program.compiled(*operands)
+        operands = self._operands(chosen, sizes)
+        raw = jax.block_until_ready(program.compiled(*operands))
         if observe is not None:
-            observe(Block(chosen, program.lowered, operands, raw))
+            observe(Block(self._elements(chosen), program.lowered, operands, raw))
         for name, carried in self.carries.items():
             if any(elements.start != 0 for dim, elements in chosen.items() if dim not in carried):
                 continue
@@ -359,6 +414,39 @@ class Prepared:
                 product[into] = np.asarray(block)[take]
 
             jax.tree.map(write, outputs[name], raw[name])
+
+
+class Admission:
+    """The memory one job holds for all its calls, claimed from the Host by the first call that runs and kept for the
+    rest, so that a job's later calls do not wait behind other jobs' claims.
+
+    A call that does not fit what is held claims again; when a fresh grant covers the estimated least and still no
+    blocks fit, the exact least is claimed.
+    """
+
+    def __init__(self) -> None:
+        self.bytes: int | None = None
+
+    def run(
+        self, prepared: Prepared, *, observe: Callable[[Block], None] | None = None,
+        stopped: Callable[[], bool] | None = None,
+    ) -> Ran | Refused | Stopped:
+        least = prepared.least
+        while True:
+            claimed = self.bytes is None
+            if claimed:
+                granted = memory.claim(max(prepared.need, least), least, stopped=stopped)
+                if not isinstance(granted, memory.Grant):
+                    return granted
+                self.bytes = granted.bytes
+            result = prepared.run(self.bytes, observe=observe, stopped=stopped)
+            if not isinstance(result, DoesNotFit):
+                return result
+            if claimed:
+                if result.needed <= least:
+                    raise AssertionError(f"A call granted {self.bytes} bytes for its least {least} did not fit")
+                least = result.needed
+            self.bytes = None
 
 
 def _is_along(leaf: Any) -> bool:
@@ -435,6 +523,6 @@ def _enter(name: str) -> None:
 
 
 __all__ = [
-    "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Refused", "Stopped", "prepare", "run",
+    "Admission", "Along", "Block", "DoesNotFit", "MappedCall", "Prepared", "Ran", "Reduction", "Refused", "Stopped", "prepare", "run",
     "run_admitted", "stack",
 ]
