@@ -12,7 +12,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -106,34 +106,43 @@ class Interrupted(BaseException):
 
 @dataclass(frozen=True)
 class Window:
-    """A Studio window's session: its project, and a client on the backend that serves it."""
+    """A Studio window's session: its project, a client on the backend that serves it, and the ticket connection
+    that holds the window open, so that a deploy does not restart Studio while the script uses it."""
 
     project: str
     client: httpx.Client
+    held: ExitStack
+
+    def close(self) -> None:
+        self.held.close()
 
 
 def open_window(control: Path, folder: Path) -> Window:
-    """Open ``folder`` as Studio's native client opens a window: a ticket from the app's private control socket,
-    exchanged at the origin of the backend that serves the folder for the window's session cookie."""
-    from feedbax.desktop.control import TicketRefused, call_ticket
+    """Open ``folder`` as Studio's native client opens a window: a ticket from the app's private control socket, held
+    for the life of the window and exchanged at the origin of the backend that serves the folder for the window's
+    session cookie."""
+    from feedbax.desktop.control import TicketRefused, held_ticket
 
+    held = ExitStack()
     try:
-        ready = call_ticket(control, {"project_folder": str(folder.resolve())}, timeout=120)
+        ready = held.enter_context(held_ticket(
+            control, {"project_folder": str(folder.resolve())}, client=Path(sys.argv[0]).name, timeout=120,
+        ))
     except TicketRefused as error:
         raise StudioFailed(f"Studio refused to open {folder}: {error.fault}") from error
     except OSError as error:
         raise StudioFailed(f"Studio's control socket did not answer: {error!r}") from error
     origin = ready["origin"]
-    client = httpx.Client(base_url=origin, headers={"Origin": origin}, timeout=60)
+    client = held.enter_context(httpx.Client(base_url=origin, headers={"Origin": origin}, timeout=60))
     try:
         exchanged = client.post("/_desktop/exchange", headers={"X-Feedbax-Ticket": ready["ticket"]})
     except httpx.HTTPError as error:
-        client.close()
+        held.close()
         raise StudioFailed(f"Studio did not answer the window session for {folder}: {error!r}") from error
     if exchanged.status_code != 204:
-        client.close()
+        held.close()
         raise StudioFailed(f"Studio refused the window session for {folder}: HTTP {exchanged.status_code} {exchanged.text}")
-    return Window(ready["project"]["id"], client)
+    return Window(ready["project"]["id"], client, held)
 
 
 def now_ms() -> int:
@@ -148,11 +157,11 @@ class Studio:
     poll_seconds: float = 0.5
     deadline_seconds: float = 3600.0
     """How long a wait lasts that names no deadline of its own."""
-    windows: dict[str, httpx.Client] = field(default_factory=dict)
+    windows: dict[str, Window] = field(default_factory=dict)
 
     def _call(self, project: str, method: str, path: str, *expected: int, refused=StudioFailed, **request: Any) -> Any:
         try:
-            response = self.windows[project].request(method, path, **request)
+            response = self.windows[project].client.request(method, path, **request)
         except httpx.HTTPError as error:
             raise StudioFailed(f"{method} {path}: {error!r}") from error
         if response.status_code not in (expected or (200,)):
@@ -164,12 +173,12 @@ class Studio:
         window = self.open_window(folder)
         if (previous := self.windows.get(window.project)) is not None:
             previous.close()
-        self.windows[window.project] = window.client
+        self.windows[window.project] = window
         return window.project
 
     def close_windows(self) -> None:
-        for client in self.windows.values():
-            client.close()
+        for window in self.windows.values():
+            window.close()
         self.windows.clear()
 
     def revision(self, project: str) -> str:
@@ -201,7 +210,7 @@ class Studio:
     def run(self, project: str, body: Mapping[str, Any]) -> dict:
         """Start saved rows on This Mac."""
         try:
-            response = self.windows[project].post(f"/api/projects/{project}/train-runs", json=dict(body), timeout=120)
+            response = self.windows[project].client.post(f"/api/projects/{project}/train-runs", json=dict(body), timeout=120)
         except httpx.HTTPError as error:
             raise StudioFailed(f"POST train-runs: {error!r}") from error
         if response.status_code == 409 and isinstance(detail := response.json().get("detail"), dict) \
@@ -374,8 +383,6 @@ class Installation:
 
     installed_commit: Callable[[], str]
     serving_commit: Callable[[], str]
-    window_open: Callable[[], bool]
-    """Whether a Studio window is open, which makes a deploy wait to install."""
 
 
 def preflight(
@@ -397,8 +404,6 @@ def preflight(
     for what, read in (("installed", installation.installed_commit), ("running", installation.serving_commit)):
         if not (found := read()).startswith(commit):
             problems.append(f"the {what} Studio is {found[:12]}, not {commit}")
-    if not installation.window_open():
-        problems.append("no Studio window is open, so a deploy could replace Studio during the run")
     spending = studio.spending(project) or {"mode": "none"}
     if spending["mode"] != "budget":
         problems.append(f"Studio's machine spending is {spending['mode']}, not a budget")
@@ -555,7 +560,7 @@ def installed_release():
 
 
 def installed_studio(control: Path) -> Installation:
-    """The installed app's release, its running service, and its windows, read as the deploy reads them."""
+    """The installed app's release and its running service."""
     from feedbax.desktop.control import call_control
 
     def serving() -> str:
@@ -564,13 +569,7 @@ def installed_studio(control: Path) -> Installation:
         except OSError as error:
             raise StudioFailed(f"Studio's control socket did not answer: {error!r}") from error
 
-    def window_open() -> bool:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
-        from install import gui_processes
-
-        return bool(gui_processes(INSTALLED_APP))
-
-    return Installation(lambda: installed_release().document["source_commit"], serving, window_open)
+    return Installation(lambda: installed_release().document["source_commit"], serving)
 
 
 def commit_argument(value: str) -> str:

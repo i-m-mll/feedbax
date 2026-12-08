@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.__main__ import _register_stop
+from feedbax.desktop.transport import ScriptedWindows
 from feedbax.desktop.activity import register_activity
 from feedbax.host import HostClient
 from feedbax.host.records import AdmissionItem
@@ -60,7 +61,7 @@ def test_background_activity_lifecycle(private_host, tmp_path, monkeypatch):
     register_activity(app, "fixture")
     control.headers["X-Feedbax-Release"] = "fixture"
     server = SimpleNamespace(should_exit=False)
-    _register_stop(app, server)
+    _register_stop(app, server, ScriptedWindows())
     origin = {"Origin": transport.endpoint.origin}
     initial_host = host.ping()["pid"]
     foreign_hold = tmp_path / "foreign-release"
@@ -396,6 +397,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from feedbax.desktop.__main__ import _serve_until_stopped
+from feedbax.desktop.transport import ScriptedWindows
 
 ready, released = map(Path, sys.argv[1:])
 
@@ -430,7 +432,7 @@ async def run():
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     app = SimpleNamespace(state=SimpleNamespace(desktop_jobs=Runtime()))
-    await _serve_until_stopped(Server(), app, [], stop)
+    await _serve_until_stopped(Server(), app, [], stop, windows=ScriptedWindows())
 
 asyncio.run(run())
 """, str(marker), str(completed)]) as process:
