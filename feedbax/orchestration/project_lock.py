@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from functools import cache
 import os
 from pathlib import Path, PurePosixPath
 import subprocess
-from tempfile import TemporaryDirectory
 import tomllib
 from urllib.parse import urlsplit, urlunsplit
 
@@ -14,7 +12,6 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from feedbax.contracts.base import StrictModel
 from feedbax.orchestration.repo_snapshot import RepoSnapshotRecord, RepoSnapshotSourceFault, seal_repo_snapshot
-from feedbax.revision import FeedbaxRevisionError, resolve_feedbax_provenance
 
 
 class ProjectLock(StrictModel):
@@ -80,52 +77,19 @@ def _require_current(root: Path, uv: Path) -> None:
         )
 
 
-@cache
-def _require_published(url: str, commit: str) -> None:
-    """Refuse a Feedbax commit that a machine cannot fetch from ``url``; a commit once found there is not fetched
-    again."""
-    with TemporaryDirectory(prefix="feedbax-published-") as scratch:
-        try:
-            subprocess.run(["git", "init", "--quiet", scratch], check=True, capture_output=True, timeout=10)
-            fetched = subprocess.run(
-                ["git", "-C", scratch, "fetch", "--quiet", "--depth=1", "--filter=tree:0", url, commit],
-                capture_output=True, check=False, timeout=60,
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-            )
-        except (OSError, subprocess.SubprocessError) as error:
-            raise RepoSnapshotSourceFault(f"Could not reach {url}: {type(error).__name__}.") from error
-    if fetched.returncode:
-        raise RepoSnapshotSourceFault(
-            f"Feedbax {commit[:12]} is not on {url}, where a machine fetches it. Push it, then quote again."
-        )
-
-
 def seal_project_lock(root: Path, snapshot_parent: Path, *, uv: Path) -> ProjectLock:
-    """Seal the clean repository holding the uv project at ``root``, whose lock is current by ``uv`` on This Mac and
-    names this Feedbax's commit, on a Git URL a machine can fetch it from."""
+    """Seal the clean repository holding the uv project at ``root``, whose lock is current by ``uv`` on This Mac.
+
+    Hotwire (issue 5808c93): the machine installs Studio's own Feedbax build in place of the commit the lock names,
+    so the lock's commit need not equal Studio's nor be published."""
     root = root.resolve(strict=True)
     groups = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("dependency-groups", {})
     if REMOTE_GROUP not in groups:
         raise RepoSnapshotSourceFault(
             f"{root / 'pyproject.toml'} has no {REMOTE_GROUP!r} dependency group, which a machine installs."
         )
-    url, feedbax = locked_feedbax_source(root)
-    try:
-        studio = resolve_feedbax_provenance()
-    except FeedbaxRevisionError as error:
-        raise RepoSnapshotSourceFault(f"This Studio's Feedbax has no commit a machine can install: {error}") from error
-    if studio.dirty:
-        raise RepoSnapshotSourceFault(
-            f"This Studio runs Feedbax from {studio.source_path} with uncommitted changes; a machine needs a commit."
-        )
-    running = studio.revision
-    if feedbax != running:
-        raise RepoSnapshotSourceFault(
-            f"{root / 'uv.lock'} locks Feedbax {feedbax[:12]}, and this Studio runs Feedbax {running[:12]}. "
-            "Lock the project to this commit, or launch Studio from the locked one."
-        )
+    _url, feedbax = locked_feedbax_source(root)
     _require_current(root, uv)
-    _require_published(url, feedbax)
     try:
         top = Path(os.fsdecode(subprocess.check_output(
             ["git", "-C", str(root), "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL, timeout=5,
