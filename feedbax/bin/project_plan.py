@@ -8,11 +8,10 @@ from collections.abc import Mapping
 from dataclasses import replace
 import os
 from pathlib import Path
-import sys
 from typing import TYPE_CHECKING
 
 from feedbax.application.stored_regions import project_holders
-from feedbax.bin.project_commands import CommandOutput, add_home_argument, not_running, studio_host
+from feedbax.bin.project_commands import CommandBackend, CommandOutput, configure_selection
 
 from feedbax._atomic import write_bytes_atomic
 from feedbax.contracts.project_io import (
@@ -53,30 +52,8 @@ if TYPE_CHECKING:
     from feedbax.project_folder import ProjectFolderLocation
 
 
-def configure_status_parser(parser: argparse.ArgumentParser) -> None:
-    _configure_selection(parser)
-    add_home_argument(parser)
-
-
-def _configure_selection(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "project_dir",
-        nargs="?",
-        type=Path,
-        default=Path("."),
-        help="Project declaration file or directory to search upward (default: current directory).",
-    )
-    parser.add_argument(
-        "addresses", nargs="*", metavar="[card/]element[@row][:label=value,...]",
-        help="Show only these results. Use . before addresses for the current project.",
-    )
-    parser.add_argument(
-        "--variant", action="append", help="Show this variant. Repeat to select more."
-    )
-
-
 def configure_parser(parser: argparse.ArgumentParser) -> None:
-    _configure_selection(parser)
+    configure_selection(parser)
     review = parser.add_mutually_exclusive_group()
     review.add_argument("--out", type=Path, metavar="FILE", help="Write a JSON review Plan.")
     review.add_argument(
@@ -398,26 +375,27 @@ def _status_cell(text: str) -> str:
     return text.replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
 
 
-def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
-    from feedbax.host import HostError
-    from feedbax.jobs import PlanJobReader
-    from feedbax.application.composition import load_application
-    from feedbax.project_folder import ProjectFolderInvalid, SettledProjectPlan
+def run_status(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.contracts.jobs import JobStatus
-    from feedbax.web.services.project_plan import TrainRowHistory, read_settled_project_plan
+    from feedbax.contracts.project_io import project_declaration_name
+    from feedbax.host import HostError
+    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.web.services.project_plan import TrainRowHistory
 
+    folders, jobs = backend.state.project_folders, backend.state.job_service
     try:
-        location, text, plan, _, _ = _read_plan(args.project_dir)
+        root, declaration = locate_text_project(backend.cwd / args.project_dir)
+        location = folders.select_native_folder(root)
+        folders.open_native_selection(location, declaration=declaration)
+        view = backend.state.project_plan.read(location.project_id, revision=None)
+        plan = view.settled.plan
         variants = _variants(args.variant)
-        _validate_variants(text.root, variants, set(plan.variants))
+        _validate_variants(root, variants, set(plan.variants))
         targets = _targets(output, plan, args.addresses, variants)
         if isinstance(targets, int):
             return targets
-        problems = write_diagnostics(output, plan, variants, declaration=text.declaration)
-        settled = SettledProjectPlan.from_text(location, text, plan)
-        view = read_settled_project_plan(
-            settled,
-            PlanJobReader(host := studio_host(args.home, start=False), registries=load_application().bundle),
+        problems = write_diagnostics(
+            output, plan, variants, declaration=project_declaration_name(view.settled.configuration.project),
         )
     except HostError as error:
         output.failure(
@@ -429,11 +407,13 @@ def run_status(args: argparse.Namespace, output: CommandOutput) -> int:
         return 2
 
     if output.json:
-        output.response(view.response(include_window_map=True, variants=variants))
+        output.response(view.response(
+            include_window_map=True, variants=variants, evaluation_tasks=jobs.registries.python_tasks,
+        ))
         return 2 if problems else 0
 
     if not view.jobs.host_answered:
-        print(f"feedbax status: {not_running(host)} Only results in the Store are shown.", file=sys.stderr)
+        print(f"feedbax status: no Host answers at {jobs.host.root}. Only results in the Store are shown.", file=output.stderr)
     named_problems: dict[tuple[str | None, str | None, str | None], list[str]] = defaultdict(list)
     for problem in view.window_map(variants=variants).problems:
         named_problems[problem.variant, problem.step, problem.row].append(problem.detail)

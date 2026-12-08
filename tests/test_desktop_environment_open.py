@@ -29,6 +29,7 @@ from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
 from feedbax.host.io import OWNER_ENV
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
+from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -71,14 +72,22 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         root = environment_root(project)
         if root == stale.parent:
             return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, reason)
-        return UvProject(root, Path(sys.executable), tmp_path / "feedbax")
+        return UvProject(root, Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"})
 
-    started = []
+    started, restarted, loaded = [], [], {}
     expected = {folder.name: ProjectFolderLocation.selected(folder) for folder in (first, second, other)}
 
     class Process:
+        """A backend; the one for ``other`` started from source edited since."""
+
         def __init__(self, _, root):
-            started.append(Path(root))
+            self.root = Path(root)
+            started.append(self.root)
+            loaded[self.root] = "earlier" if self.root == other.parent else "current"
+
+        def restart(self):
+            restarted.append(self.root)
+            loaded[self.root] = "current"
 
         def wait(self):
             return None
@@ -99,6 +108,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         return {
             "state": "ready", "ticket": "issued", "origin": f"http://127.0.0.1:{record.port}",
             "generation": record.generation,
+            "source": {"package": "", "sha256": loaded[environment_root(declaration.parent)]},
         }
 
     monkeypatch.setattr(backends, "project_environment", resolve)
@@ -133,6 +143,10 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
             assert reopened.status_code == 200 and terminal(reopened)["origin"] == aa["origin"]
             opened_file = client.post("/_desktop/ticket", json={"project_file": str(second / "second.feedbax")})
             assert opened_file.status_code == 200 and terminal(opened_file)["origin"] == aa["origin"]
+            (second / "notes").mkdir()
+            located = client.post("/_desktop/ticket", json={"project_path": str(second / "notes")})
+            assert located.status_code == 200 and terminal(located)["origin"] == aa["origin"]
+            assert restarted == [other.parent] and cc["source"]["sha256"] == "current"
             refused = open_folder(stale)
             assert refused.status_code == 200
             assert terminal(refused) == {"state": "refused", "fault": "lock_stale"}
@@ -179,9 +193,11 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     def check_host(_host):
         assert host_ready.wait(HANG_SECONDS)
 
+    source = host_source()
+
     def respond(_control, _body, *, timeout):
         assert backend_ready.wait(HANG_SECONDS)
-        return {"state": "ready", "ticket": "issued"}
+        return {"state": "ready", "ticket": "issued", "source": source}
 
     monkeypatch.setattr(backends, "require_matching_host", check_host)
     monkeypatch.setattr(backends, "BackendProcess", Process)

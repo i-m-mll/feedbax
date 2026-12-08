@@ -1,0 +1,34 @@
+"""The command route: a client's ``feedbax`` command line, run in this backend on the state it holds."""
+
+from io import StringIO
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException, Request
+
+from feedbax.bin.client import COMMAND_ROUTE
+from feedbax.bin.project_commands import run_project_command
+from feedbax.contracts.base import StrictModel
+
+router = APIRouter()
+
+
+class CommandRequest(StrictModel):
+    argv: list[str]
+    """The command's name, then its arguments, as the client was given them."""
+    cwd: Path
+    """The client's working directory, against which relative paths in ``argv`` resolve."""
+
+
+class CommandResult(StrictModel):
+    stdout: str
+    stderr: str
+    exit_code: int
+
+
+@router.post(COMMAND_ROUTE, response_model=CommandResult)
+def run_command(body: CommandRequest, request: Request) -> CommandResult:
+    if not body.cwd.is_absolute():
+        raise HTTPException(422, "The working directory must be absolute.")
+    stdout, stderr = StringIO(), StringIO()
+    code = run_project_command(request.app.state, body.argv, cwd=body.cwd, stdout=stdout, stderr=stderr)
+    return CommandResult(stdout=stdout.getvalue(), stderr=stderr.getvalue(), exit_code=code)

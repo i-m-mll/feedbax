@@ -44,6 +44,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
@@ -1008,8 +1009,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         previous_url = stale["profile"]["previous"]["products"]["figure"]
         assert stale["profile"]["previous"]["job_id"] == figure["job_id"]
         assert expect(client.get(previous_url)).content == figure_response.content
-        assert main(["status", folder]) == 0
-        assert "bounds_scale" in capsys.readouterr().out
+        code, out, _ = command(client.app.state, "status", folder)
+        assert code == 0 and "bounds_scale" in out
 
         rerun = expect(client.post(runs, json={**body, "revision": edited, "token": token("report-edited")}), 202)
         rerun = rerun.json()["items"]

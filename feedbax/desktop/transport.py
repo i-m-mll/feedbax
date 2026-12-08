@@ -23,13 +23,14 @@ from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingR
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.project_inputs import ProjectName
-from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX
+from feedbax.contracts.project_io import PROJECT_DECLARATION_SUFFIX, locate_text_project
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, TicketFault, TicketRefused
-from feedbax.project_folder import ProjectFolderLocation
+from feedbax.project_folder import ProjectFolderInvalid, ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderNotFound
 
 if TYPE_CHECKING:
     from feedbax.desktop.backends import Backends
+    from feedbax.host.source import HostSource
 
 _LOG = logging.getLogger("uvicorn.error")
 _CONNECT = CONTROL_ROUTE + "/connect"
@@ -72,6 +73,8 @@ class ScriptedClient(StrictModel):
 
 class _TicketRequest(StrictModel):
     project_folder: Path | None = None
+    project_path: Path | None = None
+    """A path in or of a project, which the Service locates as a command takes its project argument."""
     project_file: Path | None = None
     project_id: str | None = None
     folder_identity: tuple[int, int] | None = None
@@ -202,10 +205,13 @@ class DesktopTransport:
     def register_ticket_route(
         self, is_stopping: Callable[[], bool],
         *, rebind_arrangement: Callable[[str, ProjectFolderLocation], None] | None = None,
-        backends: Backends | None = None, windows: ScriptedWindows | None = None,
+        backends: Backends | None = None, windows: ScriptedWindows | None = None, source: HostSource | None = None,
     ) -> None:
-        """Serve tickets on the control socket; with ``windows``, a ticket that names its client holds a window."""
-        endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation}
+        """Serve tickets on the control socket; with ``windows``, a ticket that names its client holds a window. A
+        backend gives the ``source`` it loaded at start, which its ready state reports."""
+        endpoint = {"origin": self.endpoint.origin, "generation": self.endpoint.generation} | (
+            {"source": source} if source is not None else {}
+        )
 
         async def admit(state: Callable[[], dict]) -> dict:
             """The ready ``state``, made only while no stop is deciding and the server is not stopping."""
@@ -238,6 +244,11 @@ class DesktopTransport:
                     folders.select_native_document, request.project_file, request.folder_identity,
                 )
                 declaration = request.project_file.name
+            elif request.project_path is not None:
+                if not request.project_path.is_absolute():
+                    raise ProjectFolderInvalid("Name a project by an absolute path.")
+                root, declaration = await run_in_threadpool(locate_text_project, request.project_path)
+                location = await run_in_threadpool(folders.select_native_folder, root)
             elif request.project_id is not None:
                 routed = backends.location(request.project_id) if backends is not None else None
                 if routed is None:
@@ -308,7 +319,7 @@ class DesktopTransport:
             if request.client is not None and windows is None:
                 raise HTTPException(422, "This socket holds no scripted windows.")
             if sum((
-                request.project_folder is not None, request.project_file is not None,
+                request.project_folder is not None, request.project_file is not None, request.project_path is not None,
                 request.project_id is not None, request.activity,
             )) > 1 or (
                 request.folder_identity is not None

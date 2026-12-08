@@ -22,6 +22,10 @@ RECORD_VARIABLE = "FEEDBAX_STUDIO_DESKTOP_RECORD"
 def desktop_app() -> ASGIApp:
     """Studio's application and frontend for the backend that the supervisor's record describes."""
     end_with_owner()
+    from feedbax.host.source import host_source
+
+    # Taken before the application imports, so the source names every module it loads from the start.
+    source = host_source()
     from starlette.staticfiles import StaticFiles
 
     from feedbax.desktop.backends import BackendRecord
@@ -42,7 +46,7 @@ def desktop_app() -> ASGIApp:
     register_last_seen(app, record.last_seen)
     transport = DesktopTransport(app, Endpoint(record.port, record.generation), session=record.session)
     transport.register_ticket_route(
-        lambda: False, rebind_arrangement=register_preferences(app, record.preferences),
+        lambda: False, rebind_arrangement=register_preferences(app, record.preferences), source=source,
     )
     app.mount("/", StaticFiles(directory=record.frontend, html=True), name="studio")
     return transport

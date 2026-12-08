@@ -55,6 +55,8 @@ class UvProject:
     """The environment's Python, after ``uv sync --locked``."""
     feedbax: Path
     """The ``feedbax`` package directory that interpreter imports."""
+    source: HostSource
+    """The bytes of that package when the environment was last checked."""
 
 
 type ProjectEnvironment = StudioRuntime | UvProject
@@ -157,13 +159,14 @@ def _synced_environment(root: Path, inputs: dict[str, str]) -> tuple[Path, Path,
 def _matching_environment(
     root: Path, interpreter: Path, package: Path, version: str, feedbax: HostSource,
 ) -> UvProject | EnvironmentFailure:
-    if host_source(package)["sha256"] != feedbax["sha256"]:
+    source = host_source(package)
+    if source["sha256"] != feedbax["sha256"]:
         return EnvironmentFailure(
             EnvironmentFault.FEEDBAX_DIFFERS, root,
             f"The project's environment uses Feedbax {version} at {package}. "
             f"Studio uses Feedbax {feedbax_version()} at {feedbax['package']}.",
         )
-    return UvProject(root, interpreter, package)
+    return UvProject(root, interpreter, package, source)
 
 
 def project_environment(
