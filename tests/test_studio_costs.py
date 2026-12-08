@@ -268,6 +268,9 @@ _MODEL_WORK = (
     "feedbax.compiler.model_document:_lower_model_document",
     "feedbax.compiler.resolution:_Completion.__init__",
     "feedbax.contracts.stored_model:StoredModelDocument.lower",
+    "feedbax.compiler.set_fields:_Union.entry",
+    "feedbax.contracts.member_family:family_selections",
+    "feedbax.planner.trial_names:trial_name_parts",
 )
 
 
@@ -283,16 +286,18 @@ def _model_work(first_compile, entries: int, rows: int) -> dict[str, int]:
     return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
 
 
-def test_an_evaluates_set_entries_and_rows_share_the_model_they_change(first_compile):
-    """Rows resolve their shared Model once; an entry adds the resolution of its own components, and no row or entry
-    resolves the whole Model again."""
+def test_an_evaluates_set_entries_and_rows_share_the_model_set_and_trial_names_they_change(first_compile):
+    """Rows resolve their shared Model, lower their shared Set and name their trials once; an entry adds the resolution
+    of its own components, its own lowering and its own family selections, and no row or entry repeats the rest."""
     _model_work(first_compile, 1, 1)
     two, four, eight = (_model_work(first_compile, entries, 1) for entries in (2, 4, 8))
     assert _model_work(first_compile, 2, 4) == two
-    assert four["_lower_model_document"] == eight["_lower_model_document"] == two["_lower_model_document"]
-    assert four["__init__"] == eight["__init__"] == two["__init__"]
-    each = (four["resolve_component_spec"] - two["resolve_component_spec"]) / 2
-    assert eight["resolve_component_spec"] - four["resolve_component_spec"] == 4 * each, (two, four, eight)
+    for name in ("_lower_model_document", "__init__", "trial_name_parts"):
+        assert four[name] == eight[name] == two[name], (name, two, four, eight)
+    assert (two["entry"], four["entry"], eight["entry"]) == (2, 4, 8)
+    for name in ("resolve_component_spec", "family_selections"):
+        each = (four[name] - two[name]) / 2
+        assert eight[name] - four[name] == 4 * each, (name, two, four, eight)
 
 
 _EXPRESSION_WORK = (
