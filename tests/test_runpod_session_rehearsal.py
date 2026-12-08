@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import secrets
 import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 from contextlib import suppress
 from dataclasses import asdict
 from functools import partial
@@ -133,8 +135,22 @@ def release_venue(tmp_path_factory):
     return snapshot, built.rename(parent / "wheel" / built.name)
 
 
+@pytest.fixture(scope="module")
+def uv_release(tmp_path_factory):
+    """This Mac's uv in a release archive at a local URL, as a machine fetches it, and the binary's SHA-256."""
+    uv = shutil.which("uv")
+    assert uv is not None
+    binary = Path(uv).resolve().read_bytes()
+    archive = tmp_path_factory.mktemp("uv-release") / "uv.tar.gz"
+    with tarfile.open(archive, "w:gz", compresslevel=1) as package:
+        member = tarfile.TarInfo("uv-x86_64-unknown-linux-gnu/uv")
+        member.size, member.mode = len(binary), 0o755
+        package.addfile(member, io.BytesIO(binary))
+    return archive.as_uri(), hashlib.sha256(binary).hexdigest()
+
+
 @pytest.fixture
-def native_execution(tmp_path, release_venue):
+def native_execution(tmp_path, release_venue, uv_release):
     controller = tmp_path / "controller"
     workspace = tmp_path / "venue-workspace"
     login = tmp_path / "ssh-login"
@@ -153,9 +169,10 @@ def native_execution(tmp_path, release_venue):
     assert uv is not None
     uv_version = subprocess.check_output([uv, "--version"], text=True, timeout=HANG_SECONDS).split()[1]
     snapshot, wheel = release_venue
+    uv_url, uv_sha256 = uv_release
     environment = RunPodEnvironment(
         platform=runpod_platform(), workspace=str(workspace), bootstrap_python=sys._base_executable,
-        uv_sha256=hashlib.sha256(Path(uv).read_bytes()).hexdigest(), uv_version=uv_version,
+        uv_url=uv_url, uv_sha256=uv_sha256, uv_version=uv_version,
         snapshot=snapshot.record, feedbax_wheel_sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(),
         backend="cpu", extras=("web",),
     )
@@ -167,7 +184,7 @@ def native_execution(tmp_path, release_venue):
             ssh_executable=str(ssh),
         )
         provider = RunPodSessionProvider(
-            acquisition, environment, snapshot, uv_binary=Path(uv), feedbax_wheel=wheel, lock_uv=Path(uv),
+            acquisition, environment, snapshot, feedbax_wheel=wheel, lock_uv=Path(uv),
         )
         verifier = partial(verify_authorization, key=ISSUER_KEY)
         driver = SessionDriver(controller / "sessions", provider, verify_authorization=verifier)
@@ -270,8 +287,8 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
 
 
 @pytest.mark.real_process(
-    "A local RunPod rehearsal syncs the project's own lock at its sealed commit beside Studio's Feedbax wheel, and "
-    "trains with it."
+    "A local RunPod rehearsal installs the project's lock and the wheel built at its sealed commit beside Studio's "
+    "Feedbax wheel, and trains with it."
 )
 def test_remote_train_syncs_the_project_lock_at_the_quoted_commit(host, native_execution, monkeypatch):
     from feedbax.persistence.train_metrics import read_final_train_metrics
@@ -301,16 +318,17 @@ probe = "remote_method_probe"
 
 [dependency-groups]
 remote = ["feedbax[web]"]
+dev = ["pytest"]
 
 [tool.uv.sources]
 feedbax = {{ git = "{mirror.as_uri()}", rev = "{locked_commit}", group = "remote" }}
 
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["uv_build>=0.7,<1"]
+build-backend = "uv_build"
 
-[tool.hatch.build.targets.wheel]
-packages = ["remote_method_probe"]
+[tool.uv.build-backend]
+module-root = ""
 ''')
     original = '''import jax.numpy as jnp
 from pydantic import BaseModel
@@ -411,6 +429,11 @@ def observe(state, ctx):
                 "from feedbax.revision import resolve_feedbax_revision; print(resolve_feedbax_revision())",
             ], text=True, timeout=HANG_SECONDS).strip()
             assert installed == feedbax_commit
+            imported = subprocess.run([
+                str(run.venue / "venv" / "bin" / "python"), "-I", "-c",
+                "import importlib.util, remote_method_probe; print(importlib.util.find_spec('pytest') is None)",
+            ], cwd=run.controller, capture_output=True, text=True, timeout=HANG_SECONDS)
+            assert imported.stdout.strip() == "True", imported.stderr
             session = provider.jobs(run.driver, request.id)
             assert session.host.policy()["compute"] == GPU_COMPUTE_SLOTS
             assert record.realization.probe["placement"]["compute_slots"] == GPU_COMPUTE_SLOTS

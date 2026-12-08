@@ -121,7 +121,8 @@ def _paced_send(tmp_path: Path, rsync: str, pace: str) -> tuple[LoopbackStore, S
     store = loopback_store(tmp_path / "venue", tmp_path / "connection")
     store.pace.write_text(pace)
     source = tmp_path / "payload"
-    source.write_bytes(os.urandom(8_000_000))
+    source.mkdir()
+    (source / "data").write_bytes(os.urandom(8_000_000))
     connection = replace(store.endpoint.connection, rsync_executable=rsync, timeout_seconds=2)
     return store, connection, source, tmp_path / "venue" / "payload"
 
@@ -134,7 +135,7 @@ def test_a_copy_that_keeps_moving_outlasts_its_stall_limit(tmp_path, rsync):
     started = time.monotonic()
     connection.send(source, PurePosixPath(destination), limit_seconds=HANG_SECONDS)
     assert time.monotonic() - started > connection.timeout_seconds
-    assert destination.read_bytes() == source.read_bytes()
+    assert (destination / "data").read_bytes() == (source / "data").read_bytes()
 
 
 @pytest.mark.real_process("rsync must notice on the real clock that its transport passes no bytes.")

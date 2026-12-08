@@ -336,7 +336,8 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     toolchain = b"isolated Linux uv fixture"
     wheel = b"release Feedbax wheel fixture"
     environment = RunPodEnvironment(
-        platform=runpod_platform(), workspace="/workspace", bootstrap_python="/usr/bin/python3", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
+        platform=runpod_platform(), workspace="/workspace", bootstrap_python="/usr/bin/python3",
+        uv_url="https://uv.invalid/uv.tar.gz", uv_sha256=hashlib.sha256(toolchain).hexdigest(),
         uv_version="0.11.0", snapshot=snapshot.record, feedbax_wheel_sha256=hashlib.sha256(wheel).hexdigest(),
         backend="gpu",
     )
@@ -366,7 +367,6 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
     venue.mkdir(parents=True)
     shutil.copytree(snapshot.staging_root, venue / "source")
     (venue / "environment.json").write_text(environment.model_dump_json())
-    (venue / "uv").write_bytes(toolchain)
     (venue / "wheel").mkdir()
     (venue / "wheel" / "feedbax-0.0.0-py3-none-any.whl").write_bytes(wheel)
     (launcher.parent.parent / "Resources" / "uv").write_bytes(toolchain)
@@ -374,7 +374,7 @@ def installed_runpod(tmp_path, monkeypatch, local_host):
         "source_commit": snapshot.record.commit, "resources": {
             "launcher": "MacOS/feedbax-studio", "uv": "Resources/uv",
             "runpod_environment": "Resources/runpod/environment.json",
-            "runpod_uv": "Resources/runpod/uv", "runpod_source": "Resources/runpod/source",
+            "runpod_source": "Resources/runpod/source",
             "runpod_feedbax_wheel": "Resources/runpod/wheel/feedbax-0.0.0-py3-none-any.whl",
         },
     }, "fixture")

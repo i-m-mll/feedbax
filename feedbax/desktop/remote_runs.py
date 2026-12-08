@@ -98,8 +98,7 @@ def _runpod_venue(
     )
     provider = RunPodSessionProvider(
         acquisition, environment, _sealed_source(environment, release),
-        uv_binary=release.resource("runpod_uv"), feedbax_wheel=release.resource("runpod_feedbax_wheel"),
-        lock_uv=release.resource("uv"), install_timeout=480,
+        feedbax_wheel=release.resource("runpod_feedbax_wheel"), lock_uv=release.resource("uv"), install_timeout=480,
     )
     driver = SessionDriver(root / "controller", provider, verify_authorization=approval.verify)
 
