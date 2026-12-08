@@ -28,7 +28,6 @@ from feedbax.project_environment import PackageAvailability, running_environment
 from feedbax.project_folder import ProjectFolderLocation
 
 from feedbax.web.api import (
-    commands,
     components,
     domains,
     execution,
@@ -220,7 +219,6 @@ def create_app(
 
     app.include_router(figures.router, prefix="/api/figures", tags=["figures"])
     app.include_router(help.router)
-    app.include_router(commands.router)
 
     return app
 

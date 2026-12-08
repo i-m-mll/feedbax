@@ -1,9 +1,12 @@
-"""The command route: a client's ``feedbax`` command line, run in this backend on the state it holds."""
+"""The command route: a client's ``feedbax`` command line, run in this backend on the state it holds.
+
+The backend entries register it, since the commands sit above the web application.
+"""
 
 from io import StringIO
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from feedbax.bin.client import COMMAND_ROUTE
 from feedbax.bin.project_commands import run_project_command
@@ -32,3 +35,7 @@ def run_command(body: CommandRequest, request: Request) -> CommandResult:
     stdout, stderr = StringIO(), StringIO()
     code = run_project_command(request.app.state, body.argv, cwd=body.cwd, stdout=stdout, stderr=stderr)
     return CommandResult(stdout=stdout.getvalue(), stderr=stderr.getvalue(), exit_code=code)
+
+
+def register_command_route(app: FastAPI) -> None:
+    app.include_router(router)
