@@ -949,8 +949,10 @@ class RunPodNoAccount(StrictModel):
     state: Literal["no_account"]
 
 
-GPU_COMPUTE_SLOTS = 4
-"""How many compute jobs a GPU machine's Host runs at once when the machine does not say."""
+GPU_COMPUTE_SLOTS = 1
+"""How many compute jobs a GPU machine's Host runs at once when the machine does not say. One SISU run saturates an
+A40 (issue 941c381: 4.42 updates/s at 1, 4.64 at 8), and the Host's shared compilation cache lets each later run of the
+same program skip the compile that packed runs would each repeat."""
 
 type ComputeSlots = Annotated[int, Field(ge=1, le=64, strict=True)]
 
