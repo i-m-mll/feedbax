@@ -6,12 +6,10 @@ rlrmp3's `tests/test_budgets.py` holds the budgets of a project's first plan rea
 `tests/test_studio_costs.py` counts the same requests' work in every run.
 """
 
-from contextlib import contextmanager
 import http.client
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -21,16 +19,14 @@ from time import perf_counter, process_time
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.desktop.control import call
 from feedbax.desktop.release import AppPaths
+from feedbax.desktop.service import service_at
 from feedbax.host import HostClient
-from feedbax.host.io import OWNER_ENV
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import environment_project
 from tests.support.hang import HANG_SECONDS
-from tests.support.host import wait_until
 from tests.support.populated_project import LARGE, NAME, saved_project
 
 REPEATED_PLAN_SECONDS = 0.3
@@ -115,35 +111,6 @@ def test_a_new_backend_gives_the_plan_structure_within_budget(tmp_path):
     assert min(times) <= FIRST_STRUCTURE_SECONDS, times
 
 
-@contextmanager
-def _service(root: Path, log: Path):
-    command = (
-        "import sys; from pathlib import Path; "
-        "from tests.test_desktop_environment_open import _serve_fixture; "
-        "_serve_fixture(Path(sys.argv[1]), Path(sys.argv[2]))"
-    )
-    paths = AppPaths.resolve(instance_root=root)
-
-    def answers():
-        try:
-            return call(paths, "health", timeout=HANG_SECONDS)
-        except (OSError, TimeoutError):
-            return None
-
-    with log.open("ab") as output, subprocess.Popen(
-        [sys.executable, "-B", "-c", command, str(root), shutil.which("uv")],
-        env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=output, stderr=output,
-    ) as service:
-        try:
-            wait_until(lambda: answers() or service.poll() is not None)
-            assert service.poll() is None, log.read_text()
-            yield paths.control / "service.sock"
-        finally:
-            if service.poll() is None:
-                service.terminate()
-                service.wait(timeout=HANG_SECONDS)
-
-
 def _ticket(control: Path, folder: Path) -> tuple[float, dict]:
     """The seconds until the Service gives the folder's ticket, and the last state it replied."""
     connection = http.client.HTTPConnection("localhost", timeout=HANG_SECONDS)
@@ -164,16 +131,13 @@ def _ticket(control: Path, folder: Path) -> tuple[float, dict]:
 def test_a_cold_backend_gives_its_window_a_ticket_within_budget(tmp_path):
     """Caught: a project's window waits seconds longer for a backend that is not running."""
     folder = environment_project(tmp_path / "repository")
-    log = tmp_path / "service.log"
     with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
         root = Path(workspace).resolve()
-        (root / "studio").mkdir()
-        (root / "studio/index.html").write_text("<!doctype html>")
-        (root / "dependencies").write_text("{}")
+        log = AppPaths.resolve(instance_root=root).logs / "service.log"
         try:
             # The first open makes the environment and starts the Host, which the second finds as they are.
             for _ in range(2):
-                with _service(root, log) as control:
+                with service_at(root) as control:
                     elapsed, ready = _ticket(control, folder)
                     assert "ticket" in ready, (ready, log.read_text())
         finally:

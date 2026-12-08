@@ -23,7 +23,7 @@ from feedbax.contracts.base import StrictModel
 from feedbax.desktop.control import (
     Endpoint, TicketFault, TicketRefused, _ControlRefused, bind_studio, call_control, call_ticket,
 )
-from feedbax.desktop.release import AppPaths, Release
+from feedbax.desktop.release import AppPaths, ServiceRuntime
 from feedbax.host import HostClient, HostError, require_matching_host
 from feedbax.host.python import python_argv
 from feedbax.host.source import host_source
@@ -46,7 +46,8 @@ class BackendRecord(StrictModel):
     port: int
     generation: str
     session: str
-    frontend: Path
+    frontend: Path | None
+    """The built Studio the backend serves; None for a Service without windows."""
     preferences: Path
     last_seen: Path
     folders: tuple[OpenedFolder, ...]
@@ -119,14 +120,14 @@ class Backends:
     """One backend per uv project and one Host for the Studio home."""
 
     def __init__(
-        self, paths: AppPaths, release: Release, on_exit: Callable[[int | Exception], None],
+        self, paths: AppPaths, runtime: ServiceRuntime, on_exit: Callable[[int | Exception], None],
         *, remote_runs: Path | None = None,
     ) -> None:
         self._paths = paths
         self._remote_runs = remote_runs
-        self._uv = str(release.resource("uv"))
-        self._frontend = release.resource("studio")
-        self._host = HostClient(paths.host, interpreter=release.resource("python"))
+        self._uv = str(runtime.uv)
+        self._frontend = runtime.frontend
+        self._host = HostClient(paths.host, interpreter=runtime.python)
         self._source = host_source()
         self._supervisor = BackendSupervisor[_Backend](on_exit)
 

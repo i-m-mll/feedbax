@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +61,34 @@ class Release:
         if is_fixture or raw is not None:
             raise ValueError("desktop fixtures require an explicit isolated absolute root")
         return None
+
+
+@dataclass(frozen=True)
+class ServiceRuntime:
+    """What a Service runs with: the interpreter it starts its Host with, ``uv``, the frontend it serves, the root
+    the Host knows its jobs' runtime by, and the installed release it came from, if any."""
+
+    python: Path
+    uv: Path
+    frontend: Path | None
+    root: Path
+    release: Release | None
+
+    @classmethod
+    def installed(cls, release: Release) -> ServiceRuntime:
+        return cls(
+            release.resource("python"), release.resource("uv"), release.resource("studio"), release.contents, release,
+        )
+
+    @classmethod
+    def checkout(cls, frontend: Path | None) -> ServiceRuntime:
+        """This interpreter's own resources; ``frontend`` is a built Studio, or None for a Service without windows."""
+        uv = shutil.which("uv")
+        if uv is None:
+            raise RuntimeError("A Studio Service outside an installed release needs uv on PATH.")
+        if frontend is not None and not (frontend / "index.html").is_file():
+            raise ValueError(f"No Studio frontend is built at {frontend}")
+        return cls(Path(sys.executable), Path(uv), frontend, Path(os.path.realpath(sys.executable)).parent.parent, None)
 
 
 @dataclass(frozen=True)
