@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from copy import deepcopy
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
 from feedbax.contracts.artifact_custody import ContentTreeRef
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel, StrictModel
 from feedbax.contracts.loaded_model import ImportedModelSource, LoadedModelAsset
 from feedbax.contracts.model_checkpoint import SemanticModelEncoding
 from feedbax.contracts.matrix_core import apply_value_patch_in_place, ensure_value_collection
@@ -99,7 +98,8 @@ def apply_document_edit(
     if isinstance(edit, EnsureDocumentCollection):
         ensure_value_collection(root, parts, value, path=edit.path)
     elif isinstance(edit, OrderProjectValue):
-        _apply_collection_order(root, parts, edit.order, path=edit.path, keyed_collection=keyed_collection)
+        _keyed_collection_parts(edit.path, keyed_collection)
+        _order_collection(_difference_object(root, parts, edit.path), edit.order)
     else:
         apply_value_patch_in_place(root, parts, edit.op, value, path=edit.path)
 
@@ -179,7 +179,7 @@ def check_typed_payload(schema_id: str, payload: JsonValue) -> None:
             model.model_validate(payload)
 
 
-class RootDocument(StrictModel):
+class RootDocument(SharedModel):
     """A document whose file holds its whole payload. ``label`` is only what Studio shows, and enters no request."""
 
     schema_id: NonemptyText = Field(alias="schema")
@@ -192,15 +192,15 @@ class RootDocument(StrictModel):
         return self
 
 
-class SetDocumentValue(StrictModel):
+class SetDocumentValue(SharedModel):
     value: JsonValue
 
 
-class RemoveDocumentValue(StrictModel):
+class RemoveDocumentValue(SharedModel):
     op: Literal["remove"]
 
 
-class OrderDocumentMembers(StrictModel):
+class OrderDocumentMembers(SharedModel):
     order: list[str]
 
 
@@ -217,12 +217,12 @@ def check_disjoint(differences: Mapping[DifferencePointer, DocumentDifference]) 
             raise ValueError(f"difference {pointer(inner)!r} lies under {pointer(outer)!r}")
 
 
-class DocumentBase(StrictModel):
+class DocumentBase(SharedModel):
     document: ProjectName
     unresolved: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class BasedDocument(StrictModel):
+class BasedDocument(SharedModel):
     """A document whose payload is its base's composed payload with ``differences`` applied.
 
     A difference sets or removes a value or orders a keyed collection at a JSON pointer. No difference
@@ -270,11 +270,11 @@ def diff(
         for key, value in after.items():
             child = (*parts, key)
             if key not in before:
-                differences[pointer(child)] = SetDocumentValue(value=deepcopy(value))
+                differences[pointer(child)] = SetDocumentValue(value=value)
             elif isinstance(value, dict) and isinstance(before[key], dict) and not atomic_value(child):
                 walk(before[key], value, child)
             elif not same_json(before[key], value):
-                differences[pointer(child)] = SetDocumentValue(value=deepcopy(value))
+                differences[pointer(child)] = SetDocumentValue(value=value)
         for key in before:
             if key not in after:
                 differences[pointer((*parts, key))] = RemoveDocumentValue(op="remove")
@@ -293,41 +293,74 @@ def _difference_object(payload: Payload, parts: Sequence[str], path: str) -> Pay
     return value
 
 
-def _apply_collection_order(
-    payload: Payload, parts: tuple[str, ...], order: Sequence[str], *,
-    path: str, keyed_collection: KeyedCollectionPath,
-) -> None:
+def _keyed_collection_parts(path: str, keyed_collection: KeyedCollectionPath) -> tuple[str, ...]:
+    parts = json_pointer_parts(path)
     if not keyed_collection(parts):
         raise DifferenceNotApplied(path, f"the document has no keyed collection at {path}")
-    collection = _difference_object(payload, parts, path)
+    return parts
+
+
+def _order_collection(collection: Payload, order: Sequence[str]) -> None:
     ordered = {key: collection[key] for key in order if key in collection}
     ordered.update(collection)
     collection.clear()
     collection.update(ordered)
 
 
+class SharedCopy:
+    """A copy of a JSON object that shares every value with the original except the objects on paths written through it.
+
+    Writing through `object_at` never changes the original or any value it shares with other trees.
+    """
+
+    def __init__(self, base: Payload):
+        self.root: Payload = dict(base)
+        self._owned = {id(self.root)}
+
+    def object_at(self, parts: Sequence[str]) -> Payload | None:
+        """The object at ``parts``, copied along with each object above it that is still shared; None if there is none."""
+        parent = self.root
+        for part in parts:
+            child = parent.get(part)
+            if not isinstance(child, dict):
+                return None
+            if id(child) not in self._owned:
+                child = parent[part] = dict(child)
+                self._owned.add(id(child))
+            parent = child
+        return parent
+
+
 def apply_differences(
     base: Payload, differences: Mapping[DifferencePointer, DocumentDifference], *,
     keyed_collection: KeyedCollectionPath = _no_keyed_collections,
 ) -> Payload:
-    """Apply edits in stored order, then apply collection orders from outermost to innermost."""
-    result = deepcopy(base)
+    """Apply edits in stored order, then apply collection orders from outermost to innermost.
+
+    Neither ``base`` nor a difference's value is changed or copied: the result has new objects along each difference's
+    path and shares every other value with them.
+    """
+    result = SharedCopy(base)
+
+    def owned_object(parts: Sequence[str], path: str) -> Payload:
+        if (found := result.object_at(parts)) is None:
+            raise DifferenceNotApplied(path, f"the base has no object at {pointer(tuple(parts)) or '/'}")
+        return found
+
     orders = []
     for path, difference in differences.items():
         if isinstance(difference, OrderDocumentMembers):
             orders.append((path, difference))
             continue
         *parents, key = json_pointer_parts(path)
-        parent = _difference_object(result, parents, path)
+        parent = owned_object(parents, path)
         if isinstance(difference, SetDocumentValue):
-            parent[key] = deepcopy(difference.value)
+            parent[key] = difference.value
         else:
             parent.pop(key, None)
     for path, difference in sorted(orders, key=lambda item: item[0].count("/")):
-        _apply_collection_order(
-            result, json_pointer_parts(path), difference.order, path=path, keyed_collection=keyed_collection,
-        )
-    return result
+        _order_collection(owned_object(_keyed_collection_parts(path, keyed_collection), path), difference.order)
+    return result.root
 
 
 def same_json(left: Any, right: Any) -> bool:

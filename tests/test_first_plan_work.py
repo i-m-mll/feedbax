@@ -189,29 +189,19 @@ def test_a_shared_constant_keeps_the_type_and_period_it_is_written_for(functions
     np.testing.assert_allclose(column(time, "2 st", 0.02), [0.04])
 
 
-def test_a_caller_cannot_change_what_the_next_caller_of_a_pair_receives(functions):
-    """One Evaluate that edits its graph or its validation values must not edit another's."""
+def test_equal_models_and_tasks_read_apart_share_one_pair(functions, first_compile):
+    """Caught: a pair made again for each row whose Model and Task are equal to an earlier row's."""
     source = managed_train_project()
     documents = source.steps["train"].base.inline["trial_documents"]
     components = ComponentRegistry()
-    model = StoredModelDocument.model_validate(source.documents[documents["model"]["document"]].payload).lower(components)
-    task = StoredTaskDocument.model_validate(source.documents[documents["task"]["document"]].payload).lower()
     pairs = TrialPairs()
 
     def pair():
+        model = StoredModelDocument.model_validate(source.documents[documents["model"]["document"]].payload).lower(components)
+        task = StoredTaskDocument.model_validate(source.documents[documents["task"]["document"]].payload).lower()
         paired = pairs.pair(model, task, components, functions, python_tasks=PythonTaskRegistry())
         assert isinstance(paired, TrialPair), paired
         return paired
 
-    nodes = set(pair().lowered.graph.nodes)
-    for _ in range(2):
-        paired = pair()
-        assert set(paired.lowered.graph.nodes) == nodes
-        assert paired.prototypes and paired.lowered.origins and paired.task.validation_rows.variables
-        for column in paired.task.validation_rows.variables.values():
-            with pytest.raises(ValueError, match="read-only"):
-                column[...] = 0
-        paired.lowered.graph.nodes.clear()
-        paired.prototypes.clear()
-        paired.lowered.origins.clear()
-        paired.task.validation_rows.variables.clear()
+    assert pair() is pair()
+

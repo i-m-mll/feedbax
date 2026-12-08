@@ -2,9 +2,15 @@ import {
   StudioEventResetSchema,
   StudioEventWatermarkSchema,
   StudioJobEventSchema,
+  StudioPlanCheckFailedSchema,
+  StudioPlanStepCheckedSchema,
+  StudioPlanStepCompiledSchema,
   StudioProjectPlanChangedSchema,
   StudioProjectRevisionSchema,
   type StudioJobEvent,
+  type StudioPlanCheckFailed,
+  type StudioPlanStepChecked,
+  type StudioPlanStepCompiled,
   type StudioProjectPlanChanged,
   type StudioProjectRevision,
 } from '@/generated/studioContracts';
@@ -37,6 +43,9 @@ type Broadcast =
   | { type: 'event'; event: StudioJobEvent; cursor: number }
   | { type: 'machines-changed' }
   | { type: 'project-plan-changed'; change: StudioProjectPlanChanged }
+  | { type: 'plan-step'; compiled: StudioPlanStepCompiled }
+  | { type: 'plan-step-checked'; checked: StudioPlanStepChecked }
+  | { type: 'plan-check-failed'; failed: StudioPlanCheckFailed }
   | { type: 'folder-revision'; revision: StudioProjectRevision }
   | { type: 'seen'; jobId: string };
 
@@ -205,6 +214,15 @@ class JobStreamHub {
       case 'project-plan-changed':
         this.toFolders(message, message.change.project_id);
         break;
+      case 'plan-step':
+        this.toFolders(message, message.compiled.project_id);
+        break;
+      case 'plan-step-checked':
+        this.toFolders(message, message.checked.project_id);
+        break;
+      case 'plan-check-failed':
+        this.toFolders(message, message.failed.project_id);
+        break;
       case 'folder-revision':
         this.toFolders({ type: 'folder-revision', revision: message.revision }, message.revision.project_id);
         break;
@@ -327,15 +345,24 @@ class JobStreamHub {
       this.setConnection('connected');
     };
     stream.addEventListener('heartbeat', read(watermark));
-    stream.addEventListener('replay_complete', read((data) => {
-      watermark(data);
-      if (!this.foldersReady) this.publish({ type: 'folders-ready' });
-    }));
+    stream.addEventListener('replay_complete', read(watermark));
+    stream.addEventListener('folders_ready', () => {
+      if (this.source === stream && !this.foldersReady) this.publish({ type: 'folders-ready' });
+    });
     stream.addEventListener('project_revision', read((data) => {
       this.publish({ type: 'folder-revision', revision: StudioProjectRevisionSchema.parse(data) });
     }));
     stream.addEventListener('project_plan_changed', read((data) => {
       this.publish({ type: 'project-plan-changed', change: StudioProjectPlanChangedSchema.parse(data) });
+    }));
+    stream.addEventListener('plan_step', read((data) => {
+      this.publish({ type: 'plan-step', compiled: StudioPlanStepCompiledSchema.parse(data) });
+    }));
+    stream.addEventListener('plan_step_checked', read((data) => {
+      this.publish({ type: 'plan-step-checked', checked: StudioPlanStepCheckedSchema.parse(data) });
+    }));
+    stream.addEventListener('plan_check_failed', read((data) => {
+      this.publish({ type: 'plan-check-failed', failed: StudioPlanCheckFailedSchema.parse(data) });
     }));
     stream.addEventListener('machines_changed', () => {
       if (this.source === stream) this.publish({ type: 'machines-changed' });

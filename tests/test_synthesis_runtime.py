@@ -40,6 +40,7 @@ from feedbax.synthesis.methods import SynthesisMethodRegistry
 from feedbax.dataset import Dataset, Variable
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.app import create_app
+from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_evaluation_step
@@ -143,9 +144,7 @@ def test_served_synthesis_documents_bind_in_trials_and_model_view(host, tmp_path
         response = client.post(f"{route}/model/projection", json=body | {"document": "point-mass"})
         assert response.status_code == 200, response.text
         assert response.json()["task_signals"]
-        response = client.get(f"{route}/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        window = whole_train_runs(client, project, revision)["window_map"]
         selected = next(row for row in window["rows"] if row["key"] == run)
         assert selected["evaluation_conditions"]
         step = next(step for step in window["steps"] if step["step_id"] == run["step"])

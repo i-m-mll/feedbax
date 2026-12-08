@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from scripts.studio_dev import backend_runtime
+from tests.support.checked_runs import whole_train_runs
 from tests.support.environment_project import (
     OPERATION, PACKAGE_SOURCE, authored_model_project, environment_project, rollout_project, trained_project, write_project,
 )
@@ -21,9 +22,7 @@ from tests.support.hang import HANG_SECONDS
 def _window_map(client: TestClient, project_id: str) -> dict:
     path = f"/api/projects/{project_id}"
     revision = client.get(path).json()["revision"]
-    response = client.get(f"{path}/train-runs", params={"revision": revision, "window_map": True})
-    assert response.status_code == 200, response.text
-    return response.json()
+    return whole_train_runs(client, project_id, revision)
 
 
 def test_a_package_the_project_cannot_load_is_one_problem_and_its_runs_cannot_run(local_host, tmp_path, monkeypatch):

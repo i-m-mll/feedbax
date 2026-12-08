@@ -18,6 +18,8 @@ import { HelpText } from '@/help/HelpText';
 import { declarationHelpId, helpAttributes, type HelpId } from '@/help/studioHelp';
 import { baseChain, baseOf, documentPayload } from '../documentPayload';
 import { labelOf } from '../memberLabels';
+import { knownRun, pendingRun, type NamedRun } from '../namedRun';
+import { savedRunId } from '../projectWindowPlan';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
 import clsx from 'clsx';
@@ -100,10 +102,7 @@ type Props = {
   /** Whether the Model's fields can be edited; an edit made while the workspace saves runs when it settles. */
   fieldEditable: boolean;
   fieldChosenSteps?: ReadonlySet<string>;
-  /**
-   * Whether the plan read is of the shown revision, so that `fieldChosenSteps` names the steps it chooses and the runs
-   * `evaluate` and `projectionRun` name are its runs. A read of a run waits for it.
-   */
+  /** Whether the plan read is of the shown revision, so that `fieldChosenSteps` names the steps it chooses. */
   planCurrent: boolean;
   fieldRows?: readonly string[];
   fieldAxes?: Record<string, string[]>;
@@ -111,11 +110,16 @@ type Props = {
   confirmRunRemoval: ConfirmRunRemoval;
   /** Asks where an edit that reaches beyond the selection is written. */
   askStore: AskStore;
-  evaluate?: Omit<EvaluateModelRequest, 'revision'>;
+  /**
+   * The Evaluate step `step` whose Model the view shows, at `run` in `scope`. While its run is pending, reads of it wait
+   * and the view keeps what it drew; edits of it wait, and its field commands are not enabled.
+   */
+  evaluate?: { step: string; run: Exclude<NamedRun, undefined>; scope: EvaluateModelRequest['scope'] };
   problem?: { address: ModelAddress; reason: string };
   /** The plan's Problems in the Model; one that needs an unavailable package names it, and stands for the member. */
   problems?: readonly { address: ModelAddress; reason: string; package?: string }[];
-  projectionRun?: StudioSavedTrainKey;
+  /** The run whose Model the view projects; while it is pending, as `evaluate`'s run. */
+  projectionRun?: NamedRun;
   /** Writes a term on the port at `address` into the Objective of `projectionRun`'s step; answers with a refusal. */
   relate?: (address: ModelAddress) => Promise<string | undefined>;
   path: readonly string[];
@@ -199,6 +203,11 @@ function inGraph(address: ModelAddress, graph: ModelAddress) {
 }
 
 type PendingReview = { source: Port; reviewed: Promise<ModelConnectionReview>; request: AbortController };
+/**
+ * A connection being drawn from `source`: dragged by the pointer, picked by the keyboard, dropped on empty canvas to
+ * search the components that fit it, or dropped on `target` before its review was made, which it then waits for.
+ */
+type Drawing = { source: Port; by: 'pointer' | 'keyboard' | 'search' } | { source: Port; by: 'drop'; target: Port };
 
 /** The verdict on connecting to `target`, an input; a target the review does not name is not offered. */
 function verdictOn(verdicts: ReadonlyMap<string, ModelConnectionVerdict> | undefined, target: Port) {
@@ -308,9 +317,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const viewport = useRef<CanvasViewport>(null);
   const cursor = useRef<ModelPosition>(undefined);
   const dragSource = useRef<Port>(undefined);
-  /** The review of the connection being drawn from `source`, by keyboard or pointer, until its gesture ends. */
+  const [drawing, setDrawing] = useState<Drawing>();
+  /** The review request for the drawn connection's current subject, until a connect takes it or its subject changes. */
   const pendingReview = useRef<PendingReview>(undefined);
-  const libraryReview = useRef<Promise<ModelConnectionReview>>(undefined);
+  /** The pointer dropped the drawn connection on a target before its review was made; the drawing waits for it. */
+  const droppedBeforeReview = useRef(false);
   const [run] = useState(commandQueue);
   const canvasArea = useRef<HTMLDivElement>(null);
   /** Where a command made from `from` asks where it is written: its field or canvas element, else the selected one. */
@@ -322,16 +333,25 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     sendWithStore(askStore, editedAt(from), () => editor.flush(),
       (store_choice) => editor.editModel(name, document, command, reviewed, { ...scope, store_choice }),
       (result) => result.status === 'asked' ? result.store_choices : undefined);
-  const [plan] = useState(() => awaitedValue<{ revision: string; chosenSteps: ReadonlySet<string> }>());
+  /** The runs the view is of are still to be named by the saved revision's plan. */
+  const runsPending = (evaluate ? evaluate.run : projectionRun) === pendingRun;
+  const evaluateRun = evaluate && knownRun(evaluate.run);
+  const viewRun = knownRun(projectionRun);
+  /** The run an edit made here is stored on the step of, once it is known. */
+  const subjectRun = evaluateRun ?? viewRun;
+  /** The run the view was last of; while the saved revision's plan has yet to name a run, the fields drawn are of it. */
+  const lastSubject = useRef(subjectRun);
+  if (subjectRun) lastSubject.current = subjectRun;
+  const subjectId = subjectRun && JSON.stringify(subjectRun);
+  const [plan] = useState(() => awaitedValue<{ revision: string; chosenSteps: ReadonlySet<string>; subject?: StudioSavedTrainKey }>());
   useEffect(() => {
-    plan.set(planCurrent ? { revision: saved.revision, chosenSteps: fieldChosenSteps ?? new Set() } : undefined);
-  }, [plan, planCurrent, saved.revision, fieldChosenSteps]);
+    plan.set(planCurrent && !runsPending
+      ? { revision: saved.revision, chosenSteps: fieldChosenSteps ?? new Set(), subject: subjectRun } : undefined);
+  }, [plan, planCurrent, runsPending, saved.revision, fieldChosenSteps, subjectId]);
   const [modelIssue, setIssue] = useState<{ document: string; address?: ModelAddress; reason: string }>();
   const issue = modelIssue?.document === model?.id ? modelIssue : undefined;
   const [libraryItem, setLibraryItem] = useState<LibraryEntry>();
   const [search, setSearch] = useState<ModelPosition>();
-  const [searchSource, setSearchSource] = useState<Port>();
-  const [searchLibrary, setSearchLibrary] = useState<ModelConnectionReview['library']>();
   const [searchText, setSearchText] = useState('');
   const [locked, setLocked] = useState(false);
   const [typesShown, setTypesShown] = useState(false);
@@ -351,8 +371,11 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     });
   }
   const [menu, setMenu] = useState<{ address: ModelAddress; x: number; y: number; point: ModelPosition }>();
-  /** What each target of the connection being drawn would do, by target end. */
-  const [review, setReview] = useState<{ source: Port; verdicts: ReadonlyMap<string, ModelConnectionVerdict> }>();
+  /** The answer to the drawn connection's review: what each target would do, by target end, and the components that fit. */
+  const [reviewed, setReviewed] = useState<{ source: Port; verdicts: ReadonlyMap<string, ModelConnectionVerdict>; library: ModelConnectionReview['library'] }>();
+  const review = drawing?.by === 'search' ? undefined : reviewed;
+  const searchSource = drawing?.by === 'search' ? drawing.source : undefined;
+  const searchLibrary = searchSource && reviewed?.library;
   /** The target end the connection being drawn is over, whose replacement is previewed. */
   const [previewTarget, setPreviewTarget] = useState<string>();
   const [held, setHeld] = useState<ReadonlyMap<string, ModelPosition>>();
@@ -365,24 +388,23 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
 
   const registryQuery = useQuery({ ...componentsQuery, enabled: active && !!model });
   const registry = useMemo(() => modelRegistry(registryQuery.data ?? []), [registryQuery.data]);
-  const readBody = evaluate && { ...evaluate, revision: saved.revision };
+  const readBody = evaluate && evaluateRun && { run: evaluateRun, scope: evaluate.scope, revision: saved.revision };
   /** The runs of the selected sweep values: a Model edit is stored on them, and their differences are drawn. */
   const valueRuns = entryRef ? { entry: entryRef }
     : !evaluate && fieldRows?.length && fieldAxes ? { rows: [...fieldRows], axes: fieldAxes } : undefined;
-  const projectionBody = model && {
-    ...(evaluate ? { run: evaluate.run, evaluate_scope: evaluate.scope } : projectionRun ? { run: projectionRun } : {}),
-    document: model.id, revision: saved.revision, ...valueRuns,
-  };
-  const projectionRunId = projectionRun && JSON.stringify(projectionRun);
   /** The runs whose Model the view shows: a review of a connection reviews that Model. */
-  const shownSelection = evaluate ? { run: evaluate.run, evaluate_scope: evaluate.scope }
-    : { ...(projectionRun ? { run: projectionRun } : {}), ...valueRuns };
+  const shownSelection = evaluate && evaluateRun ? { run: evaluateRun, evaluate_scope: evaluate.scope }
+    : { ...(viewRun ? { run: viewRun } : {}), ...valueRuns };
+  const projectionBody = model && !runsPending ? {
+    ...(evaluate && evaluateRun ? { run: evaluateRun, evaluate_scope: evaluate.scope } : viewRun ? { run: viewRun } : {}),
+    document: model.id, revision: saved.revision, ...valueRuns,
+  } : undefined;
   const timeUnit = useTimeUnit();
   const projection = useQuery({
     queryKey: ['model-projection', saved.project_id, projectionBody],
     ...projectRead(editor, saved.revision, (signal) => readModelProjection(saved.project_id, projectionBody!, signal)),
     enabled: active && !!projectionBody && (planCurrent || !('run' in projectionBody)),
-    placeholderData: (previous, query) => sameSubject(query?.queryKey[2], projectionBody) ? previous : undefined,
+    placeholderData: (previous, query) => runsPending || sameSubject(query?.queryKey[2], projectionBody) ? previous : undefined,
   });
   const projectedTexts = useRef<{ documents: ReadonlySet<string>; texts: ModelProjection['address_texts'] }>({ documents: new Set(), texts: {} });
   /**
@@ -425,7 +447,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     queryKey: ['model-evaluate-model', saved.project_id, readBody],
     ...projectRead(editor, saved.revision, (signal) => readEvaluateModel(saved.project_id, readBody!, signal)),
     enabled: active && !!model && !!readBody && planCurrent,
-    placeholderData: (previous, query) => sameSubject(query?.queryKey[2], readBody) ? previous : undefined,
+    placeholderData: (previous, query) => runsPending || sameSubject(query?.queryKey[2], readBody) ? previous : undefined,
   });
   const effectiveModel = evaluate ? attachments.data?.resolved_model : projection.data?.resolved_model;
   const hasValue = !!valueRuns;
@@ -485,8 +507,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }
   /** An Evaluate edits the topology of one selected value's Model; the edit is stored on the value. */
   const editTopology = topologyApplies && (!evaluate || evaluate.scope.kind === 'axis_value');
-  const selectedRuns = evaluate?.scope.kind === 'axis_value' ? evaluateEditRuns(evaluate.scope, evaluate.run, fieldRows)
-    : valueRuns;
+  /** The runs an edit made here is stored on, for the run the plan names. */
+  const selectedRuns = (subject: StudioSavedTrainKey) => evaluate?.scope.kind === 'axis_value'
+    ? evaluateEditRuns(evaluate.scope, subject, fieldRows) : valueRuns;
   const selectedIds = new Set(selected.filter((item) => inGraph(item, graph)).map(addressKey));
   const selectedHere = selected.filter((item) => inGraph(item, graph) && !isGhost(item));
   const ghostSelection = selected.find((item) => inGraph(item, graph) && isGhost(item));
@@ -495,9 +518,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     ? selectedHere.every((item) => item.element.kind === 'component') ? selectedHere : []
     : selection?.element.kind === 'attachment' || selection?.element.kind === 'component' ? [selection]
     : !selection && !ghostSelection ? [graph] : [];
-  const canEvaluate = Boolean(fieldEditable && readBody && attachments.data?.editable);
+  const canEvaluate = Boolean(fieldEditable && (readBody || runsPending) && attachments.data?.editable);
   const canEditField = evaluate ? canEvaluate : fieldEditable;
-  const fieldRun = evaluate?.run ?? projectionRun;
+  const fieldRun = runsPending ? lastSubject.current : subjectRun;
   const fieldBodies = model && shownModel && !libraryItem ? fieldOwners.map((owner) => ({
     document: model.id, owner, revision: saved.revision, run: fieldRun, evaluate_scope: evaluate?.scope,
     rows: evaluate || entryRef ? undefined : [...fieldRows ?? []],
@@ -508,7 +531,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   const fieldQueries = useQueries({ queries: fieldBodies.map((fieldBody) => ({
     queryKey: ['model-fields', saved.project_id, fieldBody],
     ...projectRead(editor, fieldBody.revision, (signal) => projectModelFields(saved.project_id, fieldBody, signal)),
-    enabled: active && (planCurrent || !fieldBody.run),
+    enabled: active && !runsPending && (planCurrent || !fieldBody.run),
   })) });
   const fieldsError = fieldQueries.find((query) => query.error)?.error ?? null;
   /**
@@ -532,7 +555,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!canEditField) return studioReason('unavailable', studioName('field'));
     const from = document.activeElement;
     return run(async () => {
-      const { chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+      const { chosenSteps, subject } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+      // An edit made on a run the saved revision has since stopped naming is not applied to another run.
+      if (fieldBody.run && savedRunId(fieldBody.run) !== (subject && savedRunId(subject))) return undefined;
       const current = editor.getSnapshot().saved;
       try {
         const result = await sendWithStore(askStore, editedAt(from), () => editor.flush(),
@@ -574,7 +599,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }
   const fieldName = (address: ModelAddress) => address.element.kind === 'field' ? address.element.path.map(String).join('.') : addressKey(address);
   const shownChain = model ? baseChain(saved.project.documents, model.id) : [];
-  const changedFrom: ChangeSource | undefined = evaluate ? { kind: 'evaluate', name: labelOf(saved.project.steps, evaluate.run.step) }
+  const changedFrom: ChangeSource | undefined = evaluate ? { kind: 'evaluate', name: labelOf(saved.project.steps, evaluate.step) }
     : shownChain[1] === undefined ? undefined : { kind: 'base', name: labelOf(saved.project.documents, shownChain[1]) };
   const projectedEntries = fieldBodies.map((fieldBody, index) => (fieldsData?.[index]?.fields ?? []).map((field) => {
     const evaluateSource = attachments.data?.field_sources?.[addressKey(field.address)] ??
@@ -775,25 +800,72 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
   }, [model?.id, active, problemAddress, state]);
   useEffect(() => {
     if (!active) return;
+    return () => { setDrawing(undefined); };
+  }, [active, mountKey]);
+  useEffect(() => {
+    if (!active) return;
+    return () => { state.setState({ pick: null }); };
+  }, [active, mountKey, saved.revision, state]);
+  /** The drawn connection's review waits while the runs it reviews are pending, and is made once for the runs then named. */
+  const drawnSource = drawing && model && !locked && editTopology && !runsPending ? reviewedSource(drawing.source) : undefined;
+  const reviewBody = drawnSource && model && {
+    revision: saved.revision, document: model.id, graph, source: drawnSource, ...shownSelection,
+    ...drawing!.source.growing ? { grow_source: true } : {},
+  };
+  const reviewSubject = reviewBody && JSON.stringify(reviewBody);
+  useEffect(() => {
+    if (!reviewBody || !model) return;
+    const { source } = drawing!;
+    const request = new AbortController();
+    const answer = reviewModelConnections(saved.project_id, reviewBody, request.signal);
+    const pending = { source, reviewed: answer, request };
+    if (drawing!.by === 'drop') {
+      void connectTo(pending, drawing!.target);
+      endDrawing();
+      return;
+    }
+    pendingReview.current = pending;
+    void answer.then(({ targets, library }) => {
+      if (!request.signal.aborted) setReviewed({ source, verdicts: new Map(targets.map((item) => [endKey(item.target), item])), library });
+    }).catch((error) => { if (!request.signal.aborted) setIssue({ document: model.id, reason: shownError(error) }); });
     return () => {
-      endReview();
-      state.setState({ pick: null });
+      if (pendingReview.current?.request === request) {
+        request.abort();
+        pendingReview.current = undefined;
+      }
+      setReviewed(undefined);
     };
-  }, [active, mountKey, projectionRunId, saved.revision, state]);
+  }, [reviewSubject]);
+  const keyboardDrawn = drawing?.by === 'keyboard' && reviewed;
+  useEffect(() => {
+    const pending = pendingReview.current;
+    if (!keyboardDrawn || !model || !pending) return;
+    state.setState({ pick: {
+      accepts: (target) => target.kind === 'port' && target.document === model.id && inGraph(target.address, graph) &&
+        verdictOn(keyboardDrawn.verdicts, target.port)?.reason === null,
+      choose: (picked) => {
+        if (picked.kind !== 'port' || picked.address.element.kind !== 'port') return;
+        const { end } = picked.address.element;
+        const target = portMap.get(idFor(end))?.find((item) => item.direction === 'input' && item.end.port === end.port);
+        pendingReview.current = undefined;
+        endDrawing();
+        if (target) void connectTo(pending, target);
+      },
+    } });
+  }, [keyboardDrawn]);
 
   /**
    * Applies a Model edit after the view's earlier commands; a refusal is answered with its reason and the element it
    * concerns. Whether the edit is allowed is decided when it is issued, the revision it edits when it runs.
    */
-  async function attempt(name: string, operation: Operation, choose = true, runs = selectedRuns): Promise<{ address?: ModelAddress; reason: string } | null> {
+  async function attempt(name: string, operation: Operation, choose = true): Promise<{ address?: ModelAddress; reason: string } | null> {
     if (!model || !editTopology) return { reason: studioReason('unavailable', name) };
     const from = document.activeElement;
     const arrangement = unplaced && arranged && layoutEdits.has(operation.op)
       ? { op: 'place_cards' as const, placements: placements(arranged) } : undefined;
     return run(async () => {
-        const subject = evaluate?.run ?? projectionRun;
-        const scope = subject && { step: subject.step, chosen_steps: [...(await plan.next(({ revision }) =>
-          revision === editor.getSnapshot().saved.revision)).chosenSteps], ...runs };
+        const { subject, chosenSteps } = await plan.next(({ revision }) => revision === editor.getSnapshot().saved.revision);
+        const scope = subject && { step: subject.step, chosen_steps: [...chosenSteps], ...selectedRuns(subject) };
         const reviewed = editor.getSnapshot().saved;
         setIssue(undefined);
         try {
@@ -818,9 +890,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
         }
     });
   }
-  async function apply(name: string, operation: Operation, choose = true, runs = selectedRuns) {
+  async function apply(name: string, operation: Operation, choose = true) {
     if (!model) return false;
-    const refusal = await attempt(name, operation, choose, runs);
+    const refusal = await attempt(name, operation, choose);
     if (refusal) setIssue({ document: model.id, ...refusal });
     return !refusal;
   }
@@ -890,43 +962,40 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     setPath(currentPath, next);
     return next;
   }
+  /** A connection being drawn by a gesture still in progress; a search for one is ended by closing it. */
+  const drawingGesture = drawing && drawing.by !== 'search';
   function clear() {
-    if (pick || pendingReview.current) {
-      endReview();
+    if (pick || drawingGesture) {
+      endDrawing();
       state.setState({ pick: null });
     } else clearSelection(state);
     setLibraryItem(undefined);
   }
   function go(path: string[]) {
-    setSearch(undefined);
+    closeSearch();
     setMenu(undefined);
     setPath(path);
   }
   function enterComposite(id: string, subject?: string) {
     return bindStudioCommand('enter', () => go([...currentPath, id]), { subject, instance: id });
   }
-  /** Reviews the connections from `port`, an output, for the gesture now drawing one; a new review ends the last. */
-  function reviewFrom(port: Port): PendingReview | undefined {
-    if (!model || locked || !editTopology || port.direction !== 'output') return undefined;
-    const source = port.taskSignal ? projectionRun && { owner: 'task' as const, run: projectionRun, signal: port.taskSignal } : wireEnd(port);
-    if (!source || (source.owner !== 'inputs' && source.owner !== 'component' && source.owner !== 'task')) return undefined;
-    pendingReview.current?.request.abort();
-    const request = new AbortController();
-    const reviewed = reviewModelConnections(saved.project_id, {
-      revision: saved.revision, document: model.id, graph, source, ...shownSelection, ...port.growing ? { grow_source: true } : {},
-    }, request.signal);
-    const pending = { source: port, reviewed, request };
-    pendingReview.current = pending;
-    void reviewed.then(({ targets }) => {
-      if (!request.signal.aborted) setReview({ source: port, verdicts: new Map(targets.map((item) => [endKey(item.target), item])) });
-    }).catch((error) => { if (!request.signal.aborted) setIssue({ document: model.id, reason: shownError(error) }); });
-    return pending;
+  /** The source end a connection drawn from `port`, an output, is reviewed from, if one can be drawn from it. */
+  function reviewedSource(port: Port) {
+    if (port.direction !== 'output') return undefined;
+    const source = port.taskSignal ? viewRun && { owner: 'task' as const, run: viewRun, signal: port.taskSignal } : wireEnd(port);
+    return source && (source.owner === 'inputs' || source.owner === 'component' || source.owner === 'task') ? source : undefined;
   }
-  function endReview() {
-    pendingReview.current?.request.abort();
-    pendingReview.current = undefined;
-    setReview(undefined);
+  function draw(source: Port, by: 'pointer' | 'keyboard' | 'search') {
+    if (!model || locked || !editTopology || source.direction !== 'output') return;
+    setDrawing({ source, by });
+  }
+  function endDrawing() {
+    setDrawing(undefined);
     setPreviewTarget(undefined);
+  }
+  function closeSearch() {
+    setSearch(undefined);
+    setDrawing((current) => current?.by === 'search' ? undefined : current);
   }
   /** Connects the reviewed source to `target` when its review offers it: a mismatch is stored and marked, an occupied input's wire is replaced. */
   async function connectTo(pending: PendingReview, target: Port) {
@@ -943,8 +1012,8 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (verdict?.reason !== null || (right.owner !== 'component' && right.owner !== 'outputs')) return;
     const { source } = pending;
     const left = wireEnd(source);
-    if (source.taskSignal && projectionRun) {
-      void apply(studioName('bindSignal'), { op: 'connect_task_signal', graph, run: projectionRun, signal: source.taskSignal, target: right,
+    if (source.taskSignal && viewRun) {
+      void apply(studioName('bindSignal'), { op: 'connect_task_signal', graph, run: viewRun, signal: source.taskSignal, target: right,
         ...target.growing ? { grow_target: true } : {} });
     } else if (left.owner === 'component' || left.owner === 'inputs') {
       void apply(studioName('connectPorts'), { op: 'connect', graph, source: left, target: right,
@@ -952,35 +1021,14 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     }
   }
   function keyboardConnect(port: Port) {
-    const pending = reviewFrom(port);
-    if (!pending || !model) return;
-    void pending.reviewed.then(({ targets }) => {
-      if (pending.request.signal.aborted) return;
-      const verdicts = new Map(targets.map((item) => [endKey(item.target), item]));
-      state.setState({ pick: {
-        accepts: (target) => target.kind === 'port' && target.document === model.id && inGraph(target.address, graph) &&
-          verdictOn(verdicts, target.port)?.reason === null,
-        choose: (picked) => {
-          if (picked.kind !== 'port' || picked.address.element.kind !== 'port') return;
-          const { end } = picked.address.element;
-          const target = portMap.get(idFor(end))?.find((item) => item.direction === 'input' && item.end.port === end.port);
-          pendingReview.current = undefined;
-          setReview(undefined);
-          setPreviewTarget(undefined);
-          if (target) void connectTo(pending, target);
-        },
-      } });
-    }, () => undefined);
+    draw(port, 'keyboard');
   }
   function openSearch(point = cursor.current ?? positionAt(objects.length), source?: Port) {
     if (!model || !editTopology) return;
     setSearchText('');
     setSearch(point);
-    setSearchSource(source);
-    setSearchLibrary(undefined);
-    if (source) void libraryReview.current?.then((result) => setSearchLibrary(result.library)).catch((error) => {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) setIssue({ document: model.id, reason: shownError(error) });
-    });
+    if (source) draw(source, 'search');
+    else setDrawing(undefined);
   }
   function add(entry: LibraryEntry, point?: ModelPosition, from?: Port, to?: string) {
     const occupied = nodes.map((node) => node.position);
@@ -997,7 +1045,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       ...(source && to && (source.owner === 'inputs' || source.owner === 'component')
         ? { connect_from: source, connect_to_port: to } : {}),
       component,
-    })).then((ok) => { if (ok) setSearch(undefined); });
+    })).then((ok) => { if (ok) closeSearch(); });
   }
   /** Draws `component` at `position` from now until `adding` it under the id it is given has been answered. */
   async function place(component: Component, position: ModelPosition, flipped: boolean, adding: (id: string) => Promise<boolean>) {
@@ -1110,8 +1158,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     if (!model || !editTopology || locked || !nodeId) return;
     const port = portAt(nodeId, handleId);
     dragSource.current = port;
-    const pending = port && reviewFrom(port);
-    if (pending && !port.taskSignal) libraryReview.current = pending.reviewed;
+    if (port) draw(port, 'pointer');
   };
   function connect(sourceNode: string, sourceHandle: string | null, targetNode: string, targetHandle: string | null) {
     const a = portAt(sourceNode, sourceHandle), b = portAt(targetNode, targetHandle);
@@ -1124,6 +1171,9 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     } else if (pending && portId(pending.source) === portId(a) && idFor(pending.source.end) === sourceNode) {
       pendingReview.current = undefined;
       void connectTo(pending, b);
+    } else if (drawing && drawing.by === 'pointer' && portId(drawing.source) === portId(a) && idFor(drawing.source.end) === sourceNode) {
+      droppedBeforeReview.current = true;
+      setDrawing({ source: drawing.source, by: 'drop', target: b });
     }
   }
 
@@ -1177,7 +1227,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     return {
       letter: changeLetters[shown.difference.change], tip: changeTip({ kind: 'base', name: labelOf(saved.project.documents, from) }),
       reset: editTopology ? () => {
-        void apply(studioName('reset'), { op: 'reset_difference', address }, false, shown.value ? valueRuns : undefined);
+        void apply(studioName('reset'), { op: 'reset_difference', address }, false);
       } : undefined,
     };
   }
@@ -1925,7 +1975,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
       </span>}
     </>,
     body: model ? <div className="flex h-full min-h-0 flex-col" onKeyDown={(event) => {
-      if (event.key === 'Escape' && (pick || pendingReview.current)) {
+      if (event.key === 'Escape' && (pick || drawingGesture)) {
         event.stopPropagation();
         clear();
       }
@@ -1956,11 +2006,10 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
           }}
           onConnectEnd={(point, valid, empty) => {
             const searching = !valid && empty && dragSource.current?.direction === 'output' && !dragSource.current.taskSignal;
-            if (!searching) pendingReview.current?.request.abort();
-            pendingReview.current = undefined;
-            setReview(undefined);
             setPreviewTarget(undefined);
             if (searching) openSearch(point, dragSource.current);
+            else if (!droppedBeforeReview.current) endDrawing();
+            droppedBeforeReview.current = false;
             dragSource.current = undefined;
           }} libraryCarry={editTopology && !locked ? componentCarry : undefined}
           previewLibrary={(type, point, edge, reversed) => {
@@ -2049,7 +2098,7 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
     </Drawer>,
     inspector,
     commands,
-    overlay: search ? <Dialog ariaLabel={studioName('addComponent')} onClose={() => setSearch(undefined)} manageFocus
+    overlay: search ? <Dialog ariaLabel={studioName('addComponent')} onClose={closeSearch} manageFocus
       panelClassName="grid max-h-[70vh] w-[min(28rem,90vw)] gap-2 overflow-auto">
       <TextField data-dialog-autofocus aria-label={studioName('components')} leading={<Search />}
         value={searchText} onValueChange={setSearchText} />

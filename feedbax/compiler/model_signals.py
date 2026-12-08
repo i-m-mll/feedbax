@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -10,6 +10,7 @@ import jax.tree_util as jtu
 
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.graph_schema import _component_port_dimension
+from feedbax._frozen_json import FrozenObject
 from feedbax.compiler.model_ports import ModelRegistryPorts, derives_input_width
 from feedbax.compiler.resolution import GraphParameterResolution
 from feedbax.contracts.acausal import AcausalGraphSpec
@@ -19,6 +20,7 @@ from feedbax.contracts.expression_values import (
     DIMENSIONLESS, CallValue, Dimensions, Level, LiteralValue, ScopedValue, SignalSpace, ValueBase, ValueType,
 )
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, StudioTaskDataSpec
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.model_address import (
     ComponentPortAddress, ComponentPortEnd, FieldElement, InputBoundaryEnd, ModelAddress, OutputBoundaryEnd,
     PortElement, SignalSource, SignalTarget, WireElement,
@@ -78,6 +80,8 @@ class ModelSignalTable:
     problems: tuple[ModelGraphProblem, ...] = ()
     _claims: Mapping[str, Mapping[SignalLeafPath, _Facts]] = field(default_factory=dict)
     _structured_bases: Mapping[str, str] = field(default_factory=dict)
+    _scopes: dict[Hashable, ModelMeasureScope] = field(default_factory=dict, init=False, compare=False, repr=False)
+    """Each Model's measure scope over these signals, by the Model's content: built once, so its names are shared."""
 
     def at(self, address: ModelAddress) -> ResolvedSignalLeaf | None:
         element = address.element
@@ -129,8 +133,8 @@ class ModelSignalTable:
 @dataclass(frozen=True)
 class ModelMeasureScope:
     names: tuple[ScopedValue, ...]
-    paths: dict[str, tuple[str, ...]]
-    leaves: dict[str, ResolvedSignalLeaf]
+    paths: Mapping[str, tuple[str, ...]]
+    leaves: Mapping[str, ResolvedSignalLeaf]
 
 
 def model_signal_paths(
@@ -212,7 +216,14 @@ def model_wire_paths(
 
 
 def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
-    """Expose one name per readable output leaf, retaining IDs and display paths separately."""
+    """Expose one name per readable output leaf, retaining IDs and display paths separately: once for each Model."""
+    key = content_key(model)
+    if (scope := signals._scopes.get(key)) is None:
+        scope = signals._scopes.setdefault(key, _model_measure_scope(model, signals))
+    return scope
+
+
+def _model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> ModelMeasureScope:
     names: list[ScopedValue] = []
     paths: dict[str, tuple[str, ...]] = {}
     leaves: dict[str, ResolvedSignalLeaf] = {}
@@ -233,7 +244,7 @@ def model_measure_scope(model: ModelDocument, signals: ModelSignalTable) -> Mode
         names.append(ScopedValue(id=address, name=name, type=leaf_type, level=Level.STEP))
         paths[address] = path
         leaves[address] = leaf
-    return ModelMeasureScope(tuple(names), paths, leaves)
+    return ModelMeasureScope(tuple(names), FrozenObject(paths), FrozenObject(leaves))
 
 
 def boundary_signal_port(scope: tuple[str, ...], direction: str, port: str) -> ModelAddress:

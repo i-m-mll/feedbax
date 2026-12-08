@@ -24,6 +24,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectRevisionConflict
+from tests.support.checked_runs import whole_train_runs
 from tests.support.host import admit, run_job, token, wait_until
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
 
@@ -121,9 +122,7 @@ def test_window_map_names_axes_with_problems_before_they_have_values(local_host,
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         route = "/api/projects/reach"
         revision = client.get(route).json()["revision"]
-        response = client.get(f"{route}/train-runs", params={"revision": revision, "window_map": "true"})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        window = whole_train_runs(client, "reach", revision)["window_map"]
 
     assert {problem["step"] for problem in window["problems"]} == {"custom", "shared", "generated"}
     assert {
@@ -177,17 +176,12 @@ def test_saved_train_read_can_include_the_settled_window_map(local_host, tmp_pat
 
     with TestClient(create_app(projects_dir=projects)) as client:
         revision = client.get("/api/projects/reach").json()["revision"]
-        route = "/api/projects/reach/train-runs"
-        old = client.get(route, params={"revision": revision})
-        projected = client.get(route, params={"revision": revision, "window_map": "true"})
+        response = whole_train_runs(client, "reach", revision)
         stated = client.get("/api/projects/reach/step-trials", params={
             "revision": revision, "variant": "default", "step": "fit",
         }).json()
 
-    assert old.status_code == projected.status_code == 200
-    response = projected.json()
     window = response.pop("window_map")
-    assert response == old.json()
     assert set(response) == {"revision", "host_answered", "rows"}
     assert window["variants"] == [{"id": "default", "label": "Default"}]
     trials = data["documents"]["simple-reaches-task"]["payload"]["validation_trials"]
@@ -267,9 +261,7 @@ def test_saved_window_map_keeps_both_producers_of_waiting_diagonal_rows(local_ho
 
     with TestClient(create_app(projects_dir=projects)) as client:
         revision = client.get("/api/projects/diagonal").json()["revision"]
-        response = client.get("/api/projects/diagonal/train-runs", params={"revision": revision, "window_map": True})
-    assert response.status_code == 200, response.text
-    window = response.json()["window_map"]
+        window = whole_train_runs(client, "diagonal", revision)["window_map"]
     def key(address):
         return address["variant"], address["step"], address["row"]
 
@@ -463,12 +455,11 @@ def test_plan_reply_of_forty_steps_does_not_grow_with_its_trials(local_host, tmp
             path.write_bytes(data)
         route = f"/api/projects/{project}"
         revision = client.get(route).json()["revision"]
-        response = client.get(f"{route}/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        runs = whole_train_runs(client, project, revision)
+        window = runs["window_map"]
         assert [row["trials"] for row in window["evaluations"]] == [count] * 39
         assert all(row["evaluation_conditions"] == count for row in window["rows"])
-        return len(response.content)
+        return len(json.dumps(runs, separators=(",", ":")))
 
     with TestClient(create_app(projects_dir=projects)) as client:
         size = reply("few", 16)

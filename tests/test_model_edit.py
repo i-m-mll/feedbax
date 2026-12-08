@@ -321,13 +321,11 @@ def test_ungroup_preserves_attachment_order_and_refuses_shared_delay():
 
 @pytest.mark.parametrize("outside", [False, True])
 def test_ungroup_refuses_port_attachments(outside):
-    state = _start()
-    child = state.document.interior.components["outer"].interior.components["child"]
-    from feedbax.contracts.model_document import ProbeAttachment
-    placement = child.attachments if outside else child.interior.attachments
-    placement.sources["out" if outside else "in"] = (
-        ProbeAttachment(kind="probe", id="probe", name="Read"),
-    )
+    raw = _start().model_dump(mode="json")
+    child = raw["document"]["interior"]["components"]["outer"]["interior"]["components"]["child"]
+    placement = child if outside else child["interior"]
+    placement["attachments"] = {"sources": {"out" if outside else "in": [{"kind": "probe", "id": "probe", "name": "Read"}]}}
+    state = ModelEditState.model_validate(raw)
     before = _bytes(state)
     address = _address(("outer",), "component", id="child")
     result = _execute(state, "ungroup", address=address)

@@ -9,6 +9,7 @@ from types import UnionType
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 
 from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
@@ -144,10 +145,8 @@ def parameter_schema_from_model(
     return tuple(schemas)
 
 
-class ComponentSpec(BaseModel):
+class ComponentSpec(SharedModel):
     """Specification for a component instance in a graph."""
-
-    model_config = ConfigDict(extra="forbid")
 
     type: str
     params: Dict[str, ParamValue] = Field(default_factory=dict)
@@ -170,7 +169,7 @@ class ComponentSpec(BaseModel):
         return data
 
 
-class ParameterConstraintSpec(BaseModel):
+class ParameterConstraintSpec(SharedModel):
     """Structural constraint for a graph node parameter array.
 
     ``mask`` uses trainability semantics: truthy entries keep the parameter value,
@@ -196,15 +195,13 @@ def derived_wire_id(wire_id: str | None, node: str, segment: str) -> str | None:
     return "wire-" + hashlib.sha256(canonical_json_v2_bytes([wire_id, node, segment])).hexdigest()
 
 
-class WireSpec(BaseModel):
+class WireSpec(SharedModel):
     """Specification for a wire connecting two ports.
 
     A recurrent `state_output` initializer can opt into
     `seed_channel_history` when it feeds a Channel directly or through Ravel or SelectState.
     Fresh trial preparation then repeats the initial sample through the delay.
     """
-
-    model_config = ConfigDict(extra="forbid")
 
     id: str | None = Field(default=None, pattern=WIRE_ID_PATTERN, exclude_if=lambda value: value is None)
     source_node: str
@@ -227,7 +224,7 @@ class WireSpec(BaseModel):
         return "wire-" + hashlib.sha256(canonical_json_v2_bytes(endpoints)).hexdigest()
 
 
-class AdditiveGraphChannelTargetSpec(BaseModel):
+class AdditiveGraphChannelTargetSpec(SharedModel):
     """Target for a named additive graph-channel adapter."""
 
     kind: Literal["edge", "input"]
@@ -242,7 +239,7 @@ class AdditiveGraphChannelTargetSpec(BaseModel):
         return self
 
 
-class AdditiveGraphChannelAdapterSpec(BaseModel):
+class AdditiveGraphChannelAdapterSpec(SharedModel):
     """Named external additive input to materialize into a graph."""
 
     label: str
@@ -255,10 +252,8 @@ class AdditiveGraphChannelAdapterSpec(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class DerivedDimensionRuleSpec(BaseModel):
+class DerivedDimensionRuleSpec(SharedModel):
     """Rule that derives one node builder parameter from resolved graph shapes."""
-
-    model_config = ConfigDict(extra="forbid")
 
     node: str
     param: str
@@ -268,7 +263,7 @@ class DerivedDimensionRuleSpec(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class UserPortSpec(BaseModel):
+class UserPortSpec(SharedModel):
     """User-defined ports for a subgraph."""
 
     inputs: List[str] = Field(default_factory=list)
@@ -295,14 +290,14 @@ class CanvasViewportSpec(CanvasPositionSpec):
     zoom: float
 
 
-class TapPositionSpec(BaseModel):
+class TapPositionSpec(SharedModel):
     """Tap placement relative to graph nodes."""
 
     afterNode: str
     targetNode: Optional[str] = None
 
 
-class TapTransform(BaseModel):
+class TapTransform(SharedModel):
     """Transform applied by a tap."""
 
     type: str
@@ -310,7 +305,7 @@ class TapTransform(BaseModel):
     intervention: Optional["StudioInterventionTransformSpec"] = None
 
 
-class TapSpec(BaseModel):
+class TapSpec(SharedModel):
     """Specification for a tap (probe or intervention point)."""
 
     id: str
@@ -320,7 +315,7 @@ class TapSpec(BaseModel):
     transform: Optional[TapTransform] = None
 
 
-class BarnacleSpec(BaseModel):
+class BarnacleSpec(SharedModel):
     """Specification for a barnacle (attached probe/intervention)."""
 
     id: str
@@ -332,7 +327,7 @@ class BarnacleSpec(BaseModel):
     transform: str = ""
 
 
-class RetentionPolicySpec(BaseModel):
+class RetentionPolicySpec(SharedModel):
     """How long a selected observable must be retained during execution."""
 
     mode: Literal["stream", "window", "trajectory"] = "trajectory"
@@ -342,7 +337,7 @@ class RetentionPolicySpec(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class RetainedObservableTargetSpec(BaseModel):
+class RetainedObservableTargetSpec(SharedModel):
     """Target of a retained observable/probe."""
 
     kind: Literal[
@@ -362,7 +357,7 @@ class RetainedObservableTargetSpec(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class RetainedObservableSpec(BaseModel):
+class RetainedObservableSpec(SharedModel):
     """Declarative probe/data-retention request.
 
     This replaces treating probes as default graph nodes. A retained
@@ -391,10 +386,8 @@ class AnalysisInputConsumerSpec(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
-class GraphMetadata(BaseModel):
+class GraphMetadata(SharedModel):
     """Metadata for a graph."""
-
-    model_config = ConfigDict(extra="forbid")
 
     name: str
     description: Optional[str] = None
@@ -410,10 +403,8 @@ class GraphMetadata(BaseModel):
     tags: Optional[List[str]] = None
 
 
-class GraphSpec(BaseModel):
+class GraphSpec(SharedModel):
     """Complete specification for a computation graph."""
-
-    model_config = ConfigDict(extra="forbid")
 
     schema_id: Literal[GRAPH_SPEC_SCHEMA_ID] = Field(
         default=GRAPH_SPEC_SCHEMA_ID,

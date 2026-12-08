@@ -1,10 +1,10 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page } from '@playwright/test';
-import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { labelledHistory, signalReaders } from './fixtures/seeds/memberNames';
 import { activityJob, documentPicker, problemGroup } from './fixtures/members';
-import { submittedFor } from './fixtures/stored';
+import { submittedFor, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -101,9 +101,7 @@ test('renaming a Task signal updates its readers and keeps the Train request', {
     const saved = await request.get(projectPath);
     expect(saved.ok(), await saved.text()).toBe(true);
     const { revision } = await saved.json() as StudioProjectSnapshot;
-    const plan = await request.get(`${projectPath}/train-runs?window_map=true&revision=${revision}`);
-    expect(plan.ok(), await plan.text()).toBe(true);
-    const { rows } = await plan.json() as StudioSavedTrainRuns;
+    const { rows } = await trainPlan(request, projectPath, revision);
     return rows.find(({ key }) => key.step === 'train')?.request_id;
   }
   const before = await requestId();

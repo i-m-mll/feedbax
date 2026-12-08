@@ -131,8 +131,10 @@ def test_vanilla_rnn_bias_configuration_survives_runtime_roundtrip(
         cell_type="VanillaRNN",
         out_nonlinearity="identity",
     )
-    authored.nodes["cell"].params["use_bias"] = cell_use_bias
-    authored.nodes["readout"].params["use_bias"] = readout_use_bias
+    authored = authored.model_copy(update={"nodes": authored.nodes | {
+        name: authored.nodes[name].model_copy(update={"params": authored.nodes[name].params | {"use_bias": use_bias}})
+        for name, use_bias in (("cell", cell_use_bias), ("readout", readout_use_bias))
+    }})
 
     graph = spec_to_graph(authored, ComponentRegistry())
     serialized = graph_to_spec(graph)
@@ -157,8 +159,12 @@ def test_vanilla_rnn_omitted_bias_configuration_keeps_enabled_default() -> None:
         cell_type="VanillaRNN",
         out_nonlinearity="identity",
     )
-    authored.nodes["cell"].params.pop("use_bias", None)
-    authored.nodes["readout"].params.pop("use_bias", None)
+    authored = authored.model_copy(update={"nodes": authored.nodes | {
+        name: authored.nodes[name].model_copy(update={"params": {
+            key: value for key, value in authored.nodes[name].params.items() if key != "use_bias"
+        }})
+        for name in ("cell", "readout")
+    }})
 
     graph = spec_to_graph(authored, ComponentRegistry())
     serialized = graph_to_spec(graph)

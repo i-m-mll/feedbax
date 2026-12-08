@@ -8,6 +8,7 @@ import { ChartLine, Database, Sigma, Table2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
+import type { HeldRun } from './namedRun';
 import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
@@ -112,7 +113,7 @@ const tablePlace = '/table';
 const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
-  editor, key, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
+  editor, key, keyPending = false, heldRun, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
 }: {
   /** The clock's Mean, which every figure draws while it is picked. */
   mean?: TrialMeanSelection;
@@ -126,6 +127,10 @@ export function useManagedAnalyze({
   /** The project's steps, whose outputs the step's input roles can be bound to. */
   steps: readonly PlanStepView[];
   key?: StudioSavedTrainKey;
+  /** The saved revision's plan has yet to name `key`'s run: the view keeps what it drew and reads nothing for it. */
+  keyPending?: boolean;
+  /** The saved revision's run of `key`'s key, once known: an edit made while `key` is pending is stored on it. */
+  heldRun: HeldRun;
   projection?: ShownPlan;
   wholeStep: boolean;
   focusedView?: string | null;
@@ -166,7 +171,7 @@ export function useManagedAnalyze({
       const read = AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, review.document));
       return { run: id, shape: catalogShape, review, analysis: read.success ? read.data : undefined };
     },
-    enabled: !!document && !!key && key.variant === projection?.window_map?.variants[0]?.id,
+    enabled: !!document && !!key && !keyPending && key.variant === projection?.window_map?.variants[0]?.id,
     placeholderData: keepPreviousData,
     staleTime: 30_000,
   });
@@ -290,8 +295,11 @@ export function useManagedAnalyze({
    */
   async function save(current: StudioProjectSnapshot, label: string, change: StudioAnalyzeChange) {
     if (!key || liveScope.current !== scope) throw new ProjectEditConflictError();
+    // The saved revision's run of the key; an edit made on a run that revision no longer names is not stored.
+    const run = await heldRun(key);
+    if (!run) throw new ProjectEditConflictError();
     const reviewed = await readStudioAnalyze(current.project_id, {
-      revision: current.revision, key, change, chosen_steps: [...chosen ?? []],
+      revision: current.revision, key: run, change, chosen_steps: [...chosen ?? []],
     });
     if (!reviewed.files?.length && !reviewed.created?.length) return reviewed;
     const stored = editor.storeEdit(label, { files: reviewed.files ?? [], created: reviewed.created ?? [] }, {

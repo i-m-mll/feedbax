@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from time import monotonic
 from typing import Annotated
@@ -11,8 +12,10 @@ import orjson
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from feedbax.contracts.base import sent_json
 from feedbax.contracts.dataset import DatasetDescriptor
 from feedbax.contracts.execution_target import ExecutionTargets, LOCAL_TARGET_ID, TargetRunKind
 from feedbax.contracts.jobs import (
@@ -38,6 +41,10 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedMachineQuoteRequest,
     StudioSavedTrainRunRequest,
+    StudioPlanCheckFailed,
+    StudioPlanStepChecked,
+    StudioPlanStepCompiled,
+    StudioStoppedCheckpoint,
     StudioPlanStructure,
     StudioSavedTrainRuns,
     StudioSpendingChange,
@@ -67,12 +74,14 @@ from feedbax.jobs import JobConflict, JobNotFound, JobService, TrainsUnconfirmed
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
+from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import admit_run_selection
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 
 
 router = APIRouter(prefix="/api", tags=["jobs"])
 _FOLDER_OBSERVATION_INTERVAL = 0.5
+_JOB_RETRY_INTERVAL = 0.5
 _PLAN_JOB_EVENTS = frozenset({
     "activity", "queued", "assigned", "accepted", "phase", "progress", "publication",
     "stopping", "blocked", "terminal", "reused",
@@ -96,33 +105,71 @@ def _host_error(exc: HostError) -> HTTPException:
     return HTTPException(status, detail={"code": exc.code, "message": str(exc)})
 
 
-@router.get("/projects/{project_id}/train-runs", response_model_exclude_unset=True)
-def saved_train_runs(
-    project_id: ProjectName, revision: Sha256, request: Request, response: Response,
-    window_map: bool = False, stopped_checkpoint_job: str | None = None,
-) -> StudioSavedTrainRuns:
-    def read() -> StudioSavedTrainRuns:
-        service = request.app.state.project_plan
-        view = service.read(
-            project_id, revision=revision,
-            stopped_checkpoint_jobs=(stopped_checkpoint_job,) if stopped_checkpoint_job is not None else (),
-            maintain_validity=True,
-        )
-        return service.response(view, include_window_map=window_map)
+class _Sent(Response):
+    """A contract record serialized as its events are (`sent_json`), so a field is spelled one way in both."""
 
+    media_type = "application/json"
+
+    def render(self, content: BaseModel) -> bytes:
+        return sent_json(content).encode()
+
+
+@router.get("/projects/{project_id}/train-runs", response_model=StudioSavedTrainRuns)
+def saved_train_runs(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
+    """At once, each step's latest checked statuses and the others pending; starts a check whose steps arrive as
+    ``plan_step_checked`` events."""
     try:
-        return _project_response(response, read)
+        return _Sent(_project_response(
+            response, lambda: request.app.state.project_plan.check(project_id, revision=revision),
+        ), headers=dict(response.headers))
     except HostError as exc:
         raise _host_error(exc) from exc
 
 
-@router.get("/projects/{project_id}/plan-structure", response_model_exclude_unset=True)
-def plan_structure(
-    project_id: ProjectName, revision: Sha256, request: Request, response: Response,
-) -> StudioPlanStructure:
-    return _project_response(
+@router.get("/projects/{project_id}/jobs/{job_id}/stopped-checkpoint")
+def stopped_checkpoint(
+    project_id: ProjectName, job_id: str, revision: Sha256, request: Request, response: Response,
+) -> StudioStoppedCheckpoint:
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.stopped_checkpoint(
+            project_id, revision=revision, job_id=job_id,
+        ))
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/plan-structure", response_model=StudioPlanStructure)
+def plan_structure(project_id: ProjectName, revision: Sha256, request: Request, response: Response) -> _Sent:
+    return _Sent(_project_response(
         response, lambda: request.app.state.project_plan.structure(project_id, revision=revision),
-    )
+    ), headers=dict(response.headers))
+
+
+@router.get("/projects/{project_id}/plan-step", response_model_exclude_unset=True)
+def plan_step(
+    project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+) -> StudioPlanStepCompiled:
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.step_structure(
+            project_id, revision=revision, variant=variant, step=step,
+        ))
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/step-runs", response_model=StudioSavedTrainRuns)
+def step_runs(
+    project_id: ProjectName, revision: Sha256, variant: str, step: str, request: Request, response: Response,
+) -> _Sent:
+    """One step's checked runs, read now; starts no check."""
+    try:
+        return _Sent(_project_response(response, lambda: request.app.state.project_plan.step_runs(
+            project_id, revision=revision, variant=variant, step=step,
+        )), headers=dict(response.headers))
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except HostError as exc:
+        raise _host_error(exc) from exc
 
 
 @router.get("/projects/{project_id}/step-trials")
@@ -611,107 +658,180 @@ async def job_events(
     machine: bool = False,
     folder: Annotated[list[ProjectName] | None, Query()] = None,
 ) -> StreamingResponse:
-    service = _activity(request)
+    """Folder and plan events from the start; job events once the Host's job log has loaded.
+
+    A connection that names only folders follows no jobs, so it never starts the Host.
+    """
     remote = request.app.state.remote_runs if machine else None
     projects = tuple(dict.fromkeys(project or ()))
     folders = tuple(dict.fromkeys(folder or ()))
-    watch = ProjectRevisionWatch(request.app.state.project_folders, folders) if folders else None
+    follows_jobs = bool(projects) or machine or not folders
     start = last_event_id if last_event_id is not None else after
-    try:
-        boundary, initial_page = await run_in_threadpool(
-            service.events,
-            after=start,
-            projects=projects,
-            wait=0,
-            machine=machine,
-        )
-    except FollowerStopped as exc:
-        raise _activity_error(exc) from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
+    observed: set[str] = set()
+    resynced: set[str] = set()
+    replayed = False
 
-    venue_positions = {
-        (cursor.session_id, cursor.stream_id): cursor.cursor
-        for cursor in await run_in_threadpool(remote.venue_cursors)
-    } if remote is not None and projects else {}
+    def resync() -> list[str]:
+        """Each observed folder not yet told, since job replay completed, that its plan may have changed."""
+        if not replayed:
+            return []
+        due = sorted(observed - resynced)
+        resynced.update(due)
+        return due
 
-    async def stream() -> AsyncIterator[str]:
-        head = boundary
-        page = initial_page
+    async def job_frames() -> AsyncIterator[str]:
+        nonlocal replayed
+        service = _activity(request)
+        venue_positions = {
+            (cursor.session_id, cursor.stream_id): cursor.cursor
+            for cursor in await run_in_threadpool(remote.venue_cursors)
+        } if remote is not None and projects else {}
+        boundary: int | None = None
         cursor = start
-        replay_complete = False
-        next_observation = monotonic()
         last_remote_version = 0
-        observed_folders: set[str] = set()
+        wait = 0.0
         while True:
+            try:
+                head, page = await run_in_threadpool(
+                    service.events, after=cursor, projects=projects, wait=wait, machine=machine,
+                )
+            except HostError:
+                await asyncio.sleep(_JOB_RETRY_INTERVAL)
+                continue
+            except FollowerStopped:
+                return
+            wait = 5 if remote is None else 0.75
+            if boundary is None:
+                boundary = head
             if cursor < page.oldest_cursor or cursor > head:
                 reset = StudioEventReset(oldest_cursor=page.oldest_cursor, cursor=head)
                 yield f"event: reset\ndata: {reset.model_dump_json()}\n\n"
                 return
             changed_plans: set[str] = set()
             for event in page.events:
-                if not replay_complete and event.cursor > boundary:
-                    replay_complete = True
+                if not replayed and event.cursor > boundary:
+                    replayed = True
                     yield _watermark_event("replay_complete", boundary)
                 yield f"id: {event.cursor}\ndata: {event.model_dump_json()}\n\n"
-                if replay_complete and event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
+                if replayed and event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
                     changed_plans.add(event.project_id)
             cursor = page.cursor
-            if not replay_complete and cursor >= boundary:
-                replay_complete = True
+            if not replayed and cursor >= boundary:
+                replayed = True
                 yield _watermark_event("replay_complete", boundary)
             if not page.events:
                 yield _watermark_event("heartbeat", cursor)
-            if remote is not None and replay_complete and remote.version != last_remote_version:
+            if remote is not None and replayed and remote.version != last_remote_version:
                 last_remote_version = remote.version
                 yield f'event: machines_changed\ndata: {{"version":{last_remote_version}}}\n\n'
-                changed_plans.update(observed_folders)
-            if remote is not None and replay_complete and projects:
+                changed_plans.update(observed)
+            if remote is not None and replayed and projects:
                 for source in await run_in_threadpool(remote.venue_cursors):
                     key = (source.session_id, source.stream_id)
                     position = venue_positions.get(key, 0)
                     if position == source.cursor:
                         continue
-                    events = await run_in_threadpool(
+                    history = await run_in_threadpool(
                         remote.venue_history, StudioVenueStream(session_id=source.session_id, stream_id=source.stream_id),
                         after=position, through=source.cursor, projects=projects,
                     )
-                    venue_positions[key] = events.cursor
-                    for event in events.events:
+                    venue_positions[key] = history.cursor
+                    for event in history.events:
                         yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
                         if event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
                             changed_plans.add(event.project_id)
-            if watch is not None and replay_complete and monotonic() >= next_observation:
-                revisions = await run_in_threadpool(watch.changed)
-                next_observation = monotonic() + _FOLDER_OBSERVATION_INTERVAL
-                for revision in revisions:
-                    yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
-                    if revision.project_id not in observed_folders:
-                        observed_folders.add(revision.project_id)
-                        changed_plans.add(revision.project_id)
+            for changed in sorted(changed_plans.union(resync())):
+                yield _plan_changed_event(changed)
 
-            for folder in sorted(changed_plans):
-                change = StudioProjectPlanChanged(project_id=folder)
-                yield f"event: project_plan_changed\ndata: {change.model_dump_json()}\n\n"
-            wait = 5 if remote is None else 0.75
-            if watch is not None and replay_complete:
-                wait = min(wait, max(0, next_observation - monotonic()))
-            try:
-                head, page = await run_in_threadpool(
-                    service.events,
-                    after=cursor,
-                    projects=projects,
-                    wait=wait,
-                    machine=machine,
-                )
-            except (HostError, FollowerStopped):
-                return
+    async def folder_frames(
+        watch: ProjectRevisionWatch, compiled_steps: Callable[[], list[PlanStepEvent]], stepped: asyncio.Event,
+    ) -> AsyncIterator[str]:
+        ready = False
+        while True:
+            for revision in await run_in_threadpool(watch.changed):
+                yield f"event: project_revision\ndata: {revision.model_dump_json()}\n\n"
+                observed.add(revision.project_id)
+            if not ready:
+                ready = True
+                yield "event: folders_ready\ndata: {}\n\n"
+            for changed in resync():
+                yield _plan_changed_event(changed)
+            deadline = monotonic() + _FOLDER_OBSERVATION_INTERVAL
+            while True:
+                for compiled in compiled_steps():
+                    yield plan_step_event(compiled)
+                try:
+                    await asyncio.wait_for(stepped.wait(), max(0, deadline - monotonic()))
+                except TimeoutError:
+                    break
+                stepped.clear()
+
+    async def stream() -> AsyncIterator[str]:
+        sources: list[AsyncIterator[str]] = [job_frames()] if follows_jobs else []
+        if not folders:
+            async for chunk in _merged(sources):
+                yield chunk
+            return
+        loop = asyncio.get_running_loop()
+        stepped = asyncio.Event()
+        watch = ProjectRevisionWatch(request.app.state.project_folders, folders)
+        with request.app.state.project_folders.step_events.subscribed(
+            folders, lambda: loop.call_soon_threadsafe(stepped.set),
+        ) as compiled_steps:
+            async for chunk in _merged([*sources, folder_frames(watch, compiled_steps, stepped)]):
+                yield chunk
 
     return StreamingResponse(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
+
+
+async def _merged(sources: list[AsyncIterator[str]]) -> AsyncIterator[str]:
+    """The chunks of every source as each yields them, until the first source ends."""
+    queue: asyncio.Queue[str | _Ended | BaseException] = asyncio.Queue(maxsize=1)
+
+    async def pump(source: AsyncIterator[str]) -> None:
+        try:
+            async for chunk in source:
+                await queue.put(chunk)
+        except Exception as error:
+            await queue.put(error)
+        else:
+            await queue.put(_ENDED)
+
+    pumps = [asyncio.create_task(pump(source)) for source in sources]
+    try:
+        while not isinstance(chunk := await queue.get(), _Ended):
+            if isinstance(chunk, BaseException):
+                raise chunk
+            yield chunk
+    finally:
+        for task in pumps:
+            task.cancel()
+
+
+class _Ended:
+    pass
+
+
+_ENDED = _Ended()
+
+
+def _plan_changed_event(project_id: str) -> str:
+    return f"event: project_plan_changed\ndata: {StudioProjectPlanChanged(project_id=project_id).model_dump_json()}\n\n"
+
+
+def plan_step_event(event: PlanStepEvent) -> str:
+    match event:
+        case StudioPlanStepCompiled():
+            kind = "plan_step"
+        case StudioPlanStepChecked():
+            kind = "plan_step_checked"
+        case StudioPlanCheckFailed():
+            kind = "plan_check_failed"
+    return f"event: {kind}\ndata: {sent_json(event)}\n\n"
 
 
 def _watermark_event(kind: str, cursor: int) -> str:

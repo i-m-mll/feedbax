@@ -1332,7 +1332,7 @@ def read_run_trial_sample(
     folders: ProjectFolderService, project: str, revision: str, key: RunKey, bundle: ApplicationRegistryBundle,
 ) -> tuple[TrialDocuments | _InitialTrialDocuments, GraphSpec | None]:
     """Read the selected run's model and trial inputs, including its effective Set and Evaluate changes."""
-    plan = folders.read_plan(project, revision=revision, source_runs=(key,)).plan
+    plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     definition = _definition(plan, key)
     run = plan.row(key)
     if isinstance(run, PlannedRun) and run.kind in {"train", "synthesize"}:
@@ -1353,7 +1353,7 @@ def read_run_trial_sample(
 
 def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoice]:
     """Each entry a trial of the selected run can get of each Set its step uses in trials."""
-    plan = folders.read_plan(project, revision=revision, source_runs=(key,)).plan
+    plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
     return trial_set_choices(plan.variant_projects[key.variant], key.step)
 
 

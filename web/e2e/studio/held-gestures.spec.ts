@@ -85,10 +85,11 @@ test('a gesture made while the window connects runs once it connects', async ({ 
     await route.fallback();
   });
 
+  const planRead = page.waitForResponse((response) => new URL(response.url()).pathname === runsPath);
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
   await mapStep(page, 'train').click();
-  // The plan has arrived; only the connection is still settling.
-  await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Not run', { exact: true }).first()).toBeVisible();
+  // The plan has arrived; only the connection, which brings its statuses, is still settling.
+  await planRead;
   await page.keyboard.press('Meta+R');
   await page.evaluate(() => new Promise(requestAnimationFrame));
   expect(runs).toEqual([]);
@@ -129,9 +130,10 @@ test('New Step chosen in the palette while the window connects opens once it con
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'held-palette-connecting',
   ));
   const release = await holdRequests(page, (url) => url.pathname === '/api/events');
+  const planRead = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/projects/${projectId}/train-runs`);
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
   await mapStep(page, 'train').click();
-  await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Not run', { exact: true }).first()).toBeVisible();
+  await planRead;
   await newStepFromPalette(page, release);
 });
 

@@ -147,8 +147,9 @@ def test_authored_laws_roundtrip_and_couple_at_the_same_stage(tmp_path):
         restored["state"].plant.skeleton.qvel, continued["state"].plant.skeleton.qvel,
     )
 
-    reloaded_document.graph.subgraphs["physics"].mujoco_asset.paths["instant"].parameters["gain"] = 22.0
-    edited, _ = step(compile_doc(reloaded_document))
+    payload = reloaded_document.model_dump(mode="json")
+    payload["graph"]["subgraphs"]["physics"]["mujoco_asset"]["paths"]["instant"]["parameters"]["gain"] = 22.0
+    edited, _ = step(compile_doc(GraphDocument.model_validate(payload)))
     np.testing.assert_allclose(
         edited["state"].plant.skeleton.qvel - after_plant.skeleton.qvel,
         [0.001 * 0.24 * (22.0 - 12.0) * 0.5 / 0.2],

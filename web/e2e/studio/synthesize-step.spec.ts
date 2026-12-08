@@ -1,7 +1,7 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import { windowMap, submittedFor } from './fixtures/stored';
+import { windowMap, submittedFor, trainPlan } from './fixtures/stored';
 import type { Page } from '@playwright/test';
-import type { StudioJobSubmission, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { chooseStepKind, createdFiles, post } from './fixtures/studioKeyboard';
 import { pick, reveal } from './fixtures/controls';
@@ -54,8 +54,7 @@ test('a Synthesize step on the shipped Model is run, read by an Evaluate made fr
   const sources = async (id: string) => (await mapped(id)).inputs.map(({ source_step_id }) => source_step_id);
   async function status(id: string) {
     const { revision } = await saved();
-    const response = await request.get(`${runsPath}?window_map=true&revision=${revision}`);
-    const runs = await response.json() as StudioSavedTrainRuns;
+    const runs = await trainPlan(request, projectPath, revision);
     return runs.window_map?.rows.find(({ key }) => key.step === id)?.status;
   }
   async function run(id: string) {
@@ -132,9 +131,7 @@ test('the shipped linear controller draws its solved reach in the Scene', { tag:
     const [item] = submittedFor((await response.json() as StudioJobSubmission).items, step);
     expect(item?.disposition).toBe('admitted');
     await expect.poll(async () => {
-      const state = await request.get(runsPath, { params: { window_map: true, revision } });
-      expect(state.ok(), await state.text()).toBe(true);
-      const plan = await state.json() as StudioSavedTrainRuns;
+      const plan = await trainPlan(request, projectPath, revision);
       return plan.window_map?.rows.find(({ key }) => key.step === step)?.status;
     }, { timeout: jobTimeout }).toBe('succeeded');
   }

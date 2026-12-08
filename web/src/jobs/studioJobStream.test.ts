@@ -146,7 +146,7 @@ it('opens one stream for every window and hands it to another when its holder go
   expect(reach.received).toContainEqual({ type: 'state', state: 'connecting' });
 });
 
-it('gives a folder subscriber in another window a fresh-read notice and its revisions', async () => {
+it('gives a folder subscriber in another window a fresh-read notice and its revisions before jobs replay', async () => {
   const first = await windowOf();
   first.attach({ type: 'subscribe', projectId: 'training' });
   await settle();
@@ -161,13 +161,13 @@ it('gives a folder subscriber in another window a fresh-read notice and its revi
   expect(reopened.query().getAll('folder')).toEqual(['reach']);
   expect(reopened.query().get('after')).toBe('3');
   reopened.onopen!();
-  reopened.emit('replay_complete', { cursor: 3 });
   reopened.emit('project_revision', revision('other'));
   reopened.emit('project_revision', revision('reach'));
+  reopened.emit('folders_ready', {});
   await settle();
   expect(folder.received.filter(({ type }) => type !== 'state')).toEqual([
-    { type: 'folder-connected' },
     { type: 'folder-revision', revision: revision('reach') },
+    { type: 'folder-connected' },
   ]);
 });
 

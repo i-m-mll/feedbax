@@ -10,6 +10,7 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_synthesis_runtime import synthesis_project
 from web.e2e.studio.fixtures.canonical_train import (
@@ -45,9 +46,7 @@ def test_evaluate_trial_names_project_authored_labels_without_changing_requests(
 
     def read(client):
         revision = client.get("/api/projects/campaign").json()["revision"]
-        response = client.get("/api/projects/campaign/train-runs", params={"revision": revision, "window_map": True})
-        assert response.status_code == 200, response.text
-        window = response.json()["window_map"]
+        window = whole_train_runs(client, "campaign", revision)["window_map"]
         [run] = [row for row in window["rows"] if row["key"]["step"] == "kick-check"]
         [saved] = [row for row in window["evaluations"] if row["key"]["step"] == "kick-check"]
         response = client.get("/api/projects/campaign/step-trials", params={

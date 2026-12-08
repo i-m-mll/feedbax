@@ -9,7 +9,7 @@ import {
   documentMarksTraining,
 } from './fixtures/seeds/documentMarks';
 import type { Seed } from './fixtures/seeds/registry';
-import { baseOf, differencesOf, documentKeys, documentLabelled, storedDocument, storedMembers } from './fixtures/stored';
+import { baseOf, differencesOf, documentKeys, documentLabelled, storedDocument, storedMembers, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -25,11 +25,7 @@ async function project(request: APIRequestContext, files: readonly Seed[]) {
   }
   /** The plan of the saved revision; a save between the two reads is read again. */
   async function runs(): Promise<StudioSavedTrainRuns> {
-    const { revision } = await saved();
-    const response = await request.get(`${projectPath}/train-runs?revision=${revision}&window_map=true`);
-    if (response.status() === 409) return runs();
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, (await saved()).revision);
   }
   /** Each step's request id. */
   async function requests() {

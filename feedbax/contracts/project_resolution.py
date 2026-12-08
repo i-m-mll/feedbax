@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from copy import deepcopy
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from functools import cached_property, partial
@@ -13,8 +12,10 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import JsonValue, ValidationError
 from pydantic_core import to_json, to_jsonable_python
 
+from feedbax._recent import Recent
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.expression_values import TextSpan
+from feedbax.contracts.identity import content_key, read_payload
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, is_figure_document_pin
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -31,6 +32,7 @@ from feedbax.contracts.project_storage import (
 )
 from feedbax.contracts.project import (
     DifferenceNotApplied,
+    BasedDocument,
     Document,
     RootDocument,
     base_chain,
@@ -534,6 +536,10 @@ def _slot_use(path: str) -> str:
     return _SLOT_NAMES.get(path.rsplit(".", 1)[-1], "document")
 
 
+_COMPOSED: Recent[tuple, tuple[JsonValue, tuple[str, ...]]] = Recent(1024)
+"""Composed payloads of based documents, and the chains they were composed from, by `_Documents.composition_key`."""
+
+
 def compose_document(
     read_document: Callable[[str], Document | None], name: str, *, regions: StoredRegionResolver | None = None,
     use: str = "document",
@@ -597,6 +603,11 @@ class _Documents:
             return document.payload
         if name in self.composed:
             return self.composed[name]
+        if (kept := _COMPOSED.get(key := self.composition_key(name, document))) is not None:
+            payload, chain = kept
+            self.composed[name] = payload
+            self.chains[name] = chain
+            return payload
 
         def problem(
             code: ResolutionCode, document_path: str, detail: str, *, missing_subject: str | None = None,
@@ -639,7 +650,19 @@ class _Documents:
             raise problem(ResolutionCode.INVALID_DOCUMENT, "differences", diagnostic_detail(error)) from error
         self.composed[name] = payload
         self.chains[name] = (name, *self.chains[base_name])
+        _COMPOSED.put(key, (payload, self.chains[name]))
         return payload
+
+    def composition_key(self, name: str, document: BasedDocument) -> tuple:
+        """What a based document's composed payload is a function of: each document of its chain, by content."""
+        chain: list[tuple[str, Hashable]] = [(name, content_key(document))]
+        current: Document | None = document
+        while isinstance(current, BasedDocument) and not current.base.unresolved:
+            base_name = current.base.document
+            if any(base_name == seen for seen, _ in chain) or (current := self.read_document(base_name)) is None:
+                break
+            chain.append((base_name, content_key(current)))
+        return self.regions, tuple(chain)
 
     def shape(self, name: str) -> Any:
         """Sources of a composed payload: a difference's document where it differs, the base's where inherited."""
@@ -685,7 +708,7 @@ class _Documents:
         patches = self.row_patches.get(reference.document, ())
         if patches:
             if reference.document not in self.edited:
-                draft = deepcopy(payload)
+                draft = payload
                 expression_site = partial(stored_expression_site, document.schema_id)
                 keyed_collection = partial(stored_keyed_collection, document.schema_id)
                 prepared = []
@@ -794,7 +817,7 @@ class _Documents:
             document = self.read_document(name)
             assert document is not None and self.step is not None
             shape = (
-                deepcopy(self.shape(name)) if based
+                self.shape(name) if based
                 else source_shape(cast(RootDocument, document).payload, ValueSource("document", name), variant)
             )
             for item, prepared in zip(patches, self.edited_patches[name], strict=True):
@@ -1464,7 +1487,9 @@ class _Resolver:
             try:
                 selected = documents.select(reference, path, _INPUT_NAMES[value.kind])
                 document = self.project.documents[reference.document]
-                input_documents[role] = RootDocument(schema=document.schema_id, label=document.label, payload=selected)
+                input_documents[role] = read_payload(
+                    RootDocument, {"schema": document.schema_id, "label": document.label, "payload": selected},
+                )
             except _Problem as error:
                 if not partial_figures:
                     raise
@@ -1512,8 +1537,8 @@ class _Resolver:
             name,
             self.project.steps[name].kind,
             payload,
-            deepcopy(state.sweep),
-            deepcopy(state.inputs),
+            state.sweep,
+            state.inputs,
             (
                 dict(
                     documents.source_leaves(state.payload, state.origins, "payload")

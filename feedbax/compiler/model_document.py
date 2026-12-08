@@ -6,8 +6,6 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import isfinite
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
 
 import jax
 import jax.numpy as jnp
@@ -15,6 +13,8 @@ import numpy as np
 from jax import ShapeDtypeStruct
 
 from feedbax.builtins.mechanics.linear_state_space import LinearStateSpacePlant, linear_state_space_output_prototype
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_key
 from feedbax.component_registry import ComponentRegistry
 from feedbax.component_registry.declarations import DeclaredComponent, split_lowering_metadata
 from feedbax.compiler.resolution import GraphParameterResolution, resolve_graph_parameters
@@ -73,9 +73,20 @@ def split_model_field_context(declaration: DeclaredComponent, fields: Mapping) -
     return params, context
 
 
-def complete_model_fields(model: ModelDocument, registry: ComponentRegistry) -> ModelDocument:
-    """Complete leaf parameters for identity, leaving the authored projection alone."""
+COMPLETED: Recent[tuple, ModelDocument] = Recent(512)
+"""Models with completed leaf parameters, by the registry and the authored Model."""
 
+
+def complete_model_fields(model: ModelDocument, registry: ComponentRegistry) -> ModelDocument:
+    """Complete leaf parameters for identity, leaving the authored projection alone: once for each Model's content."""
+    key = (registry, content_key(model))
+    if (completed := COMPLETED.get(key)) is None:
+        completed = _complete_model_fields(model, registry)
+        COMPLETED.put(key, completed)
+    return completed
+
+
+def _complete_model_fields(model: ModelDocument, registry: ComponentRegistry) -> ModelDocument:
     def complete(interior):
         members = dict(interior.components)
         for key, member in members.items():
@@ -1147,21 +1158,10 @@ def _scoped_ports(
     return tuple(results)
 
 
-type _ModelLoweringKey = tuple[ComponentRegistry, str, str | None, frozenset[str], bool]
 type _ModelLowering = LoweredModelDocument | tuple[ModelGraphProblem, ...]
-_model_lowerings: ContextVar[dict[_ModelLoweringKey, _ModelLowering] | None] = ContextVar(
-    "model_lowerings", default=None,
-)
-
-
-@contextmanager
-def share_model_lowering() -> Iterator[None]:
-    """Share lowered graphs among rows of one project compile. A graph states the precision it was lowered at."""
-    token = _model_lowerings.set({})
-    try:
-        yield
-    finally:
-        _model_lowerings.reset(token)
+LOWERINGS: Recent[tuple, _ModelLowering] = Recent(512)
+"""Lowered Models and their problems, by `lower_model_document`'s inputs. A graph states the precision it was lowered
+at."""
 
 
 def lower_model_document(
@@ -1170,19 +1170,13 @@ def lower_model_document(
     *, supplied_inputs: frozenset[str] = frozenset(),
 ) -> LoweredModelDocument:
     """Project one authored model through the graph compiler's registered declarations."""
-    memo = _model_lowerings.get()
-    if memo is None:
-        return _lower_model_document(model, components, task, supplied_inputs)
-    key = (
-        components, model.model_dump_json(round_trip=True), task.model_dump_json() if task is not None else None,
-        supplied_inputs, jax.config.jax_enable_x64,
-    )
-    if (cached := memo.get(key)) is None:
+    key = (components, content_key((model, task)), supplied_inputs, jax.config.jax_enable_x64)
+    if (cached := LOWERINGS.get(key)) is None:
         try:
-            cached = memo[key] = _lower_model_document(model, components, task, supplied_inputs)
+            cached = _lower_model_document(model, components, task, supplied_inputs)
         except ModelCompilationProblem as error:
-            memo[key] = error.problems
-            raise
+            cached = error.problems
+        LOWERINGS.put(key, cached)
     if isinstance(cached, tuple):
         first, *related = cached
         raise ModelCompilationProblem(first.address, first.reason, related=tuple(related))

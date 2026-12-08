@@ -72,8 +72,10 @@ def test_two_link_arm_6muscle_template_uses_canonical_moment_arms() -> None:
         moment_arms,
     )
 
-    graph.nodes["muscle_0"].params["moment_arm"] = [0.06, 0.0]
-    graph.nodes["muscle_0"].params["max_isometric_force"] = 2.5
+    muscle = graph.nodes["muscle_0"]
+    graph = graph.model_copy(update={"nodes": graph.nodes | {"muscle_0": muscle.model_copy(update={
+        "params": muscle.params | {"moment_arm": [0.06, 0.0], "max_isometric_force": 2.5},
+    })}})
     compiled = compile_acausal_graph(graph, "arm", registry)
     np.testing.assert_allclose(compiled.plant.moment_arms[0], [0.06, 0.0])
     assert compiled.plant.muscle_gear[0] == 2.5

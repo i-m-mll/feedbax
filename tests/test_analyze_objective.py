@@ -27,6 +27,7 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.runtime.graph import Graph
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_linearize import _port
@@ -130,7 +131,7 @@ def test_loaded_analyze_reads_and_tracks_only_the_objective_its_operation_reques
         }), 201)["snapshot"]["revision"]
 
         def window():
-            return expect(client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}))["window_map"]
+            return whole_train_runs(client, project, revision)["window_map"]
 
         def operations(view):
             return {(item["key"]["step"], item["name"]): item["requests"][0] for item in view["analysis_elements"]}

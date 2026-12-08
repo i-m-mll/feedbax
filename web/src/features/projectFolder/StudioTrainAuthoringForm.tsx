@@ -39,6 +39,7 @@ import { filesRemoval, sweepValueRuns, useRunRemoval } from './runRemoval';
 import { sendWithStore, useAskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { inTrainingDocument, trainFieldDocument } from './trainingDocument';
+import type { HeldRun } from './namedRun';
 
 interface Props {
   readonly editor: ProjectEditController;
@@ -52,6 +53,8 @@ interface Props {
   readonly runPending?: boolean;
   /** Gives the run an edit of the whole of a step is made for, once the saved revision's plan is drawn. */
   readonly plannedRun?: (step: string) => Promise<StudioSavedTrainKey | undefined>;
+  /** The saved revision's run of a drawn run's key, once that revision's step is known; none when it has no such run. */
+  readonly heldRun?: HeldRun;
   readonly fieldRows?: readonly string[];
   /** The selected sweep values, when the selection is values: the rows are then stored by them where they are exactly their runs. */
   readonly fieldAxes?: Readonly<Record<string, readonly string[]>>;
@@ -312,7 +315,13 @@ function useTrainForm(props: Props) {
   /** The fields are drawn before the plan that says which run they are read from. */
   const unplanned = !!props.runPending && !waits && !!props.plannedRun;
   /** Makes an edit now, for the runs shown, or before the plan, for the whole step once the plan is drawn. */
-  const forScope: ForScope = (edit) => unplanned ? props.plannedRun!(stepId).then((run) => edit(runSelection(run))) : edit(scope);
+  const forScope: ForScope = (edit) => {
+    if (unplanned) return props.plannedRun!(stepId).then((run) => edit(runSelection(run)));
+    // An edit on a drawn run the saved revision has yet to name waits for it, and is made on that revision's run.
+    const { run: drawn, heldRun, fieldRows, fieldAxes, chosen, step } = props;
+    if (!waits || !drawn || !heldRun) return edit(scope);
+    return heldRun(drawn).then((run) => run && edit(runSelection(run, fieldRows, fieldAxes, chosen, step)));
+  };
   const shows = (id: string) => !props.trainingDocument || inTrainingDocument(id);
   const queries = useQueryClient();
   const definition = useQuery({

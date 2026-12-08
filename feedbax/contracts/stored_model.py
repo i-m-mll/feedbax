@@ -10,8 +10,9 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 from pydantic_core import to_jsonable_python
 
+from feedbax.contracts.identity import derived_once
 from feedbax.contracts.acausal import AcausalPhysicalDomain
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.expression_storage import StoredExpression, StoredTime, store_expression
 from feedbax.contracts.expression_text import print_stored_expression
 from feedbax.contracts.expression_units import UNITS
@@ -274,23 +275,23 @@ def stored_model_field_value(address: ModelAddress, value: JsonValue) -> JsonVal
             return stored_model_numeric_field(value)
 
 
-class StoredSignalInput(StrictModel):
+class StoredSignalInput(SharedModel):
     label: ModelName
     type: SignalType
     default: InputDefault | None = None
 
 
-class StoredSignalOutput(StrictModel):
+class StoredSignalOutput(SharedModel):
     label: ModelName
     type: SignalType
 
 
-class StoredPhysicalPort(StrictModel):
+class StoredPhysicalPort(SharedModel):
     label: ModelName
     type: PhysicalPortType
 
 
-class StoredModelPorts(StrictModel):
+class StoredModelPorts(SharedModel):
     inputs: StoredMembers[StoredSignalInput] = Field(default_factory=dict)
     outputs: StoredMembers[StoredSignalOutput] = Field(default_factory=dict)
     physical: StoredMembers[StoredPhysicalPort] = Field(default_factory=dict)
@@ -301,7 +302,7 @@ class StoredModelPorts(StrictModel):
         return self
 
 
-class StoredDelayInitialValue(StrictModel):
+class StoredDelayInitialValue(SharedModel):
     kind: Literal["value"]
     value: StoredExpression
 
@@ -314,7 +315,7 @@ _STORED_SIGNAL_SOURCE = TypeAdapter(StoredModelSignalSource)
 _RUNTIME_SIGNAL_SOURCE = TypeAdapter(ModelSignalSource)
 
 
-class StoredDelayAttachment(StrictModel):
+class StoredDelayAttachment(SharedModel):
     kind: Literal["delay"]
     delay: StoredTime = TimeValue(value=1, unit="st")
     initial_source: StoredModelSignalSource = Field(default_factory=lambda: StoredDelayInitialValue(
@@ -322,18 +323,18 @@ class StoredDelayAttachment(StrictModel):
     ))
 
 
-class StoredHoldAttachment(StrictModel):
+class StoredHoldAttachment(SharedModel):
     kind: Literal["hold"]
 
 
-class StoredInterventionAttachment(StrictModel):
+class StoredInterventionAttachment(SharedModel):
     kind: Literal["intervention"]
     operation: str
     operands: dict[str, StoredModelSignalSource] = Field(default_factory=dict)
     window: StoredWindow | None = None
 
 
-class StoredProbeAttachment(StrictModel):
+class StoredProbeAttachment(SharedModel):
     kind: Literal["probe"]
     label: ModelName
 
@@ -345,18 +346,18 @@ StoredWireAttachment = Annotated[
 StoredSourceAttachment = Annotated[StoredInterventionAttachment | StoredProbeAttachment, Field(discriminator="kind")]
 
 
-class StoredModelPortAttachments(StrictModel):
+class StoredModelPortAttachments(SharedModel):
     sources: dict[StoredMemberKey, StoredMembers[StoredSourceAttachment]] = Field(default_factory=dict)
     sinks: dict[StoredMemberKey, StoredMembers[StoredProbeAttachment]] = Field(default_factory=dict)
 
 
-class StoredModelWire(StrictModel):
+class StoredModelWire(SharedModel):
     source: SignalSource
     target: SignalTarget
     attachments: StoredMembers[StoredWireAttachment] = Field(default_factory=dict)
 
 
-class StoredLeafComponent(StrictModel):
+class StoredLeafComponent(SharedModel):
     kind: Literal["leaf"]
     label: ModelName
     type: ModelName
@@ -367,7 +368,7 @@ class StoredLeafComponent(StrictModel):
     exposed: MemberExposed = False
 
 
-class StoredCompositeComponent(StrictModel):
+class StoredCompositeComponent(SharedModel):
     kind: Literal["composite"]
     label: ModelName
     ports: StoredModelPorts
@@ -385,7 +386,7 @@ class StoredCompositeComponent(StrictModel):
 StoredModelComponent = Annotated[StoredLeafComponent | StoredCompositeComponent, Field(discriminator="kind")]
 
 
-class _StoredModelInterior(StrictModel):
+class _StoredModelInterior(SharedModel):
     components: StoredMembers[StoredModelComponent] = Field(default_factory=dict)
     wires: StoredMembers[StoredModelWire] = Field(default_factory=dict)
     attachments: StoredModelPortAttachments = Field(default_factory=StoredModelPortAttachments)
@@ -410,7 +411,7 @@ class StoredPhysicalInterior(_StoredModelInterior):
         return self
 
 
-class StoredModelDocument(StrictModel):
+class StoredModelDocument(SharedModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     step_seconds: StoredTime
@@ -423,6 +424,7 @@ class StoredModelDocument(StrictModel):
         validate_cross_field_refinements("StoredModelDocument", self)
         return self
 
+    @derived_once
     def lower(self, components: ModelParameterModels | None = None) -> ModelDocument:
         """Restore the runtime Model with the same port addresses and attachment sequence."""
         interior = _lower_interior(self.interior, components)
