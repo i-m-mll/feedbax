@@ -5,13 +5,8 @@ A project's kept work is in ``<cache>/<project id>/<code key>/``: one file per s
 from the kept work only while every one of those reads reads the same, and then uses an entry only by the rule of
 `_work`: its stamp and every document it read are unchanged.
 
-The code key binds the files to the code that wrote them: the digest of every first-party source file (Feedbax and each
-plug-in package, under `source_catalog`'s roots), the installed distributions and the project's lock (an
-`EnvironmentSnapshot`), the Python version and the x64 setting. The source digest is taken once per process, at its
-first compile session, as the code the process loaded: a file edited later changes the key of later processes only. A
-module first imported after that digest, from a file edited in between, is not seen; neither is an editable third-party
-package edited in place, as for receipts. Only the same code reads an entry, so entries are pickles with no format to
-keep stable.
+The code key, which the caller gives, names the code that wrote the files: only the same code reads an entry, so
+entries are pickles with no format to keep stable.
 
 The files are what this computer derived, not project documents: they are never in the project folder or the Store,
 and deleting them changes nothing but time.
@@ -30,18 +25,13 @@ from pathlib import Path
 import pickle
 import shutil
 import stat
-import sys
 import tempfile
-from threading import Lock
 from types import MappingProxyType
 from typing import Any
 
 from pydantic import BaseModel
 
 from feedbax.planner.project_plan import RunKey, _PlanWork, _WorkEntry
-from feedbax.project_environment import environment_root
-from feedbax.validity.environment import EnvironmentSnapshot, installed_versions
-from feedbax.validity.source import SourceCatalog, source_catalog
 
 type StepAt = tuple[str, str]
 
@@ -80,57 +70,17 @@ def _dumps(value: object) -> bytes:
     return stream.getvalue()
 
 
-def _source_digest(catalog: SourceCatalog) -> str:
-    """The digest of every file under the catalog's roots but bytecode."""
-    hasher = sha256()
-    for scope, root in sorted(catalog.roots.items()):
-        for folder, folders, files in os.walk(root):
-            folders[:] = sorted(name for name in folders if name != "__pycache__")
-            for name in sorted(files):
-                path = Path(folder, name)
-                source = catalog.locate(path)
-                digest = catalog.file_digest(source) if source is not None else None
-                hasher.update(f"{scope}\0{path.relative_to(root).as_posix()}\0{digest}\n".encode())
-    return hasher.hexdigest()
-
-
-def _lock_digest(project: Path) -> str | None:
-    root = environment_root(project)
-    try:
-        return sha256((root / "uv.lock").read_bytes()).hexdigest() if root is not None else None
-    except FileNotFoundError:
-        return None
-
-
-def code_key(project: Path, sources: str) -> str:
-    """The digest of what a compile's code is: ``sources``, the environment of ``project`` and the interpreter."""
-    import jax
-
-    environment = EnvironmentSnapshot(installed_versions(), _lock_digest(project))
-    return sha256(repr((
-        sources, sorted(environment.versions.items()), environment.lock_sha256, sys.version,
-        jax.config.jax_enable_x64,
-    )).encode()).hexdigest()
-
-
 class KeptCompiles:
     """Every project's kept compile work under one cache folder, for one process."""
 
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, code_key: Callable[[Path], str]) -> None:
+        """``code_key`` names the code that compiles the project at a folder."""
         self.folder = folder
-        self._lock = Lock()
-        self._sources: str | None = None
+        self.code_key = code_key
         self._writer = ThreadPoolExecutor(1, thread_name_prefix="kept-compile")
 
     def project(self, project_id: str) -> KeptProject:
         return KeptProject(self, self.folder / project_id)
-
-    def sources(self) -> str:
-        """The digest of the first-party source files, taken at the first call."""
-        with self._lock:
-            if self._sources is None:
-                self._sources = _source_digest(source_catalog(None))
-            return self._sources
 
     def submit(self, write: Callable[[], None]) -> None:
         self._writer.submit(write)
@@ -157,7 +107,7 @@ class KeptProject:
 
     def bind(self, root: Path) -> None:
         """Name the folder for the code that compiles the project at ``root``."""
-        folder = self._project / code_key(root, self._compiles.sources())
+        folder = self._project / self._compiles.code_key(root)
         if folder != self._folder:
             self._folder = folder
             self._written = {}

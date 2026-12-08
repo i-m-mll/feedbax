@@ -734,7 +734,7 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     """First-party source of Feedbax and a plug-in package, and the lock of the project's environment, in ``tmp_path``.
 
     Returns the folder of the project ``branching``, whose environment is ``tmp_path``."""
-    from feedbax.planner import kept_compile
+    from feedbax import project_environment
     from feedbax.validity.source import SourceCatalog
     from tests.support.compile_projects import branching
 
@@ -742,7 +742,7 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     for root in roots.values():
         root.mkdir()
         (root / "module.py").write_text("")
-    monkeypatch.setattr(kept_compile, "source_catalog", lambda _project: SourceCatalog(roots))
+    monkeypatch.setattr(project_environment, "source_catalog", lambda _project: SourceCatalog(roots))
     (tmp_path / "pyproject.toml").write_text("")
     (tmp_path / "uv.lock").write_text("version = 1\n")
     projects = tmp_path / "projects"
@@ -816,13 +816,13 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
     from feedbax.planner.project_plan import BaseReaders, CompilerRegistries, _PlanWork, open_compiler
 
     project = ProjectFolder(kept_code).read("branching").project
-    compiles = KeptCompiles(tmp_path / "cache")
+    compiles = KeptCompiles(tmp_path / "cache", lambda _root: "code")
     kept = compiles.project("branching")
     kept.bind(kept_code / "branching")
     kept.keep(_PlanWork(external_reads={"terminal_train": {"run": "before"}}), complete=True)
     compiles.flush()
     for stored, reused in (("before", True), ("after", False)):
-        kept = KeptCompiles(tmp_path / "cache").project("branching")
+        kept = KeptCompiles(tmp_path / "cache", lambda _root: "code").project("branching")
         kept.bind(kept_code / "branching")
         work = kept.read()
         assert work is not None
