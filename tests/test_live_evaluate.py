@@ -255,7 +255,7 @@ _Events.append = append
     assert first_evidence is not None and second_evidence is not None
     prefix = first_evidence.trace.computation.prefix
     assert isinstance(prefix, EvaluatePrefix)
-    assert [output.slot for output in prefix.outputs] == ["/2/0", "/4/0", "/6/0", "/8/0"]
+    assert [output.slot for output in prefix.outputs] == [f"/{update}/block/trial:0-28" for update in (2, 4, 6, 8)]
     assert second_evidence.trace.computation.prefix == prefix
     accepted_points = points(evaluation)
     assert [ref.model_dump(mode="json") for ref in first_evidence.trace.prefixes] == [
