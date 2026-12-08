@@ -17,7 +17,7 @@ The owner reconsiders this rule on 6 December 2026. Uses are recorded on issue a
 
 ## Documents
 
-Every file Feedbax writes states each fact once, in the form its author gave it. Any change to how a document is written or read keeps these properties, and the document harness checks them for every registered kind:
+Every project document and every file in the Store states each fact once, in the form its author gave it. Any change to how a document is written or read keeps these properties, and the document harness checks them for every registered kind:
 
 - A rule (a range, a family, a product, a draw) is stored as written and expanded only in Plan and compile.
 - A value equal to its default is not written.
@@ -33,6 +33,15 @@ Compactness does not move work into a rollout, a training step or a keystroke. A
 - Nobody asks the owner for a speed budget. Start from the algorithm: what must be computed, from which inputs, and what can be shared, skipped or delivered in parts. Make each operation as fast as that allows, and stop when further gains are small.
 - A plan that changes a design says how the change affects speed, from reasoning about the algorithm and, where that is uncertain, from a prototype timed before the work is built.
 - A failed count test blocks a merge. Timed tests cover only a few high-overhead operations and record their measured floor. When one regresses, find the cause and fix it; do not raise the number. If repeated attempts give only minor progress, stop and ask the planner to reorient, and if its next best idea also gives only minor progress, finish your work and tell the owner what is still slow and why.
+
+## Compile
+
+- A compile's work follows its distinct values, not its rows. Compiler values are immutable and shared: a compile copies none of them, validates a value only where it enters from a file or a request, and runs a derivation once for equal inputs. A row that reuses documents adds only its own work.
+- A step compiles after only the steps it reads, when something asks for it. A request waits for the steps it returns and for no others, and what a request waits for compiles before anything else. With nothing waiting, the other steps compile in pipeline order, and each step's rows are sent as it completes.
+- A run, a step or a status not yet known is a reason to wait, never to drop or disable. Controls stay while it is pending. A gesture that reads it is held, and runs once when it is known, against the saved revision; if that revision has no such run or nothing left to do, the gesture does nothing. A held gesture is dropped only when the wait cannot end: the check or the save it follows failed.
+- Kept compile results have one rule, in memory and on disk: a result is used only if everything it read is unchanged, meaning its documents, its Store reads, the first-party code and the environment. What is kept on disk is a cache in Studio's own folder that only the same code reads; it is never in the project or the Store, and deleting it changes nothing but time.
+- Sharing a compiled value changes nothing that is recorded. Each use of a shared compile has its own arrays, and a function that builds a recorded closure keeps its name.
+- The count tests in `tests/test_studio_costs.py` hold the compile's work, and `web/e2e/studio/held-gestures.spec.ts` holds the waiting. A change that makes one fail is fixed, not excused.
 
 ## Tests
 
