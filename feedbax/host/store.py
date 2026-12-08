@@ -1275,7 +1275,7 @@ class Store:
                     try:
                         root = Path(payload["manifest_root"])
                         for parent in sorted(checkpoint_parents):
-                            self._require_native_evaluate_binding(parent, root)
+                            self._require_evaluate_binding(parent, root)
                     except CompletionFileError as error:
                         results.append({
                             "run_key": run_key, "job_id": None, "disposition": "rejected",
@@ -1596,7 +1596,7 @@ class Store:
             roots.add(parent_id)
         return None if missing else frozenset(roots)
 
-    def _require_native_evaluate_binding(self, anchor: str, root: Path) -> None:
+    def _require_evaluate_binding(self, anchor: str, root: Path) -> None:
         from feedbax.host.job_completion import read_stored_training_binding
 
         producer = self.get(anchor)
@@ -1608,6 +1608,9 @@ class Store:
                 producer = self.get(tip)
                 assert producer is not None
             if producer["state"] != "succeeded":
+                return
+            if json.loads(producer["data"]).get("collected_train"):
+                self._terminal_pin(producer)
                 return
             completion = json.loads(producer["outcome"])["completion"]
             binding = read_stored_training_binding(root, producer["id"], completion["binding_sha256"])
@@ -1973,7 +1976,7 @@ class Store:
             for job in snapshot["jobs"]:
                 if (
                     job["request"] in requested and job["continues"] is None
-                    and job["data"].get("manifest_root") == root and not job["data"].get("collected_train")
+                    and job["data"].get("manifest_root") == root
                     and (pin := self._terminal_train_for_anchor(job["id"])) is not None
                 ):
                     receipts[job["id"]] = pin.receipt.model_dump(mode="json")
@@ -2217,6 +2220,27 @@ class Store:
         root = self._check_completion_identity(attempt, outcome)
         verify_completion_files(root, completion, train_slots=train_slots)
         return completion, None
+
+    def _terminal_pin(self, attempt: sqlite3.Row) -> TerminalTrainSubject:
+        """Pin a succeeded Train's terminal model from its Store receipt.
+
+        A collected attempt has no native completion: its proof is the Store's admitted receipt for the attempt.
+        """
+        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+        from feedbax.persistence.evaluation_subject import terminal_train_subject_at
+
+        outcome = json.loads(attempt["outcome"] or "{}")
+        root = json.loads(attempt["launch"])["payload"]["manifest_root"]
+        ref = ContentObjectRef.model_validate(outcome.get("store_success"))
+        if json.loads(attempt["data"]).get("collected_train"):
+            self._require_completion_store(attempt, root)
+            if self._success_view(root).attempt_ref(attempt["id"]) != ref:
+                raise CompletionFileError("Collected Train success differs from its admitted Store receipt.")
+        else:
+            self._check_completion_identity(attempt, outcome)
+        return terminal_train_subject_at(
+            ImmutableArtifactBlobProvider(Path(root)), ref, attempt["request"], attempt=attempt["id"],
+        )
 
     def _check_completion_identity(self, attempt: sqlite3.Row, outcome: dict) -> Path:
         completion = outcome.get("completion")
@@ -2505,16 +2529,7 @@ class Store:
             if state == "succeeded" and selection is None:
                 try:
                     if terminal_model:
-                        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-                        from feedbax.persistence.evaluation_subject import terminal_train_subject_at
-
-                        outcome = json.loads(attempt["outcome"] or "{}")
-                        self._check_completion_identity(attempt, outcome)
-                        ref = ContentObjectRef.model_validate(outcome.get("store_success"))
-                        pin = terminal_train_subject_at(
-                            ImmutableArtifactBlobProvider(Path(payload["manifest_root"])),
-                            ref, attempt["request"], attempt=attempt_id,
-                        )
+                        pin = self._terminal_pin(attempt)
                         return _CompletionCandidate(
                             {"dependency_job_id": anchor, "terminal": pin.model_dump(mode="json")}, None, rejections,
                         )
