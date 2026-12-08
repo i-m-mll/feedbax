@@ -86,7 +86,7 @@ def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tm
     with _studio(create_app(projects_dir=folder.parent), poll_seconds=0.2, deadline_seconds=240) as (studio, _):
         project = studio.open(folder)
         rows = [studio.row(project, step) for step in ("control", "prefix", "exact", "optimizer-reset", "schedule-restart", "from-zero")]
-        response = studio.windows[project].post(f"/api/projects/{project}/train-runs", json={
+        response = studio.windows[project].client.post(f"/api/projects/{project}/train-runs", json={
             "revision": rows[0]["revision"], "run_keys": [row["key"] for row in rows], "token": "discrimination",
             "start_trains": [row["key"] for row in rows],
         })
@@ -545,8 +545,8 @@ def test_sigterm_stops_the_smoke_and_runs_teardown(tmp_path):
     assert len(sim.venues) == 2 and not sim.live
 
 
-@pytest.mark.parametrize("fault", [None, "closing", "installed", "running", "window", "every_run", "unclosed", "stuck", "owned"])
-def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(tmp_path, fault):
+@pytest.mark.parametrize("fault", [None, "closing", "installed", "running", "every_run", "unclosed", "stuck", "owned"])
+def test_preflight_requires_the_commit_a_budget_and_nothing_left_open(tmp_path, fault):
     sim = Sim()
     earlier = uuid4()
     sim.listed[earlier] = {"id": str(earlier), "state": "off", "closes_at_ms": 1}
@@ -577,7 +577,6 @@ def test_preflight_requires_the_commit_a_window_a_budget_and_nothing_left_open(t
     installation = Installation(
         installed_commit=lambda: "0000000" if fault == "installed" else "abc1234def",
         serving_commit=lambda: "0000000" if fault == "running" else "abc1234def",
-        window_open=lambda: fault != "window",
     )
     run = partial(preflight, sim, "control", sim.machines(), installation, commit="abc1234", settle_seconds=0.05)
     if fault in (None, "closing"):
