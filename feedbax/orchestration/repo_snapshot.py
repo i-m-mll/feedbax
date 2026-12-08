@@ -175,7 +175,11 @@ def seal_repo_snapshot(
     exclude_gitlinks: Sequence[str] = (),
     require_clean: bool = False,
 ) -> SealedRepoSnapshot:
-    """Seal one Git top-level, excluding explicitly out-of-scope submodules."""
+    """Seal the tracked entries of one Git top-level that `git archive` would export.
+
+    An entry is left out when it, or a directory above it, has the `export-ignore`
+    attribute. Explicitly out-of-scope submodules are excluded as well.
+    """
     source_root = Path(root).expanduser().resolve()
     if _git(source_root, "rev-parse", "--show-cdup") != b"\n":
         raise RepoSnapshotSourceFault(
@@ -193,7 +197,7 @@ def seal_repo_snapshot(
             f"configured repo {name!r} has unaccounted gitlink/submodule paths: "
             f"{sorted(gitlinks.symmetric_difference(exclude_gitlinks))!r}"
         )
-    entries = [entry for entry in tracked if entry.mode != b"160000"]
+    entries = _exported_entries(source_root, [entry for entry in tracked if entry.mode != b"160000"])
 
     parent = Path(snapshot_parent).expanduser().resolve()
     parent.mkdir(parents=True, exist_ok=True)
@@ -416,13 +420,18 @@ def git_common_dir(root: Path) -> Path | None:
 
 
 def _git(root: Path, *args: str) -> bytes:
+    return _git_input(root, None, *args)
+
+
+def _git_input(root: Path, stdin: bytes | None, *args: str) -> bytes:
     try:
         return subprocess_run(
             ["git", "-C", os.fspath(root), *args],
             check=True,
+            input=stdin,
             stdout=PIPE,
             stderr=PIPE,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_ATTR_NOSYSTEM": "1"},
         ).stdout
     except CalledProcessError as exc:
         detail = os.fsdecode(exc.stderr).strip() or f"exit={exc.returncode}"
@@ -446,6 +455,37 @@ def _tracked_entries(root: Path) -> list[_TrackedEntry]:
             )
         entries.append(_TrackedEntry(mode=mode, object_id=object_id, path_bytes=path_bytes))
     return sorted(entries, key=lambda entry: entry.path_bytes)
+
+
+def _exported_entries(root: Path, entries: list[_TrackedEntry]) -> list[_TrackedEntry]:
+    """Drop entries that are `export-ignore`, directly or through an ancestor directory."""
+    directories = {
+        parent.as_posix() + "/"
+        for entry in entries
+        for parent in PurePosixPath(os.fsdecode(entry.path_bytes)).parents
+        if parent.parts
+    }
+    queries = [*(os.fsdecode(entry.path_bytes) for entry in entries), *sorted(directories)]
+    output = _git_input(
+        root, b"\0".join(os.fsencode(query) for query in queries),
+        "-c", "core.attributesFile=/dev/null", "check-attr", "-z", "--stdin", "export-ignore",
+    ).split(b"\0")
+    ignored = {
+        os.fsdecode(output[index])
+        for index in range(0, len(output) - 2, 3)
+        if output[index + 2] == b"set"
+    }
+    if not ignored:
+        return entries
+    return [
+        entry for entry in entries
+        if os.fsdecode(entry.path_bytes) not in ignored
+        and not any(
+            parent.as_posix() + "/" in ignored
+            for parent in PurePosixPath(os.fsdecode(entry.path_bytes)).parents
+            if parent.parts
+        )
+    ]
 
 
 def _head_commit(root: Path) -> str:

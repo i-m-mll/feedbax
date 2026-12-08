@@ -1,4 +1,8 @@
-from pathlib import Path
+from dataclasses import replace
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import time
 from uuid import uuid4
 
 import pytest
@@ -10,9 +14,11 @@ from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.store_closure import StoreClosureRef
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 from feedbax.persistence.effective_success import SuccessView, store_request
+from feedbax.persistence.ssh_store import SSHStoreConnection, TransferStalled
 from feedbax.persistence.store_sync import collect_success, sync_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
-from tests.support.store_transport import loopback_store
+from tests.support.hang import HANG_SECONDS
+from tests.support.store_transport import LoopbackStore, loopback_store
 
 
 def test_rsync_retry_sends_only_missing_objects_and_publishes_after_verification(tmp_path):
@@ -104,3 +110,49 @@ def test_ssh_collection_verifies_the_bytes_before_admitting_success(tmp_path):
     assert collect_success(connection.endpoint, local, newer.ref, attempt="second", request_id=request.id) == newer
     assert len(connection.rsync_calls()) == 1
     assert local.get_object(newer.ref) == venue.get_object(newer.ref)
+
+
+RSYNCS = sorted({path for path in (shutil.which("rsync"), "/usr/bin/rsync") if path and os.access(path, os.X_OK)})
+PACED = "2000000"
+"""Bytes per second, so the 8 MB payload below moves for about 4 s."""
+
+
+def _paced_send(tmp_path: Path, rsync: str, pace: str) -> tuple[LoopbackStore, SSHStoreConnection, Path, Path]:
+    store = loopback_store(tmp_path / "venue", tmp_path / "connection")
+    store.pace.write_text(pace)
+    source = tmp_path / "payload"
+    source.write_bytes(os.urandom(8_000_000))
+    connection = replace(store.endpoint.connection, rsync_executable=rsync, timeout_seconds=2)
+    return store, connection, source, tmp_path / "venue" / "payload"
+
+
+@pytest.mark.real_process("rsync must keep a slow copy alive and detect a stall on the real clock.")
+@pytest.mark.parametrize("rsync", RSYNCS)
+def test_a_copy_that_keeps_moving_outlasts_its_stall_limit(tmp_path, rsync):
+    _, connection, source, destination = _paced_send(tmp_path, rsync, PACED)
+    destination.parent.mkdir()
+    started = time.monotonic()
+    connection.send(source, PurePosixPath(destination), limit_seconds=HANG_SECONDS)
+    assert time.monotonic() - started > connection.timeout_seconds
+    assert destination.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.real_process("rsync must notice on the real clock that its transport passes no bytes.")
+@pytest.mark.parametrize("rsync", RSYNCS)
+def test_a_copy_whose_transport_stops_fails_as_a_stall(tmp_path, rsync):
+    _, connection, source, destination = _paced_send(tmp_path, rsync, "stall")
+    started = time.monotonic()
+    with pytest.raises(TransferStalled):
+        connection.send(source, PurePosixPath(destination), limit_seconds=HANG_SECONDS)
+    assert time.monotonic() - started < 3 * connection.timeout_seconds
+
+
+@pytest.mark.real_process("A copy that is still moving must be ended by its deadline on the real clock.")
+@pytest.mark.parametrize("rsync", RSYNCS)
+def test_a_copy_still_moving_at_its_deadline_fails_as_out_of_time(tmp_path, rsync):
+    _, connection, source, destination = _paced_send(tmp_path, rsync, PACED)
+    destination.parent.mkdir()
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        connection.send(source, PurePosixPath(destination), limit_seconds=3)
+    assert time.monotonic() - started < 3 * connection.timeout_seconds

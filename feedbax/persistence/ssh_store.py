@@ -15,6 +15,17 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.persistence.artifact_custody import content_object_relative_path
 
 
+def _stalled(result: subprocess.CompletedProcess[bytes]) -> bool:
+    """Whether rsync ended at its `--timeout`: exit 30, or openrsync's exit 1 with its timeout error."""
+    return result.returncode == 30 or (
+        result.returncode == 1 and result.stderr.rstrip().endswith(b"error: poll: timeout")
+    )
+
+
+class TransferStalled(OSError):
+    """An rsync copy moved no bytes for its stall limit."""
+
+
 @dataclass(frozen=True)
 class SSHStoreConnection:
     """The venue's existing SSH destination and client options."""
@@ -37,16 +48,23 @@ class SSHStoreConnection:
     def run(self, argv: list[str], payload: bytes) -> bytes:
         return self._run(self.command(argv), input=payload, timeout=self.timeout_seconds)
 
-    def copy_tree(self, source: Path, destination: PurePosixPath) -> None:
-        """Stage a sealed tree before the receiver verifies and publishes it."""
+    def send(self, source: Path, destination: PurePosixPath, *, limit_seconds: float) -> None:
+        """Copy a file or a sealed tree to the venue.
+
+        The copy fails as stalled when no bytes move for ``timeout_seconds``, and as out of time
+        when it is still moving after ``limit_seconds``.
+        """
         if not source.is_absolute() or not destination.is_absolute() or ".." in destination.parts:
-            raise ValueError("SSH tree copy requires absolute source and venue paths")
-        target = f"{self.host}:{shlex.quote(destination.as_posix().rstrip('/') + '/')}"
+            raise ValueError("SSH copy requires absolute source and venue paths")
+        tree = source.is_dir()
+        local = source.as_posix().rstrip("/") + ("/" if tree else "")
+        target = f"{self.host}:{shlex.quote(destination.as_posix().rstrip('/') + ('/' if tree else ''))}"
         self._run([
-            self.rsync_executable, "-a", "--no-owner", "--no-group",
+            self.rsync_executable, "-a", "--no-owner", "--no-group", "--compress",
             f"--timeout={math.ceil(self.timeout_seconds)}",
-            "-e", shlex.join(self.ssh_argv), "--", source.as_posix().rstrip("/") + "/", target,
-        ], timeout=self.timeout_seconds, env={**os.environ, "RSYNC_OLD_ARGS": "1", "RSYNC_PROTECT_ARGS": "0"})
+            "-e", shlex.join(self.ssh_argv), "--", local, target,
+        ], timeout=limit_seconds, stall_seconds=math.ceil(self.timeout_seconds),
+            env={**os.environ, "RSYNC_OLD_ARGS": "1", "RSYNC_PROTECT_ARGS": "0"})
 
     def copy_objects(
         self, source: Path | PurePosixPath, destination: Path | PurePosixPath,
@@ -68,12 +86,13 @@ class SSHStoreConnection:
                 self.rsync_executable, "--files-from=-", "--ignore-existing",
                 f"--timeout={math.ceil(self.timeout_seconds)}",
                 "-e", shlex.join(self.ssh_argv), "--", *endpoints,
-            ], stdin=manifest, env={**os.environ, "RSYNC_OLD_ARGS": "1", "RSYNC_PROTECT_ARGS": "0"})
+            ], stdin=manifest, stall_seconds=math.ceil(self.timeout_seconds),
+                env={**os.environ, "RSYNC_OLD_ARGS": "1", "RSYNC_PROTECT_ARGS": "0"})
 
     @staticmethod
     def _run(
         argv: list[str], *, input: bytes | None = None, stdin: BinaryIO | None = None,
-        timeout: float | None = None, env: dict[str, str] | None = None,
+        timeout: float | None = None, env: dict[str, str] | None = None, stall_seconds: float | None = None,
     ) -> bytes:
         try:
             result = subprocess.run(
@@ -81,6 +100,8 @@ class SSHStoreConnection:
             )
         except subprocess.TimeoutExpired as error:
             raise TimeoutError(f"Store transport {argv[0]} timed out") from error
+        if stall_seconds is not None and _stalled(result):
+            raise TransferStalled(f"The copy stalled: no bytes moved for {stall_seconds:g} s.")
         if result.returncode != 0:
             detail = result.stderr.decode(errors="replace").strip()
             raise OSError(f"Store transport {argv[0]} exited {result.returncode}: {detail}")
