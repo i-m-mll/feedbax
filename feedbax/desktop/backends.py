@@ -68,6 +68,7 @@ class _Backend:
     record_path: Path
     control: Path
     record: BackendRecord
+    process: BackendProcess
     lock: Lock = field(default_factory=Lock)
     closed: TicketFault | None = None
 
@@ -175,7 +176,15 @@ class Backends:
                 except HostError as error:
                     _LOG.warning("Project Host check failed: %s", error)
                     raise TicketRefused(TicketFault.HOST_DIFFERS) from error
-            return backend.ticket(location, declaration)
+            ready = backend.ticket(location, declaration)
+            if ready["source"]["sha256"] != environment.source["sha256"]:
+                _LOG.info("Restarting the backend of %s, which started from other Feedbax source.", root)
+                backend.process.restart()
+                ready = backend.ticket(location, declaration)
+                if ready["source"]["sha256"] != environment.source["sha256"]:
+                    _LOG.warning("The restarted backend of %s started from other Feedbax source.", root)
+                    raise TicketRefused(TicketFault.BACKEND_FAILED)
+            return ready
 
     def _start(self, environment: UvProject) -> _Backend:
         with ExitStack() as scope:
@@ -214,7 +223,7 @@ class Backends:
 
             process = BackendProcess(spawn, str(environment.root))
             scope.callback(process.close)
-            backend = _Backend(scope.pop_all(), record_path, control, record)
+            backend = _Backend(scope.pop_all(), record_path, control, record, process)
             self._supervisor.watch(
                 process, f"studio-backend-{endpoint.port}",
                 before_exit=lambda: backend.close(TicketFault.BACKEND_FAILED),

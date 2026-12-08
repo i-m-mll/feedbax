@@ -10,7 +10,7 @@ from uuid import uuid4
 from feedbax._secure_fs import directory_operation
 from feedbax.application.composition import load_application
 
-from .project_commands import CommandOutput, add_home_argument, reached, run_project_command, studio_host
+from .project_commands import CommandOutput, add_home_argument, invoke, reached, studio_host
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
@@ -158,7 +158,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     with directory_operation():
-        return run_project_command("run", args)
+        return invoke("run", args)
 
 
 if __name__ == "__main__":

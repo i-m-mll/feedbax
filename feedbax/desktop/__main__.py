@@ -168,6 +168,7 @@ async def _serve(
     import uvicorn
     from starlette.staticfiles import StaticFiles
 
+    from feedbax.bin.command_route import register_command_route
     from feedbax.desktop.activity import register_activity
     from feedbax.desktop.backends import Backends
     from feedbax.desktop.last_seen import register_last_seen
@@ -243,6 +244,7 @@ async def _serve(
         backends=backends, windows=windows,
     )
     register_last_seen(app, paths.last_seen)
+    register_command_route(app)
     if release is not None:
         register_activity(app, release.digest)
 

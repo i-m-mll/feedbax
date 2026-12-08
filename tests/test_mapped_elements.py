@@ -2,11 +2,11 @@
 
 from copy import deepcopy
 
-from feedbax.cli import main
 from feedbax.contracts.project import Project
 from feedbax.host import HostClient
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
+from tests.support.commands import command
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_list_inputs import _two_model_definition
 from tests.test_list_subsets import listed_best
@@ -62,19 +62,21 @@ def test_whole_taken_roles_with_different_labels_carry_the_role_the_output_names
     assert not [problem for problem in _compile(definition).diagnostics if problem.element == "pair"]
 
 
-def _status(capsys, root, *addresses):
-    assert main(["status", str(root), *addresses]) == 0, capsys.readouterr()
-    return [line.split("\t")[0] for line in capsys.readouterr().out.splitlines()[1:]]
+def _status(state, root, *addresses):
+    code, out, err = command(state, "status", root, *addresses)
+    assert code == 0, err
+    return [line.split("\t")[0] for line in out.splitlines()[1:]]
 
 
 def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_its_requests(
-    probe_operations, tmp_path, monkeypatch, capsys,
+    probe_operations, tmp_path, monkeypatch, backend_at,
 ):
     monkeypatch.setattr(
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
     folders = ProjectFolderService(tmp_path / "projects", operations=probe_operations)
+    state = backend_at(tmp_path / "projects")
     root = tmp_path / "projects" / PROJECT
     _save_project(folders, PROJECT, Project.model_validate(_mapped()))
 
@@ -85,36 +87,37 @@ def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_i
     assert len(element.requests) == 8
     assert element.requests[0].labels == {"source": "conditions", "model": "train", "mass": "nominal"}
 
-    assert len(printed := _status(capsys, root, "align")) == 8
+    assert len(printed := _status(state, root, "align")) == 8
     assert "analyze/align:source=conditions,model=train,mass=nominal" in printed
-    assert _status(capsys, root, printed[0]) == [printed[0]]
-    assert len(_status(capsys, root, "align:model=train")) == 4
-    assert main(["status", str(root), "align:model=nobody"]) == 2
-    assert "names nothing" in capsys.readouterr().err
+    assert _status(state, root, printed[0]) == [printed[0]]
+    assert len(_status(state, root, "align:model=train")) == 4
+    code, _, err = command(state, "status", root, "align:model=nobody")
+    assert code == 2 and "names nothing" in err
 
     _save_project(folders, PROJECT, Project.model_validate(_mapped("map_probe.align_over", whole=["source", "mass"])))
-    assert _status(capsys, root, "align:model=train") == ["analyze/align:model=train"]
+    assert _status(state, root, "align:model=train") == ["analyze/align:model=train"]
     _save_project(folders, PROJECT, Project.model_validate(_mapped("map_probe.align_over", whole=["source"])))
-    assert sorted(_status(capsys, root, "align:model=train")) == [
+    assert sorted(_status(state, root, "align:model=train")) == [
         f"analyze/align:model=train,mass={mass}" for mass in ("heavier", "heavy", "light", "nominal")
     ]
 
-    for row in _status(capsys, root, "conditions"):
+    for row in _status(state, root, "conditions"):
         assert "==" not in row and "@" not in row.partition(":")[2]
-        assert _status(capsys, root, row) == [row]
+        assert _status(state, root, row) == [row]
 
 
-def test_a_ranked_list_row_is_printed_and_selected_by_its_rank_key(tmp_path, monkeypatch, capsys):
+def test_a_ranked_list_row_is_printed_and_selected_by_its_rank_key(tmp_path, monkeypatch, backend_at):
     monkeypatch.setattr(
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
     )
     monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
     folders = ProjectFolderService(tmp_path / "projects")
+    state = backend_at(tmp_path / "projects")
     root = tmp_path / "projects" / "ranked"
     _save_project(folders, "ranked", Project.model_validate(listed_best()))
 
-    printed = _status(capsys, root, "baseline")
+    printed = _status(state, root, "baseline")
     assert "baseline:subject=train/rank-1" in printed
-    assert _status(capsys, root, "baseline:subject=train/rank-1") == ["baseline:subject=train/rank-1"]
+    assert _status(state, root, "baseline:subject=train/rank-1") == ["baseline:subject=train/rank-1"]
     for row in printed:
-        assert _status(capsys, root, row) == [row]
+        assert _status(state, root, row) == [row]

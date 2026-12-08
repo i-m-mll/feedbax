@@ -1,6 +1,7 @@
 """Read the same saved receipt evidence through Studio and the text CLI."""
 
 import json
+from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from feedbax.cli import main
 from feedbax.contracts.jobs import JobStatus, StudioJobSubmission
 from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import read_text_project_snapshot
+from feedbax.contracts.project_io import STUDIO_WRITE_LOCK_FILENAME, read_text_project_snapshot
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import RunKey
@@ -22,16 +23,22 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from tests.support.commands import backend, command
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.host import host_home, job_row, token, wait_until
 from tests.support.store_damage import writable_store_object
 from tests.test_portable_loaded_model import _check_plan, _expect, _load, _loaded, _seed, archive_bundle as archive_bundle
-from tests.test_text_project_plan_cli import _edit, _files, _write_walkthrough
+from tests.test_text_project_plan_cli import _edit, _files as _all_files, _write_walkthrough
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
+
+
+def _files(root):
+    """The folder's files but the lock a backend makes when it opens the folder."""
+    return {name: data for name, data in _all_files(root).items() if name != STUDIO_WRITE_LOCK_FILENAME}
 
 
 def _status_table(output):
@@ -80,10 +87,10 @@ def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch
         return {"jobs": [], "cursor": 0}
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", jobs_snapshot)
-    assert main(["status", str(root / "steps")]) == 0
-    status = capsys.readouterr()
-    assert not status.err
-    assert {name: state for name, (_, state, _) in _status_table(status.out).items()} == {
+    with backend(tmp_path) as state:
+        code, out, err = command(state, "status", root / "steps")
+    assert code == 0 and not err
+    assert {name: state for name, (_, state, _) in _status_table(out).items()} == {
         "evaluate": "not_run", "train": "not_run",
     }
 
@@ -109,7 +116,7 @@ def test_cli_reads_and_plans_a_portable_loaded_model(host, tmp_path, monkeypatch
     assert _files(root) == before
 
 
-def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, capsys):
+def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path, monkeypatch, request):
     root = (tmp_path / "saved").resolve()
     project, _ = _write_walkthrough(root)
     managed = managed_train_project()
@@ -128,13 +135,12 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     snapshot, plan_key = _retain_train(host, folders, reviewed, registries, key)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     receipt = store.object_path(SuccessView(store).attempt_ref(snapshot["jobs"][0]["id"]))
-    absent_home = tmp_path / "absent-home"
-    monkeypatch.setenv("FEEDBAX_HOME", str(absent_home))
+    absent_host = tmp_path / "absent-host"
     before = _files(root)
-    assert main(["status", str(root)]) == 0
-    without_host = capsys.readouterr()
-    assert without_host.err and _status_table(without_host.out)["train"][1] == "succeeded"
-    assert _files(root) == before and not absent_home.exists()
+    with backend(tmp_path, host=HostClient(absent_host, interpreter=None)) as state:
+        code, out, err = command(state, "status", root)
+    assert code == 0 and err and _status_table(out)["train"][1] == "succeeded"
+    assert _files(root) == before and not absent_host.exists()
 
     def snapshot_rpc(
         self, *, project, start_host, record_keys, include_launch, checkpoint_progress_root, checkpoint_admission,
@@ -150,17 +156,18 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
         return snapshot
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
-    monkeypatch.chdir(root / "steps")
     service = ProjectPlanService(folders, JobService(HostClient(interpreter=None), registries))
+    studio = ExitStack()
+    backend_state = studio.enter_context(backend(tmp_path, host=HostClient(absent_host, interpreter=None)))
+    request.addfinalizer(studio.close)
 
     def compare(state):
         before = _files(root)
-        assert main(["status", "--variant", "default"]) == 0
-        output = capsys.readouterr()
-        assert not output.err
-        table = _status_table(output.out)
-        assert main(["status", "--json"]) == 0
-        assert json.loads(capsys.readouterr().out)["host_answered"] is True
+        code, out, err = command(backend_state, "status", "--variant", "default", cwd=root / "steps")
+        assert code == 0 and not err
+        table = _status_table(out)
+        code, out, _ = command(backend_state, "status", "--json", cwd=root / "steps")
+        assert code == 0 and json.loads(out)["host_answered"] is True
         assert _files(root) == before
         assert not absent_home.exists()
         saved = read_text_project_snapshot(root)
@@ -224,7 +231,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
     assert stale.previous is not None
 
 
-def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatch, capsys):
+def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatch):
     root = tmp_path / "saved"
     _, files = _write_walkthrough(root)
     invalid = json.loads(files["documents/velocity-figure.json"])
@@ -245,17 +252,18 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
         "jobs_snapshot",
         lambda *args, **kwargs: {"jobs": [], "cursor": 0},
     )
-    assert main(["status", str(root)]) == 2
-    output = capsys.readouterr()
-    table = _status_table(output.out)
+    with backend(tmp_path) as state:
+        code, out, err = command(state, "status", root)
+    assert code == 2
+    table = _status_table(out)
     assert table["analyze"][1] == "cannot_run"
     assert table["analyze/profile"][1] == "waiting"
     assert table["analyze/bad"][1] == "cannot_run"
     _, state, reason = table["analyze/unused"]
     assert state == "cannot_run" and "feedbax.unknown" in reason
     assert table["report"][1] == "waiting"
-    assert "steps/analyze.json" in output.err
-    assert "documents/bad-figure.json:payload.layers.bounds.style.band_alpha" in output.err
+    assert "steps/analyze.json" in err
+    assert "documents/bad-figure.json:payload.layers.bounds.style.band_alpha" in err
     assert _files(root) == files
 
     registries = new_application_registry_bundle()
@@ -279,17 +287,15 @@ def test_status_displays_failed_element_with_valid_siblings(tmp_path, monkeypatc
     assert any(element.name == "profile" and element.status == "waiting" for element in mounted.analysis_elements)
 
 
-def test_status_does_not_start_a_missing_host(tmp_path, monkeypatch, capsys):
+def test_status_does_not_start_a_missing_host(tmp_path):
     root = tmp_path / "saved"
     _, files = _write_walkthrough(root)
-    home = tmp_path / "home"
-    monkeypatch.setenv("FEEDBAX_HOME", str(home))
-    assert main(["status", str(root)]) == 0
-    output = capsys.readouterr()
-    assert output.err
-    assert _status_table(output.out)["train"][1] == "not_run"
-    assert main(["status", str(root), "--json"]) == 0
-    output = capsys.readouterr()
-    assert not output.err and json.loads(output.out)["host_answered"] is False
-    assert not home.exists()
+    host_root = tmp_path / "host"
+    with backend(tmp_path, host=HostClient(host_root, interpreter=None)) as state:
+        code, out, err = command(state, "status", root)
+        assert code == 0 and err
+        assert _status_table(out)["train"][1] == "not_run"
+        code, out, err = command(state, "status", root, "--json")
+    assert code == 0 and not err and json.loads(out)["host_answered"] is False
+    assert not host_root.exists()
     assert _files(root) == files

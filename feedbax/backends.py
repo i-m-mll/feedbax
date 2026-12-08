@@ -78,6 +78,14 @@ class BackendProcess:
             self._closed = True
             end_group(self._process)
 
+    def restart(self) -> None:
+        """End the running process and start another on the same listeners."""
+        with self._lock:
+            if self._closed:
+                return
+            end_group(self._process)
+            self._process = self._spawn()
+
     def wait(self) -> int | None:
         """Return the backend's own exit code, or None after an owner-requested close."""
         while True:
@@ -86,6 +94,8 @@ class BackendProcess:
             with self._lock:
                 if self._closed:
                     return None
+                if process is not self._process:
+                    continue
                 end_group(process)
                 if code >= 0:
                     return code

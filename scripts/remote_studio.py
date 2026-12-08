@@ -12,7 +12,7 @@ import signal
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -24,6 +24,7 @@ import httpx
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.desktop.connection import Window
 from feedbax.examples import load_shipped_projects
 
 if TYPE_CHECKING:
@@ -104,45 +105,21 @@ class Interrupted(BaseException):
     """A signal asked the script to stop; teardown still runs."""
 
 
-@dataclass(frozen=True)
-class Window:
-    """A Studio window's session: its project, a client on the backend that serves it, and the ticket connection
-    that holds the window open, so that a deploy does not restart Studio while the script uses it."""
-
-    project: str
-    client: httpx.Client
-    held: ExitStack
-
-    def close(self) -> None:
-        self.held.close()
-
-
 def open_window(control: Path, folder: Path) -> Window:
-    """Open ``folder`` as Studio's native client opens a window: a ticket from the app's private control socket, held
-    for the life of the window and exchanged at the origin of the backend that serves the folder for the window's
-    session cookie."""
-    from feedbax.desktop.control import TicketRefused, held_ticket
+    """Open ``folder`` in Studio as its native client opens a window."""
+    from feedbax.desktop.connection import SessionRefused, open_window as open_client
+    from feedbax.desktop.control import TicketRefused
 
-    held = ExitStack()
     try:
-        ready = held.enter_context(held_ticket(
+        return open_client(
             control, {"project_folder": str(folder.resolve())}, client=Path(sys.argv[0]).name, timeout=120,
-        ))
+        )
     except TicketRefused as error:
         raise StudioFailed(f"Studio refused to open {folder}: {error.fault}") from error
+    except SessionRefused as error:
+        raise StudioFailed(f"Studio refused the window session for {folder}: {error}") from error
     except OSError as error:
         raise StudioFailed(f"Studio's control socket did not answer: {error!r}") from error
-    origin = ready["origin"]
-    client = held.enter_context(httpx.Client(base_url=origin, headers={"Origin": origin}, timeout=60))
-    try:
-        exchanged = client.post("/_desktop/exchange", headers={"X-Feedbax-Ticket": ready["ticket"]})
-    except httpx.HTTPError as error:
-        held.close()
-        raise StudioFailed(f"Studio did not answer the window session for {folder}: {error!r}") from error
-    if exchanged.status_code != 204:
-        held.close()
-        raise StudioFailed(f"Studio refused the window session for {folder}: HTTP {exchanged.status_code} {exchanged.text}")
-    return Window(ready["project"]["id"], client, held)
 
 
 def now_ms() -> int:

@@ -30,7 +30,9 @@ from feedbax.project_folder import ProjectRevisionConflict, resave_project_decla
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from tests.support.host import host_home
+from feedbax.host import HostClient
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.store_damage import writable_store_object
 from tests.support.inline_host import deliveries_held
@@ -248,7 +250,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert path.read_bytes() == original[name]
 
 
-def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, monkeypatch, capsys):
+def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, monkeypatch, capsys, backend_at):
     monkeypatch.setenv("FEEDBAX_ACTOR_LABEL", "environment actor")
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_HOME", str(host_home(host)))
@@ -276,17 +278,23 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     }
     assert cases.keys() == PROJECT_COMMANDS.keys() - {"store"}
 
+    state = backend_at(projects, host=HostClient(host.root, interpreter=None))
+
     def call(args, expected_exit, response=None):
-        assert main(args) == expected_exit
-        captured = capsys.readouterr()
+        if PROJECT_COMMANDS.get(args[0]) is not None and PROJECT_COMMANDS[args[0]].backend:
+            code, out, err = command(state, *args)
+        else:
+            code = main(args)
+            out, err = capsys.readouterr()
+        assert code == expected_exit
         if response is None:
-            assert captured.out == ""
+            assert out == ""
             payload = None
         else:
-            payload = response.model_validate_json(captured.out)
-            assert len(captured.out.splitlines()) == 1
+            payload = response.model_validate_json(out)
+            assert len(out.splitlines()) == 1
         problems = []
-        for line in captured.err.splitlines():
+        for line in err.splitlines():
             problem = StudioProjectWindowMapProblem.model_validate_json(line)
             assert problem.code and problem.address and problem.path
             problems.append(problem)

@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
+    from starlette.datastructures import State
 
     from feedbax.host import HostClient
 
@@ -34,6 +35,9 @@ class ProjectCommand:
     configure: str = "configure_parser"
     execute: str = "run"
     delegated: bool = False
+    backend: bool = False
+    """The command runs in the project's backend: this module configures its parser, so that a client parses its
+    arguments without importing ``module``, and ``execute`` takes the backend's state."""
 
 
 PROJECT_COMMANDS = {
@@ -41,7 +45,7 @@ PROJECT_COMMANDS = {
     "plan": ProjectCommand("project_plan", "Compile an authored text project for review."),
     "status": ProjectCommand(
         "project_plan", "Show saved project run and element states.",
-        configure="configure_status_parser", execute="run_status",
+        configure="configure_status_parser", execute="run_status", backend=True,
     ),
     "run": ProjectCommand(
         "run", "Submit saved project rows for local admission and print their dispositions.",
@@ -52,17 +56,29 @@ PROJECT_COMMANDS = {
 }
 
 
+@dataclass(frozen=True)
+class CommandBackend:
+    """What a command run in the project's backend reads: the backend's state, and the client's working directory."""
+
+    state: State
+    cwd: Path
+
+
 class CommandOutput:
-    def __init__(self, command: str, *, json: bool) -> None:
+    def __init__(
+        self, command: str, *, json: bool, stdout: TextIO | None = None, stderr: TextIO | None = None,
+    ) -> None:
         self.command = command
         self.json = json
+        self.stdout = stdout if stdout is not None else sys.stdout
+        self.stderr = stderr if stderr is not None else sys.stderr
 
     def write(self, line: str) -> None:
         if not self.json:
-            print(line)
+            print(line, file=self.stdout)
 
     def response(self, result: BaseModel, *, exclude_unset: bool = True) -> None:
-        print(result.model_dump_json(by_alias=True, exclude_unset=exclude_unset))
+        print(result.model_dump_json(by_alias=True, exclude_unset=exclude_unset), file=self.stdout)
 
     def error(self, code: str, detail: str, *, path: str, address: str, text: str | None = None) -> None:
         if self.json:
@@ -72,9 +88,9 @@ class CommandOutput:
                 code=code, path=path, address=address, detail=detail,
                 variant=None, step=None, row=None, place=None,
             )
-            print(problem.model_dump_json(exclude_unset=True), file=sys.stderr)
+            print(problem.model_dump_json(exclude_unset=True), file=self.stderr)
         else:
-            print(text or f"feedbax {self.command}: {detail}", file=sys.stderr)
+            print(text or f"feedbax {self.command}: {detail}", file=self.stderr)
 
     def failure(
         self, error: Exception, *, path: str | Path, detail: str | None = None,
@@ -109,7 +125,7 @@ class CommandOutput:
         *, run: str | None = None,
     ) -> None:
         if self.json:
-            print(problem.model_dump_json(exclude_unset=True), file=sys.stderr)
+            print(problem.model_dump_json(exclude_unset=True), file=self.stderr)
             return
         layer = f" ({problem.layer})" if problem.layer else ""
         stored_path = f":{problem.authored_path}" if problem.authored_path else ""
@@ -119,7 +135,7 @@ class CommandOutput:
         on = f" run={run}" if run else ""
         print(
             f"{problem.address}{stored_path}{layer}{held} {problem.path}{address}{on} [{problem.code}]: {problem.detail}",
-            file=sys.stderr,
+            file=self.stderr,
         )
 
 
@@ -177,11 +193,36 @@ def wants_json(argv: Sequence[str]) -> bool:
     return False
 
 
-def _configure(parser: argparse.ArgumentParser, command: ProjectCommand):
-    module = import_module(f"feedbax.bin.{command.module}")
+def configure_selection(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir",
+        nargs="?",
+        type=Path,
+        default=Path("."),
+        help="Project declaration file or directory to search upward (default: current directory).",
+    )
+    parser.add_argument(
+        "addresses", nargs="*", metavar="[card/]element[@row][:label=value,...]",
+        help="Show only these results. Use . before addresses for the current project.",
+    )
+    parser.add_argument(
+        "--variant", action="append", help="Show this variant. Repeat to select more."
+    )
+
+
+def configure_status_parser(parser: argparse.ArgumentParser) -> None:
+    configure_selection(parser)
+    add_home_argument(parser)
+
+
+def _configure(parser: argparse.ArgumentParser, command: ProjectCommand) -> None:
     parser.add_argument("--json", action="store_true", help="Write the shared response contract as JSON.")
-    getattr(module, command.configure)(parser)
-    return getattr(module, command.execute)
+    configure = globals()[command.configure] if command.backend else getattr(_module(command), command.configure)
+    configure(parser)
+
+
+def _module(command: ProjectCommand):
+    return import_module(f"feedbax.bin.{command.module}")
 
 
 def register_engine_commands(subparsers) -> None:
@@ -195,31 +236,64 @@ def register_engine_commands(subparsers) -> None:
             _configure(parser, command)
 
 
-def run_project_command(name: str, argv: Sequence[str]) -> int:
+def _parse(
+    name: str, argv: Sequence[str], *, stdout: TextIO | None = None, stderr: TextIO | None = None,
+) -> argparse.Namespace | int:
+    """``argv``'s arguments to the command ``name``, or 2 after reporting a usage error."""
     command = PROJECT_COMMANDS[name]
     parser = ProjectArgumentParser(
         prog=f"feedbax {name}", description=command.summary,
         exit_on_error=False, allow_abbrev=False, epilog=EXIT_CODES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    execute = _configure(parser, command)
+    _configure(parser, command)
     parse = parser.parse_known_intermixed_args if command.delegated else parser.parse_known_args
     try:
         args, extras = parse(argv)
     except (argparse.ArgumentError, UsageError) as error:
         address = getattr(error, "argument_name", None) or name
-        return _usage_error(parser, argv, str(error), address)
+        return _usage_error(parser, argv, str(error), address, stderr=stderr)
     if extras:
-        return _usage_error(parser, argv, f"unrecognized arguments: {' '.join(extras)}", extras[0])
-    return execute(args, CommandOutput(name, json=args.json))
+        return _usage_error(
+            parser, argv, f"unrecognized arguments: {' '.join(extras)}", extras[0], stderr=stderr,
+        )
+    return args
+
+
+def invoke(name: str, argv: Sequence[str]) -> int:
+    """Run the command ``name`` from this process: in it, or as a client of the project's backend."""
+    args = _parse(name, argv)
+    if isinstance(args, int):
+        return args
+    command = PROJECT_COMMANDS[name]
+    if command.backend:
+        from feedbax.bin.client import forward
+
+        return forward(name, argv, home=args.home, project=args.project_dir, json=args.json)
+    return getattr(_module(command), command.execute)(args, CommandOutput(name, json=args.json))
+
+
+def run_project_command(state: State, argv: Sequence[str], *, cwd: Path, stdout: TextIO, stderr: TextIO) -> int:
+    """Run a client's command line ``argv`` in the backend whose state is ``state``, writing to the given streams."""
+    name = argv[0] if argv else ""
+    command = PROJECT_COMMANDS.get(name)
+    if command is None or not command.backend:
+        output = CommandOutput(name, json=wants_json(argv), stdout=stdout, stderr=stderr)
+        output.error("unknown_command", f"unknown command {name!r}", path=name, address=name)
+        return 2
+    args = _parse(name, argv[1:], stdout=stdout, stderr=stderr)
+    if isinstance(args, int):
+        return args
+    output = CommandOutput(name, json=args.json, stdout=stdout, stderr=stderr)
+    return getattr(_module(command), command.execute)(args, output, CommandBackend(state, cwd))
 
 
 def _usage_error(
-    parser: ProjectArgumentParser, argv: Sequence[str], detail: str, address: str,
+    parser: ProjectArgumentParser, argv: Sequence[str], detail: str, address: str, *, stderr: TextIO | None,
 ) -> int:
-    output = CommandOutput(parser.prog.removeprefix("feedbax "), json=wants_json(argv))
+    output = CommandOutput(parser.prog.removeprefix("feedbax "), json=wants_json(argv), stderr=stderr)
     if not output.json:
-        parser.print_usage(sys.stderr)
+        parser.print_usage(output.stderr)
     output.error(
         "invalid_arguments", detail, path=address, address=address,
         text=f"{parser.prog}: error: {detail}",
