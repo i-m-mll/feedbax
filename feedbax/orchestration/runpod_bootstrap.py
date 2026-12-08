@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import sys
@@ -20,8 +19,6 @@ from typing import Protocol
 
 UV_STALL_SECONDS = 30
 """How long fetching uv may receive nothing before it fails."""
-FEEDBAX_WHEEL = "feedbax-wheel"
-"""The folder under the session root to which a project session copies the release's Feedbax wheel."""
 
 
 class _JsonReader(Protocol):
@@ -141,22 +138,8 @@ def _staged_uv(root: Path, url: str, digest: str, deadline: float) -> Path:
     return _verified_uv(root, digest)
 
 
-def _verified_wheel(folder: Path, wheel: dict) -> Path:
-    """The copied Feedbax wheel, refused unless it is the only file in ``folder`` and has the authorized bytes."""
-    name = wheel["filename"]
-    if not re.fullmatch(r"feedbax-[A-Za-z0-9_.+!-]+\.whl", name) or os.listdir(folder) != [name]:
-        raise ValueError("Transferred Feedbax wheel differs from the authorized one.")
-    with os.fdopen(os.open(folder / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("Transferred Feedbax wheel is not a regular file.")
-        if hashlib.file_digest(stream, "sha256").hexdigest() != wheel["sha256"]:
-            raise ValueError("Transferred Feedbax wheel differs from the authorized SHA-256.")
-    return folder / name
-
-
 def _prepare(root: Path, settings: dict) -> None:
     _private(root / "incoming")
-    _private(root / FEEDBAX_WHEEL)
     if "watchdog" not in settings:
         return
     watchdog = root / "watchdog.py"
@@ -174,9 +157,9 @@ _PROBE = """
 import json
 import jax
 import sys
-from feedbax.revision import assert_feedbax_revision_exact
+from feedbax.revision import assert_feedbax_revision_exact, resolve_feedbax_revision
 
-assert_feedbax_revision_exact(sys.argv[1])
+feedbax = assert_feedbax_revision_exact(sys.argv[1]) if sys.argv[1] else resolve_feedbax_revision()
 backend = jax.default_backend()
 if backend != sys.argv[2]:
     raise ValueError(f"Expected JAX backend {sys.argv[2]!r}, observed {backend!r}")
@@ -184,7 +167,7 @@ devices = [device.device_kind for device in jax.devices()]
 proof = int(jax.jit(lambda x: x * x + 1)(2).block_until_ready())
 if not devices or proof != 5:
     raise ValueError("The JAX device probe did not complete")
-print(json.dumps({"jax": jax.__version__, "backend": backend, "devices": devices,
+print(json.dumps({"feedbax": feedbax, "jax": jax.__version__, "backend": backend, "devices": devices,
                   "python": sys.executable, "probe_result": proof}))
 """
 
@@ -203,8 +186,6 @@ def _install(
 
     incoming, repo = root / "incoming", root / "repo"
     expected = settings["content_sha256"], settings["file_count"]
-    wheel = settings.get("feedbax_wheel")
-    feedbax_wheel = _verified_wheel(root / FEEDBAX_WHEEL, wheel) if wheel is not None else None
     if not repo.exists():
         if verify_tree(incoming) != expected:
             raise ValueError("Transferred repository differs from the approved snapshot")
@@ -226,17 +207,14 @@ def _install(
         command, cwd=project_dir, env=env, stdout=sys.stderr, check=True, timeout=max(1, deadline - time.monotonic()),
     )
     python = root / "venv" / "bin" / "python"
-    if feedbax_wheel is not None:
-        project_wheels = [entry for entry in project_dir.iterdir() if entry.suffix == ".whl"]
-        if len(project_wheels) != 1:
-            raise ValueError("The project's sealed tree holds no single wheel.")
+    if project is not None:
+        wheels = sorted(str(entry) for entry in project_dir.iterdir() if entry.suffix == ".whl")
         subprocess.run(
-            [uv, "pip", "install", "--no-deps", "--offline", "--python", str(python), *map(str, project_wheels),
-             str(feedbax_wheel)],
+            [uv, "pip", "install", "--no-deps", "--offline", "--python", str(python), *wheels],
             cwd=root, env=env, stdout=sys.stderr, check=True, timeout=max(1, deadline - time.monotonic()),
         )
     probe = subprocess.check_output(
-        [str(python), "-I", "-B", "-c", _PROBE, settings["feedbax"], settings["backend"]],
+        [str(python), "-I", "-B", "-c", _PROBE, settings["feedbax"] or "", settings["backend"]],
         cwd=project_dir, env=env, timeout=min(120, max(0, deadline - time.monotonic())),
     )
     if project is not None:
