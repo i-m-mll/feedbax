@@ -154,12 +154,13 @@ def validation_trial_keys(key: PRNGKeyArray, count: int, *, ids: tuple[str, ...]
 def keyed_nodes(
     execution_order: Iterable[str], key: PRNGKeyArray | None
 ) -> Iterator[tuple[str, PRNGKeyArray]]:
-    """Traverse in execution order, selecting each stream by occurrence ID."""
-    names = tuple(execution_order)
-    if not names:
-        return iter(())
-    keys = derive_named_keys(key, ("occurrence",), names)
-    return zip(names, keys, strict=True)
+    """Traverse in execution order, selecting each stream by occurrence ID.
+
+    Each key is derived by its own scalar fold, so the keys of nodes that draw
+    nothing are dead code. A batched fold would make every node pay for one.
+    """
+    for name in execution_order:
+        yield name, derive_key(key, "occurrence", name)
 
 
 def reset_key(key: PRNGKeyArray) -> PRNGKeyArray:
