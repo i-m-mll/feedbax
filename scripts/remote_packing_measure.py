@@ -605,6 +605,9 @@ def _arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--control", type=Path, help="the running Studio app's private control socket; by default the installed app's")
     parser.add_argument("--spend-limit", type=float, default=1.00, help="US$ that what Studio's budget has spent and holds, plus the ceiling, may not exceed")
     parser.add_argument("--quote", action="store_true", help="print the quote and stop")
+    parser.add_argument("--no-sample", action="store_true",
+                        help="do not sample the machine's GPU and load over SSH, as where this process may not start "
+                             "an SSH client")
     arguments = parser.parse_args(argv)
     provider, _, arguments.target = arguments.machine.partition(":")
     if provider != "runpod" or not arguments.target:
@@ -631,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         assert shell is not None
         measure = Measure(
             studio, machines, folder, arguments.step, arguments.target,
-            lambda session: parse_sample(shell(session, SAMPLE_COMMAND)),
+            None if arguments.no_sample else lambda session: parse_sample(shell(session, SAMPLE_COMMAND)),
             spend_limit_microusd=round(arguments.spend_limit * 1e6),
             preflight=lambda project: preflight(studio, project, machines, installation, commit=arguments.commit),
         )
