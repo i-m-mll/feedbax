@@ -5,14 +5,14 @@ The backend entries register it, since the commands sit above the web applicatio
 
 from io import StringIO
 from pathlib import Path
-
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from typing import TYPE_CHECKING
 
 from feedbax.bin.client import COMMAND_ROUTE
 from feedbax.bin.project_commands import run_project_command
 from feedbax.contracts.base import StrictModel
 
-router = APIRouter()
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 
 class CommandRequest(StrictModel):
@@ -28,14 +28,13 @@ class CommandResult(StrictModel):
     exit_code: int
 
 
-@router.post(COMMAND_ROUTE, response_model=CommandResult)
-def run_command(body: CommandRequest, request: Request) -> CommandResult:
-    if not body.cwd.is_absolute():
-        raise HTTPException(422, "The working directory must be absolute.")
-    stdout, stderr = StringIO(), StringIO()
-    code = run_project_command(request.app.state, body.argv, cwd=body.cwd, stdout=stdout, stderr=stderr)
-    return CommandResult(stdout=stdout.getvalue(), stderr=stderr.getvalue(), exit_code=code)
+def register_command_route(app: "FastAPI") -> None:
+    from fastapi import HTTPException, Request
 
-
-def register_command_route(app: FastAPI) -> None:
-    app.include_router(router)
+    @app.post(COMMAND_ROUTE, response_model=CommandResult)
+    def run_command(body: CommandRequest, request: Request) -> CommandResult:
+        if not body.cwd.is_absolute():
+            raise HTTPException(422, "The working directory must be absolute.")
+        stdout, stderr = StringIO(), StringIO()
+        code = run_project_command(request.app.state, body.argv, cwd=body.cwd, stdout=stdout, stderr=stderr)
+        return CommandResult(stdout=stdout.getvalue(), stderr=stderr.getvalue(), exit_code=code)
