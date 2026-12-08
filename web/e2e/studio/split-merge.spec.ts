@@ -1,8 +1,8 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator, type Page } from '@playwright/test';
-import type { StudioProjectDocument, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectDocument } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { stepKeys } from './fixtures/stored';
+import { stepKeys, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -30,9 +30,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
     return (await response.json() as StudioProjectDocument).snapshot;
   }
   async function windowMap() {
-    const response = await request.get(runPath, { params: { revision: (await snapshot()).revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, (await snapshot()).revision)).window_map!;
   }
   /** Every request id, and the status of every run and element of the shown variant, by key. */
   async function settled() {

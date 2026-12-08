@@ -20,6 +20,7 @@ from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING
 from feedbax.planner.project_plan import PlanRequests, RunKey, compile_project
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.web.app import create_app
+from tests.support.documents import editing
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
 
@@ -114,8 +115,9 @@ def test_model_default_elision_compares_lowered_expressions():
 
 def test_component_defaults_and_training_settings_have_one_request_identity(tmp_path):
     project = managed_train_project()
-    model = next(doc.payload for doc in project.documents.values() if doc.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID)
-    model["interior"]["components"]["plant"]["fields"]["mass"] = 1
+    name = next(name for name, doc in project.documents.items() if doc.schema_id == STORED_MODEL_DOCUMENT_SCHEMA_ID)
+    with editing(project, name) as model:
+        model["interior"]["components"]["plant"]["fields"]["mass"] = 1
     step = project.steps["train"]
     settings = load_application().bundle.training_methods.resolve(
         "feedbax.supervised_gradient",

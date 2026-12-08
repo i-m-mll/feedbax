@@ -1,13 +1,12 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import {
-  analysisDocumentSchemaId, type StoredTable, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainRuns,
-  type TableContent,
+  analysisDocumentSchemaId, type StoredTable, type StudioProjectDocument, type StudioProjectSnapshot, type TableContent,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { chooseStepKind } from './fixtures/studioKeyboard';
-import { payloadOf, storedStep } from './fixtures/stored';
+import { payloadOf, storedStep, trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -43,9 +42,7 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@jo
     return (await response.json() as StudioProjectDocument).snapshot;
   }
   async function windowMap(revision: string) {
-    const response = await request.get(path + '/train-runs', { params: { revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, revision)).window_map!;
   }
   async function run(step: string) {
     await mapStep(page, step).click();

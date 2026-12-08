@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 from feedbax.contracts.expression_storage import StoredExpression, lower_expression, store_expression
 from feedbax.contracts.expression_text import print_field
 from feedbax.contracts.expression_units import UNITS
@@ -23,7 +23,7 @@ WindowOffset = TimeValue | Annotated[
 ]
 
 
-class WindowEpoch(StrictModel):
+class WindowEpoch(SharedModel):
     """The samples in every instance of an epoch, or one zero-based occurrence."""
 
     kind: Literal["epoch"]
@@ -31,7 +31,7 @@ class WindowEpoch(StrictModel):
     occurrence: int | None = Field(default=None, ge=0)
 
 
-class WindowTrialAnchor(StrictModel):
+class WindowTrialAnchor(SharedModel):
     kind: Literal["trial"]
     edge: WindowEdge
 
@@ -43,7 +43,7 @@ class WindowEpochAnchor(WindowEpoch):
 WindowAnchor = Annotated[WindowTrialAnchor | WindowEpochAnchor, Field(discriminator="kind")]
 
 
-class _WindowPosition[OffsetT](StrictModel):
+class _WindowPosition[OffsetT](SharedModel):
     anchor: WindowAnchor
     offset: OffsetT | None = None
 
@@ -56,7 +56,7 @@ class StoredWindowPosition(_WindowPosition[StoredExpression]):
     pass
 
 
-class _WindowRelativePosition[OffsetT](StrictModel):
+class _WindowRelativePosition[OffsetT](SharedModel):
     offset: OffsetT
 
 
@@ -68,7 +68,7 @@ class StoredWindowRelativePosition(_WindowRelativePosition[StoredExpression]):
     offset: StoredExpression = LiteralValue(value=1, unit="st")
 
 
-class _WindowInterval[PositionT, RelativeT](StrictModel):
+class _WindowInterval[PositionT, RelativeT](SharedModel):
     kind: Literal["interval"]
     start: PositionT
     end: PositionT | RelativeT
@@ -82,7 +82,7 @@ class StoredWindowInterval(_WindowInterval[StoredWindowPosition, StoredWindowRel
     pass
 
 
-class _WindowMoment[PositionT](StrictModel):
+class _WindowMoment[PositionT](SharedModel):
     kind: Literal["moment"]
     at: PositionT
 
@@ -99,13 +99,13 @@ WindowSpan = Annotated[WindowEpoch | WindowInterval | WindowMoment, Field(discri
 StoredWindowSpan = Annotated[WindowEpoch | StoredWindowInterval | StoredWindowMoment, Field(discriminator="kind")]
 
 
-class Window(StrictModel):
+class Window(SharedModel):
     """The union of half-open intervals, whole epochs and individual samples."""
 
     spans: tuple[WindowSpan, ...]
 
 
-class StoredWindow(StrictModel):
+class StoredWindow(SharedModel):
     """Window spans keep their order and store offsets in the expression field grammar."""
 
     spans: tuple[StoredWindowSpan, ...]

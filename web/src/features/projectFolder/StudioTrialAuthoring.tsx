@@ -55,6 +55,7 @@ import { FamilyCount, FamilyOver, familyText, type FamilyIndex } from './FamilyO
 import { entryMarks, taskVariableName } from './task/setEntries';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import type { HelpId } from '@/help/studioHelp';
+import type { HeldRun } from './namedRun';
 
 type Change = NonNullable<StudioTrialAuthoringRequest['change']>;
 type Relation = Extract<Change, { kind: 'relate' }>;
@@ -110,9 +111,13 @@ const trialAuthoringQuery = (
   ...stepRead(editor, revision, (signal) => readStudioTrialAuthoring(project, { revision, run: run! }, signal)),
 });
 
+/**
+ * A run's trial view, and its edits while `heldRun` is given: each edit is made on the run `heldRun` gives for `run`,
+ * which waits for the saved revision to name it, and is not made when that revision has none.
+ */
 export function useTrialAuthoring(
   editor: ProjectEditController, project: string, revision: string, run: StudioSavedTrainKey | undefined,
-  enabled: boolean, editable: boolean, scope: TrialChangeScope, confirmRemoval: ConfirmRunRemoval, askStore: AskStore,
+  enabled: boolean, heldRun: HeldRun | undefined, scope: TrialChangeScope, confirmRemoval: ConfirmRunRemoval, askStore: AskStore,
 ) {
   const queryClient = useQueryClient();
   const query = useQuery({
@@ -158,12 +163,15 @@ export function useTrialAuthoring(
     return { ...data, changedFrom: { task: from(data.task_document), objective: from(data.objective_document) }, menus, origin };
   }, [data, authored, run, project, queryClient]);
   /** Stores a change, answering with what the service made of it, or why the write was refused. */
-  const send = editable && run && query.data ? (name: string, change: Change, removes?: boolean) => {
+  const send = heldRun && run && query.data ? (name: string, change: Change, removes?: boolean) => {
     const committedFrom = document.activeElement;
     const drawn = change.kind === 'structure' ? drawing.send(change.changes) : undefined;
     let kept = false;
     return editor.command(async (saved) => {
-      const request = { revision: saved.revision, run, change, scope: scope(change) };
+      // A change made on a run the saved revision has yet to name is made on that revision's run of the same key.
+      const target = await heldRun(run);
+      if (!target) return undefined;
+      const request = { revision: saved.revision, run: target, change, scope: scope(change) };
       // An edit that reaches beyond the selection waits here, holding later commands, until a store is chosen.
       const result = await sendWithStore(askStore, () => editedElement(committedFrom), () => editor.flush(),
         (store_choice) => readStudioTrialAuthoring(saved.project_id, { ...request, store_choice }, editor.signal),
@@ -175,7 +183,7 @@ export function useTrialAuthoring(
         const stored = editor.storeEdit(name, result, {
           reviewedRevision: saved.revision,
           dependencies: [
-            { kind: 'step', id: run.step },
+            { kind: 'step', id: target.step },
             ...documents.flatMap((id) => id ? [{ kind: 'document' as const, id }] : []),
           ],
         });
@@ -183,7 +191,7 @@ export function useTrialAuthoring(
         const settled = await stored;
         if (settled.status === 'refused') return shownError(settled.error);
         // The commit settles once the view of what it stored is read, so its field never draws the value it replaced.
-        await queryClient.prefetchQuery(trialAuthoringQuery(editor, project, editor.getSnapshot().saved.revision, run));
+        await queryClient.prefetchQuery(trialAuthoringQuery(editor, project, editor.getSnapshot().saved.revision, target));
         kept = true;
       }
       return result;

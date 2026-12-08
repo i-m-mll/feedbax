@@ -680,7 +680,7 @@ def analyze_authoring(
         for reference in references
     )
     try:
-        settled = service.folders.read_plan(project_id, revision=body.revision)
+        settled = service.folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)})
         plan = settled.plan
         if plan.variants and plan.variants[0] != key.variant:
             raise ValueError(f"The Analyze step is shared by all variants and is edited in {plan.variants[0]!r}, not {key.variant!r}")

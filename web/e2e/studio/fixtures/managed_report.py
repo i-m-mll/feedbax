@@ -10,6 +10,7 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.documents import editing
 from tests.support.browser_seed_actions import HomeSeed, NonSeed, print_action
 from tests.test_project_analyze_plan import _operations, _project
 
@@ -21,13 +22,14 @@ def seed(home: str, project_id: str):
     root = paths.web / "projects" / project_id
     project = _project()
     project.sweep = Sweep.model_validate({"rows": {"base": {"label": "Baseline"}, "compare": {"from": "base", "label": "Comparison"}}})
-    figure = project.documents["velocity-figure"].payload
-    figure["caption"] = "Reach-aligned velocity"
-    comparison = deepcopy(figure)
+    with editing(project, "velocity-figure") as figure:
+        figure["caption"] = "Reach-aligned velocity"
+        comparison = deepcopy(figure)
     comparison["caption"] = "Velocity comparison"
-    views = project.documents["velocity-analysis"].payload["views"]
-    views["profile"]["label"] = "Velocity profile"
-    views["comparison"] = {**views["profile"], "label": "Velocity comparison", "figure": comparison}
+    with editing(project, "velocity-analysis") as analysis:
+        views = analysis["views"]
+        views["profile"]["label"] = "Velocity profile"
+        views["comparison"] = {**views["profile"], "label": "Velocity comparison", "figure": comparison}
     for name, data in dump_text_project(
         project, ProjectConfiguration(project=project_id, store="results"),
     ).items():

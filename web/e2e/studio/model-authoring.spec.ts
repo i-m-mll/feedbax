@@ -1,13 +1,13 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator, type Page } from '@playwright/test';
 import {
-  modelDocumentSchemaId, type ModelEditResponse, type StudioJobSubmission, type StudioSavedTrainRuns, type StudioTrainAuthoring,
+  modelDocumentSchemaId, type ModelEditResponse, type StudioJobSubmission, type StudioTrainAuthoring,
 } from '../../src/generated/studioContracts';
 import { enter, mapStep } from './fixtures/canonicalTrain';
 import { post, readSaved, startProject } from './fixtures/studioKeyboard';
 import { keyLabelled } from './fixtures/members';
 import { modelField } from './fixtures/serviceViews';
-import { payloadOf, submittedFor } from './fixtures/stored';
+import { payloadOf, submittedFor, trainPlan } from './fixtures/stored';
 import { stateLinkKey, trialView } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -185,9 +185,7 @@ test('authors a Model with the pointer and trains it @jobs', async ({ page, requ
     expect.objectContaining({ source: readoutOutput, target: { owner: 'outputs', port: command } }),
   ]));
   const reviewed = async () => {
-    const response = await request.get(runsPath, { params: { revision: authored.revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, authored.revision);
   };
   const before = await reviewed();
   expect(before.window_map?.problems).toEqual([]);

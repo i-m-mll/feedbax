@@ -26,6 +26,7 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, Stor
 from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.tasks.document import TaskParameters
+from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
 from tests.test_linearize import _port
 
@@ -377,7 +378,7 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
             row if (row := job_row(host, item["job_id"])) and row["outcome"] is not None else None
         ))
         assert job["state"] == "succeeded", job["outcome"]
-        window = client.get(f"{url}/train-runs", params={"revision": revision, "window_map": True}).json()["window_map"]
+        window = whole_train_runs(client, "gain", revision)["window_map"]
         (element,) = window["analysis_elements"]
         product = element["requests"][0]["result"]["products"]["gain"]
         members = client.get(f"{product}/values", params={"field": "member"}).json()["values"]

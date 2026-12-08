@@ -377,7 +377,7 @@ def read_scene_geometry(
         planned = retained = None
         try:
             if isinstance(body.draw, SceneRecordedRequest):
-                saved = folders.read_plan(project_id, revision=body.revision)
+                saved = folders.read_plan(project_id, revision=body.revision, steps=())
                 result = request.app.state.job_service.read_evaluation_result(store=saved.store_path, job_id=body.draw.result)
                 retained = result.recorded_pose_addresses(bundle.components)
             elif isinstance(body.draw, ScenePlannedRequest):
@@ -434,9 +434,9 @@ def patch_project(
 
 
 def _compile_saved_revision(folders, project_id: str, revision: str) -> None:
-    """Compile a revision as soon as it is written, so the plan read that follows the edit finds it compiled."""
+    """Start a revision's compile as soon as it is written, so the requests that follow the edit find it compiling."""
     try:
-        folders.read_plan(project_id, revision=revision)
+        folders.plan_progress(project_id, revision=revision)
     except (ProjectFolderNotFound, ProjectFolderInvalid, ProjectRevisionConflict, OSError):
         pass  # The window's own read of the plan reports the failure, or a later write replaced the revision.
 

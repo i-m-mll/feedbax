@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args, get_origin, get_type_hints
 
@@ -389,8 +389,7 @@ class OperationRegistry:
         return self._entries.keys()
 
     def resolve(self, key: str) -> ResolvedDeclaration[RegisteredOperation]:
-        entry = self._entries.resolve(key)
-        return replace(entry, value=replace(entry.value, definition=entry.value.definition.model_copy(deep=True)))
+        return self._entries.resolve(key)
 
     def definitions(self) -> tuple[OperationDefinition, ...]:
         return tuple(self.resolve(key).value.definition for key in self.keys())

@@ -1,4 +1,4 @@
-.PHONY: nb2py py2nb examples2md test test-release check lint lint-fatal typecheck format test-record
+.PHONY: nb2py py2nb examples2md test test-release check lint lint-fatal typecheck format test-record compile-profile
 
 nb2py:
 	$(MAKE) -C dev nb2py
@@ -36,3 +36,6 @@ format:
 
 test-record:
 	uv run python -m scripts.suite_record $(ARGS)
+
+compile-profile:
+	uv run --no-sync python scripts/compile_profile.py $(PROJECT) $(if $(STEP),--step $(STEP))

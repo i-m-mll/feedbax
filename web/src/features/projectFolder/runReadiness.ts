@@ -2,6 +2,17 @@ import { studioFormat, studioReason, studioRunReason, studioRunStatus } from '@/
 import type { PlanRunView, PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
 
 /** A run Run brings up to date: one of its targets, or a run upstream of one. */
+/** Where a step's statuses are in the saved revision's check: read, still to come, or failed. */
+export type StepCheck = 'checked' | 'pending' | 'failed';
+
+/**
+ * How a Run made now is held, from the checks of the steps it reads: at once once all are checked; held until they
+ * are while any is to come; dropped when one failed, since that wait cannot end.
+ */
+export function runHold(checks: readonly StepCheck[]): 'wait' | 'never' | undefined {
+  return checks.includes('failed') ? 'never' : checks.includes('pending') ? 'wait' : undefined;
+}
+
 export interface PlannedRun {
   readonly step: PlanStepView;
   readonly run: PlanRunView;

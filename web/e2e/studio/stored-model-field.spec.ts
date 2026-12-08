@@ -1,9 +1,10 @@
 import { expect, test } from './fixtures/studio';
-import type { ModelFieldResponse, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { ModelFieldResponse } from '../../src/generated/studioContracts';
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { chooseStepKind, readSaved, written } from './fixtures/studioKeyboard';
 import { placeFromLibrary } from './fixtures/controls';
 import { modelField, modelFields } from './fixtures/serviceViews';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -31,9 +32,7 @@ test('reopens a Model duration range and an integer sample in their saved forms'
   await expect(hidden).toHaveValue('sample(choice(8, 12, per=run), 4)');
   const rnn = await model.locator('.react-flow__node').filter({ hasText: 'VanillaRNN' }).getAttribute('data-id');
   const { revision } = await readSaved(request, projectPath);
-  const plan = await request.get(`${projectPath}/train-runs?revision=${revision}`);
-  expect(plan.ok(), await plan.text()).toBe(true);
-  const [{ key: run }] = (await plan.json() as StudioSavedTrainRuns).rows;
+  const [{ key: run }] = (await trainPlan(request, projectPath, revision)).rows;
   const fields = await modelFields(request, projectPath, 'model', rnn!, run);
   const sweep = (label: string) => fields.find((field) => field.label === label)?.sweep;
   expect(sweep('Tau')).toMatchObject({ kind: 'range', rule: { start: 0.02, stop: 0.04, count: 4 } });
@@ -61,9 +60,7 @@ test('edits and reopens a stored Model field sweep through project history', { t
   /** The GRU's Hidden size as the Inspector reads it for the step's first run. */
   const hiddenField = async () => {
     const { revision } = await readSaved(request, projectPath);
-    const plan = await request.get(`${projectPath}/train-runs?revision=${revision}`);
-    expect(plan.ok(), await plan.text()).toBe(true);
-    const [{ key: run }] = (await plan.json() as StudioSavedTrainRuns).rows;
+    const [{ key: run }] = (await trainPlan(request, projectPath, revision)).rows;
     return modelField(request, projectPath, 'model', gru!, 'Hidden size', run);
   };
   /** The values of the Hidden size sweep, or undefined while it is a single value. */

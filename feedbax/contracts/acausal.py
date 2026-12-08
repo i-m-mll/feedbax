@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
 from feedbax.contracts.array_values import (
     ARRAY_VALUE_SCHEMA_VERSION,
@@ -13,7 +13,7 @@ from feedbax.contracts.array_values import (
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
-from feedbax.contracts.base import StrictModel
+from feedbax.contracts.base import SharedModel
 
 if TYPE_CHECKING:
     from feedbax.contracts.graph import ComponentSpec, GraphMetadata
@@ -26,10 +26,8 @@ AcausalPhysicalDomain = Literal[EquationsDomain, "planar_multibody", "spatial_mu
 SolverType = Literal["euler", "implicit_euler", "kvaerno5", "tsit5", "mujoco"]
 
 
-class AcausalConnectionSpec(BaseModel):
+class AcausalConnectionSpec(SharedModel):
     """Undirected connection between two acausal component ports."""
-
-    model_config = ConfigDict(extra="forbid")
 
     a: Tuple[str, str]
     b: Tuple[str, str]
@@ -43,10 +41,8 @@ class AcausalConnectionSpec(BaseModel):
         return self
 
 
-class RootFinderSpec(BaseModel):
+class RootFinderSpec(SharedModel):
     """Minimal root-finder settings persisted with an acausal solver."""
-
-    model_config = ConfigDict(extra="forbid")
 
     method: Literal["newton"] = "newton"
     rtol: float = 1e-6
@@ -54,7 +50,7 @@ class RootFinderSpec(BaseModel):
     max_steps: int = 32
 
 
-class SolverConfigSpec(BaseModel):
+class SolverConfigSpec(SharedModel):
     """Solver settings for the executable acausal interior.
 
     Nested scalar interiors flatten into their enclosing system and inherit
@@ -63,8 +59,6 @@ class SolverConfigSpec(BaseModel):
     Supplying a root-finder block configures both tolerances and the budget,
     including the block's defaults for any omitted fields.
     """
-
-    model_config = ConfigDict(extra="forbid")
 
     solver_type: SolverType
     dt: float
@@ -75,7 +69,7 @@ class SolverConfigSpec(BaseModel):
     planar_substeps: int | None = Field(default=None, ge=1, strict=True)
 
 
-class JointDampingMode(StrictModel):
+class JointDampingMode(SharedModel):
     """Passive damping of a weighted sum of named planar joint velocities."""
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -84,7 +78,7 @@ class JointDampingMode(StrictModel):
     damping: float = Field(gt=0)
 
 
-class PlanarDynamicsSpec(StrictModel):
+class PlanarDynamicsSpec(SharedModel):
     """Optional dynamics for an authored planar chain."""
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -93,7 +87,7 @@ class PlanarDynamicsSpec(StrictModel):
     joint_dampers: dict[str, JointDampingMode] = Field(default_factory=dict)
 
 
-class SpatialSite(StrictModel):
+class SpatialSite(SharedModel):
     """A named overlay attachment in a native body's local coordinates, in m."""
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -102,7 +96,7 @@ class SpatialSite(StrictModel):
     position: tuple[float, float, float]
 
 
-class MuscleWrap(StrictModel):
+class MuscleWrap(SharedModel):
     """Wrap one segment between consecutive sites around a named geometry."""
 
     after_site: int = Field(ge=0, strict=True)
@@ -110,7 +104,7 @@ class MuscleWrap(StrictModel):
     side_site: str = Field(min_length=1)
 
 
-class PlanarWrapGeometry(StrictModel):
+class PlanarWrapGeometry(SharedModel):
     """An XY sphere or Z-axis cylinder, local to a named planar frame."""
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -121,7 +115,7 @@ class PlanarWrapGeometry(StrictModel):
     offset: tuple[float, float] = (0.0, 0.0)
 
 
-class SpatialMusclePath(StrictModel):
+class SpatialMusclePath(SharedModel):
     """A path through native or overlay sites, with its external muscle law."""
 
     sites: tuple[str, ...] = Field(min_length=2)
@@ -132,7 +126,7 @@ class SpatialMusclePath(StrictModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
-class MuJoCoAssetBinding(StrictModel):
+class MuJoCoAssetBinding(SharedModel):
     """A self-contained MJCF asset and graph-owned, named overlays."""
 
     asset: PortableContentObjectRef
@@ -141,10 +135,8 @@ class MuJoCoAssetBinding(StrictModel):
     paths: dict[str, SpatialMusclePath] = Field(default_factory=dict)
 
 
-class AcausalGraphSpec(BaseModel):
+class AcausalGraphSpec(SharedModel):
     """Durable acausal graph interior specification."""
-
-    model_config = ConfigDict(extra="forbid")
 
     schema_id: Literal[ACAUSAL_GRAPH_SCHEMA_ID] = ACAUSAL_GRAPH_SCHEMA_ID
     schema_version: Literal[ACAUSAL_GRAPH_SCHEMA_VERSION] = ACAUSAL_GRAPH_SCHEMA_VERSION

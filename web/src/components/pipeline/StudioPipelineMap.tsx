@@ -405,6 +405,7 @@ export const StepCard = memo(function StepCard({
   const related = (upstream?.size ?? 0) + (downstream?.size ?? 0) -
     (upstream && downstream ? [...upstream].filter((id) => downstream.has(id)).length : 0);
   const problem = onProblems && ((opener: HTMLButtonElement) => onProblems(step.id, opener));
+  const pending = useRegionPending(step.pending);
   const headSelection = selectionButton((extend) => {
     if (pickRuns) return;
     if (pick) {
@@ -423,6 +424,7 @@ export const StepCard = memo(function StepCard({
       data-document-scope={level}
       data-pick={pickable === undefined ? undefined : pickable ? 'allowed' : 'refused'}
       {...pickRuns && { [rulePickSurface]: '' }}
+      {...pending}
       selected={selection?.kind === 'steps'}
       status={cardStatus(step.statusCounts)}
       tint={studioStep(step.kind).tint}

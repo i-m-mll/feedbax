@@ -21,10 +21,12 @@ from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import whole_train_runs
 from tests.support.host import job_row, token, wait_until
 from tests.test_builtin_operations import _PARAMETERS, _states
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_evaluate_condition_coordinates import DISTANCE, _project as listed_set_project
+from tests.support.documents import editing
 from tests.test_project_report_plan import _compile, _operations, _report_project
 
 
@@ -67,11 +69,11 @@ def _body(table):
 
 def test_saved_table_keeps_the_exact_selected_values(tmp_path):
     project = _report_project()
-    analysis = project.documents["velocity-analysis"].payload
-    analysis["operations"]["align"]["params"] = _PARAMETERS.model_dump()
-    analysis["views"]["values"] = _table_view(1, state_time=1)
-    report_doc = project.documents["velocity-report"].payload
-    report_doc["blocks"].append({"table": "values", "caption": "By condition"})
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["operations"]["align"]["params"] = _PARAMETERS.model_dump()
+        analysis["views"]["values"] = _table_view(1, state_time=1)
+    with editing(project, "velocity-report") as report_doc:
+        report_doc["blocks"].append({"table": "values", "caption": "By condition"})
     project.steps["report"].inputs["values"] = StepReference.model_validate(_table_binding())
     plan = _compile(project, _operations())
     assert not plan.diagnostics, plan.diagnostics
@@ -177,9 +179,7 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
             return items
 
         def views():
-            window = client.get(f"{url}/train-runs", params={
-                "revision": revision, "window_map": True,
-            }).raise_for_status().json()["window_map"]
+            window = whole_train_runs(client, project, revision)["window_map"]
             assert not window["problems"], window["problems"]
             (table,) = next(item["requests"] for item in window["analysis_elements"] if item["name"] == "values")
             report = next(row for row in window["rows"] if row["key"]["step"] == "report")

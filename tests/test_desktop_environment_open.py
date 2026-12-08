@@ -32,6 +32,7 @@ from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.checked_runs import checked_train_runs
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysis_step, environment_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -426,9 +427,12 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
                 with client.open(path, timeout=HANG_SECONDS) as response:
                     return json.load(response)
 
+            def api(path):
+                return client.open(f"{origin}/api{path}", timeout=HANG_SECONDS)
+
             def window():
                 revision = get(project)["revision"]
-                return revision, get(f"{project}/train-runs?revision={revision}&window_map=true")["window_map"]
+                return revision, checked_train_runs(api, project_id, revision)["window_map"]
 
             revision, plan = window()
             assert plan["problems"] == []

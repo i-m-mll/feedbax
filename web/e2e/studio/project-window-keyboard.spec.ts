@@ -9,7 +9,7 @@ import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, number, p
 import { expectVisibleFocus, scanStudio } from './fixtures/studioAccessibility';
 import { outlineRow } from './fixtures/controls';
 import { sharedModelUsers, thirdModel } from './fixtures/seeds/projectWindowKeyboard';
-import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor } from './fixtures/stored';
+import { documentKeys, mappedStep, payloadOf, stepDocuments, stepKeys, submittedFor, trainPlan } from './fixtures/stored';
 import { metricPlot } from './fixtures/metricPlot';
 
 /** A Task payload without its links, as a new step seeds it. */
@@ -81,9 +81,7 @@ test('an empty saved project starts its first Train by pointer', async ({ page, 
   await mapStep(page, 'train').click();
 
   async function readPlan(revision: string) {
-    const response = await request.get(`${projectPath}/train-runs?revision=${revision}&window_map=true`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, revision);
   }
   const plan = await readPlan(saved.revision);
   expect(plan.rows).toHaveLength(1);
@@ -295,9 +293,7 @@ test('Model edits follow the lit users of a saved shared document', async ({ pag
   const { snapshot, projectPath } = await seedManagedProject(request, files);
 
   async function readPlan(revision: string) {
-    const response = await request.get(`${projectPath}/train-runs?revision=${revision}&window_map=true`);
-    expect(response.ok(), await response.text()).toBe(true);
-    const plan = await response.json() as StudioSavedTrainRuns;
+    const plan = await trainPlan(request, projectPath, revision);
     expect(plan.rows.map(({ key }) => key.step).sort()).toEqual(['alpha', 'beta', 'gamma', 'other']);
     return Object.fromEntries(plan.rows.map((row) => [row.key.step, row]));
   }
@@ -585,7 +581,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   expect(created.status(), await created.text()).toBe(201);
   const { snapshot: authored } = await created.json() as StudioProjectDocument;
   const child = 'train-2';
-  const plan = await (await request.get(`${runsPath}?revision=${authored.revision}&window_map=true`)).json() as StudioSavedTrainRuns;
+  const plan = await trainPlan(request, projectPath, authored.revision);
   const selected = plan.window_map!.rows.filter(({ key }) => key.step === 'train' && sourceKeys.some(({ row }) => row === key.row));
   expect(selected.map(({ coordinates }) => coordinates['learning-rate'].value)).toEqual([0.001, 0.003]);
   expect(plan.window_map!.steps.find(({ step_id }) => step_id === child)!.inputs)
@@ -640,7 +636,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await expect(metricPlot(results, 'train_loss').getByRole('img')).toBeVisible();
 
   const saved = await (await request.get(projectPath)).json() as StudioProjectDocument['snapshot'];
-  const observed = await (await request.get(`${runsPath}?revision=${saved.revision}`)).json() as StudioSavedTrainRuns;
+  const observed = await trainPlan(request, projectPath, saved.revision);
   const stoppedRow = observed.rows.find(({ key }) => key.step === child && key.row === sourceKeys[0].row);
   expect(stoppedRow?.attempts.at(-1)).toMatchObject({
     job_id: job, status: 'stopped', checkpoint_source: { job_id: producer },

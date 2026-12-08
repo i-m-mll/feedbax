@@ -13,10 +13,10 @@ import numpy as np
 import pytest
 from pydantic import BaseModel
 
+from feedbax._frozen_json import thaw_json
 from feedbax.analysis.operations import DatasetOutput, OperationDeclaration
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import build_application
-from feedbax.compiler.model_document import share_model_lowering
 from feedbax.contracts.artifact_custody import ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor
@@ -45,6 +45,7 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
+from tests.support.checked_runs import whole_train_runs
 from tests.support.native_model_archive import publish_model_archive
 
 
@@ -77,7 +78,7 @@ def _publish_archive(model, task, registry, transaction):
 
 def _delay_archive(root, *, x64):
     project = load_shipped_projects()["point-mass-reaching"]
-    raw = project.documents["point-mass"].payload
+    raw = thaw_json(project.documents["point-mass"].payload)
     raw["interior"]["wires"]["command"]["attachments"] = {
         "lag": {"kind": "delay", "delay": "2 st"},
     }
@@ -110,7 +111,7 @@ def _readout(
 def test_float32_archive_fits_its_model_while_an_x64_project_compiles(float32_delay_archive, tmp_path):
     model, registry, _, _, raw, _ = float32_delay_archive
     store = ImmutableArtifactBlobProvider(tmp_path / "loaded")
-    with jax.enable_x64(True), share_model_lowering(), stage_model_archive(
+    with jax.enable_x64(True), stage_model_archive(
         raw, model, store, components=registry.components,
     ) as imported:
         assert isinstance(imported, ImportedModelSource), imported
@@ -245,7 +246,7 @@ def test_causal_archive_fit_does_not_realize_an_executable(native_archive, tmp_p
 
 def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
-    raw = project.documents["point-mass"].payload
+    raw = thaw_json(project.documents["point-mass"].payload)
     raw["interior"]["components"]["motor-noise"] = {
         "kind": "leaf", "label": "Motor noise", "type": "feedbax.RandomSample",
         "fields": {"sd": 0.5, "shape": [2]},
@@ -387,9 +388,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             ))
             assert terminal["state"] == "succeeded", terminal["outcome"]
 
-        window = expect(client.get(f"{path}/train-runs", params={
-            "revision": revision, "window_map": True,
-        }))["window_map"]
+        window = whole_train_runs(client, "replicated", revision)["window_map"]
         assert not window["problems"], window["problems"]
         (evaluation,) = window["evaluations"]
         result = evaluation["result"]
@@ -434,9 +433,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             }))["revision"]
 
         def plan_problems():
-            return expect(client.get(f"{path}/train-runs", params={
-                "revision": revision, "window_map": True,
-            }))["window_map"]["problems"]
+            return whole_train_runs(client, "replicated", revision)["window_map"]["problems"]
 
         def states_refusal(reply):
             (verdict,) = (item for item in reply["sources"]["wired"]["states"] if item["source"] == {"input": "states"})
@@ -513,9 +510,10 @@ def test_fit_checks_plain_wire_endpoints_and_multiplicity(native_archive, tmp_pa
     graph = GraphSpec.model_validate_json(files["graph.json"])
     index, wire = next((index, wire) for index, wire in enumerate(graph.wires) if not wire.is_recurrent)
     if change == "endpoint":
-        graph.wires[index] = wire.model_copy(update={"target_port": "different-port"})
+        wires = [*graph.wires[:index], wire.model_copy(update={"target_port": "different-port"}), *graph.wires[index + 1:]]
     else:
-        graph.wires.append(wire.model_copy(update={"id": "duplicate"}))
+        wires = [*graph.wires, wire.model_copy(update={"id": "duplicate"})]
+    graph = graph.model_copy(update={"wires": wires})
     files["graph.json"] = canonical_json_v2_bytes(graph.model_dump(mode="json"))
     store = ImmutableArtifactBlobProvider(tmp_path / "rejected")
     with stage_model_archive(_as_archive(files), model, store, components=components) as result:

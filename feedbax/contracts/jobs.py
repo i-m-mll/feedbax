@@ -20,7 +20,7 @@ from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
-from feedbax.contracts.project_inputs import NonemptyText, SelectedAxisValueProblem, StepReference, SubsetTerms
+from feedbax.contracts.project_inputs import NonemptyText, ProjectName, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
 from feedbax.contracts.project_sources import SourceKind, ValueSource
 from feedbax.contracts.project_sweep import SweepException
@@ -96,7 +96,6 @@ class StudioSavedTrainAttempt(StrictModel):
     successful_receipt: JobReceipt | None
     continues: str | None
     checkpoint_source: StudioTrainCheckpointSource | None
-    stopped_checkpoint: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class StudioSavedTrainKey(ModelProductKey):
@@ -655,12 +654,31 @@ class StudioProjectWindowMap(StudioPlanMap):
     analysis_elements: list[StudioProjectWindowMapElement] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
+class StudioPlanStepAddress(StrictModel):
+    variant: str
+    step_id: str
+
+
 class StudioPlanStructure(StrictModel):
-    """A revision's plan before its results are read."""
+    """A revision's plan before its results are read: the steps compiled so far, and the others pending."""
 
     revision: str
     rows: list[StudioPlanTrainRow]
     window_map: StudioPlanMap
+    pending: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Steps not compiled yet. Each arrives as a `plan_step` event, whose lists extend these."""
+
+
+class StudioPlanStepCompiled(StrictModel):
+    """One step's share of a revision's plan structure, sent on the event connection when the step compiles.
+
+    Its structure holds the step, its rows, the edges that end at them, its Problems, requests, evaluations, Analyze
+    elements and figures; no variants and no pending steps.
+    """
+
+    project_id: ProjectName
+    step: StudioPlanStepAddress
+    structure: StudioPlanStructure
 
 
 class StudioSeenRun(StrictModel):
@@ -676,12 +694,68 @@ class StudioLastSeen(StrictModel):
     runs: list[StudioSeenRun]
 
 
+class StudioStoppedCheckpoint(StrictModel):
+    """The update a stopped Train job's checkpoint holds, which an Evaluate can start from; none without one."""
+
+    at: int | None = Field(gt=0)
+
+
+class StudioPlanStepCheck(StudioPlanStepAddress):
+    check: int = Field(ge=1)
+    """The check this step's statuses came from. A later check has a higher number, within one backend process."""
+
+
+class StudioPlanStepFailure(StudioPlanStepAddress):
+    check: int = Field(ge=1)
+    """The check that failed."""
+    code: str
+    """A Host error code the `train-runs` route gives, or `check_failed`."""
+
+
 class StudioSavedTrainRuns(StrictModel):
+    """A revision's plan with the statuses and results of each step checked so far, the steps whose latest check
+    failed, and the others pending. Each step is in exactly one of the three."""
+
     revision: str
     host_answered: bool
     rows: list[StudioSavedTrainRow]
     window_map: StudioProjectWindowMap | None = None
     review: list[StudioPlanReviewEntry] | None = None
+    pending: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Steps not checked yet. Each arrives as a `plan_step_checked` event, whose lists replace the step's."""
+    step_checks: list[StudioPlanStepCheck] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """For each checked step, the check its share came from. A share from a later check replaces it."""
+    failed: list[StudioPlanStepFailure] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Steps whose latest check failed; a later check of the step replaces the failure."""
+    started_check: int | None = None
+    """The check the request started, which supersedes any check in progress. A step's outcome numbered at or above
+    it was read after the request arrived."""
+
+
+class StudioPlanStepChecked(StrictModel):
+    """One step's share of a revision's checked plan, sent on the event connection each time the step is checked.
+
+    Its runs hold the step's Train rows and the step's part of the window map, with statuses and results; no variants.
+    """
+
+    project_id: ProjectName
+    revision: str
+    step: StudioPlanStepAddress
+    check: int = Field(ge=1)
+    runs: StudioSavedTrainRuns
+
+
+class StudioPlanCheckFailed(StrictModel):
+    """A check of some of a revision's steps failed, sent on the event connection in place of their shares.
+
+    ``code`` is a Host error code the `train-runs` route gives, or `check_failed` for any other failure.
+    """
+
+    project_id: ProjectName
+    revision: str
+    check: int = Field(ge=1)
+    steps: list[StudioPlanStepAddress] = Field(min_length=1)
+    code: str
 
 
 class StudioSavedMachineQuoteRequest(StrictModel):
@@ -875,8 +949,10 @@ class RunPodNoAccount(StrictModel):
     state: Literal["no_account"]
 
 
-GPU_COMPUTE_SLOTS = 4
-"""How many compute jobs a GPU machine's Host runs at once when the machine does not say."""
+GPU_COMPUTE_SLOTS = 1
+"""How many compute jobs a GPU machine's Host runs at once when the machine does not say. One SISU run saturates an
+A40 (issue 941c381: 4.42 updates/s at 1, 4.64 at 8), and the Host's shared compilation cache lets each later run of the
+same program skip the compile that packed runs would each repeat."""
 
 type ComputeSlots = Annotated[int, Field(ge=1, le=64, strict=True)]
 

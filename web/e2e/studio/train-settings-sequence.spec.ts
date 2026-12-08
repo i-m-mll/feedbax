@@ -1,16 +1,15 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { sequencePrices } from './fixtures/seeds/sharedTrainField';
 import { trainSettings } from './fixtures/serviceViews';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
 async function problems(request: Parameters<typeof trainSettings>[0], projectPath: string) {
   const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-  const response = await request.get(projectPath + '/train-runs?window_map=true&revision=' + revision);
-  expect(response.ok(), await response.text()).toBe(true);
-  return (await response.json() as StudioSavedTrainRuns).window_map?.problems ?? [];
+  return (await trainPlan(request, projectPath, revision)).window_map?.problems ?? [];
 }
 
 // Catches a sequence stored as its expansion or as the text of a list, a stored rule drawn as its numbers, and a

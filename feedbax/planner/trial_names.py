@@ -69,14 +69,15 @@ def trial_name_parts(
 ) -> TrialNameParts:
     """Pair generated ids with their authored labels using the lowered Task's fixed Set choices."""
     base_names = authored.validation_trial_labels() if authored is not None else {}
-    labels = _listed_coordinate_labels(task, read)
+    coordinates = _listed_coordinate_labels(task, read)
+    labels = {axis: coordinates[trial_variable_key(axis)] for axis in task.validation_set_choices()}
     names = {}
     for number, member in enumerate(task.validation_members(), 1):
         if member.id is None:
             continue
         base_label = base_names.get(member.base_id, "Trial 1" if member.base_id in (None, DEFAULT_SWEEP_ROW)
                                     else f"Trial {number}")
-        parts = (base_label, *(labels[trial_variable_key(axis)][entry] for axis, entry in sorted(member.set_entries.items())))
+        parts = (base_label, *(labels[axis][entry] for axis, entry in sorted(member.set_entries.items())))
         names[member.id] = parts
     return names
 
@@ -97,12 +98,10 @@ def trial_labels(ids: Sequence[str], names: TrialNameParts) -> dict[str, str]:
 
 
 def trial_coordinate_value_names(
-    authored: StoredTaskDocument | None, task: TaskDocument | None, read: Callable[[str], Document | None],
-    *, dimension: str, ids: tuple[str, ...], parts: TrialNameParts,
+    names: TrialValueNames, *, dimension: str, ids: tuple[str, ...], parts: TrialNameParts,
 ) -> TrialValueNames:
-    members = trial_labels(ids, parts or numbered_trial_parts(ids))
-    names = trial_value_names(authored, task, read) if task is not None else {}
-    return {dimension: members, **names}
+    """The trials' own names along ``dimension``, then ``names``, the Task's value names (`trial_value_names`)."""
+    return {dimension: trial_labels(ids, parts or numbered_trial_parts(ids)), **names}
 
 
 def trial_value_names(

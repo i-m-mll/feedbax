@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.web.app import create_app
+from tests.support.checked_runs import whole_plan_structure
 from tests.test_desktop_project_open import _write_train
 from tests.test_progressive_plan import _absent_host, _answered, _home, _open_in_place, _project_url  # noqa: F401
 
@@ -20,8 +21,8 @@ def test_a_restarted_app_returns_each_project_its_own_last_seen_record(tmp_path)
 
     with desktop(_open_in_place(tmp_path, project)) as client:
         url = _project_url(client)
-        revision = _answered(client.get(url))["revision"]
-        structure = _answered(client.get(f"{url}/plan-structure", params={"revision": revision}))
+        opened = _answered(client.get(url))
+        structure = whole_plan_structure(client, opened["project_id"], opened["revision"])
         (row,) = structure["window_map"]["rows"]
         record = {
             "seen_at": "2026-12-01T09:30:00.250000Z", "structure": structure,

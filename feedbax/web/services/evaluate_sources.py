@@ -75,7 +75,9 @@ def read_evaluate_model(
     if step is None or step.kind != "evaluate":
         raise ProjectFolderInvalid("Choose an Evaluate step.")
     if selected is None:
-        selected = folders.read_plan(project_id, revision=body.revision, source_runs=(key,)).plan
+        selected = folders.read_plan(
+            project_id, revision=body.revision, source_runs=(key,), steps={(key.variant, key.step)},
+        ).plan
     if components is None:
         components = folders.components
     definition = selected.selected_definitions.get(key)
@@ -126,7 +128,9 @@ def read_evaluate_model(
     elif upstream := evaluate_subject(definition):
         producer, provenance = upstream
         source = evaluate_value_source(selected, provenance, variant=key.variant)
-        train_plan = folders.read_plan(project_id, revision=body.revision, source_runs=(producer,)).plan
+        train_plan = folders.read_plan(
+            project_id, revision=body.revision, source_runs=(producer,), steps={(producer.variant, producer.step)},
+        ).plan
         train = train_plan.selected_definitions.get(producer)
         row = next((row for row in selected.rows if row.key == key), None)
         if train is not None and row is not None:

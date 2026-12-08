@@ -1,0 +1,279 @@
+"""The identity of a compiler value by its content: one walk, interned, and a digest made from it on request.
+
+A compiler value (a document, an address, a resolved Model, a request spec) is never changed after it is built: a
+function that would change one returns a new value. Its content is therefore interned once: a frozen model, a tuple, a
+list or a mapping becomes a tuple of its class, the fields it sets and its members' keys, and equal tuples get one
+number. Memo tables key on that number (`content_key`); stamps that outlive the process use the SHA-256 made from it
+(`content_digest`), computed the first time it is asked for and kept per number.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Hashable, Mapping
+from enum import Enum
+from functools import wraps
+from hashlib import sha256
+from itertools import count
+from typing import Any, Concatenate, cast
+from weakref import finalize
+
+from pydantic import BaseModel, JsonValue
+from pydantic_core import PydanticSerializationError, to_json
+
+from feedbax._recent import Recent
+from feedbax.contracts.canonical_json import refuse_non_string_keys, refuse_unspellable_text
+
+type Identified = object
+"""A compiler value: a model, a tuple, list or mapping of compiler values, or a scalar."""
+
+_HELD_LIMIT = 1 << 18
+"""Models and tuples held for lookup by identity, past which they are dropped. Dropping them changes no number: a value
+keyed again is walked again and finds its content's number."""
+_CONTENT_LIMIT = 1 << 20
+"""Interned contents, past which all are dropped. Numbers are never reused, so content keyed again after a drop gets a
+new number: a later lookup misses, and none is wrong."""
+
+_NUMBERS = count()
+_CONTENTS: dict[tuple, int] = {}
+_CONTENT_OF: dict[int, tuple] = {}
+_DIGESTS: dict[int, str] = {}
+_MODELS: dict[int, tuple[BaseModel, int]] = {}
+"""By ``id`` of a frozen model, the model, which keeps that ``id`` its own, and its number."""
+_SEQUENCES: dict[tuple[int, ...], tuple[tuple, int]] = {}
+"""By the ``id`` of each item of a tuple, a tuple of those items, which keeps those ``id`` theirs, and its number."""
+
+
+class _Unspellable(Exception):
+    """A non-string mapping key or a lone surrogate, which canonical JSON refuses with a path."""
+
+
+def content_key(value: Identified) -> Hashable:
+    """A small key equal for two values exactly when their content is equal, types included.
+
+    Unlike equality, it tells ``True`` from ``1``, ``1`` from ``1.0`` and ``0.0`` from ``-0.0``, and keeps mapping order.
+    A frozen model or a tuple already keyed is found by identity. A container's key is an interned number; a scalar's is
+    its type and value.
+    """
+    # Only between walks, so that every number a kept content holds still has its own content.
+    if len(_MODELS) + len(_SEQUENCES) > _HELD_LIMIT:
+        _MODELS.clear()
+        _SEQUENCES.clear()
+    if len(_CONTENTS) > _CONTENT_LIMIT:
+        for kept in (_CONTENTS, _CONTENT_OF, _DIGESTS, _MODELS, _SEQUENCES):
+            kept.clear()
+    try:
+        return _key(value)
+    except _Unspellable:
+        refuse_unspellable_text(_spelled(value))
+        raise
+
+
+def content_digest(value: Identified) -> str:
+    """The SHA-256 of ``value``'s content, the same in every process: made from its interned content once per process."""
+    key = content_key(value)
+    try:
+        return _number_digest(key) if type(key) is int else _scalar_digest(cast(tuple, key))
+    except _Unspellable:
+        refuse_unspellable_text(_spelled(value))
+        raise
+
+
+def _key(value: object) -> Hashable:
+    cls = type(value)
+    if cls is str or cls is int or cls is bool or value is None:
+        return cls, value
+    if cls is float:
+        return cls, cast(float, value).hex()
+    if cls is dict:
+        return _mapping_key(cast(dict, value))
+    if cls is tuple:
+        identities = tuple(map(id, cast(tuple, value)))
+        if (kept_tuple := _SEQUENCES.get(identities)) is not None:
+            return kept_tuple[1]
+        key = _intern((tuple, *map(_key, cast(tuple, value))))
+        _SEQUENCES[identities] = cast(tuple, value), key
+        return key
+    if cls is list:
+        return _intern((list, *map(_key, cast(list, value))))
+    if isinstance(value, BaseModel):
+        if not value.model_config.get("frozen", False):
+            return _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
+        if (kept := _MODELS.get(id(value))) is not None and kept[0] is value:
+            return kept[1]
+        key = _intern((cls, frozenset(value.model_fields_set), *map(_key, value.__dict__.values())))
+        _MODELS[id(value)] = value, key
+        return key
+    if isinstance(value, list):
+        return _intern((list, *map(_key, value)))
+    if isinstance(value, Mapping):
+        return _mapping_key(value)
+    if isinstance(value, Enum):
+        return cls, value.value
+    if isinstance(value, (str, int, float)):
+        return cls, value
+    raise TypeError(f"{cls.__qualname__} has no content key")
+
+
+def _mapping_key(value: Mapping) -> int:
+    items: list[Hashable] = [dict]
+    for name, member in value.items():
+        if type(name) is not str:
+            raise _Unspellable
+        items.append(name)
+        items.append(_key(member))
+    return _intern(tuple(items))
+
+
+def _intern(content: tuple) -> int:
+    if (key := _CONTENTS.get(content)) is None:
+        key = _CONTENTS.setdefault(content, next(_NUMBERS))
+        _CONTENT_OF[key] = content
+    return key
+
+
+def _spelled(value: object) -> object:
+    if isinstance(value, BaseModel):
+        return value.model_dump(round_trip=True)
+    if isinstance(value, Mapping):
+        return {key: _spelled(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_spelled(item) for item in value]
+    return value
+
+
+def _text(update: Callable[[bytes], object], text: str) -> None:
+    try:
+        data = text.encode()
+    except UnicodeEncodeError:
+        raise _Unspellable from None
+    update(b"%d:" % len(data))
+    update(data)
+
+
+def _number_digest(number: int) -> str:
+    if (digest := _DIGESTS.get(number)) is not None:
+        return digest
+    content = _CONTENT_OF[number]
+    hasher = sha256()
+    update = hasher.update
+    kind = content[0]
+    if kind is tuple or kind is list:
+        update(b"u" if kind is tuple else b"l")
+        update(b"%d;" % (len(content) - 1))
+        for member in content[1:]:
+            _feed_key(update, member)
+    elif kind is dict:
+        update(b"d%d;" % ((len(content) - 1) // 2))
+        for index in range(1, len(content), 2):
+            _text(update, content[index])
+            _feed_key(update, content[index + 1])
+    else:
+        model = cast(type[BaseModel], kind)
+        update(b"M")
+        _text(update, f"{model.__module__}.{model.__qualname__}")
+        fields = sorted(content[1])
+        update(b"%d;" % len(fields))
+        for name in fields:
+            _text(update, name)
+        names = tuple(model.__pydantic_fields__)
+        members = content[2:]
+        assert len(names) == len(members), (model, names)
+        update(b"%d;" % len(members))
+        for name, member in zip(names, members):
+            _text(update, name)
+            _feed_key(update, member)
+    digest = hasher.hexdigest()
+    _DIGESTS[number] = digest
+    return digest
+
+
+def _feed_key(update: Callable[[bytes], object], key: Hashable) -> None:
+    if type(key) is int:
+        update(b"k")
+        update(_number_digest(key).encode())
+    else:
+        _feed_scalar(update, cast(tuple, key))
+
+
+def _scalar_digest(key: tuple) -> str:
+    hasher = sha256()
+    _feed_scalar(hasher.update, key)
+    return hasher.hexdigest()
+
+
+def _feed_scalar(update: Callable[[bytes], object], key: tuple) -> None:
+    cls, value = key
+    if cls is str:
+        update(b"s")
+        _text(update, value)
+    elif cls is int:
+        update(b"i%d;" % value)
+    elif cls is float:
+        update(b"f")
+        update(value.encode())
+        update(b";")
+    elif cls is bool:
+        update(b"t" if value else b"F")
+    elif value is None:
+        update(b"n")
+    else:
+        update(b"x")
+        _text(update, f"{cls.__module__}.{cls.__qualname__}")
+        base = str if isinstance(value, str) else float if isinstance(value, float) else int
+        _feed_scalar(update, (base, value.hex() if base is float else base(value)))
+
+
+def optional_digest(value: Identified | None) -> str | None:
+    return None if value is None else content_digest(value)
+
+
+_READS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(2048)
+
+
+def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> ModelT:
+    """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read.
+
+    A payload is known by its JSON spelling. Every read refuses a non-string key, which that spelling would merge with
+    a string key; text that cannot be spelled fails in the spelling, and a payload not read before is walked for it.
+    """
+    _require_frozen(model)
+    refuse_non_string_keys(payload)
+    try:
+        spelled = to_json(payload, inf_nan_mode="constants")
+    except PydanticSerializationError:
+        refuse_unspellable_text(payload)
+        raise
+    key = model, sha256(spelled).digest()
+    if (value := _READS.get(key)) is None:
+        refuse_unspellable_text(payload)
+        value = model.model_validate(payload)
+        _READS.put(key, value)
+    return cast(ModelT, value)
+
+
+_DERIVED: dict[int, dict[tuple, object]] = {}
+
+
+def _require_frozen(model: type[BaseModel]) -> None:
+    """Refuse to share a value of ``model`` unless it cannot change."""
+    if not model.model_config.get("frozen", False):
+        raise TypeError(f"{model.__qualname__} is shared once read, so it must be frozen")
+
+
+def derived_once[**P, T](method: Callable[Concatenate[Any, P], T]) -> Callable[Concatenate[Any, P], T]:
+    """Compute a method of an immutable value once per object and argument list; arguments compare by equality."""
+
+    @wraps(method)
+    def derived(self: Any, *args: P.args, **kwargs: P.kwargs) -> T:
+        _require_frozen(type(self))
+        owner = id(self)
+        results = _DERIVED.get(owner)
+        if results is None:
+            results = _DERIVED[owner] = {}
+            finalize(self, _DERIVED.pop, owner, None)
+        key = (method, args, tuple(sorted(kwargs.items())))
+        if key not in results:
+            results[key] = method(self, *args, **kwargs)
+        return cast(T, results[key])
+
+    return derived

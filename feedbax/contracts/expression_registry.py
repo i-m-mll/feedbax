@@ -163,3 +163,7 @@ class FunctionRegistry:
 
     def seal(self) -> None:
         self._sealed = True
+
+    @property
+    def sealed(self) -> bool:
+        return self._sealed

@@ -12,6 +12,7 @@ from pydantic import BaseModel, JsonValue, ValidationError
 
 from feedbax.analysis.operation_inputs import OperationParametersInvalid
 from feedbax.application.stored_regions import compose_document
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.analysis_document import (
     AnalysisDocument,
@@ -1058,7 +1059,7 @@ class _Lowerer:
                 validation_path = figure_path
                 figure = registration.function(settings)
             else:
-                figure = StoredFigureDocument.model_validate(element.figure).lower()
+                figure = read_payload(StoredFigureDocument, element.figure).lower()
         except ValidationError as error:
             for failure in validation_failures(error):
                 location = failure.loc

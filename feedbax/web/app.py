@@ -42,7 +42,7 @@ from feedbax.web.api import (
     statistics,
     trajectories,
 )
-from feedbax.home import studio_data_root
+from feedbax.home import COMPILE_CACHE_VARIABLE, studio_data_root
 from feedbax.web.launcher import StudioLauncher
 from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
@@ -120,6 +120,7 @@ def create_app(
                 running_environment(),
             ),
             opened_location=opened_location,
+            compile_cache=Path(cache) if (cache := os.environ.get(COMPILE_CACHE_VARIABLE)) else None,
         )
         opened = []
         for folder, identity in opened_folders:
@@ -152,8 +153,8 @@ def create_app(
                 "Could not refresh the machine activity.", remote.refresh_seconds,
             )),
         )
-        # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and a compile
-        # ends with the process.
+        # Shutdown does not wait for this daemon thread: closing the Host client ends a call in flight, and closing the
+        # compile sessions answers the compile it waits for.
         stopped = Event()
         Thread(
             target=app.state.project_plan.read_ahead, args=(opened, stopped), name="plan-read-ahead", daemon=True,
@@ -169,7 +170,11 @@ def create_app(
                     await task
             if remote is not None:
                 await asyncio.to_thread(remote.stop_collection)
+            # A check may be waiting on the Host: closing the client ends the wait, and the check ends without a word.
+            app.state.project_plan.stop()
             app.state.job_service.host.close()
+            await asyncio.to_thread(app.state.project_plan.close)
+            await asyncio.to_thread(app.state.project_folders.close)
             await asyncio.to_thread(app.state.job_activity.close)
 
     app = FastAPI(

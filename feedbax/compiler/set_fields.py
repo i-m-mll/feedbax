@@ -9,8 +9,10 @@ from functools import cached_property
 
 from pydantic import JsonValue
 
+from feedbax._recent import Recent
 from feedbax.component_registry import ComponentRegistry
 from feedbax.compiler.model_attachment import resolve_effective_model
+from feedbax.contracts.identity import content_key, read_payload
 from feedbax.contracts.stored_members import scoped_set_member_id
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.contracts.expression_storage import lower_expression, rename_expression_references
@@ -19,7 +21,7 @@ from feedbax.contracts.expression_values import (
     CallValue, DrawValue, Expression, Level, LiteralValue, NameValue, Problem, ProblemCode, ScopedValue, Site,
     ValueBase, ValueType, walk,
 )
-from feedbax.contracts.member_family import FamilyProblem, expand_members, named_index_literals
+from feedbax.contracts.member_family import ExpandedFamilyMember, FamilyProblem, expand_members, named_index_literals
 from feedbax.contracts.model_address import (
     AttachmentElement, AttachmentOwner, ComponentElement, GraphElement, ModelElement, ComponentPortAddress, ComponentPortEnd, FieldElement,
     InputBoundaryEnd, ModelAddress, PortElement, SignalSource, WireElement,
@@ -35,7 +37,7 @@ from feedbax.contracts.project import Document, SetDocumentValue, json_pointer_p
 from feedbax.contracts.project_sweep import (
     CooccurringSetTrials, ListedSetTrials, SetTrialSampling, TrialSetField,
 )
-from feedbax.contracts.set_document import TRAINING_SET_PROBLEM, SetEntry, read_set
+from feedbax.contracts.set_document import TRAINING_SET_PROBLEM, SetEntry, composed_set
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
 from feedbax.contracts.task_document import (
     Cell, Link, SetEntryRef, SetMemberCoordinates, SetVariableChoices, Signal, TaskAdditions, TaskDocument, ValidationTrialKeys,
@@ -142,7 +144,25 @@ def _entry_label(entry: str, variable: str) -> str:
     return f"{entry} · {variable}"
 
 
+ENTRY_MODELS: Recent[tuple, tuple[ModelDocument, tuple[Link, ...]]] = Recent(4096)
+"""A Set entry's Model and the Task links it leaves, by the Model it changes and the entry's own changes."""
+ENTRY_SCOPES: Recent[tuple, tuple[TaskAdditions, dict[str, str]]] = Recent(4096)
+"""A Set entry's Task additions, scoped to its axis and entry, by the Set's content and the entry's key in it."""
+EXPANDED_SETS: Recent[bytes, tuple[ExpandedFamilyMember[SetEntry], ...]] = Recent(256)
+"""A Set's entries with each family expanded to its members, by the Set's content."""
+
+
 def _entry_scope(
+    axis: str, entry: str, set_key: bytes, source: SetEntry, shared_labels: frozenset[str],
+) -> tuple[TaskAdditions, dict[str, str]]:
+    key = (axis, entry, set_key, shared_labels)
+    if (scoped := ENTRY_SCOPES.get(key)) is None:
+        scoped = _scoped_entry(axis, entry, source, shared_labels)
+        ENTRY_SCOPES.put(key, scoped)
+    return scoped
+
+
+def _scoped_entry(
     axis: str, entry: str, source: SetEntry, shared_labels: frozenset[str],
 ) -> tuple[TaskAdditions, dict[str, str]]:
     additions = source.lower()
@@ -247,6 +267,10 @@ class _Union:
         self.refusals.append(TrialSwitchRefusal(ModelAddress(composites=self.scope, element=at), str(problem)))
 
     @cached_property
+    def _model_key(self) -> bytes:
+        return content_key(self.model)
+
+    @cached_property
     def _authored_model(self) -> dict[str, JsonValue]:
         return authored_model_payload(self.model, self.registry)
 
@@ -325,30 +349,35 @@ class _Union:
                 self.wires[id] = wire
 
     def entry(
-        self, axis: str, placement: TrialSetField, entry: str, predicate: Expression, authored: SetEntry, source: str,
-        label: str,
+        self, axis: str, placement: TrialSetField, set_key: bytes, entry: str, predicate: Expression,
+        authored: SetEntry, source: str, label: str,
     ) -> None:
         set_name = placement.axis.set
         cooccurring = isinstance(placement.sampling, CooccurringSetTrials)
         try:
-            additions, refs = _entry_scope(axis, entry, authored, self.shared_entry_labels)
+            additions, refs = _entry_scope(axis, entry, set_key, authored, self.shared_entry_labels)
             if self.labels is not None:
                 self.labels.variables.update({
                     refs[key]: _entry_label(label, variable.label) for key, variable in authored.task_variables.items()
                 })
-            variant = self.model
-            if authored.differences:
-                differences = {
-                    path: difference.model_copy(update={
-                        "value": _entry_model_references(difference.value, json_pointer_parts(path), refs),
-                    })
-                    if isinstance(difference, SetDocumentValue) else difference
-                    for path, difference in authored.differences.items()
-                }
-                variant = StoredModelDocument.model_validate(
-                    apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, self._authored_model, differences),
-                ).lower(self.registry)
-            variant, links = _attachment_links(variant, additions.task_links, self.registry)
+            differences = {
+                path: difference.model_copy(update={
+                    "value": _entry_model_references(difference.value, json_pointer_parts(path), refs),
+                })
+                if isinstance(difference, SetDocumentValue) else difference
+                for path, difference in authored.differences.items()
+            }
+            key = (self.registry, self._model_key, content_key((differences, additions.task_links)))
+            if (shared := ENTRY_MODELS.get(key)) is None:
+                variant = self.model
+                if differences:
+                    variant = read_payload(
+                        StoredModelDocument,
+                        apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, self._authored_model, differences),
+                    ).lower(self.registry)
+                shared = _attachment_links(variant, additions.task_links, self.registry)
+                ENTRY_MODELS.put(key, shared)
+            variant, links = shared
             for link in links:
                 self.origins["links", link.model_field] = (
                     "set_fields", axis, "entries", source or entry, "task_links",
@@ -508,7 +537,7 @@ class _Union:
         return eligible
 
     def placement(
-        self, axis: str, placement: TrialSetField, entries: Mapping[str, SetEntry],
+        self, axis: str, placement: TrialSetField, set_key: bytes, entries: Mapping[str, SetEntry],
         sources: Mapping[str, str], functions: FunctionRegistry, members: dict[str, SetMemberCoordinates],
         entry_labels: Mapping[str, str], axis_label: str | None,
     ):
@@ -570,7 +599,9 @@ class _Union:
             raise SetFieldProblem(axis, placement.axis.set, None, str(error)) from error
         for entry, gate in zip(by_id, gates, strict=True):
             try:
-                self.entry(axis, placement, entry, gate, entries[entry], sources[entry], entry_labels[sources[entry]])
+                self.entry(
+                    axis, placement, set_key, entry, gate, entries[entry], sources[entry], entry_labels[sources[entry]],
+                )
             except SetFieldProblem as error:
                 if entry == sources[entry]:
                     raise
@@ -861,8 +892,11 @@ def lower_trial_sets(
         if placement.axis.where is not None:
             raise SetFieldProblem(axis, placement.axis.set, None, "Trial Set placements apply to all runs of the step.")
         try:
-            authored = read_set(read, placement.axis.set).entries
-            expanded = tuple(expand_members(authored, unique_labels=True))
+            set_key, document = composed_set(read, placement.axis.set)
+            authored = document.entries
+            if (expanded := EXPANDED_SETS.get(set_key)) is None:
+                expanded = tuple(expand_members(authored, unique_labels=True))
+                EXPANDED_SETS.put(set_key, expanded)
         except FamilyProblem as error:
             coordinates = f" ({error.coordinates})" if error.coordinates else ""
             raise SetFieldProblem(
@@ -893,7 +927,7 @@ def lower_trial_sets(
         entry_labels = {key: entry.label for key, entry in authored.items()}
         document = read(placement.axis.set) if labels is not None and placement.axis.label is None else None
         axis_label = placement.axis.label or (document.label if document is not None else None)
-        placements.append((axis, placement, entries, sources, members, entry_labels, axis_label))
+        placements.append((axis, placement, set_key, entries, sources, members, entry_labels, axis_label))
         names.update(_entry_label(entry, variable.label) for entry, source in entries.items()
                      for variable in source.task_variables.values())
 
@@ -901,8 +935,8 @@ def lower_trial_sets(
         model, task, components, shared_entry_labels=frozenset(name for name, count in names.items() if count > 1),
         labels=labels,
     )
-    for axis, placement, entries, sources, members, entry_labels, axis_label in placements:
-        union.placement(axis, placement, entries, sources, functions, members, entry_labels, axis_label)
+    for axis, placement, set_key, entries, sources, members, entry_labels, axis_label in placements:
+        union.placement(axis, placement, set_key, entries, sources, functions, members, entry_labels, axis_label)
     compiled_model, compiled_task = union.finish()
     if pair_listed_trials and union.conditions:
         keys = ValidationTrialKeys(identity="base_id", entry_variables=tuple(union.listed_entry_variables))

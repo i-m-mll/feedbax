@@ -2,13 +2,13 @@ import { expect, jobTimeout, test } from './fixtures/studio';
 import { type APIRequestContext, type Page } from '@playwright/test';
 import type {
   ModelFieldResponse, StudioActivityJob, StudioJobEventHistory, StudioJobSnapshot, StudioJobSubmission,
-  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioSavedTrainRuns, StudioTrainMetricReduction,
+  StudioProjectDocument, StudioProjectSnapshot, StudioSavedTrainKey, StudioTrainMetricReduction,
 } from '../../src/generated/studioContracts';
 import { StudioTrainMetricIntervalSchema } from '../../src/generated/studioContracts';
 import { appendManagedFiles, authorLearningRateSweep, chooseSweepValue, enter, fixture, mapStep, openResultsSlot, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { runPythonProcess } from './fixtures/python';
 import { pythonSeeds } from './fixtures/seeds/registry';
-import { mappedStep, submittedFor } from './fixtures/stored';
+import { mappedStep, submittedFor, trainPlan } from './fixtures/stored';
 import { pick } from './fixtures/controls';
 import { chooseStepKind, palette, startProject } from './fixtures/studioKeyboard';
 import { metricPlot } from './fixtures/metricPlot';
@@ -44,9 +44,7 @@ async function savedPlan(request: APIRequestContext, projectPath: string) {
   const definition = await request.get(projectPath);
   expect(definition.ok(), await definition.text()).toBe(true);
   const { revision } = await definition.json() as StudioProjectSnapshot;
-  const response = await request.get(projectPath + '/train-runs', { params: { revision, window_map: 'true' } });
-  expect(response.ok(), await response.text()).toBe(true);
-  return await response.json() as StudioSavedTrainRuns;
+  return await trainPlan(request, projectPath, revision);
 }
 
 async function launchRows(page: Page, projectPath: string, keys: StudioSavedTrainKey[], settled: StudioSavedTrainKey[] = []) {

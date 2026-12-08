@@ -434,7 +434,6 @@ export interface StudioSavedTrainAttempt {
   successful_receipt: JobReceipt | null;
   continues: string | null;
   checkpoint_source: StudioTrainCheckpointSource | null;
-  stopped_checkpoint?: number | null;
 }
 
 export interface StudioSavedTrainChange {
@@ -625,6 +624,51 @@ export interface StudioPlanStructure {
   revision: string;
   rows: StudioPlanTrainRow[];
   window_map: StudioPlanMap;
+  pending?: StudioPlanStepAddress[];
+}
+
+export interface StudioPlanStepAddress {
+  variant: string;
+  step_id: string;
+}
+
+export interface StudioPlanStepCompiled {
+  project_id: string;
+  step: StudioPlanStepAddress;
+  structure: StudioPlanStructure;
+}
+
+export interface StudioPlanStepCheck {
+  variant: string;
+  step_id: string;
+  check: number;
+}
+
+export interface StudioPlanStepChecked {
+  project_id: string;
+  revision: string;
+  step: StudioPlanStepAddress;
+  check: number;
+  runs: StudioSavedTrainRuns;
+}
+
+export interface StudioPlanCheckFailed {
+  project_id: string;
+  revision: string;
+  check: number;
+  steps: StudioPlanStepAddress[];
+  code: string;
+}
+
+export interface StudioPlanStepFailure {
+  variant: string;
+  step_id: string;
+  check: number;
+  code: string;
+}
+
+export interface StudioStoppedCheckpoint {
+  at: number | null;
 }
 
 export interface StudioSeenRun {
@@ -651,6 +695,10 @@ export interface StudioSavedTrainRuns {
   rows: StudioSavedTrainRow[];
   window_map?: StudioProjectWindowMap | null;
   review?: StudioPlanReviewEntry[] | null;
+  pending?: StudioPlanStepAddress[];
+  step_checks?: StudioPlanStepCheck[];
+  failed?: StudioPlanStepFailure[];
+  started_check?: number | null;
 }
 
 export interface StudioPlanRequestAddress {
@@ -7468,7 +7516,7 @@ export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
 export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 
-export const gpuComputeSlots = 4;
+export const gpuComputeSlots = 1;
 
 export const projectWindowViews = ["runs", "model", "task", "objective", "set", "training", "scene", "results", "analysis", "figures", "document"] as const;
 
@@ -8497,7 +8545,6 @@ export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt> =
       "successful_receipt": JobReceiptSchema.nullable(),
       "continues": z.string().nullable(),
       "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
-      "stopped_checkpoint": z.number().int().safe().gt(0).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainAttempt>;
@@ -8812,9 +8859,82 @@ export const StudioPlanStructureSchema: z.ZodType<StudioPlanStructure> = z.lazy(
       "revision": z.string(),
       "rows": z.array(StudioPlanTrainRowSchema),
       "window_map": StudioPlanMapSchema,
+      "pending": z.array(StudioPlanStepAddressSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioPlanStructure>;
+
+export const StudioPlanStepAddressSchema: z.ZodType<StudioPlanStepAddress> = z.lazy(() =>
+  z
+    .object({
+      "variant": z.string(),
+      "step_id": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepAddress>;
+
+export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled> = z.lazy(() =>
+  z
+    .object({
+      "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "step": StudioPlanStepAddressSchema,
+      "structure": StudioPlanStructureSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepCompiled>;
+
+export const StudioPlanStepCheckSchema: z.ZodType<StudioPlanStepCheck> = z.lazy(() =>
+  z
+    .object({
+      "variant": z.string(),
+      "step_id": z.string(),
+      "check": z.number().int().safe().gte(1),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepCheck>;
+
+export const StudioPlanStepCheckedSchema: z.ZodType<StudioPlanStepChecked> = z.lazy(() =>
+  z
+    .object({
+      "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "revision": z.string(),
+      "step": StudioPlanStepAddressSchema,
+      "check": z.number().int().safe().gte(1),
+      "runs": StudioSavedTrainRunsSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepChecked>;
+
+export const StudioPlanCheckFailedSchema: z.ZodType<StudioPlanCheckFailed> = z.lazy(() =>
+  z
+    .object({
+      "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "revision": z.string(),
+      "check": z.number().int().safe().gte(1),
+      "steps": z.array(StudioPlanStepAddressSchema).min(1),
+      "code": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanCheckFailed>;
+
+export const StudioPlanStepFailureSchema: z.ZodType<StudioPlanStepFailure> = z.lazy(() =>
+  z
+    .object({
+      "variant": z.string(),
+      "step_id": z.string(),
+      "check": z.number().int().safe().gte(1),
+      "code": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioPlanStepFailure>;
+
+export const StudioStoppedCheckpointSchema: z.ZodType<StudioStoppedCheckpoint> = z.lazy(() =>
+  z
+    .object({
+      "at": z.number().int().safe().gt(0).nullable(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioStoppedCheckpoint>;
 
 export const StudioSeenRunSchema: z.ZodType<StudioSeenRun> = z.lazy(() =>
   z
@@ -8854,6 +8974,10 @@ export const StudioSavedTrainRunsSchema: z.ZodType<StudioSavedTrainRuns> = z.laz
       "rows": z.array(StudioSavedTrainRowSchema),
       "window_map": StudioProjectWindowMapSchema.nullable().optional(),
       "review": z.array(StudioPlanReviewEntrySchema).nullable().optional(),
+      "pending": z.array(StudioPlanStepAddressSchema).optional(),
+      "step_checks": z.array(StudioPlanStepCheckSchema).optional(),
+      "failed": z.array(StudioPlanStepFailureSchema).optional(),
+      "started_check": z.number().int().safe().nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRuns>;
@@ -18936,6 +19060,13 @@ export const contractSchemas = {
   StudioMachineQuote: StudioMachineQuoteSchema,
   StudioMachineQuoteRow: StudioMachineQuoteRowSchema,
   StudioPlanStructure: StudioPlanStructureSchema,
+  StudioPlanStepAddress: StudioPlanStepAddressSchema,
+  StudioPlanStepCompiled: StudioPlanStepCompiledSchema,
+  StudioPlanStepCheck: StudioPlanStepCheckSchema,
+  StudioPlanStepChecked: StudioPlanStepCheckedSchema,
+  StudioPlanCheckFailed: StudioPlanCheckFailedSchema,
+  StudioPlanStepFailure: StudioPlanStepFailureSchema,
+  StudioStoppedCheckpoint: StudioStoppedCheckpointSchema,
   StudioSeenRun: StudioSeenRunSchema,
   StudioLastSeen: StudioLastSeenSchema,
   StudioPlanTrainRow: StudioPlanTrainRowSchema,
@@ -19194,6 +19325,13 @@ export interface ContractTypeMap {
   StudioMachineQuote: StudioMachineQuote;
   StudioMachineQuoteRow: StudioMachineQuoteRow;
   StudioPlanStructure: StudioPlanStructure;
+  StudioPlanStepAddress: StudioPlanStepAddress;
+  StudioPlanStepCompiled: StudioPlanStepCompiled;
+  StudioPlanStepCheck: StudioPlanStepCheck;
+  StudioPlanStepChecked: StudioPlanStepChecked;
+  StudioPlanCheckFailed: StudioPlanCheckFailed;
+  StudioPlanStepFailure: StudioPlanStepFailure;
+  StudioStoppedCheckpoint: StudioStoppedCheckpoint;
   StudioSeenRun: StudioSeenRun;
   StudioLastSeen: StudioLastSeen;
   StudioPlanTrainRow: StudioPlanTrainRow;

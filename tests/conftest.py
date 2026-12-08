@@ -210,14 +210,10 @@ def subprocess_dirty_tolerance():
 
 @pytest.fixture
 def first_compile() -> Callable[[], None]:
-    """Forget the pairings earlier compiles in this process made, and return how to forget them again."""
-    from feedbax.execution.trial_resolution import PAIRS
-    from feedbax.planner.project_plan import TRAIN_PREPARATIONS
+    """Forget the work earlier compiles in this process shared, and return how to forget it again."""
+    from feedbax._recent import forget_every_recent
 
-    def forget() -> None:
-        PAIRS.clear()
-        TRAIN_PREPARATIONS.clear()
-
+    forget = forget_every_recent
     forget()
     return forget
 

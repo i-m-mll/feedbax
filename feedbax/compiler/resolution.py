@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel
 from typing import Any, Mapping
 
+import jax
 import jax.numpy as jnp
 import jax.tree as jt
 
@@ -20,6 +21,8 @@ from feedbax.component_registry.declarations import (
     MissingPrototypeInput,
     split_lowering_metadata,
 )
+from feedbax._recent import Recent
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import (
     SourcePayload,
@@ -174,6 +177,14 @@ def _prototype_signature(proto: Any) -> Any:
     )
 
 
+def _prototype_key(prototypes: Mapping[tuple[str, str], Any]) -> Any:
+    """What resolution reads of prototypes: the shapes and dtypes of array leaves, and other leaves' values."""
+    leaves, structure = jt.flatten(dict(prototypes))
+    return structure, tuple(
+        (leaf.shape, leaf.dtype) if hasattr(leaf, "shape") else (type(leaf), leaf) for leaf in leaves
+    )
+
+
 class _Completion:
     def __init__(
         self,
@@ -209,6 +220,14 @@ class _Completion:
         self.children: dict[str, _Completion] = {}
         self.acausal_payloads: dict[str, dict[str, SourcePayload]] = {}
         self.errors: dict[str, ParameterResolutionError] = {}
+        self.wires_from: dict[tuple[str, str], list[int]] = {}
+        for index, wire in enumerate(self.graph.wires):
+            self.wires_from.setdefault((wire.source_node, wire.source_port), []).append(index)
+        self.initialized_wires = [
+            (index, wire) for index, wire in enumerate(self.graph.wires) if wire.recurrent_initializer is not None
+        ]
+        self.fixed_initials: dict[int, Any] = {}
+        self.fresh_outputs: list[tuple[str, str]] = []
         for name, node in self.graph.nodes.items():
             try:
                 self.nodes[name] = (
@@ -259,6 +278,10 @@ class _Completion:
                 )
             elif isinstance(subgraph, AcausalGraphSpec) and name in self.nodes:
                 self.acausal_payloads[name] = derive_acausal_interface(subgraph).input_payloads
+        self.dirty: set[str] = set(self.nodes)
+        """Nodes whose visit may change something: those whose inputs were put, or whose subgraph changed, since their
+        last visit. A visit to any other node repeats its last visit's outcome, which reads only the node's own inputs,
+        completion and subgraph."""
 
     def fail(self, name: str, cause: Exception) -> None:
         self.errors[name] = (
@@ -288,6 +311,7 @@ class _Completion:
             if port == rule.port:
                 rule.resolve(self.completed[node].params, proto)
         self.inputs[key] = proto
+        self.dirty.add(node)
         return True
 
     def seed(self, external: Mapping[tuple[str, str], Any]) -> bool:
@@ -305,34 +329,36 @@ class _Completion:
                     changed = self.put_input(tuple(binding), proto) or changed
                 except ValueError as exc:
                     self.fail(binding[0], exc)
-        for wire in self.graph.wires:
-            initial = wire.recurrent_initializer
-            proto = None
-            if initial is not None:
-                kind = initial.get("kind")
-                if kind == "zeros":
-                    shape = initial.get("shape")
-                    reset = initial.get("reset_output") or initial.get("reset_evaluate")
-                    if shape is None and reset is not None:
-                        proto = self.outputs.get((reset["component"], reset["port"]))
-                    else:
-                        proto = array_proto_from_shape(shape, dtype=initial.get("dtype"))
-                elif kind == "constant" and "value" in initial:
-                    proto = jnp.zeros_like(
-                        jnp.asarray(initial["value"], dtype=initial.get("dtype"))
-                    )
-                elif kind == "graph-input":
-                    proto = external.get(("__graph__", initial.get("source")))
-                elif kind == "node-output":
-                    proto = self.outputs.get(
-                        (initial.get("source_node"), initial.get("source_port"))
-                    )
+        for index, wire in self.initialized_wires:
+            proto = self.initial_prototype(index, wire.recurrent_initializer, external)
             if proto is not None:
                 try:
                     changed = self.put_input((wire.target_node, wire.target_port), proto) or changed
                 except ValueError as exc:
                     self.fail(wire.target_node, exc)
         return changed
+
+    def initial_prototype(
+        self, index: int, initial: Mapping[str, Any], external: Mapping[tuple[str, str], Any],
+    ) -> Any:
+        kind = initial.get("kind")
+        if kind == "graph-input":
+            return external.get(("__graph__", initial.get("source")))
+        if kind == "node-output":
+            return self.outputs.get((initial.get("source_node"), initial.get("source_port")))
+        if kind == "zeros":
+            reset = initial.get("reset_output") or initial.get("reset_evaluate")
+            if initial.get("shape") is None and reset is not None:
+                return self.outputs.get((reset["component"], reset["port"]))
+        elif kind != "constant" or "value" not in initial:
+            return None
+        if index not in self.fixed_initials:
+            self.fixed_initials[index] = (
+                array_proto_from_shape(initial.get("shape"), dtype=initial.get("dtype"))
+                if kind == "zeros"
+                else jnp.zeros_like(jnp.asarray(initial["value"], dtype=initial.get("dtype")))
+            )
+        return self.fixed_initials[index]
 
     def dimensions(self, name: str) -> list[tuple[Any, int]] | None:
         result = []
@@ -522,6 +548,7 @@ class _Completion:
             key = (name, port)
             if key not in self.outputs:
                 self.outputs[key] = proto
+                self.fresh_outputs.append(key)
                 changed = True
             elif _prototype_signature(self.outputs[key]) != _prototype_signature(proto):
                 raise ValueError(f"Output prototype changed after completion at {name}.{port}")
@@ -530,23 +557,29 @@ class _Completion:
         return changed
 
     def advance(self, external: Mapping[tuple[str, str], Any]) -> bool:
+        """One round: seed, visit the dirty nodes in sorted order, then carry the round's new outputs along their wires
+        in wire order. Its outcome is that of visiting every node and every wire."""
         changed = self.seed(external)
-        for name in sorted(self.nodes):
+        visiting, self.dirty = self.dirty, set()
+        for name in sorted(visiting):
             if name in self.errors:
                 continue
             try:
                 changed = self.complete(name) or changed
                 if name in self.children:
                     child = self.children[name]
-                    nested_inputs = subgraph_input_prototypes(name, child.graph, self.inputs)
-                    changed = child.advance(nested_inputs) or changed
+                    if child.advance(subgraph_input_prototypes(name, child.graph, self.inputs)):
+                        self.dirty.add(name)
+                        changed = True
                 changed = self.publish(name) or changed
             except (KeyError, TypeError, ValueError) as exc:
                 self.fail(name, exc)
-        for wire in self.graph.wires:
-            proto = self.outputs.get((wire.source_node, wire.source_port))
-            if proto is not None and wire.target_node not in self.errors:
+        fresh, self.fresh_outputs = self.fresh_outputs, []
+        for index in sorted(index for key in fresh for index in self.wires_from.get(key, ())):
+            wire = self.graph.wires[index]
+            if wire.target_node not in self.errors:
                 try:
+                    proto = self.outputs[wire.source_node, wire.source_port]
                     changed = self.put_input((wire.target_node, wire.target_port), proto) or changed
                 except ValueError as exc:
                     self.fail(wire.target_node, exc)
@@ -647,6 +680,11 @@ class _Completion:
         )
 
 
+RESOLUTIONS: Recent[tuple, tuple[Any, GraphParameterResolution]] = Recent(256)
+"""Parameter resolutions of graphs, by `resolve_graph_parameters`'s inputs, the registry by identity. Each is kept with
+its registry, so that the registry's identity is not reused while the entry is kept."""
+
+
 def _token(value: str) -> str:
     return value.replace("~", "~0").replace("/", "~1")
 
@@ -659,13 +697,24 @@ def resolve_graph_parameters(
     identities_resolved: bool = False,
     allow_incomplete: bool = False,
 ) -> GraphParameterResolution:
-    """Complete each node once and infer solely from its final parameter meaning."""
+    """Complete each node once and infer solely from its final parameter meaning.
+
+    A resolution is shared by every call with the same registry, graph content, prototype shapes and dtypes, and
+    precision; it is not changed by its readers.
+    """
     registry = component_registry or ComponentRegistry()
-    graph = graph if identities_resolved else materialize_additive_channel_adapters(graph)
-    state = _Completion(graph, registry, "/graph", identities_resolved)
-    while state.advance(input_prototypes):
-        pass
-    result = state.finish()
+    key = (
+        id(registry), content_key(graph), _prototype_key(input_prototypes), identities_resolved,
+        jax.config.jax_enable_x64,
+    )
+    if (kept := RESOLUTIONS.get(key)) is None:
+        resolved = graph if identities_resolved else materialize_additive_channel_adapters(graph)
+        state = _Completion(resolved, registry, "/graph", identities_resolved)
+        while state.advance(input_prototypes):
+            pass
+        kept = registry, state.finish()
+        RESOLUTIONS.put(key, kept)
+    result = kept[1]
     if result.errors and not allow_incomplete:
         raise ParameterResolutionErrors(result.errors) from result.errors[0].cause
     return result

@@ -1,7 +1,8 @@
 import { expect, test } from './fixtures/studio';
 import { type Page } from '@playwright/test';
-import type { StudioJobSnapshot, StudioProjectSnapshot, StudioSavedTrainRuns } from '../../src/generated/studioContracts';
+import type { StudioJobSnapshot, StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
+import { trainPlan } from './fixtures/stored';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -18,9 +19,7 @@ test('freezes one measured selection of a listed Evaluate subject and leaves the
 
   async function plan() {
     const snapshot = await (await request.get(path)).json() as StudioProjectSnapshot;
-    const response = await request.get(runPath, { params: { revision: snapshot.revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return (await response.json() as StudioSavedTrainRuns).window_map!;
+    return (await trainPlan(request, path, snapshot.revision)).window_map!;
   }
   async function run(step: string, count: number) {
     await mapStep(page, step).click();

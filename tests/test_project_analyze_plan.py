@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 import pytest
 
+from feedbax._frozen_json import thaw_json
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.project_inputs import StepReference, SubsetTerms
@@ -33,6 +34,7 @@ from feedbax.contracts.request_refs import ProductRef
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
+from tests.support.documents import editing, relabel
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 
 
@@ -106,7 +108,8 @@ def _decode(plan, name):
 
 def test_saved_evaluate_elements_chain_their_products_and_record_sources():
     project = _project()
-    project.documents["velocity-analysis"].payload["operations"]["summarize"]["params"]["bounds_scale"] = 1.5
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["operations"]["summarize"]["params"]["bounds_scale"] = 1.5
     operations = _operations()
     upstream = project.model_copy(deep=True)
     upstream.steps.pop("analyze")
@@ -155,23 +158,23 @@ def test_speed_template_plans_and_labels_evaluate_conditions():
     evaluate = managed_evaluation_step("train") | {"label": "Heavy check"}
     evaluate["base"]["inline"]["trial_documents"] = {"model": {"document": "heavy-model"}}
     project.steps["baseline"] = Step.model_validate(evaluate)
-    analysis = project.documents["velocity-analysis"].payload
-    velocity = analysis["operations"]["align"]["params"]["velocity"]
-    analysis["operations"] = {
-        "speed": {
-            "label": "Speed",
-            "operation": "feedbax.trial_speed",
-            "params": {"velocity": velocity},
-            "inputs": {"states": {"input": "states"}},
-        },
-    }
-    analysis["views"] = {
-        "profile": {
-            "label": "Profile",
-            "figure": {"template": "feedbax.SpeedByTrial"},
-            "inputs": {"speed": {"element": "speed", "product": "speed"}},
-        },
-    }
+    with editing(project, "velocity-analysis") as analysis:
+        velocity = analysis["operations"]["align"]["params"]["velocity"]
+        analysis["operations"] = {
+            "speed": {
+                "label": "Speed",
+                "operation": "feedbax.trial_speed",
+                "params": {"velocity": velocity},
+                "inputs": {"states": {"input": "states"}},
+            },
+        }
+        analysis["views"] = {
+            "profile": {
+                "label": "Profile",
+                "figure": {"template": "feedbax.SpeedByTrial"},
+                "inputs": {"speed": {"element": "speed", "product": "speed"}},
+            },
+        }
     bundle = new_application_registry_bundle()
     bundle.seal()
     plan = compile_project(project, operations=bundle.operations, figure_templates=bundle.figure_templates)
@@ -202,8 +205,9 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
 
     project = _project()
     project.steps["analyze"].label = "Movement"
-    project.documents["velocity-analysis"].label = "Analysis"
-    project.documents["velocity-analysis"].payload["operations"]["align"]["label"] = "Align velocity"
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["operations"]["align"]["label"] = "Align velocity"
+    relabel(project, "velocity-analysis", "Analysis")
     project.documents["broken-document"] = BasedDocument(
         label="Broken document",
         schema=STORED_FIGURE_DOCUMENT_SCHEMA_ID, base={"document": "absent-figure"},
@@ -247,15 +251,16 @@ def fitting(catalog: dict, element: str, role: str) -> list:
 
 def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tmp_path, monkeypatch):
     project = _project()
-    analysis = project.documents["velocity-analysis"].payload
-    velocity = analysis["operations"]["align"]["params"]["velocity"]
-    analysis["views"]["profile"] = {"label": "Profile", "figure": {"template": "feedbax.SpeedByTrial"}, "inputs": {}}
-    summary = analysis["operations"]["summarize"]
-    summary["params"].pop("ddof")
-    analysis["views"]["summary"] = {
-        "label": "Summary",
-        "figure": {"template": "feedbax.VelocitySummary"}, "inputs": {},
-    }
+    with editing(project, "velocity-analysis") as analysis:
+        velocity = analysis["operations"]["align"]["params"]["velocity"]
+        analysis["views"]["profile"] = {
+            "label": "Profile", "figure": {"template": "feedbax.SpeedByTrial"}, "inputs": {},
+        }
+        analysis["operations"]["summarize"]["params"].pop("ddof")
+        analysis["views"]["summary"] = {
+            "label": "Summary",
+            "figure": {"template": "feedbax.VelocitySummary"}, "inputs": {},
+        }
     project.steps["other-analysis"] = project.steps["analyze"]
     for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
         path = tmp_path / "reach" / name
@@ -307,8 +312,8 @@ def test_analyze_authoring_returns_the_sources_and_changes_of_a_narrowed_edit(tm
 
 def test_add_figure_layer_allocates_a_key_across_based_analyses(tmp_path, monkeypatch):
     project = _project()
-    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
-    profile["figure"] = deepcopy(project.documents["velocity-figure"].payload)
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["views"]["profile"]["figure"] = thaw_json(project.documents["velocity-figure"].payload)
     layer = {
         "mark": "line", "role": "summary", "panel": "velocity",
         "encode": {"x": "state_time", "y": "mean"}, "group": ["condition"],
@@ -349,7 +354,8 @@ def test_analyze_projects_effective_styles_without_adding_them_to_the_figure(tmp
     span = {"mark": "span", "role": "summary", "panel": "velocity", "encode": {"axis": "x", "start": 0, "end": 1}}
     figure["layers"].update({"hold": span, "hidden": span | {"style": {"fill_alpha": 0}}})
     figure["color_scales"] = {"speed": {"kind": "continuous"}, "group": {"kind": "ordinal", "legend": False}}
-    project.documents["velocity-analysis"].payload["views"]["profile"]["figure"] = figure
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["views"]["profile"]["figure"] = figure
     root = tmp_path / "reach"
     for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
         path = root / name
@@ -403,10 +409,10 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
 
     project = _project()
     registry = _operations()
-    document = project.documents["velocity-analysis"].payload
-    summary = document["operations"]["summarize"]
-    ddof = summary["params"].pop("ddof")
-    summary["inputs"].clear()
+    with editing(project, "velocity-analysis") as document:
+        summary = document["operations"]["summarize"]
+        ddof = summary["params"].pop("ddof")
+        summary["inputs"].clear()
     (draft_row,) = (row for row in compile_project(project, operations=registry).rows if isinstance(row, PlannedAnalyzeRun))
     assert draft_row.inputs["states"][0].producer == RunKey("default", "baseline", "default")
     states_port = registry.resolve("feedbax.aligned_velocity").value.definition.inputs["states"]
@@ -424,14 +430,16 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
     result = review("summarize", "dataset", {"element": "align", "product": "velocity"}, draft)
     wired = preview_authored_files(project, result).documents["velocity-analysis"].payload
     assert wired["operations"]["summarize"]["inputs"] == {"dataset": {"element": "align", "product": "velocity"}}
+    summary = project.documents["velocity-analysis"].payload["operations"]["summarize"]
     assert summary["inputs"] == {}
     assert "ddof" not in summary["params"]
-    summary["inputs"]["dataset"] = {"element": "align", "product": "velocity"}
+    with editing(project, "velocity-analysis") as document:
+        document["operations"]["summarize"]["inputs"]["dataset"] = {"element": "align", "product": "velocity"}
     assert not review("summarize", "dataset", {"element": "align", "product": "velocity"})
 
-    summary["params"]["ddof"] = ddof
-    view = document["views"]["profile"]
-    view["inputs"].clear()
+    with editing(project, "velocity-analysis") as document:
+        document["operations"]["summarize"]["params"]["ddof"] = ddof
+        document["views"]["profile"]["inputs"].clear()
     draft_plan = compile_project(project, operations=registry)
     draft_row = next(row for row in draft_plan.rows if isinstance(row, PlannedAnalyzeRun))
     assert draft_row.figures["profile"].data == ("summary",)
@@ -439,7 +447,9 @@ def test_managed_wire_review_uses_plan_ports_without_writing_a_draft():
     reviewed = review("profile", "summary", {"element": "summarize", "product": "summary"})
     wired = preview_authored_files(project, reviewed).documents["velocity-analysis"].payload
     assert wired["views"]["profile"]["inputs"] == {"summary": {"element": "summarize", "product": "summary"}}
-    assert view == {"label": "Profile", "figure": {"document": "velocity-figure"}, "inputs": {}}
+    assert project.documents["velocity-analysis"].payload["views"]["profile"] == {
+        "label": "Profile", "figure": {"document": "velocity-figure"}, "inputs": {},
+    }
 
 
 def test_element_edit_and_upstream_attribution_leave_independent_requests_equal():
@@ -448,9 +458,8 @@ def test_element_edit_and_upstream_attribution_leave_independent_requests_equal(
     memo = ProjectPlanMemo()
     original = compile_project(project, operations=operations, memo=memo)
     edited = deepcopy(project)
-    edited.documents["velocity-analysis"].payload["operations"]["summarize"]["params"][
-        "bounds_scale"
-    ] = 2.0
+    with editing(edited, "velocity-analysis") as analysis:
+        analysis["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
     revised = compile_project(edited, operations=operations, memo=memo)
     assert revised == compile_project(edited, operations=operations)
     assert revised.runs == original.runs
@@ -460,7 +469,8 @@ def test_element_edit_and_upstream_attribution_leave_independent_requests_equal(
         summary: ElementChange("changed", "payload.operations.summarize.params.bounds_scale"),
         figure: ElementChange("changed", "payload.views.profile.inputs.summary", summary),
     }
-    edited.documents["velocity-figure"].payload["theme"] = "plotly_dark"
+    with editing(edited, "velocity-figure") as payload:
+        payload["theme"] = "plotly_dark"
     figure_edit = compile_project(edited, operations=operations, memo=memo)
     assert diff_analyze_elements(revised, figure_edit) == {
         align: ElementChange("unchanged"),
@@ -471,10 +481,11 @@ def test_element_edit_and_upstream_attribution_leave_independent_requests_equal(
 
 def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
     project = _project()
-    views = project.documents["velocity-analysis"].payload["views"]
-    views["second"] = deepcopy(views["profile"])
-    views["inline"] = deepcopy(views["profile"])
-    views["inline"]["figure"] = deepcopy(project.documents["velocity-figure"].payload)
+    with editing(project, "velocity-analysis") as analysis:
+        views = analysis["views"]
+        views["second"] = deepcopy(views["profile"])
+        views["inline"] = deepcopy(views["profile"])
+        views["inline"]["figure"] = thaw_json(project.documents["velocity-figure"].payload)
     project.sweep = Sweep.model_validate({"rows": {"base": {}, "dark": {}}})
     operations = _operations()
     memo = ProjectPlanMemo()
@@ -484,9 +495,10 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
     keys = {ElementKey(row, view) for row in (base, dark) for view in views}
     (request_id,) = {initial.elements[key].request_id for key in keys}
     inline = deepcopy(project)
-    inline_views = inline.documents["velocity-analysis"].payload["views"]
-    for view in inline_views.values():
-        view["figure"] = deepcopy(inline_views["inline"]["figure"])
+    with editing(inline, "velocity-analysis") as analysis:
+        inline_views = analysis["views"]
+        for view in inline_views.values():
+            view["figure"] = deepcopy(inline_views["inline"]["figure"])
     reference = compile_project(inline, operations=operations)
     assert initial.requests[request_id] == reference.requests[request_id]
     assert initial.documents == reference.documents
@@ -494,7 +506,9 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
     pinned = deepcopy(project)
     document = pinned.documents["velocity-figure"]
     raw = json.dumps(document.payload).encode()
-    document.payload = {"path": "../shared-figure.json", "sha256": sha256_bytes(raw)}
+    pinned.documents["velocity-figure"] = document.model_copy(
+        update={"payload": {"path": "../shared-figure.json", "sha256": sha256_bytes(raw)}},
+    )
     reads = []
 
     def read_external(path):
@@ -531,22 +545,26 @@ def test_named_figure_matches_inline_and_variant_edit_reaches_both_views():
 
 def test_figure_request_review_uses_keys_and_keeps_layer_order():
     project = _project()
-    layers = project.documents["velocity-figure"].payload["layers"]
-    layers["zero"] = {"mark": "rule", "role": "summary", "panel": "velocity", "encode": {"axis": "y", "at": 0}}
+    with editing(project, "velocity-figure") as figure:
+        figure["layers"]["zero"] = {
+            "mark": "rule", "role": "summary", "panel": "velocity", "encode": {"axis": "y", "at": 0},
+        }
     operations = _operations()
     before = compile_project(project, operations=operations, capture_sources=True)
     profile = ElementKey(_KEY, "profile")
     assert not before.diagnostics
 
     edited = deepcopy(project)
-    edited.documents["velocity-figure"].payload["layers"]["bounds"]["style"] = {"line_dash": "dash"}
+    with editing(edited, "velocity-figure") as figure:
+        figure["layers"]["bounds"]["style"] = {"line_dash": "dash"}
     after = compile_project(edited, operations=operations, capture_sources=True)
     change = diff_analyze_elements(before, after)[profile]
     assert change.path == "payload.views.profile.figure.layers.bounds.style.line_dash"
     assert change.after_source.path == "/layers/bounds/style/line_dash"
 
     reordered = deepcopy(project)
-    reordered.documents["velocity-figure"].payload["layers"] = dict(reversed(list(layers.items())))
+    with editing(reordered, "velocity-figure") as figure:
+        figure["layers"] = dict(reversed(list(figure["layers"].items())))
     after_order = compile_project(reordered, operations=operations, capture_sources=True)
     assert after_order.elements[profile].request_id != before.elements[profile].request_id
     assert [layer.name for layer in _decode(after_order, "profile").spec.document.layers] == ["zero", "bounds"]
@@ -556,9 +574,9 @@ def test_figure_request_review_uses_keys_and_keeps_layer_order():
 def test_installed_figure_template_shares_identity_with_its_inline_figure():
     project = _project()
     authored = project.documents["velocity-figure"]
-    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
-    saved_source = profile["figure"]
-    profile["figure"] = StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())).model_dump(
+    analysis = project.documents["velocity-analysis"]
+    saved = analysis.payload
+    inline_figure = StoredFigureDocument.from_lowered(VelocitySummary(VelocitySummarySettings())).model_dump(
         mode="json", exclude_unset=True,
     )
     bundle = new_application_registry_bundle()
@@ -570,27 +588,33 @@ def test_installed_figure_template_shares_identity_with_its_inline_figure():
             project, operations=bundle.operations, figure_templates=bundle.figure_templates, memo=memo,
         )
 
+    def figure(payload):
+        project.documents["velocity-figure"] = authored.model_copy(update={"payload": payload})
+
+    views = thaw_json(saved["views"])
+    views["profile"]["figure"] = inline_figure
+    project.documents["velocity-analysis"] = analysis.model_copy(update={"payload": saved | {"views": views}})
     inline = _decode(plan(), "profile")
-    profile["figure"] = saved_source
-    authored.payload = {"template": "feedbax.VelocitySummary"}
+    project.documents["velocity-analysis"] = analysis
+    figure({"template": "feedbax.VelocitySummary"})
     named = _decode(plan(), "profile")
     assert named.id == inline.id
     assert named.spec == inline.spec
 
-    authored.payload["settings"] = {"checkpoint_index": 0}
+    figure({"template": "feedbax.VelocitySummary", "settings": {"checkpoint_index": 0}})
     assert _decode(plan(), "profile").id == inline.id
 
-    authored.payload["settings"]["checkpoint_index"] = 1
+    figure({"template": "feedbax.VelocitySummary", "settings": {"checkpoint_index": 1}})
     changed = _decode(plan(), "profile")
     assert changed.id != inline.id
     assert changed.spec.document.layers[0].select["checkpoint"].index == 1
 
-    authored.payload["settings"]["checkpoint_index"] = -1
+    figure({"template": "feedbax.VelocitySummary", "settings": {"checkpoint_index": -1}})
     invalid = plan()
     (problem,) = invalid.diagnostics
     assert problem.document_path == "payload.settings.checkpoint_index"
 
-    authored.payload["template"] = "missing.Figure"
+    figure({"template": "missing.Figure", "settings": {"checkpoint_index": -1}})
     unresolved = plan()
     (problem,) = unresolved.diagnostics
     assert (problem.path, problem.document_path) == (
@@ -598,6 +622,9 @@ def test_installed_figure_template_shares_identity_with_its_inline_figure():
     )
     assert problem.missing_key == "missing.Figure"
     assert set(unresolved.elements) == {ElementKey(_KEY, "align"), ElementKey(_KEY, "summarize")}
+
+    with pytest.raises(TypeError, match="shared and cannot change"):
+        project.documents["velocity-figure"].payload["template"] = "feedbax.VelocitySummary"
 
 
 def test_named_figure_pin_does_not_supply_an_external_train_base():
@@ -626,20 +653,22 @@ def test_refuses_named_figure_at_its_authored_field_and_keeps_inline_sibling():
     project = _project()
     operations = _operations()
     figure = project.documents["velocity-figure"]
-    views = project.documents["velocity-analysis"].payload["views"]
-    views["inline"] = deepcopy(views["profile"])
-    views["inline"]["figure"] = deepcopy(figure.payload)
+    with editing(project, "velocity-analysis") as analysis:
+        views = analysis["views"]
+        views["inline"] = deepcopy(views["profile"])
+        views["inline"]["figure"] = thaw_json(figure.payload)
     initial = compile_project(project, operations=operations)
     assert not initial.diagnostics
-    figure.schema_id = "example.not-a-figure"
+    project.documents["velocity-figure"] = figure.model_copy(update={"schema_id": "example.not-a-figure"})
     wrong_schema = compile_project(project, operations=operations)
     (problem,) = wrong_schema.diagnostics
     assert (problem.code, problem.document, problem.document_path, problem.path) == (
         ResolutionCode.INVALID_DOCUMENT, "velocity-figure", "schema", "payload.views.profile.figure",
     )
 
-    figure.schema_id = STORED_FIGURE_DOCUMENT_SCHEMA_ID
-    figure.payload["layers"]["bounds"].setdefault("style", {})["band_alpha"] = -1
+    project.documents["velocity-figure"] = figure
+    with editing(project, "velocity-figure") as payload:
+        payload["layers"]["bounds"].setdefault("style", {})["band_alpha"] = -1
     malformed = compile_project(project, operations=operations)
     (problem,) = malformed.diagnostics
     assert (problem.code, problem.document, problem.document_path, problem.path, problem.element) == (
@@ -655,9 +684,9 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
     project = _project()
     operations = _operations()
     original = compile_project(project, operations=operations)
-    document = project.documents["velocity-analysis"].payload
-    document["operations"]["alias"] = deepcopy(document["operations"]["align"])
-    document["operations"]["summarize"]["inputs"]["dataset"]["element"] = "alias"
+    with editing(project, "velocity-analysis") as document:
+        document["operations"]["alias"] = deepcopy(document["operations"]["align"])
+        document["operations"]["summarize"]["inputs"]["dataset"]["element"] = "alias"
     changed = compile_project(project, operations=operations)
     assert changed.requests == original.requests
     assert changed.elements[ElementKey(_KEY, "alias")].request_id == _decode(original, "align").id
@@ -665,7 +694,8 @@ def test_element_aliases_share_identity_and_refusals_name_the_authored_element()
         _KEY, "alias"
     )
 
-    document["operations"]["summarize"]["params"]["ddof"] = -1
+    with editing(project, "velocity-analysis") as document:
+        document["operations"]["summarize"]["params"]["ddof"] = -1
     refused = compile_project(project, operations=operations)
     assert {(item.element, item.path, item.document) for item in refused.diagnostics} == {
         ("summarize", "payload.operations.summarize.params.ddof", "velocity-analysis"),
@@ -678,16 +708,16 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
     project = _project()
     project.steps["other"] = Step.model_validate(managed_evaluation_step("train") | {"label": "Other rollout"})
     project.steps["analyze"].inputs["states"] = [StepReference(step="baseline"), StepReference(step="other")]
-    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
-    profile["inputs"]["summary"] = {"input": "states"}
-    layers = project.documents["velocity-figure"].payload["layers"]
-    layers["bounds"] = {
-        "mark": "line", "role": "summary", "panel": "velocity", "group": ["member", "trial"],
-        "select": {"member": "baseline/default", "checkpoint": {"index": 0}},
-        "encode": {"x": "state_time", "y": {
-            "variable": "/v1/model/state/plant/effector~1position", "select": {"xy": "x"},
-        }}, "style": {"label": "{member}"},
-    }
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["views"]["profile"]["inputs"]["summary"] = {"input": "states"}
+    with editing(project, "velocity-figure") as figure:
+        figure["layers"]["bounds"] = {
+            "mark": "line", "role": "summary", "panel": "velocity", "group": ["member", "trial"],
+            "select": {"member": "baseline/default", "checkpoint": {"index": 0}},
+            "encode": {"x": "state_time", "y": {
+                "variable": "/v1/model/state/plant/effector~1position", "select": {"xy": "x"},
+            }}, "style": {"label": "{member}"},
+        }
     operations = _operations()
     plan = compile_project(project, operations=operations)
     assert not plan.diagnostics
@@ -698,7 +728,8 @@ def test_figure_plans_stacked_member_keys_and_refuses_a_display_name_at_selectio
     assert states.value_labels["member"] == {"baseline/default": "Baseline", "other/default": "Other rollout"}
     assert _decode(plan, "profile").spec.names["member"] == states.value_labels["member"]
 
-    layers["bounds"]["select"]["member"] = "Baseline"
+    with editing(project, "velocity-figure") as figure:
+        figure["layers"]["bounds"]["select"]["member"] = "Baseline"
     refused = compile_project(project, operations=operations)
     assert ElementKey(_KEY, "profile") not in refused.elements
     (problem,) = refused.diagnostics
@@ -737,22 +768,23 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
     project.steps["conditions"] = _conditions()
     project.steps["conditions"].sweep.axes["mass"].label = "Arm mass"
     project.steps["analyze"].inputs["states"] = StepReference(step="conditions")
-    profile = project.documents["velocity-analysis"].payload["views"]["profile"]
-    profile["inputs"]["summary"] = {"input": "states"}
-    figure = project.documents["velocity-figure"].payload
-    figure["color_scales"] = {"mass": {"kind": "ordinal"}}
+    with editing(project, "velocity-analysis") as analysis:
+        analysis["views"]["profile"]["inputs"]["summary"] = {"input": "states"}
     layer = {
         "mark": "line", "role": "summary", "panel": "velocity", "group": ["mass"], "select": {"mass": "heavy"},
         "encode": {"x": "mass.value", "y": "/v1/model/state/plant/effector~1position",
                    "color": {"field": "mass", "scale": "mass"}},
     }
-    figure["layers"] = {"first": layer, "second": deepcopy(layer)}
+    with editing(project, "velocity-figure") as figure:
+        figure["color_scales"] = {"mass": {"kind": "ordinal"}}
+        figure["layers"] = {"first": layer, "second": deepcopy(layer)}
     operations = _operations()
     valid = compile_project(project, operations=operations)
     assert not valid.diagnostics, valid.diagnostics
     assert ElementKey(_KEY, "profile") in valid.elements
 
-    figure["color_scales"]["mass"]["kind"] = "continuous"
+    with editing(project, "velocity-figure") as figure:
+        figure["color_scales"]["mass"]["kind"] = "continuous"
     refused = compile_project(project, operations=operations)
     assert {problem.path for problem in refused.diagnostics} == {
         f"payload.views.profile.figure.layers.{name}.encode.color.field" for name in ("first", "second")
@@ -783,10 +815,11 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
     assert statuses["/layers/first/encode/x"] == {"kind": "named", "label": "Arm mass"}
     assert statuses["/layers/first/encode/color/field"]["kind"] == "problem"
 
-    first = figure["layers"]["first"]
-    first["group"] = ["source"]
-    first["select"] = {"source": "digest"}
-    first["encode"]["x"] = "source"
+    with editing(project, "velocity-figure") as figure:
+        first = figure["layers"]["first"]
+        first["group"] = ["source"]
+        first["select"] = {"source": "digest"}
+        first["encode"]["x"] = "source"
     rejected = compile_project(project, operations=operations)
     assert {p.path.split("layers.first.", 1)[1] for p in rejected.diagnostics if "layers.first." in p.path} == {
         "group.0", "select.source", "encode.x", "encode.color.field",
@@ -796,7 +829,8 @@ def test_figure_catalog_matches_plan_for_sweeps_and_shared_color_scales(tmp_path
 def test_figure_binding_fails_closed():
     project = _project()
     operations = _operations()
-    project.documents["velocity-figure"].payload["layers"]["bounds"]["encode"]["upper"] = "unknown_upper"
+    with editing(project, "velocity-figure") as figure:
+        figure["layers"]["bounds"]["encode"]["upper"] = "unknown_upper"
     refused = compile_project(project, operations=operations)
     (problem,) = refused.diagnostics
     assert (problem.document, problem.element, problem.path) == (
@@ -831,14 +865,15 @@ def test_a_label_that_names_an_ungrouped_field_is_refused_on_the_figure():
     """Caught: Plan accepted a label naming a field the layer does not group by, and the run failed with a KeyError."""
     project = _project()
     operations = _operations()
-    bounds = project.documents["velocity-figure"].payload["layers"]["bounds"]
-    bounds["style"] = {"label": "{condition:>4} at {source}"}
+    with editing(project, "velocity-figure") as figure:
+        figure["layers"]["bounds"]["style"] = {"label": "{condition:>4} at {source}"}
     refused = compile_project(project, operations=operations)
     (problem,) = refused.diagnostics
     assert (problem.document, problem.element, problem.path) == (
         "velocity-figure", "profile", "payload.views.profile.figure.layers.bounds.style.label",
     )
-    bounds["style"] = {"label": "{condition:>4}"}
+    with editing(project, "velocity-figure") as figure:
+        figure["layers"]["bounds"]["style"] = {"label": "{condition:>4}"}
     assert not compile_project(project, operations=operations).diagnostics
 
 
@@ -994,12 +1029,12 @@ def test_diagonal_axis_clauses_widen_and_keep_their_other_matches():
 
 def test_operation_cycle_keeps_independent_elements_plannable():
     project = _project()
-    document = project.documents["velocity-analysis"].payload
-    document["operations"]["independent"] = deepcopy(document["operations"]["align"])
-    document["operations"]["align"]["inputs"]["states"] = {
-        "element": "summarize",
-        "product": "summary",
-    }
+    with editing(project, "velocity-analysis") as document:
+        document["operations"]["independent"] = deepcopy(document["operations"]["align"])
+        document["operations"]["align"]["inputs"]["states"] = {
+            "element": "summarize",
+            "product": "summary",
+        }
     plan = compile_project(project, operations=_operations())
     assert set(plan.elements) == {ElementKey(_KEY, "independent")}
     cycle = [item for item in plan.diagnostics if item.element in {"align", "summarize"}]

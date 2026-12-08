@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -20,7 +20,8 @@ import stat
 from tempfile import TemporaryDirectory
 from threading import Lock
 from types import MappingProxyType
-from typing import Literal, Protocol, TYPE_CHECKING
+from typing import Any, Literal, Protocol, TYPE_CHECKING
+from weakref import WeakSet
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
@@ -78,13 +79,16 @@ from feedbax.contracts.project_io import (
     text_project_fingerprint,
     text_project_settings_edit,
 )
+from feedbax.planner.compile_session import CompiledSteps, CompileSession, SessionClosed, StepAt
+from feedbax.planner.kept_compile import KeptCompiles, KeptProject
 from feedbax.planner.project_plan import (
-    ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, compile_project, compiler_authority, observing_plan_inputs,
-    project_variants, same_plan_inputs,
+    CompilerRegistries, ProjectPlan, ProjectPlanMemo, RunKey, _builtin_model_registry, _Compiler, _PlanWork,
+    compile_project,
+    open_compiler, project_variants, same_plan_inputs,
 )
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic, ResolutionCode
 from feedbax.plugins.declarations import declaration_package
-from feedbax.project_environment import PackageAvailability
+from feedbax.project_environment import CompileCode, PackageAvailability
 from feedbax.contracts.project_sweep import GeneratedAxis, NamedAxis, Sweep, model_field_path, model_field_target
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID, ReportDocument
 from feedbax.contracts.result_address import ANALYSIS_SCHEMA, analysis_elements, payload_elements
@@ -532,13 +536,10 @@ class SavedProjectPlans(Protocol):
     def admission_plan(self, project_id: str) -> AbstractContextManager[SettledProjectPlan]: ...
 
 
-@dataclass(frozen=True)
-class _SavedCompilation:
-    plan: SettledProjectPlan
-    observations: dict[str, dict[object, object]]
-
-
 _SAVED_PLAN_CACHE_SIZE = 4
+_PLAN_MEMOS = 8
+KEPT_COMPILE_SESSIONS = _SAVED_PLAN_CACHE_SIZE * _PLAN_MEMOS
+"""The most compile sessions a folder service keeps: a few revisions of each of its recent projects."""
 _TEXT_CACHE_SIZE = 8
 _AUTHORED_FILE_CACHE_BYTES = 64 * 1024 * 1024
 
@@ -604,13 +605,103 @@ class _AuthoredFileHistory:
                 self.size -= len(self.files.pop(key).data)
 
 
-class SavedPlanMemo(ProjectPlanMemo):
-    """Retain recent reviewed compilations and their observed inputs."""
+@dataclass(frozen=True)
+class _SavedSession:
+    session: CompileSession
+    authority: tuple[object, ...]
+    ticket: int
+
+
+type SettledStepsListener = Callable[[SettledProjectPlan, CompiledSteps], None]
+"""Told, on a session's thread, of the steps each top-level step compiled: the revision's plan once they had, and
+their Problems."""
+
+
+class CompileSessions:
+    """The compile sessions a folder service started, until it closes them; after that it starts none."""
 
     def __init__(self) -> None:
+        self._lock = Lock()
+        self._open: WeakSet[CompileSession] = WeakSet()
+        self._closed = False
+
+    def add(self, session: CompileSession) -> None:
+        """Keep ``session`` to close; raise `SessionClosed` once the sessions are closed, before it compiles."""
+        with self._lock:
+            if self._closed:
+                raise SessionClosed()
+            self._open.add(session)
+
+    def close(self) -> None:
+        """Close every session: each stops between steps, and its thread has ended when this returns."""
+        with self._lock:
+            self._closed = True
+            sessions = tuple(self._open)
+        for session in sessions:
+            session.close()
+
+
+class SavedPlanMemo(ProjectPlanMemo):
+    """The compile sessions of a project's recent revisions, most recent last.
+
+    A new session cancels the background compiles of the others and starts from the latest work, the session's or an
+    edit preview's.
+    """
+
+    def __init__(
+        self, listener: SettledStepsListener | None = None, started: CompileSessions | None = None,
+        kept: KeptProject | None = None,
+    ) -> None:
         super().__init__()
+        self.kept = kept
+        """The project's work kept on disk, which a session starts from when this process has none."""
         self.lock = Lock()
-        self.saved: OrderedDict[tuple[object, ...], _SavedCompilation] = OrderedDict()
+        self.started = CompileSessions() if started is None else started
+        """The sessions the memo starts, which closing the application closes."""
+        self.listener = listener
+        self.sessions: OrderedDict[tuple[object, ...], _SavedSession] = OrderedDict()
+
+    def _begin(self, authority: tuple[object, ...]) -> tuple[int, _PlanWork | None]:
+        ticket, work = super()._begin(authority)
+        return ticket, self._latest_work(authority) or work
+
+    def _latest_work(self, authority: tuple[object, ...]) -> _PlanWork | None:
+        """The latest session's work, when it is newer than the work an edit preview published."""
+        latest = next(reversed(self.sessions.values()), None)
+        if latest is not None and latest.authority == authority and latest.ticket > self._published:
+            return latest.session.work()
+        return None
+
+    def session(
+        self, stamp: tuple[object, ...], readers: BaseReaders,
+        start: Callable[[Callable[[], _PlanWork | None]], CompileSession], authority: tuple[object, ...],
+    ) -> CompileSession:
+        """The session for ``stamp`` while every input it read reads the same, else a new one, which starts from the
+        work of the session before it or of the latest preview."""
+        with self.lock:
+            saved = self.sessions.get(stamp)
+            if saved is not None and not saved.session.failed and (
+                (observed := saved.session.observed()) is None or same_plan_inputs(readers, observed)
+            ):
+                self.sessions.move_to_end(stamp)
+                return saved.session
+            for other in self.sessions.values():
+                other.session.cancel()
+            predecessor = next(reversed(self.sessions.values()), None)
+            if predecessor is not None and (predecessor.authority != authority or predecessor.ticket < self._published):
+                predecessor = None
+            ticket, work = ProjectPlanMemo._begin(self, authority)
+
+            def previous() -> _PlanWork | None:
+                return (predecessor.session.work() if predecessor is not None else None) or work
+
+            session = start(previous)
+            self.started.add(session)
+            self.sessions.pop(stamp, None)
+            self.sessions[stamp] = _SavedSession(session, authority, ticket)
+            if len(self.sessions) > _SAVED_PLAN_CACHE_SIZE:
+                self.sessions.popitem(last=False)
+            return session
 
 
 def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: Path) -> ProjectPlan:
@@ -619,21 +710,29 @@ def package_problems(plan: ProjectPlan, packages: PackageAvailability, folder: P
     A row that needs the package carries no detail of its own: why the package is unavailable is said once, on the
     project's Problem.
     """
+    diagnostics = package_diagnostics(plan.diagnostics, packages, folder)
+    return plan if diagnostics is plan.diagnostics else replace(plan, diagnostics=diagnostics)
+
+
+def package_diagnostics(
+    found: tuple[ProjectDiagnostic, ...], packages: PackageAvailability, folder: Path,
+) -> tuple[ProjectDiagnostic, ...]:
+    """``found`` with each unavailable package reported once, first, and the Problems that need it pointing at it."""
     reasons: dict[str, str] = {}
     diagnostics = []
-    for diagnostic in plan.diagnostics:
+    for diagnostic in found:
         package = declaration_package(diagnostic.missing_key) if diagnostic.missing_key is not None else None
         if package is not None and (reason := packages.unavailable(package, folder)) is not None:
             reasons[package] = reason
             diagnostic = replace(diagnostic, code=ResolutionCode.MISSING_PACKAGE, detail="", package=package)
         diagnostics.append(diagnostic)
     if not reasons:
-        return plan
-    return replace(plan, diagnostics=(
+        return found
+    return (
         *(ProjectDiagnostic(ResolutionCode.PACKAGE_UNAVAILABLE, "", reason, package=package)
           for package, reason in reasons.items()),
         *diagnostics,
-    ))
+    )
 
 
 def compile_saved_project(
@@ -646,55 +745,138 @@ def compile_saved_project(
     synthesis_methods: SynthesisMethodRegistry | None = None,
     packages: PackageAvailability | None = None,
     publish_models: bool = True,
+    steps: Collection[StepAt] | None = None,
 ) -> SettledProjectPlan:
     """Compile exact authored bytes and reuse them only with matching input authority.
 
-    Without ``source_runs``, the plan's definitions are left for ``RevisionPlan`` to read. With ``packages``, each
-    declaration of an unavailable package is reported once for the project. Unless ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
+    With ``steps``, the plan holds those steps and the steps they read, and may hold others already compiled; without,
+    every step. Without ``source_runs``, the plan's definitions are left for ``RevisionPlan`` to read. With
+    ``packages``, each declaration of an unavailable package is reported once for the project. Unless
+    ``publish_models``, nothing is written; a later read that reuses the compile publishes its Loaded Models.
     """
+    settle, session = _saved_session(
+        text, project_id=project_id, store=store, readers=readers, operations=operations, components=components,
+        functions=functions, python_tasks=python_tasks, figure_templates=figure_templates, memo=memo,
+        training_methods=training_methods, synthesis_methods=synthesis_methods, packages=packages,
+        publish_models=publish_models,
+    )
+    wanted = None if source_runs is None else frozenset(source_runs)
+    if session is None:
+        return settle(compile_project(
+            text.project, source_runs=wanted or (), operations=operations, components=components,
+            functions=functions, python_tasks=python_tasks, figure_templates=figure_templates,
+            training_methods=training_methods, synthesis_methods=synthesis_methods, readers=settle.readers,
+        ))
+    plan = session.plan(steps)
+    return settle(plan if wanted is None else plan.with_definitions(wanted))
+
+
+def saved_plan_progress(
+    text: TextProject, *, project_id: str, store: Path, readers: BaseReaders, memo: SavedPlanMemo,
+    **registries: Any,
+) -> PlanProgress:
+    """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
+    settle, session = _saved_session(
+        text, project_id=project_id, store=store, readers=readers, memo=memo, publish_models=False, **registries,
+    )
+    assert session is not None
+    prepared, order = session.progress()
+    return PlanProgress(settle(prepared), order, session.number)
+
+
+@dataclass(frozen=True)
+class PlanProgress:
+    """A revision's compile as it starts: the plan before any step, every step in compile order, and the session."""
+
+    prepared: SettledProjectPlan
+    order: tuple[StepAt, ...]
+    session: int
+
+
+class _Settle:
+    """Binds a plan of one saved revision to the revision."""
+
+    def __init__(
+        self, text: TextProject, project_id: str, store: Path, readers: BaseReaders,
+        packages: PackageAvailability | None,
+    ) -> None:
+        self.text = text
+        self.project_id = project_id
+        self.store = store
+        self.readers = readers
+        self.packages = packages
+        self.semantic_root = project_semantic_root(text.project)
+        self.regroup_refused = regroup_refused(text.project)
+
+    def __call__(self, plan: ProjectPlan) -> SettledProjectPlan:
+        text = self.text
+        if self.packages is not None:
+            plan = package_problems(plan, self.packages, text.root)
+        return SettledProjectPlan(
+            self.project_id, text.revision, self.semantic_root, text.configuration, self.store, plan, self.readers,
+            text.root, self.regroup_refused,
+        )
+
+    def steps(self, compiled: CompiledSteps) -> tuple[SettledProjectPlan, CompiledSteps]:
+        diagnostics = compiled.diagnostics
+        if self.packages is not None:
+            diagnostics = {
+                at: package_diagnostics(found, self.packages, self.text.root) for at, found in diagnostics.items()
+            }
+        return self(compiled.plan), replace(compiled, diagnostics=diagnostics)
+
+
+def _saved_session(
+    text: TextProject, *, project_id: str, store: Path, readers: BaseReaders,
+    operations: OperationRegistry | None = None, components: ComponentRegistry | None = None,
+    functions: FunctionRegistry | None = None, python_tasks: PythonTaskRegistry | None = None,
+    figure_templates: FigureTemplateRegistry | None = None, memo: SavedPlanMemo | None = None,
+    training_methods: TrainingMethodRegistry | None = None,
+    synthesis_methods: SynthesisMethodRegistry | None = None,
+    packages: PackageAvailability | None = None, publish_models: bool = True,
+) -> tuple[_Settle, CompileSession | None]:
+    """How to bind a plan to the revision, and the revision's compile session unless its readers read per run."""
     readers = replace(
         readers, terminal_train=terminal_train_reader(store),
         imported_model=portable_model_reader(text.root, store, components or _builtin_model_registry(), publish=publish_models),
     )
-    semantic_root = project_semantic_root(text.project)
-    wanted = None if source_runs is None else frozenset(source_runs)
+    settle = _Settle(text, project_id, store, readers, packages)
+    if readers.run is not None or readers.row is not None:
+        return settle, None
+    registries = CompilerRegistries.of(
+        text.project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
+        training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
+    )
+    authority = registries.authority(readers.stored_regions)
     stamp = (
-        project_id, text.revision, semantic_root, text.root, store,
-        compiler_authority(
-            components, operations, functions, python_tasks, training_methods, figure_templates, synthesis_methods,
-            stored_regions=readers.stored_regions,
-        ),
+        project_id, text.revision, settle.semantic_root, text.root, store, authority,
         readers.external is not None, readers.figure_external is not None,
     )
-    observed, observations = observing_plan_inputs(readers)
     memo = memo if memo is not None else SavedPlanMemo()
-    reusable = readers.run is None and readers.row is None
-    with memo.lock:
-        previous = memo.saved.get(stamp) if reusable else None
-        if previous is not None and same_plan_inputs(readers, previous.observations):
-            memo.saved.move_to_end(stamp)
-            settled = replace(previous.plan, readers=readers)
-        else:
-            plan = compile_project(
-                text.project, source_runs=() if reusable else wanted or (), memo=memo, retain_definitions=reusable,
-                operations=operations, components=components, functions=functions, python_tasks=python_tasks,
-                figure_templates=figure_templates, training_methods=training_methods, synthesis_methods=synthesis_methods,
-                readers=observed,
-            )
-            settled = SettledProjectPlan(
-                project_id, text.revision, semantic_root, text.configuration, store, plan, readers, text.root,
-                regroup_refused(text.project),
-            )
-            if reusable:
-                memo.saved[stamp] = _SavedCompilation(settled, observations)
-                memo.saved.move_to_end(stamp)
-                if len(memo.saved) > _SAVED_PLAN_CACHE_SIZE:
-                    memo.saved.popitem(last=False)
-        if reusable and wanted is not None:
-            settled = replace(settled, plan=settled.plan.with_definitions(wanted))
-    if packages is not None:
-        settled = replace(settled, plan=package_problems(settled.plan, packages, text.root))
-    return settled
+    listener = memo.listener
+    kept = memo.kept
+
+    def told(compiled: CompiledSteps) -> None:
+        assert listener is not None
+        listener(*settle.steps(compiled))
+
+    def start(previous: Callable[[], _PlanWork | None]) -> CompileSession:
+        def open() -> _Compiler:
+            work = previous()
+            if kept is not None:
+                kept.bind(text.root)
+                if work is None:
+                    work = kept.read()
+            compiler = open_compiler(text.project, readers, registries, work)
+            if kept is not None and compiler.previous is not work:
+                kept.restart()
+            return compiler
+
+        return CompileSession(
+            open, listener=told if listener is not None else None, keep=kept.keep if kept is not None else None,
+        )
+
+    return settle, memo.session(stamp, readers, start, authority)
 
 
 def _may_read_figure_pin(project: Project) -> bool:
@@ -1173,8 +1355,11 @@ class ProjectFolder:
         synthesis_methods: SynthesisMethodRegistry | None = None,
         load_examples: Callable[[], Mapping[str, ShippedExample]] = dict,
         packages: PackageAvailability | None = None,
+        compile_cache: Path | None = None,
     ) -> None:
+        """``compile_cache`` is the folder where compile work is kept for a later process; without it none is."""
         self.root = root.resolve()
+        self._kept = KeptCompiles(compile_cache, CompileCode().key) if compile_cache is not None else None
         self.packages = packages
         self._local_folder = local_folder
         self.operations = operations
@@ -1189,7 +1374,14 @@ class ProjectFolder:
             operations=operations, python_tasks=python_tasks, components=components,
         )
         self._load_examples = load_examples
-        self._plan_memos = lru_cache(maxsize=8)(lambda _project_id: SavedPlanMemo())
+        self._step_listeners: list[SettledStepsListener] = []
+        self._sessions = CompileSessions()
+        self._plan_memos = lru_cache(maxsize=_PLAN_MEMOS)(
+            lambda project_id: SavedPlanMemo(
+                self._steps_compiled, self._sessions,
+                self._kept.project(project_id) if self._kept is not None else None,
+            ),
+        )
         self._plan_memos_lock = Lock()
         self._texts: OrderedDict[tuple[Path, tuple[TextFileStamp, ...]], TextProject] = OrderedDict()
         self._names: OrderedDict[str, dict[str, StudioProjectMemberNames]] = OrderedDict()
@@ -1197,6 +1389,21 @@ class ProjectFolder:
         self._authored_files = _AuthoredFileHistory(_AUTHORED_FILE_CACHE_BYTES)
         self._known_locations: dict[str, ProjectFolderLocation] = {}
         self._known_locations_lock = Lock()
+
+    def on_steps_compiled(self, listener: SettledStepsListener) -> None:
+        """Tell ``listener`` of each step a compile session completes, on the session's thread."""
+        self._step_listeners.append(listener)
+
+    def _steps_compiled(self, settled: SettledProjectPlan, compiled: CompiledSteps) -> None:
+        for listener in self._step_listeners:
+            listener(settled, compiled)
+
+    def close(self) -> None:
+        """Close every compile session the service started, and start none after: each stops between steps, and its
+        thread has ended when this returns."""
+        self._sessions.close()
+        if self._kept is not None:
+            self._kept.flush()
 
     def plan_memo(self, project_id: str) -> SavedPlanMemo:
         """The project's one memo, whose lock makes requests that arrive together share a compile."""
@@ -1468,12 +1675,24 @@ class ProjectFolder:
 
     def read_plan(
         self, project_id: str, *, revision: str | None, source_runs: Iterable[RunKey] | None = (),
-        declaration: str | None = None, publish_models: bool = True,
+        declaration: str | None = None, publish_models: bool = True, steps: Collection[StepAt] | None = None,
     ) -> SettledProjectPlan:
-        """Compile the acknowledged folder snapshot and resolve its Store subjects."""
+        """Compile the acknowledged folder snapshot and resolve its Store subjects.
+
+        With ``steps``, wait only for those steps and the steps they read; the plan may hold others.
+        """
         location = self._folder(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=declaration)
-        return self._compile(location, text, source_runs, publish_models=publish_models)
+        return self._compile(location, text, source_runs, publish_models=publish_models, steps=steps)
+
+    def plan_progress(self, project_id: str, *, revision: str | None) -> PlanProgress:
+        """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
+        location = self._folder(project_id)
+        text = self._read_authored_snapshot(location, revision=revision, declaration=None)
+        return saved_plan_progress(
+            text, project_id=location.project_id, store=text.store_path, readers=self._base_readers(location, text),
+            memo=self.plan_memo(location.project_id), **self._registries(),
+        )
 
     def read_authored_snapshot(
         self, project_id: str, *, revision: str | None, declaration: str | None = None,
@@ -1492,17 +1711,22 @@ class ProjectFolder:
 
     def _compile(
         self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] | None = (),
-        *, publish_models: bool = True,
+        *, publish_models: bool = True, steps: Collection[StepAt] | None = None,
     ) -> SettledProjectPlan:
         project_id = location.project_id
         return compile_saved_project(
             text, project_id=project_id, store=text.store_path, readers=self._base_readers(location, text),
-            source_runs=source_runs, memo=self.plan_memo(project_id),
-            operations=self.operations, components=self.components, functions=self.functions,
-            python_tasks=self.python_tasks, figure_templates=self.figure_templates, training_methods=self.training_methods,
-            synthesis_methods=self.synthesis_methods, packages=self.packages,
-            publish_models=publish_models,
+            source_runs=source_runs, memo=self.plan_memo(project_id), publish_models=publish_models, steps=steps,
+            **self._registries(),
         )
+
+    def _registries(self) -> dict[str, Any]:
+        return {
+            "operations": self.operations, "components": self.components, "functions": self.functions,
+            "python_tasks": self.python_tasks, "figure_templates": self.figure_templates,
+            "training_methods": self.training_methods, "synthesis_methods": self.synthesis_methods,
+            "packages": self.packages,
+        }
 
     def _base_readers(self, location: ProjectFolderLocation, text: TextProject) -> BaseReaders:
         if not _may_read_figure_pin(text.project):
@@ -2235,5 +2459,4 @@ class RevisionPlan:
 
     def read(self, source_runs: Iterable[RunKey] = ()) -> SettledProjectPlan:
         settled = self._settled
-        with self.folders.plan_memo(settled.project_id).lock:  # Reading definitions adds to the compile they came from.
-            return replace(settled, plan=settled.plan.with_definitions(source_runs))
+        return replace(settled, plan=settled.plan.with_definitions(source_runs))

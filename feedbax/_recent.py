@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from threading import Lock
+from weakref import WeakSet
 
 
 class Recent[K, V]:
@@ -14,6 +15,7 @@ class Recent[K, V]:
         self._values: OrderedDict[K, V] = OrderedDict()
         self._size = size
         self._lock = Lock()
+        _EVERY.add(self)
 
     def get(self, key: K) -> V | None:
         with self._lock:
@@ -32,3 +34,12 @@ class Recent[K, V]:
     def clear(self) -> None:
         with self._lock:
             self._values.clear()
+
+
+_EVERY: WeakSet[Recent] = WeakSet()
+
+
+def forget_every_recent() -> None:
+    """Clear every `Recent` in the process, as a new process starts."""
+    for recent in tuple(_EVERY):
+        recent.clear()

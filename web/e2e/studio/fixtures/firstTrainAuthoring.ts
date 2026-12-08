@@ -1,7 +1,7 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import {
   firstTrainTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StudioProjectSnapshot,
-  type StudioSavedTrainRuns, type StudioTrialAuthoring,
+  type StudioTrialAuthoring,
 } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { pick } from './controls';
@@ -9,7 +9,7 @@ import { activate, activateMenuItem, number, palette, post, readSaved, startProj
 import { keyLabelled } from './members';
 import { stateLinkKey, trialView } from './trialFields';
 import { modelField, trainSettings } from './serviceViews';
-import { documentKeys, documentPayload, payloadOf, stepKeys, storedDocument, trainField } from './stored';
+import { documentKeys, documentPayload, payloadOf, stepKeys, storedDocument, trainField, trainPlan } from './stored';
 
 /** The Task document a first Train creates: simple reaches, named by its label. */
 const taskDocument = 'simple-reaches';
@@ -22,12 +22,9 @@ export async function authorFirstTrain(
   expect(stepKeys(snapshot)).toEqual([]);
   expect(documentKeys(snapshot)).toEqual([]);
   const projectPath = '/api/projects/' + snapshot.project_id;
-  const runsPath = projectPath + '/train-runs';
   const savedProject = () => readSaved(request, projectPath);
   const plan = async (revision: string) => {
-    const response = await request.get(runsPath, { params: { revision, window_map: 'true' } });
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioSavedTrainRuns;
+    return await trainPlan(request, projectPath, revision);
   };
   /** Enters `value` in `target` and waits until `shown`, a read of the Service, gives it. */
   const setNumber = async (target: Locator, value: number, shown: () => Promise<unknown>) => {

@@ -678,7 +678,10 @@ def test_disabled_channel_roundtrip_preserves_authored_noise(noise_model: str) -
     if noise_model == "none":
         assert jnp.array_equal(enabled, signal["input"])
     else:
-        spec.nodes["field"].params["add_noise"] = True
+        field = spec.nodes["field"]
+        spec = spec.model_copy(update={"nodes": spec.nodes | {
+            "field": field.model_copy(update={"params": field.params | {"add_noise": True}}),
+        }})
         authored_enabled = spec_to_graph(spec, component_registry=registry, input_prototypes=proto)
         assert not jnp.array_equal(enabled, signal["input"])
         assert jnp.array_equal(enabled, rollout(authored_enabled))

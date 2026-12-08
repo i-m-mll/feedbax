@@ -1,9 +1,10 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import type { StudioProjectSnapshot, StudioSavedTrainRuns, StudioSavedTrainRunRequest } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot, StudioSavedTrainRunRequest } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { pythonSeeds } from './fixtures/seeds/registry';
 import { chooseStepKind } from './fixtures/studioKeyboard';
+import { trainPlan } from './fixtures/stored';
 
 const primary = (page: Page) => page.locator('[data-studio-focus-region="primary"]');
 const runs = (page: Page) => primary(page).getByRole('table', { name: 'Runs', exact: true });
@@ -16,9 +17,7 @@ async function select(page: Page, step: string) {
 
 async function savedPlan(request: APIRequestContext, projectPath: string) {
   const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
-  const response = await request.get(projectPath + '/train-runs', { params: { revision, window_map: 'true' } });
-  expect(response.ok(), await response.text()).toBe(true);
-  return await response.json() as StudioSavedTrainRuns;
+  return await trainPlan(request, projectPath, revision);
 }
 
 // Catches a rule field that offers no metric before the producer has run, an unknown metric saved without its Problem,

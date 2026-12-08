@@ -73,9 +73,11 @@ def test_planar_graph_executes_three_authored_hinges_and_rejects_spatial_forces(
     interior = planar_chain_graph(
         sample_preset(default_3link_bounds(), key), ChainConfig(), SimConfig(),
     )
-    interior.nodes["excitation"].params.update(
+    payload = interior.model_dump(mode="json")
+    payload["nodes"]["excitation"]["params"].update(
         port_name="control", source_kind="actuator_control", size=3,
     )
+    interior = type(interior).model_validate(payload)
     graph = compile_graph(_document(interior), ComponentRegistry()).graph
     node = graph.nodes["physics"]
     initial = graph.init_state(key=key)
@@ -88,9 +90,9 @@ def test_planar_graph_executes_three_authored_hinges_and_rejects_spatial_forces(
             jnp.ones(3), node.state_view(state).plant.skeleton,
         )
 
-    interior.nodes["joint0"].params.update(limit_min=-1.0, limit_max=1.0)
+    payload["nodes"]["joint0"]["params"].update(limit_min=-1.0, limit_max=1.0)
     with pytest.raises(GraphCompilationError, match="zero compiled constraint rows"):
-        compile_graph(_document(interior), ComponentRegistry())
+        compile_graph(_document(type(interior).model_validate(payload)), ComponentRegistry())
 
 
 def test_spatial_native_wrench_and_checkpoint_match_continuation(tmp_path):
@@ -373,10 +375,11 @@ def test_planar_fixed_guides_and_multijoint_shortening_force(planar_fixed_muscle
     whole_chain = next(i for i, path in enumerate(node.descriptor.paths) if path.name == "whole_chain")
     assert (np.abs(geometry.jacobian[whole_chain]) > 0.01).sum() == 3
 
-    invalid = interior.model_copy(deep=True)
-    invalid.nodes["elbow_flexor"].params["path_points"] = [
+    payload = interior.model_dump(mode="json")
+    payload["nodes"]["elbow_flexor"]["params"]["path_points"] = [
         {"frame": "link0.proximal"}, {"frame": "link0.distal", "offset": [-lengths[0], 0]},
     ]
+    invalid = type(interior).model_validate(payload)
     with pytest.raises(GraphCompilationError, match="zero-length fixed segment"):
         compile_graph(_document(invalid), ComponentRegistry())
 
@@ -388,8 +391,10 @@ def spatial_fixed_muscle_path(tmp_path):
     asset = provider.get_object(interior.mujoco_asset.asset.lower()).replace(
         b"<worldbody>", b'<worldbody><site name="origin" pos=".12 -.11 .44"/>',
     )
-    interior.mujoco_asset.asset = PortableContentObjectRef.from_ref(provider.store_object(asset))
-    payload = interior.model_dump()
+    payload = interior.model_dump(mode="json")
+    payload["mujoco_asset"]["asset"] = PortableContentObjectRef.from_ref(
+        provider.store_object(asset),
+    ).model_dump(mode="json")
     payload["mujoco_asset"]["sites"] = {
         "guide": {"body": "world", "position": [-0.18, 0.16, 0.10]},
         "insertion": {"body": "tool", "position": [0.11, 0.09, 0.24]},
@@ -524,15 +529,16 @@ def test_exterior_sphere_and_cylinder_wraps_match_native_and_tangency():
             np.testing.assert_allclose(derivative(jnp.asarray(q)), radius, atol=2e-10)
             np.testing.assert_allclose(geometry.jacobian, radius, atol=2e-10)
 
-    external = interior.model_copy(deep=True)
-    external.nodes["drive"].params.update(source_kind="muscle_excitation_vector", size=2)
+    payload = interior.model_dump(mode="json")
+    payload["nodes"]["drive"]["params"].update(source_kind="muscle_excitation_vector", size=2)
     gains = np.array([2.0, 3.0])
     activation_time = 0.015
     for name, gain in zip(("cylinder", "sphere"), gains, strict=True):
-        external.nodes[name].params.update(
+        payload["nodes"][name]["params"].update(
             law="feedbax.ReluMuscle",
             law_parameters={"max_isometric_force": float(gain), "tau_activation": activation_time},
         )
+    external = type(interior).model_validate(payload)
     coupled = compile_graph(_document(external), ComponentRegistry()).graph
     physics = coupled.nodes["physics"]
 
@@ -552,8 +558,9 @@ def test_exterior_sphere_and_cylinder_wraps_match_native_and_tangency():
     expected_sensitivity = -radius * gains * interior.solver.dt**2 / (mass[0, 0] * activation_time)
     np.testing.assert_allclose(sensitivity, expected_sensitivity, atol=2e-10)
 
-    inside = interior.model_copy(deep=True)
-    inside.nodes["side"].params["offset"] = [0.01, 0]
+    payload = interior.model_dump(mode="json")
+    payload["nodes"]["side"]["params"]["offset"] = [0.01, 0]
+    inside = type(interior).model_validate(payload)
     forward_graph = compile_graph(_document(inside), ComponentRegistry()).graph
     assert not forward_graph.nodes["physics"].supports_reverse_mode
 
