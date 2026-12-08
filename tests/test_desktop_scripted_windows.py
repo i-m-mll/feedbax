@@ -27,13 +27,13 @@ from tests.support.host import wait_until
 from tests.support.uvicorn_thread import serving
 
 HOLDER = """
-import sys, time
+import sys
 from pathlib import Path
 from feedbax.desktop.control import held_ticket
 
 with held_ticket(Path(sys.argv[1]), {"activity": True}, client="holder.py", timeout=60) as state:
     print(state["state"], flush=True)
-    time.sleep(float(sys.argv[2]))
+    sys.stdin.read()
 """
 
 
@@ -91,7 +91,7 @@ def test_a_killed_scripts_window_stops_deferring_the_stop(tmp_path):
     windows = ScriptedWindows()
     transport, server = _service(Runtime(), windows)
     with _served(transport) as control, subprocess.Popen(
-        [sys.executable, "-c", HOLDER, str(control), str(HANG_SECONDS)], stdout=subprocess.PIPE, text=True,
+        [sys.executable, "-c", HOLDER, str(control)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     ) as holder:
         try:
             assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
