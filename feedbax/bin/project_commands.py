@@ -49,9 +49,6 @@ PROJECT_COMMANDS = {
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
     "store": ProjectCommand("store", "Inspect the project Store or transfer a local receipt packet."),
-    "accept": ProjectCommand(
-        "accept", "Accept selected saved results whose code changed, through the running Studio's project backend.",
-    ),
 }
 
 

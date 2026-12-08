@@ -1,4 +1,4 @@
-"""`feedbax accept` accepts code-changed results as a client of the running Studio, as a window's Accept does."""
+"""`scripts/accept.py` accepts code-changed results as a client of the running Studio, as a window's Accept does."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from feedbax.application.project_writer import dump_text_project
-from feedbax.cli import main
 from feedbax.contracts.jobs import StudioSavedTrainResult
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.code_validity import SourceDifference, SourcePath
@@ -19,6 +18,7 @@ from feedbax.contracts.receipt_validity import (
 from feedbax.desktop.release import AppPaths
 from feedbax.jobs import PlanJobAttempts
 from feedbax.web.app import create_app
+from scripts.accept import main
 from tests.support.desktop_service import desktop_service
 from tests.support.managed_train_fixture import managed_train_project
 
@@ -37,7 +37,7 @@ def _stale(request_id: str, reasons: list[dict]) -> StudioSavedTrainResult:
 def _call(*args: str) -> tuple[int, str, str]:
     out, err = StringIO(), StringIO()
     with redirect_stdout(out), redirect_stderr(err):
-        code = main(["accept", *args])
+        code = main(list(args))
     return code, out.getvalue(), err.getvalue()
 
 

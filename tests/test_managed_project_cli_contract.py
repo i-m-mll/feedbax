@@ -272,7 +272,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "accept"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store"}
 
     def call(args, expected_exit, response=None):
         assert main(args) == expected_exit

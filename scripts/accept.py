@@ -1,12 +1,15 @@
 """Accept saved results that are out of date only because code changed, through the project's running backend.
 
 A client of Studio, as a window is: it asks the Service for the project's backend and makes the calls a window makes.
+It lives outside the `feedbax` package so that it does not change the source the installed Studio matches projects
+against. Run it from a Feedbax checkout: `uv run python scripts/accept.py <project> <selector>... --reason <text>`.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+import sys
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +18,7 @@ from urllib.parse import quote
 
 from pydantic import JsonValue
 
-from feedbax.bin.project_commands import CommandOutput
+from feedbax.bin.project_commands import CommandOutput, ProjectArgumentParser, UsageError
 from feedbax.contracts.base import StrictModel
 
 CLIENT = "cli"
@@ -43,6 +46,7 @@ class AcceptanceReport(StrictModel):
 
 
 def configure_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="Write the report as JSON.")
     parser.add_argument("project_dir", type=Path, help="Project declaration file or directory.")
     parser.add_argument("runs", nargs="+", metavar="step[@row][:axis=value,...]")
     parser.add_argument("--reason", help="Why the code differences leave the results valid (required to accept).")
@@ -288,3 +292,22 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
         item.disposition == "refused" or (item.disposition == "accepted" and item.state != "current")
         for item in report.items
     ))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = ProjectArgumentParser(
+        prog="scripts/accept.py", description=__doc__.splitlines()[0], exit_on_error=False, allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    configure_parser(parser)
+    try:
+        args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    except (argparse.ArgumentError, UsageError) as error:
+        parser.print_usage(sys.stderr)
+        print(f"{parser.prog}: error: {error}", file=sys.stderr)
+        return 2
+    return run(args, CommandOutput("accept", json=args.json))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
