@@ -40,6 +40,7 @@ from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
+from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, shared_rows
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
@@ -660,7 +661,7 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
                 assert "step_checks" not in runs and len(runs["pending"]) == len(steps) + 2
                 release()
                 while runs.get("pending"):
-                    assert checked.wait(60)
+                    assert checked.wait(HANG_SECONDS)
                     checked.clear()
                     for event in events():
                         if event.__class__.__name__ == "StudioPlanStepChecked":
