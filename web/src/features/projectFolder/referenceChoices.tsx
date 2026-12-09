@@ -1,5 +1,6 @@
 import { studioStep } from '@/components/activity/studioVocabulary';
 import { studioLabel } from '@/help/StudioName';
+import { stepName } from '@/components/pipeline/mapGroups';
 import type { ReferenceChoice, ReferenceGroup } from '@/components/values/ReferenceField';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { viewGlyphs } from '@/features/projectWindow/ProjectWindow';
@@ -29,9 +30,9 @@ export function documentChoice(documents: ShownDocuments, kind: DocumentKind, do
   return { id: documentChoiceId(document), label: labelOf(documents, document), glyph: <Glyph /> };
 }
 
-export function stepChoice(step: Pick<PlanStepView, 'id' | 'label' | 'kind'>): ReferenceChoice {
+export function stepChoice(step: Pick<PlanStepView, 'id' | 'label' | 'kind' | 'group'>): ReferenceChoice {
   const { Icon } = studioStep(step.kind);
-  return { id: stepChoiceId(step.id), label: step.label, glyph: <Icon />, pick: { kind: 'step', step: step.id } };
+  return { id: stepChoiceId(step.id), label: stepName(step), glyph: <Icon />, pick: { kind: 'step', step: step.id } };
 }
 
 type Project = Parameters<typeof documentsOfRole>[0];

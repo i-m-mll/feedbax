@@ -85,7 +85,7 @@ import {
   type MapPlacementInput,
 } from './pipelineMapPlacement';
 import { placePipelineMap } from './pipelineMapWorker';
-import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, type GroupPath, type MapGroup, type MapScene } from './mapGroups';
+import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, stepName, type GroupPath, type MapGroup, type MapScene } from './mapGroups';
 import { CollapsedGroupCard, groupStep, MapGroupFrame } from './MapGroupCards';
 import { mapInputRowId, mapInputRows } from './mapInputRows';
 import { distinguishingLabels } from '@/features/pipeline/stepOrder';
@@ -1165,8 +1165,9 @@ export function StudioPipelineMap({
   function insertAt(target: EventTarget) {
     const card = target instanceof Element ? target.closest<HTMLElement>('[data-map-step]') : null;
     const stepId = card?.dataset.mapStep;
+    const source = stepId ? plan.steps.find(({ id }) => id === stepId) : undefined;
     const command = stepId ? newStepCommand?.({ stepId, selection: stepRunSelection(state.selection, stepId) },
-      plan.steps.find(({ id }) => id === stepId)?.label) : firstStep;
+      source && stepName(source)) : firstStep;
     command?.run();
   }
   const drawDrawer = drawerOpen && mode === 'map';
@@ -1265,8 +1266,8 @@ export function StudioPipelineMap({
                 boxed={choosing?.step === step.id ? choosing.runs : undefined}
                 pickRuns={choosing?.step === step.id ? choosing.toggle : undefined}
                 onPresentationChange={onPresentationChange}
-                newStep={newStepCommand?.({ stepId: step.id, selection: stepRunSelection(state.selection, step.id) }, step.label)}
-                menuCommands={cardMenuCommands?.(step.id, step.label)}
+                newStep={newStepCommand?.({ stepId: step.id, selection: stepRunSelection(state.selection, step.id) }, stepName(step))}
+                menuCommands={cardMenuCommands?.(step.id, stepName(step))}
                 cardMenu={cardMenu?.stepId === step.id ? cardMenu : undefined}
                 onProblems={problemSteps?.has(step.id) ? onProblems : undefined}
                 runMenu={runMenu}

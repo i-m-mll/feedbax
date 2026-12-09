@@ -1,4 +1,5 @@
 import type { PlanStepView } from '@/features/pipeline/planView';
+import { stepName } from '@/components/pipeline/mapGroups';
 import type { ProjectEditController } from '../projectEditController';
 import { UseSetItems, type SetAuthoring } from '../setAuthoring';
 import type { TaskSetUses } from './TaskSets';
@@ -21,7 +22,7 @@ export function taskSetUses({ sets, editor, step, setName, open, someRuns }: {
       open,
       toSweep: (axis) => sets.toSweep(id, axis),
       remove: sets.removeField(id),
-      every: someRuns ? step.label : undefined,
+      every: someRuns ? stepName(step) : undefined,
       add: trials ? <UseSetItems editor={editor} step={id} choose={(set) => sets.useInTrials(id, set)} create={() => sets.newTrialSet(id, open)} /> : undefined,
     },
   };

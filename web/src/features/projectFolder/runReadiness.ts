@@ -1,4 +1,5 @@
 import { studioFormat, studioReason, studioRunReason, studioRunStatus } from '@/components/activity/studioVocabulary';
+import { stepName } from '@/components/pipeline/mapGroups';
 import type { PlanRunView, PlanStepView, PlanView, RunAddress } from '@/features/pipeline/planView';
 
 /** A run Run brings up to date: one of its targets, or a run upstream of one. */
@@ -96,9 +97,9 @@ export function runReadiness({ planned, rented, quoted, unreadyMachine, machineL
     if (unreadyMachine !== undefined) return { kind: 'machine', machine: unreadyMachine };
     if (start.length) return undefined;
     const first = leftOut[0];
-    if (first?.run.onRun === 'cannot') return { kind: 'cannot', run: first.run, step: first.target ? undefined : first.step.label };
+    if (first?.run.onRun === 'cannot') return { kind: 'cannot', run: first.run, step: first.target ? undefined : stepName(first.step) };
     const live = first?.run.liveTarget;
-    if (first) return { kind: 'elsewhere', step: first.step.label, machine: live === undefined ? undefined : machineLabel(live) };
+    if (first) return { kind: 'elsewhere', step: stepName(first.step), machine: live === undefined ? undefined : machineLabel(live) };
     return { kind: 'settled', run: planned.find(({ run, target }) => target && run.onRun === 'live')?.run };
   }
 }

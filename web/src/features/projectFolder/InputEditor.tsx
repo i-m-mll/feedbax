@@ -1,4 +1,5 @@
 import { Plus, X } from 'lucide-react';
+import { stepName } from '@/components/pipeline/mapGroups';
 import { useId, useState, type ReactNode } from 'react';
 import { studioAccessibleName, studioFormat, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { Button, IconButton } from '@/components/ui/Button';
@@ -95,7 +96,7 @@ function BlockedMark({ blockedBy, steps, onReveal }: {
     if (!row) throw new Error(`The plan has no run ${savedRunId(first)} of ${first.step}.`);
     return row.label;
   };
-  const label = blockedBy.length === 1 ? studioFormat('stepRun', { step: source.label, run: run() }) : source.label;
+  const label = blockedBy.length === 1 ? studioFormat('stepRun', { step: stepName(source), run: run() }) : stepName(source);
   return <span className="inline-flex shrink-0 items-center gap-1.5">
     <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />
     {onReveal ? <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
