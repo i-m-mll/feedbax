@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -77,13 +77,12 @@ def observe_differences(
             unsettled = recorded.path in indeterminate_files
             indeterminate_files.discard(recorded.path)
             if current_digest != recorded.sha256 or unsettled:
-                files.append(FileDifference(
-                    path=recorded.path, before=recorded.sha256, after=current_digest,
-                    status="indeterminate" if unsettled else "changed",
-                ))
-        files.extend(FileDifference(
-            path=path, before=None, after=_file_digest(catalog, path), status="indeterminate",
-        ) for path in indeterminate_files)
+                _file_read(
+                    recorded.path, recorded.sha256, current_digest, "indeterminate" if unsettled else "changed",
+                    code=code, files=files,
+                )
+        for path in indeterminate_files:
+            _file_read(path, None, _file_digest(catalog, path), "indeterminate", code=code, files=files)
         versions.extend(
             EnvironmentDifference(distribution=name, before=version, after=environment.get(name))
             for name, version in trace.environment.items()
@@ -93,6 +92,17 @@ def observe_differences(
         code=_canonical_order(code), outside_computation=_canonical_order(outside_computation),
         environment=_canonical_order(versions),
     ), _canonical_order(files)
+
+
+def _file_read(
+    path: SourcePath, before: str | None, after: str | None, status: Literal["changed", "indeterminate"], *,
+    code: list, files: list,
+) -> None:
+    """A file inside Feedbax is part of the Feedbax version, so its change is a code notice; any other is evidence."""
+    if path.scope == "feedbax":
+        code.append(SourceDifference(path=path, before=before, after=after, status=status))
+    else:
+        files.append(FileDifference(path=path, before=before, after=after, status=status))
 
 
 def _file_digest(catalog: SourceCatalog, path: SourcePath) -> str | None:

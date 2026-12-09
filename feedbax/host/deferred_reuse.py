@@ -22,6 +22,7 @@ from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
+from feedbax.validity.admission import validity_reason
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.project_admission import (
     ProjectValidity, current_input_differences, is_quick, receipt_traces, reuse_disposition,
@@ -40,7 +41,7 @@ CREATE TABLE IF NOT EXISTS deferred_reuses (
     job TEXT PRIMARY KEY REFERENCES jobs(id),
     attempt TEXT NOT NULL REFERENCES jobs(id),
     receipt TEXT NOT NULL,
-    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite')),
+    policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed_train')),
     quick_seconds REAL NOT NULL CHECK (quick_seconds >= 0),
     projection TEXT REFERENCES deferred_projections(id)
 );
@@ -48,6 +49,18 @@ CREATE INDEX IF NOT EXISTS reuse_projection ON deferred_reuses(projection);
 """
 
 _RESERVATION = TypeAdapter(DeferredReuse)
+
+
+def upgrade_deferred_reuses(db: sqlite3.Connection) -> None:
+    """Rebuild a reservation table whose policy check predates a policy, keeping its reservations."""
+    (table,) = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='deferred_reuses'").fetchone()
+    if "'unconfirmed_train'" in table:
+        return
+    db.executescript(
+        "BEGIN; ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before; DROP INDEX reuse_projection;"
+        + DEFERRED_REUSE_SCHEMA
+        + "INSERT INTO deferred_reuses SELECT * FROM deferred_reuses_before; DROP TABLE deferred_reuses_before; COMMIT;"
+    )
 _UNAVAILABLE = (KeyError, OSError, TypeError, ValueError)
 
 
@@ -174,7 +187,7 @@ class DeferredAdmissions:
         try:
             published = self._published(row, pending, view)
         except _UNAVAILABLE:
-            self._execute_or_block(row, pending, quick=pending["policy"] != "automatic")
+            self._execute_or_block(row, pending, "its result cannot be read", quick=pending["policy"] != "automatic")
             return
         threshold = timedelta(seconds=pending["quick_seconds"])
 
@@ -192,13 +205,16 @@ class DeferredAdmissions:
             self._block(row, "dependency_corrupt", str(error))
             return
         if not equal:
-            self._execute_or_block(row, pending, quick=pending["policy"] != "automatic" or quick())
+            self._execute_or_block(
+                row, pending, "an input it reads changed", quick=pending["policy"] != "automatic" or quick(),
+            )
             return
         projection_json = self.db.execute(
             "SELECT observation FROM deferred_projections WHERE id=?", (pending["projection"],),
         ).fetchone()
         assert projection_json is not None
         root = Path(launch["project_root"])
+        stale = "its result is out of date"
         try:
             projection = AdmissionProjection.model_validate_json(projection_json[0])
             traces = receipt_traces(view, published.receipt)
@@ -206,6 +222,7 @@ class DeferredAdmissions:
                 observer = ProjectValidity(root, projection, quick_duration=threshold)
                 validity = observer.inspect(view, published, origins=origins)
                 disposition = reuse_disposition(validity, pending["policy"], quick=quick)
+                stale = validity_reason(validity) or stale
             else:
                 disposition = "unavailable"
         except _UNAVAILABLE:
@@ -226,8 +243,12 @@ class DeferredAdmissions:
                 self.execute(row)
             case "explicit_run":
                 self._block(row, "explicit_run_required", "This request requires explicit Run.")
+            case "unconfirmed_train":
+                self._block_unconfirmed(row, stale)
             case "unavailable":
-                self._execute_or_block(row, pending, quick=pending["policy"] != "automatic" or quick())
+                self._execute_or_block(
+                    row, pending, "the installed plugins changed", quick=pending["policy"] != "automatic" or quick(),
+                )
 
     def _input_authority(
         self, row: sqlite3.Row, launch: dict, view: SuccessView,
@@ -276,11 +297,17 @@ class DeferredAdmissions:
             view, published.receipt, origins=origins, authenticate_origins=True,
         )
 
-    def _execute_or_block(self, row: sqlite3.Row, pending: sqlite3.Row, *, quick: bool) -> None:
-        if pending["policy"] == "automatic" and not quick:
+    def _execute_or_block(self, row: sqlite3.Row, pending: sqlite3.Row, reason: str, *, quick: bool) -> None:
+        if pending["policy"] == "unconfirmed_train":
+            self._block_unconfirmed(row, reason)
+        elif pending["policy"] == "automatic" and not quick:
             self._block(row, "explicit_run_required", "This request requires explicit Run.")
         else:
             self.execute(row)
+
+    def _block_unconfirmed(self, row: sqlite3.Row, reason: str) -> None:
+        label = json.loads(row["data"]).get("label") or row["request"]
+        self._block(row, "trains_unconfirmed", f"{label} was not confirmed to start: {reason}.")
 
     def _block(self, row: sqlite3.Row, code: str, message: str) -> None:
         self.store.finished(row, {"outcome": "blocked", "error": {"code": code, "message": message}})

@@ -213,9 +213,9 @@ def run_saved_train(
 
     def admit() -> StudioJobSubmission:
         reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
+        ran = [RunKey(key.variant, key.step, key.row) for key in body.run_keys]
         return admit_run_selection(
-            reviewed, [RunKey(key.variant, key.step, key.row) for key in body.run_keys], folders, _jobs(request),
-            token=body.token, start_trains={RunKey(key.variant, key.step, key.row) for key in body.start_trains},
+            reviewed, ran, folders, _jobs(request), token=body.token, named=ran, start_trains={RunKey(key.variant, key.step, key.row) for key in body.start_trains},
             until=body.until,
         )
 

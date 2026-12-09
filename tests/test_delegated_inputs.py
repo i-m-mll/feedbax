@@ -51,7 +51,7 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
     (campaign,) = [run for run in reviewed.plan.runs if run.key.step == "campaign"]
 
-    assert command_on(host, projects, "run", projects / "budgets")[0] == 0
+    assert command_on(host, projects, "run", projects / "budgets", "--start-trains")[0] == 0
     local = wait_until(lambda: (
         jobs if (jobs := host.jobs(project=reviewed.project_id)) and all(job["outcome"] for job in jobs) else None
     ))

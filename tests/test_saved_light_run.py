@@ -426,7 +426,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     (edge,) = read.window_map().edges
     assert edge.from_key.step == train.step and edge.to_key.step == evaluate.step
     assert edge.settled
-    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint")).items
+    (item,) = admit_run_selection(read, (evaluate,), folders, jobs, token=token("exact-checkpoint"), named=(evaluate,)).items
     assert item.run_key == plan_attempt_key(evaluate)
     assert item.disposition == "admitted"
     evaluated = wait_until(lambda: (
@@ -718,8 +718,8 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
             return result
 
         monkeypatch.setattr(host, "admit", admit_after_live_binding)
-        submitted = admit_run_selection(read, (run(target), run("independent")), folders, jobs,
-                                        token=token(edge), start_trains=(run("train"),))
+        ran = (run(target), run("independent"))
+        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, start_trains=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
 

@@ -5,6 +5,7 @@ import pytest
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.receipt_validity import FileDifference, ReceiptValidity
 from feedbax.desktop.release import AppPaths
+from feedbax.host.deferred_reuse import DeferredAdmissions
 from feedbax.jobs import JobService
 from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.services.project_plan import admit_run_selection, read_settled_project_plan
@@ -238,7 +239,9 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
         read = read_settled_project_plan(review, jobs)
         targets = tuple(run.key for run in review.plan.runs if run.key.step == "responses")
         before = {job["id"] for job in host.jobs(project=review.project_id)}
-        submission = admit_run_selection(read, targets, folders, jobs, token=token("responses-behind-calibration"))
+        submission = admit_run_selection(
+            read, targets, folders, jobs, token=token("responses-behind-calibration"), named=targets,
+        )
         assert {item.disposition for item in submission.items} <= {"admitted", "reused", "attached"}
         started = wait_until(lambda: (
             rows if (rows := [job for job in host.jobs(project=review.project_id) if job["id"] not in before])
@@ -246,3 +249,49 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
         ))
     assert any(job["request"] != calibration and job["state"] == "succeeded" for job in started)
     assert not [job for job in started if job["request"] in trains and job["state"] == "succeeded"], started
+
+
+def test_a_run_without_start_trains_starts_no_train_whose_result_is_not_current(budget_bundle, tmp_path, monkeypatch):
+    """Caught: `feedbax run` started a Train it named whose reuse waited on a re-running calibration (0cb2929)."""
+    folders, review = _saved_budgets(budget_bundle, tmp_path)
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
+        host.policy(compute=1, light=1)
+        made = _run_budgets(host, folders, review)
+        assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
+        trains = {run.request_id for run in review.plan.runs if run.kind == "train"}
+        calibration = next(
+            job["id"] for job in made
+            if any(element.request_id == job["request"] and element.key.run.step == "calibration-high"
+                   for element in review.plan.elements.values())
+        )
+        inspect = ProjectValidity.inspect
+
+        def changed_calibration_data(observer, view, published, **kwargs):
+            if published.receipt.attempt != calibration:
+                return inspect(observer, view, published, **kwargs)
+            return ReceiptValidity(receipt=published.ref, state="stale", reasons=(FileDifference(
+                path=SourcePath(scope="project", path="calibration.csv"), before="a" * 64, after="b" * 64,
+            ),))
+
+        monkeypatch.setattr(ProjectValidity, "inspect", changed_calibration_data)
+        monkeypatch.setattr(DeferredAdmissions, "_equal_inputs", staticmethod(lambda *_: False))
+        before = {job["id"] for job in host.jobs(project=review.project_id)}
+        assert command_on(host, folders.root, "run", folders.root / "budgets")[0] == 0
+        started = wait_until(lambda: (
+            rows if (rows := [job for job in host.jobs(project=review.project_id) if job["id"] not in before])
+            and all(job["outcome"] for job in rows) else None
+        ))
+    (train,) = [job for job in started if job["request"] in trains]
+    assert train["state"] == "blocked", train["outcome"]
+    assert train["outcome"]["error"]["code"] == "trains_unconfirmed"
+    assert "an input it reads changed" in train["outcome"]["error"]["message"]
+
+
+def test_a_bare_run_without_start_trains_names_no_train_and_starts_nothing(budget_bundle, tmp_path):
+    """Caught: `feedbax run` with no selector counted every Train as named and started those with no result (0cb2929)."""
+    folders, review = _saved_budgets(budget_bundle, tmp_path)
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
+        code, _, err = command_on(host, folders.root, "run", folders.root / "budgets", "--json")
+        assert code == 2, err
+        assert "trains_unconfirmed" in err and "campaign" in err
+        assert not host.jobs(project=review.project_id)

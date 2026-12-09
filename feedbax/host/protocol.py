@@ -22,7 +22,7 @@ type State = Literal[
     "interrupted",
 ]
 type Disposition = Literal["admitted", "attached", "reused", "rejected"]
-type ReusePolicy = Literal["selected", "automatic", "prerequisite"]
+type ReusePolicy = Literal["selected", "automatic", "prerequisite", "unconfirmed_train"]
 
 # Ends a hung exchange with the Host, and only that: no wait that load can stretch may reach it.
 HANG_SECONDS = 60

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, RegistryBinding, SourcePath, SourceSnapshot
+from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, FileSnapshot, ReceiptEvidence, RegistryBinding, SourcePath, SourceSnapshot
 from feedbax.contracts.receipt_validity import FileDifference, RegistryDifference
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import Product
@@ -90,6 +90,33 @@ def test_an_unsettled_data_read_puts_a_result_out_of_date_and_an_unsettled_impor
     (reason,) = result.reasons
     assert (reason.kind, reason.path, reason.status) == ("file", data, "indeterminate")
     assert {difference.path for difference in result.notice.outside_computation} == {source}
+
+
+def test_a_changed_file_inside_feedbax_is_a_code_notice_and_a_changed_project_file_is_evidence(tmp_path):
+    """Caught: a Feedbax install changed a schema file the worker read, which put every result out of date (3d0068d)."""
+    for scope in ("feedbax", "project"):
+        (tmp_path / scope).mkdir()
+        (tmp_path / scope / "table.json").write_text(f"{scope} now\n")
+    packaged = SourcePath(scope="feedbax", path="table.json")
+    authored = SourcePath(scope="project", path="table.json")
+    trace = CodeTrace(
+        sources=(), registry=(), environment={}, indeterminate=(),
+        files=(FileSnapshot(path=packaged, sha256="0" * 64), FileSnapshot(path=authored, sha256="1" * 64)),
+    )
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    receipt = store.store_object(b"receipt")
+    catalog = SourceCatalog({scope: tmp_path / scope for scope in ("feedbax", "project")})
+
+    def validity(trace: CodeTrace):
+        notice, files = observe_differences(
+            (trace,), catalog=catalog, registry={}, environment={}, read_object=store.get_object,
+        )
+        return decide_validity(receipt, notice=notice, file_differences=files)
+
+    both = validity(trace)
+    assert (both.state, [reason.path for reason in both.reasons]) == ("stale", [authored])
+    assert [difference.path for difference in both.notice.code] == [packaged]
+    assert validity(trace.model_copy(update={"files": trace.files[:1]})).state == "current"
 
 
 def test_quick_replay_tolerates_float_rounding_but_preserves_labels_and_zero(tmp_path):
