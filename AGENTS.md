@@ -74,6 +74,9 @@ Use these words in Studio's text, in documents and plans, and with the owner. St
 - **Family index.** A name that one family declares, with its values (`sign`: −, +). Only that family's variables and member names read it. Do not write "index" alone for it, or "axis".
 - **Across runs, in trials.** The two ways a step uses a Set: one run per entry, or its entries given to the trials of each run.
 - **Copy of a run.** What Duplicate Run makes ("Run 2"). Copies made with only some of a step's runs selected exist beside those runs only. Their changes are stored on the step until Save Set makes the copies under one label a Set.
+- **Guard.** A condition on a Train's metrics that must hold over a range of updates; a run that violates one fails. It is not part of the request.
+- **Run Until.** Running a request to a stated update and stopping with a checkpoint; Resume continues it.
+- **Side run.** A run of one row of a step with changes stated when it was launched. It is listed beside the step's runs, is not a row, and no step receives it. Promote makes it a copy of the run; Dismiss removes it from the list.
 - **Axis.** The stored word for anything a step's runs vary along: a sweep, a Set used across runs, or copies of a run. Use it in code and stored documents, and rarely in shown text.
 
 Do not write "sweep" for a Set or for copies of a run, "run group", "a step's own Set", "the list", or "field" for a Set used in trials. Stored names and command ids (`sweep.axes`, `set_fields`, `toField`) keep their spelling.
