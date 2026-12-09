@@ -370,9 +370,10 @@ _STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step
 
 
 def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that_could_share_an_anchor():
-    """Caught: the two step advices compose the project's steps again each, or the followable search compares every
+    """Caught: the step advices compose the project's steps again each, or the followable search compares every
     pair of steps of a kind rather than those reading one producer through one input or sweeping one axis."""
     from feedbax.bin.family_advice import _related, step_family_advice
+    from feedbax.bin.label_advice import redundant_label_advice
     from tests.test_followed_bindings import _member, _read_family
 
     raw = _read_family()
@@ -384,6 +385,7 @@ def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that
     by_pair = Derivation(_related, key=lambda arguments: frozenset((arguments["a"], arguments["b"])))
     with counting(by_step, by_pair) as counts:
         step_family_advice(project)
+        redundant_label_advice(project)
     assert dict(counts["compose_step"].inputs) == dict.fromkeys(project.steps, 1)
     assert set(counts["_related"].inputs) == {
         frozenset(("low", "high")), frozenset(("low", "side")), frozenset(("high", "side")),

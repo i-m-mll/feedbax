@@ -2342,7 +2342,7 @@ def _planned_light_runs(
 
 def _plan_run_data(name: str, plan: ProjectPlan, run: PlannedRow) -> dict[str, Any]:
     """What a job records of its run at submission; ``label`` is the run's name as Studio showed it then."""
-    step = plan.steps[run.key.variant, run.key.step].label
+    step = plan.steps[run.key.variant, run.key.step].name
     return {
         "run_key": name,
         "stage_id": run.key.step,

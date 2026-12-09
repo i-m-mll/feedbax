@@ -14,7 +14,7 @@ from feedbax.contracts.expression_values import LiteralValue, UnresolvedValue
 from feedbax.contracts.member_family import StoredFamilyMember
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
 from feedbax.contracts.project import (
-    BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts, step_set_fields,
+    BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts, step_set_fields, step_text,
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sources import pointer
@@ -456,12 +456,17 @@ def _located(project: Project, members: Iterable[str], unit: _Unit) -> tuple[str
     )
 
 
+def _name(project: Project, key: str) -> str:
+    step = project.steps[key]
+    return step_text(step.group, step.label)
+
+
 def _describe(project: Project, text: str | None) -> str:
     if text is None:
         return "default"
     value = json.loads(text)
     if isinstance(value, dict) and (step := project.steps.get(value.get("step"))) is not None:
-        return step.label
+        return step_text(step.group, step.label)
     if isinstance(value, dict) and isinstance(source := value.get("source", value), dict) and "document" in source:
         return str(source["document"])
     return text
@@ -482,12 +487,12 @@ def _sibling_advice(project: Project, groups: list[_SiblingSteps], order: Mappin
         (group,) = groups
         members = group.members
         listed = ", ".join(
-            f"{project.steps[name].label} ({_describe(project, value)})" for name, value in zip(group.members, group.values)
+            f"{_name(project, name)} ({_describe(project, value)})" for name, value in zip(group.members, group.values)
         )
         places = _sibling_place(group)
     else:
         members = tuple(sorted({name for group in groups for name in group.members}, key=order.__getitem__))
-        listed = ", ".join(project.steps[name].label for name in members)
+        listed = ", ".join(_name(project, name) for name in members)
         places = _listed(list(dict.fromkeys(_sibling_place(group) for group in groups)))
     return UnrolledFamilyAdvice(
         code="sibling_steps", address=f"steps/{owner}.json", path=path, members=members, count=len(members),
@@ -513,8 +518,8 @@ def _followable_advice(project: Project, members: tuple[str, ...], edges: list[_
     units = sorted((unit for edge in edges for unit in edge.followed), key=lambda unit: not _binding_unit(unit))
     followed = _listed(list(dict.fromkeys(map(_place, units))))
     residuals = list(dict.fromkeys(_place(edge.residual) for edge in edges if edge.residual is not None))
-    labels = [project.steps[name].label for name in producers]
-    listed = ", ".join(project.steps[name].label for name in members)
+    labels = [_name(project, name) for name in producers]
+    listed = ", ".join(_name(project, name) for name in members)
     if anchor_kind == "read":
         unit = ("inputs", anchor)
         found = f"{len(members)} {kind} steps read runs of {_listed(labels)} at input {anchor}"

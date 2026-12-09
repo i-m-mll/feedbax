@@ -36,8 +36,11 @@ class _LabelledMember(Protocol):
 
 
 def member_name(members: Mapping[str, _LabelledMember], key: str) -> str:
+    """A member named outside its frame: a step by its group's path and its label, any other member by its label."""
     member = members.get(key)
-    return member.label if member is not None else f"missing reference {key!r}"
+    if member is None:
+        return f"missing reference {key!r}"
+    return member.name if isinstance(member, Step) else member.label
 
 
 def json_pointer_parts(pointer: str | None) -> tuple[str, ...]:
@@ -459,6 +462,11 @@ class Step(StrictModel):
         if isinstance(value, str):
             raise PydanticCustomError("group_path", "A group is written as a list of names, outermost first.")
         return value
+
+    @property
+    def name(self) -> str:
+        """The step named outside its group's frame: its group's path and its label."""
+        return step_text(self.group, self.label)
 
     @model_validator(mode="after")
     def _no_model_difference(self) -> Step:
