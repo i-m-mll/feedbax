@@ -316,6 +316,7 @@ def test_runs_that_put_a_set_in_trials_share_its_lowering_and_the_others_do_no_s
         assert not plan.diagnostics, plan.diagnostics
         return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
 
+    work(1)  # The first compile in a process resolves components that no later one does.
     one, four = work(1), work(4)
     assert one == four, (one, four)
     assert one["entry"] == 2, one
