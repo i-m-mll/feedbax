@@ -107,7 +107,8 @@ def terminal_train_subject(
     name = run_ref_name(request_id)
     if not os.path.lexists(store._ref_path(name)):
         return None
-    with store._exclusive_lock(create=False):
+
+    def section() -> TerminalTrainSubject | None:
         value = store.read_ref(name)
         if value is None:
             return None
@@ -115,6 +116,8 @@ def terminal_train_subject(
         if read is not None:
             return read(root.receipt, request_id, root.product)
         return terminal_train_subject_at(store, root.receipt, request_id, selection=root.product)
+
+    return store.read_section(section)
 
 
 def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest) -> RequestObject:
@@ -157,8 +160,7 @@ class SuccessView:
         except FileNotFoundError:
             self._expected = None
         else:
-            with store._exclusive_lock(create=False):
-                self._expected = store.read_ref(INDEX_REF)
+            self._expected = store.read_ref(INDEX_REF)
         self._index = decode_success_index(self._expected)
 
     def read_request(self, request: RequestObject) -> DecodedRequest:

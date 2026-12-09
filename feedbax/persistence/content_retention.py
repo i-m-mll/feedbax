@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from feedbax.contracts.artifact_custody import (
     CONTENT_OBJECT_REF_PREFIX,
     ArtifactBlobCustodyError,
+    ArtifactBlobIntegrityError,
     ContentGcDecision,
     ContentGcReceipt,
     ContentGcRequest,
@@ -106,7 +107,7 @@ def _read_index(provider: ImmutableArtifactBlobProvider) -> ContentRetentionInde
         after.st_ino,
         after.st_size,
     ):
-        raise ContentRetentionError("retention index identity changed during read")
+        raise ArtifactBlobIntegrityError("retention index identity changed during read")
     try:
         payload = strict_json_loads(raw.decode("utf-8"), ref=str(path))
         from feedbax.contracts.migrations import migrate_structured_spec_payload
@@ -212,8 +213,7 @@ def read_active_roots(
     provider: ImmutableArtifactBlobProvider, root_ids: tuple[str, ...],
 ) -> tuple[ContentRootRecord, ...]:
     """Read active retention metadata for a caller that authenticates selected data."""
-    with provider._exclusive_lock(create=False):
-        return _active_roots(_read_index(provider), root_ids)
+    return provider.read_section(lambda: _active_roots(_read_index(provider), root_ids))
 
 
 def require_active_root(
