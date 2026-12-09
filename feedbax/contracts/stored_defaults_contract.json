@@ -1462,6 +1462,7 @@
     "tau_activation": 0.015,
     "tau_deactivation": 0.05
   },
+  "feedbax.contracts.project.BaseRuns": {},
   "feedbax.contracts.project.BasedDocument": {
     "differences": {}
   },
@@ -1492,10 +1493,13 @@
     "inputs": {},
     "requires": [],
     "note": null,
-    "group": null
+    "group": [],
+    "guards": []
   },
   "feedbax.contracts.project.StepBase": {
     "row": null,
+    "where": null,
+    "optional": false,
     "unresolved": null
   },
   "feedbax.contracts.project.StepNote": {
@@ -1533,11 +1537,6 @@
     "element": null,
     "product": null,
     "unresolved": null
-  },
-  "feedbax.contracts.project_inputs.StoreSubset": {
-    "rule": "",
-    "bound_ranks": null,
-    "clauses": []
   },
   "feedbax.contracts.project_inputs.SubsetTerms": {
     "rule": "",
@@ -1648,10 +1647,15 @@
     "completeness": "complete"
   },
   "feedbax.contracts.report_document.ReportFigure": {
-    "caption": null
+    "caption": null,
+    "repeat": null
+  },
+  "feedbax.contracts.report_document.ReportRepeat": {
+    "layout": "stacked"
   },
   "feedbax.contracts.report_document.ReportTable": {
-    "caption": null
+    "caption": null,
+    "repeat": null
   },
   "feedbax.contracts.report_document.ReportText": {},
   "feedbax.contracts.request_refs.CheckpointBatches": {},
@@ -1690,7 +1694,8 @@
       "matmul_precision": null,
       "deterministic": null
     },
-    "printed_names": {}
+    "printed_names": {},
+    "repeat_names": {}
   },
   "feedbax.contracts.request_specs.TrainContinuation": {
     "mode": "continue_from"
@@ -1703,23 +1708,6 @@
     "acknowledges_ancestor_paths": [],
     "schema_id": null,
     "schema_version": null
-  },
-  "feedbax.contracts.selection.ManifestPredicate": {
-    "manifest_kind": "TrainingRunManifest",
-    "run_ids": [],
-    "source_set_ids": [],
-    "statuses": [],
-    "has_checkpoint": null,
-    "tags": [],
-    "metadata_equals": {},
-    "params_equals": {},
-    "path_equals": {},
-    "expression": null,
-    "top_k_by_metric_per_group": null
-  },
-  "feedbax.contracts.selection.TopKByMetricPerGroup": {
-    "k": 1,
-    "order": "asc"
   },
   "feedbax.contracts.set_document.SetDocument": {},
   "feedbax.contracts.set_document.SetEntry": {
@@ -1847,7 +1835,8 @@
   },
   "feedbax.contracts.studio_project.GroupPresentation": {
     "collapsed": null,
-    "hidden": null
+    "hidden": null,
+    "groups": []
   },
   "feedbax.contracts.studio_project.PresentationCamera": {},
   "feedbax.contracts.studio_project.PresentationDocument": {
@@ -1919,6 +1908,10 @@
     "marker": null
   },
   "feedbax.contracts.time_units.TimeValue": {},
+  "feedbax.contracts.train_guard.Guard": {
+    "from": null,
+    "through": null
+  },
   "feedbax.contracts.training_document.TrainingDocument": {},
   "feedbax.contracts.window.StoredWindow": {},
   "feedbax.contracts.window.StoredWindowInterval": {},

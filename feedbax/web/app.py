@@ -48,6 +48,7 @@ from feedbax.web.services.desktop_jobs import StudioJobLifecycle
 from feedbax.web.services.job_activity import JobActivity
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
+from feedbax.web.services.side_runs import SideRuns
 from feedbax.web.services.remote_runs import ProjectRemoteRuns, RemoteRunsOwner
 
 service_log = logging.getLogger("uvicorn.error")
@@ -141,6 +142,7 @@ def create_app(
             remote.project_attempts if remote is not None else None,
             remote.opening_rows if remote is not None else None,
         )
+        app.state.side_runs = SideRuns(app.state.project_folders, app.state.job_service)
         if desktop_release is not None:
             app.state.desktop_jobs = StudioJobLifecycle(app.state.job_service, desktop_release, remote_runs)
         maintenance = () if remote is None else (

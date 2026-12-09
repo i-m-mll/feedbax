@@ -27,8 +27,6 @@ export interface TaskSetUses {
   readonly remove?: (axis: string, name: string) => void;
   /** The items of the table's `[+]`: the Sets the step can use, and New Set. */
   readonly add?: ReactNode;
-  /** The step's name while only some of its runs are selected: an edit here is stored for every run. */
-  readonly every?: string;
 }
 
 const samplings: readonly SetSampling[] = ['listed', 'weighted', 'cooccurring'];
@@ -92,7 +90,7 @@ export function TaskSetInspector({ set, uses }: { set: TaskSet; uses: TaskSetUse
   const weighted = set.sampling === 'weighted';
   const part = (entry: string | null, side?: WeightSide) => set.weigh && ((value: number) => set.weigh!(entry, side, value));
   return <Inspector name={<SetLink set={set} open={uses.open} />}
-    type={uses.every ? studioFormat('everyRunOf', { step: uses.every }) : studioName('set')}>
+    type={studioName('set')}>
     <FieldRow {...studioLabel('sampling')}><SamplingChoice set={set} className="w-full" /></FieldRow>
     {set.sampling !== 'listed' && set.condition && <ValueField model={set.condition} />}
     {set.sampling !== 'listed' && <FieldRow {...studioLabel('weights')}>

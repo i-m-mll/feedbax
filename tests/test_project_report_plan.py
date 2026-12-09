@@ -13,7 +13,7 @@ from feedbax.contracts.figure_document import PlotlyFigurePort
 from feedbax.contracts.project import BasedDocument, RootDocument, Project, SetDocumentValue, Step
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
-from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID, ReportDocument
 from feedbax.contracts.table_document import TablePort
 from feedbax.contracts.project_resolution import BaseReaders
 from feedbax.planner import project_plan
@@ -283,7 +283,7 @@ def test_wrong_or_ambiguous_figure_ref_is_refused_and_text_report_needs_no_regis
     )
     ambiguous = _compile(project, operations)
     (problem,) = ambiguous.diagnostics
-    assert problem.path == "inputs.velocity_summary"
+    assert problem.path == "payload.blocks.1.figure" and problem.document == "velocity-report"
     assert "scale=one" in problem.detail and "scale=two" in problem.detail
 
     text = compile_project(
@@ -464,3 +464,112 @@ def test_saved_plan_projects_a_new_run_without_lowering_rows(compile_forty_step_
     monkeypatch.setattr(project_plan._Compiler, "lower_row", unexpected_lowering)
     assert set(read(text, _REPORT).selected_definitions) == {_REPORT}
     assert projected == [_REPORT]
+
+
+def _scaled(*values: str, other: tuple[str, ...] = ()) -> dict:
+    axes = {"scale": {"values": {
+        value: {"label": value.title(), "patches": {
+            "operations.summarize.params.bounds_scale": {"op": "add", "value": number},
+        }}
+        for number, value in enumerate(values, 1)
+    }}}
+    if other:
+        axes["other"] = {"values": {
+            value: {"patches": {"operations.summarize.params.ddof": {"value": number}}}
+            for number, value in enumerate(other)
+        }}
+    return {"axes": axes}
+
+
+def _repeating(project: Project, axis: str, **step: object) -> Project:
+    with editing(project, "velocity-report") as document:
+        document["blocks"][1]["repeat"] = {"axis": axis}
+    for name, value in step.items():
+        project.steps[name] = Step.model_validate(
+            project.steps[name].model_dump(mode="json", exclude_unset=True) | value,
+        )
+    return project
+
+
+def _repeat_request(plan):
+    (report,) = (run for run in plan.runs if run.kind == "report")
+    request = decode_request(plan.requests[report.request_id], plan.documents.__getitem__)
+    members = request.inputs["velocity_summary"]
+    names = request.spec.repeat_names["velocity_summary"]
+    return report, [member.reference.request_id for member in members], [names[member.key] for member in members]
+
+
+def test_a_repeated_block_binds_every_run_of_its_role_by_value():
+    project = _repeating(_report_project(), "scale", analyze={"sweep": _scaled("one", "two")})
+    operations = _operations()
+    plan = _compile(project, operations)
+    assert not plan.diagnostics
+    report, requests, names = _repeat_request(plan)
+    elements = [plan.elements[ElementKey(RunKey("default", "analyze", row), "profile")] for row in ("scale=one", "scale=two")]
+    assert requests == [element.request_id for element in elements]
+    assert names == ["One", "Two"]
+    assert [binding.element for binding in report.repeated["velocity_summary"]] == [element.key for element in elements]
+
+    report_document = deepcopy(project.documents["velocity-report"])
+    report_step = deepcopy(project.steps["report"])
+    project = _repeating(project, "scale", analyze={"sweep": _scaled("one", "two", "three")})
+    grown = _compile(project, operations)
+    assert not grown.diagnostics
+    assert project.documents["velocity-report"] == report_document and project.steps["report"] == report_step
+    _, requests, names = _repeat_request(grown)
+    assert names == ["One", "Two", "Three"] and len(set(requests)) == 3
+
+
+def test_a_repeat_reads_a_value_carried_through_an_input_axis_and_the_rule_narrows_it():
+    from tests.test_project_analyze_plan import _conditions
+
+    project = _report_project()
+    conditions = _conditions().model_dump(mode="json", exclude_unset=True)
+    conditions["sweep"]["axes"]["mass"]["values"]["light"] = deepcopy(
+        conditions["sweep"]["axes"]["mass"]["values"]["nominal"]
+    ) | {"value": 0.5}
+    for value in conditions["sweep"]["axes"]["mass"]["values"]:
+        conditions["sweep"]["axes"]["mass"]["values"][value]["label"] = value.title()
+    project.steps["baseline"] = Step.model_validate(conditions | {"label": "Baseline"})
+    project = _repeating(project, "mass", analyze={"sweep": {"axes": {"evaluated": {"input": "states"}}}})
+    project.steps["report"].inputs["velocity_summary"] = project.steps["report"].inputs["velocity_summary"].model_copy(
+        update={"where": StepReference.model_validate(
+            {"step": "analyze", "where": {"rule": "mass=heavy,light"}},
+        ).where},
+    )
+    plan = _compile(project, _operations())
+    assert not plan.diagnostics
+    _, requests, names = _repeat_request(plan)
+    assert names == ["Heavy", "Light"]
+    assert len(set(requests)) == 2
+
+
+def test_a_repeat_that_cannot_name_each_run_is_one_problem_on_its_block():
+    operations = _operations()
+    unknown = _compile(_repeating(_report_project(), "ensemble", analyze={"sweep": _scaled("one", "two")}), operations)
+    shared = _compile(
+        _repeating(_report_project(), "scale", analyze={"sweep": _scaled("one", "two", other=("x", "y"))}), operations,
+    )
+    for plan, detail in ((unknown, "ensemble is not swept in Analyze"), (shared, "2 runs have scale One")):
+        (problem,) = plan.diagnostics
+        assert (problem.path, problem.document) == ("payload.blocks.1.repeat.axis", "velocity-report")
+        assert detail in problem.detail
+        assert all(run.kind != "report" for run in plan.runs)
+
+    with pytest.raises(ValueError, match="same axis"):
+        ReportDocument.model_validate({"title": "Two axes", "blocks": [
+            {"figure": "gains", "repeat": {"axis": "ensemble"}}, {"figure": "gains", "repeat": {"axis": "seed"}},
+        ]})
+    with pytest.raises(ValueError, match="same axis"):
+        ReportDocument.model_validate({"title": "One repeats", "blocks": [
+            {"figure": "gains", "repeat": {"axis": "ensemble"}}, {"figure": "gains"},
+        ]})
+
+
+def test_a_report_without_a_repeat_stores_and_requests_nothing_of_it():
+    plan = _compile(_report_project(), _operations())
+    report = _report_run(plan)
+    raw = plan.requests[report.request_id]
+    assert b"repeat" not in raw
+    assert not any(b"repeat" in document for document in plan.documents.values())
+    assert not report.repeated

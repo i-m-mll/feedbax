@@ -31,6 +31,7 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.installed_package import install_test_package
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.host import private_host as host, job_row, wait_until  # noqa: F401 -- pytest fixture
+from tests.support.host import no_guards
 
 
 _TOTAL = 4
@@ -222,7 +223,7 @@ def test_external_adversarial_method_resumes_and_supplies_its_model(request, tmp
     stopped_prefix = stopped_entry.recovery.metrics_prefix
     assert stopped_prefix is not None
     shutil.rmtree(source.root)
-    attempt = local_jobs.resume(stopped_id, "resume-collected")
+    attempt = local_jobs.resume(stopped_id, "resume-collected", guards=no_guards)
     assert attempt.continues == stopped_id and attempt.job_id != stopped_id
     resumed = _terminal(local, attempt.job_id, "succeeded")
     assert resumed["request"] == uninterrupted["request"]

@@ -36,6 +36,12 @@ DELEGATED_COMMANDS: tuple[DelegatedCommand, ...] = (
         "main",
         "Admit saved project runs.",
     ),
+    DelegatedCommand(
+        "resume",
+        "feedbax.bin.resume",
+        "main",
+        "Resume stopped Train runs.",
+    ),
 )
 
 DELEGATED_BY_NAME: dict[str, DelegatedCommand] = {

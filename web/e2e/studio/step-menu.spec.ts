@@ -54,7 +54,7 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
   await renames(cardRename, mapStep(page, 'train'));
 
   await card.locator('[data-result-run]').first().click({ button: 'right' });
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Check', 'Accept', 'Duplicate Run', 'Export']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Run Until Update', 'Duplicate Run', 'Export', 'Run with Changes']);
   await page.keyboard.press('Escape');
   await expect(menu(page)).toHaveCount(0);
 
@@ -84,7 +84,7 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
 
   await mapStep(page, 'train').click();
   await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Runs', exact: true }).click();
-  const title = page.getByRole('heading', { name: 'Train', exact: true, level: 3 });
+  const title = page.getByRole('heading', { name: 'fitting / Train', exact: true, level: 3 });
   await title.click({ button: 'right' });
   await expectStepMenu(page);
   await choose('Rename Step');

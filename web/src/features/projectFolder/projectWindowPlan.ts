@@ -1,4 +1,4 @@
-import { studioFormat, studioName, studioOpeningStage, studioOpeningStep, type StudioResultState } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioGuardReason, studioName, studioOpeningStage, studioOpeningStep, type StudioResultState } from '@/components/activity/studioVocabulary';
 import { statusCounted } from '@/components/ui/StatusMark';
 import {
   runResultState, type PlanEvaluationRecord, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
@@ -11,6 +11,7 @@ import type {
 import { authoredSelections, type AuthoredSelection } from './authoredInputs';
 import { documentPayload } from './documentPayload';
 import { dependencyOrder } from '@/features/pipeline/stepOrder';
+import { stepText } from '@/components/pipeline/mapGroups';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import type { ShownMapRow, ShownPlan } from './shownPlan';
 
@@ -319,7 +320,9 @@ export function projectWindowPlan(
   }
   const sourceRows = new Map(map?.rows.map((row) => [savedRunId(row.key), row]));
   const named = scope === null ? undefined : variantNames(names, scope);
-  const stepName = (id: string) => named ? nameIn(named.steps, id) : labelOf(project.steps, id);
+  const stepLabel = (id: string) => named ? nameIn(named.steps, id) : labelOf(project.steps, id);
+  /** A step named outside its group's frame: its group's path and its label. */
+  const stepName = (id: string) => stepText(project.steps?.[id]?.group, stepLabel(id));
   const documentName = (id: string) => named ? nameIn(named.documents, id) : labelOf(project.documents, id);
   const rowName = (id: string) => {
     const row = sourceRows.get(id);
@@ -419,6 +422,7 @@ export function projectWindowPlan(
     const producer = sourceStep && bound ? sourceRows.get(savedRunId({ ...bound, step: sourceStep })) : undefined;
     const change = training?.change ?? row.light?.changed ?? undefined;
     const acquiringFailed = row.status === 'failed' && row.opening_step === 'acquiring' && row.reason;
+    const guard = row.status === 'failed' ? training?.attempts?.at(-1)?.guard : undefined;
     const [summary, ...openingErrors] = acquiringFailed ? acquiringFailed.split('\n') : [];
     const openingReason = row.status === 'starting' && row.opening_step
       ? studioFormat('runOpeningMachine', { stage: studioOpeningStage(row.opening_step) })
@@ -428,6 +432,7 @@ export function projectWindowPlan(
         : undefined;
     const reason = openingReason ? openingReason
       : row.opening_step ? [studioOpeningStep(row.opening_step), row.reason].filter(Boolean).join(' · ')
+      : guard ? studioGuardReason(guard)
       : row.reason ?? undefined;
     const evaluation = evaluations.get(id);
     const results = resultsOf(id);
@@ -486,9 +491,10 @@ export function projectWindowPlan(
     const carries = carriesByStep.get(id);
     const modelAxis = modelsByStep.get(id);
     return {
-      id, label: stepName(id), kind, group,
+      id, label: stepLabel(id), kind, group,
       documentIds: projected.document_ids,
       documentUses: projected.document_uses,
+      ...projected.set_uses?.length && { setUses: projected.set_uses },
       inputs,
       ...projected.followed?.length && { followed: projected.followed },
       sweeps: drawnAxes([
@@ -508,6 +514,7 @@ export function projectWindowPlan(
       statusCounts: resultCounts(runs),
       ruleAxes: projected.axes && Object.fromEntries(projected.axes.map(({ id, values }) =>
         [id, Object.fromEntries(values.map((value) => [value.id, value.rule]))])),
+      ...projected.axes?.some(({ optional }) => optional) && { optionalRuns: true as const },
     };
   });
   const edges = (map?.edges ?? []).filter(({ from_key, to_key }) => from_key.variant === scope && to_key.variant === scope)
@@ -537,7 +544,7 @@ function authoredInput(
   const terms = where && 'subset' in where
     ? documentPayload(project.documents, composed, where.subset) as SubsetTerms | undefined : where;
   return {
-    id, sourceStepId: step, sourceLabel: labelOf(project.steps, step), subset: terms ? { terms: subsetTerms(terms) } : undefined,
+    id, sourceStepId: step, sourceLabel: stepText(project.steps?.[step]?.group, labelOf(project.steps, step)), subset: terms ? { terms: subsetTerms(terms) } : undefined,
   };
 }
 

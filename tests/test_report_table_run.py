@@ -252,3 +252,98 @@ def test_table_and_report_use_current_set_names_without_rerunning_table(host, tm
         current, updated = views()
         assert updated["light"]["result"]["request_id"] != report["light"]["result"]["request_id"]
         read(current, updated["light"], ("Quiet", "<b>Disturbed</b>"))
+
+
+def test_a_repeated_report_writes_one_figure_and_one_table_per_run(host, tmp_path, monkeypatch):
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    host.policy(compute=1, light=1)
+
+    definition = listed_set_project()
+    analysis = definition["documents"]["speed-analysis"]["payload"]
+    analysis["operations"]["speed-summary"] = {
+        "label": "Speed summary", "operation": "feedbax.summarize",
+        "inputs": {"dataset": {"element": "speed", "product": "speed"}},
+        "params": {"variable": "speed", "over": ["trial"], "by": [DISTANCE], "ddof": 0},
+    }
+    analysis["views"]["values"] = {
+        "label": "By distance",
+        "inputs": {"summary": {"element": "speed-summary", "product": "summary"}},
+        "table": {
+            "rows": [DISTANCE], "select": {"condition": {"index": 0}},
+            "columns": [{"value": DISTANCE, "format": ".2f"},
+                        {"value": {"variable": "mean", "select": {"state_time": {"index": 1}}}, "format": ".2f"}],
+        },
+    }
+    definition["steps"]["analyze"]["sweep"] = {"axes": {"estimator": {"values": {
+        name: {"label": label, "patches": {"operations.speed-summary.params.ddof": {"value": ddof}}}
+        for name, label, ddof in (("biased", "Biased", 0), ("unbiased", "Unbiased", 1))
+    }}}}
+    definition["documents"]["report"] = {
+        "label": "Report", "schema": "feedbax.report_document.v1", "payload": {"title": "Speeds", "blocks": [
+            {"figure": "speeds", "repeat": {"axis": "estimator", "layout": "side_by_side"}},
+            {"table": "values", "repeat": {"axis": "estimator"}},
+        ]},
+    }
+    definition["steps"]["report"] = {
+        "kind": "report", "label": "Report", "base": {"document": "report"}, "inputs": {
+            "speeds": {"step": "analyze", "element": "speeds", "product": "figure"}, "values": _table_binding(),
+        },
+    }
+    project = "repeated-report"
+    url = f"/api/projects/{project}"
+    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(definition))
+    with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+        revision = client.get(url).raise_for_status().json()["revision"]
+        response = client.post(f"{url}/train-runs", json={
+            "revision": revision, "token": token("repeated-report"),
+            "run_keys": [{"variant": "default", "step": step, "row": row} for step, row in (
+                ("rollout", "default"), ("analyze", "estimator=biased"), ("analyze", "estimator=unbiased"),
+                ("report", "default"),
+            )],
+        })
+        assert response.status_code == 202, response.text
+        for item in response.json()["items"]:
+            job = wait_until(lambda: (
+                saved if (saved := job_row(host, item["job_id"])) and saved["outcome"] is not None else None
+            ))
+            assert job["state"] == "succeeded", job["outcome"]
+        window = whole_train_runs(client, project, revision)["window_map"]
+        assert not window["problems"], window["problems"]
+        report = next(row for row in window["rows"] if row["key"]["step"] == "report")
+        html = client.get(report["light"]["result"]["products"]["report"]).raise_for_status().text
+
+    assert re.findall(r'<figure id="report-figure-1-(\d)"', html) == ["1", "2"]
+    assert html.count("data-report-source=") == 2
+    tables = [ElementTree.fromstring(table) for table in re.findall(r"<table>.*?</table>", html, flags=re.S)]
+    assert len(tables) == 2
+    assert re.findall(r"<figcaption>(\w+)</figcaption>", html) == ["Biased", "Unbiased", "Biased", "Unbiased"]
+
+
+def test_a_report_job_refuses_several_runs_on_a_block_that_does_not_repeat():
+    from feedbax.contracts.report_document import ReportDocument
+    from feedbax.contracts.request_identity import encode_request
+    from feedbax.contracts.request_refs import InputMember, ProductRef
+    from feedbax.contracts.request_specs import ReportRequestSpec
+
+    members = tuple(
+        InputMember(key=key, reference=ProductRef(request_id="render:" + letter * 64, role="figure"))
+        for key, letter in (("one", "a"), ("two", "b"))
+    )
+    for document, names in (
+        ({"title": "Plain", "blocks": [{"figure": "gains"}]}, {}),
+        ({"title": "Repeated", "blocks": [{"figure": "gains", "repeat": {"axis": "ensemble"}}]}, {"one": "One"}),
+    ):
+        spec = ReportRequestSpec(document=ReportDocument.model_validate(document), repeat_names={"gains": names} if names else {})
+        encoded = encode_request(spec, {"gains": members})
+        with pytest.raises(ValueError, match="gains"):
+            validate_light_request(decode_request(encoded.data, encoded.documents.__getitem__), registry=operation_application())
+    named = ReportRequestSpec(
+        document=ReportDocument.model_validate(
+            {"title": "Repeated", "blocks": [{"figure": "gains", "repeat": {"axis": "ensemble"}}]},
+        ),
+        repeat_names={"gains": {"one": "One", "two": "Two"}},
+    )
+    encoded = encode_request(named, {"gains": members})
+    validate_light_request(decode_request(encoded.data, encoded.documents.__getitem__), registry=operation_application())

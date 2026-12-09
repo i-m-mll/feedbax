@@ -141,6 +141,30 @@ def set_fields_file(project: Project, step: str, fields: Mapping[str, TrialSetFi
     return StudioProjectFilePatch(address=address, patches=patches)
 
 
+def trial_uses_file(project: Project, plan, key: RunKey, scope: RunScope, uses: Mapping[str, TrialSetField]) -> StoredEdit:
+    """Make ``uses`` the Sets the runs ``scope`` selects use in trials, as ``key``, the first of them, has them now.
+
+    For the step they are its ``set_fields``. For an axis value, values or rows they are sweep patches at
+    ``set_fields.<name>`` there, one per use that changes: the use, or its removal.
+    """
+    if isinstance(scope, StepRuns):
+        return StoredEdit([set_fields_file(project, key.step, uses)])
+    if isinstance(scope, VariantRuns):
+        raise ProjectFolderInvalid("A variant cannot change the Sets a step uses in trials.")
+    current = plan.run_set_fields(key)
+    step = plan.set_fields(key.variant, key.step)
+    writes = []
+    for name in sorted(current.keys() | uses.keys()):
+        before, after = current.get(name), uses.get(name)
+        if before == after:
+            continue
+        path = f"set_fields.{name}"
+        writes.append(OverridePatch(path=path, op="remove") if after is None else OverridePatch(
+            path=path, op="replace" if name in step else "add", value=after.model_dump(mode="json", exclude_unset=True),
+        ))
+    return scoped_file(project, key.step, scope, writes) if writes else StoredEdit([])
+
+
 def source_value_file(project: Project, origin: ValueSource, before, after) -> StudioProjectFilePatch | None:
     """Replace a value held by a controlling sweep value, exception or variant patch."""
     if not origin.path:

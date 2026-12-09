@@ -5,6 +5,8 @@ export interface RuleVocabulary {
   /** The final metrics the producer's training method declares, where the rule may read results; none where it is
    * resolved before its runs have results. */
   readonly metrics?: readonly string[];
+  /** The axes some runs have no value on, such as an optional or conditioned axis, which `without` names. */
+  readonly absent?: readonly string[];
 }
 
 /** One completion: the rule with it taken, the caret after it, and what the list shows. */
@@ -15,7 +17,7 @@ export interface RuleCompletion {
 }
 
 const ruleName = /^[a-zA-Z_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?$/;
-const reserved = new Set(['true', 'false', 'and', 'or', 'not', 'lowest', 'highest', 'per']);
+const reserved = new Set(['true', 'false', 'and', 'or', 'not', 'lowest', 'highest', 'per', 'without']);
 const ranks = new Set(['lowest', 'highest']);
 const operators = ['=', '!=', '>=', '<=', '>', '<'] as const;
 /** A final metric is a number, which a rule orders against a threshold. */
@@ -49,9 +51,9 @@ function words(text: string): string[] {
 /**
  * What can follow the caret in `rule`: an axis name, then its operators, then its values; where the rule may read
  * results, a metric name, then the operators that order it, and `lowest` and `highest`, with a metric name after them,
- * then `per` and axes.
+ * then `per` and axes; where some runs have no value on an axis, `without` and those axes.
  */
-export function ruleCompletions(rule: string, caret: number, { axes, metrics }: RuleVocabulary): RuleCompletion[] {
+export function ruleCompletions(rule: string, caret: number, { axes, metrics, absent = [] }: RuleVocabulary): RuleCompletion[] {
   const before = rule.slice(0, caret);
   const after = rule.slice(caret);
   const all = words(before);
@@ -65,6 +67,10 @@ export function ruleCompletions(rule: string, caret: number, { axes, metrics }: 
       .map((choice) => ({ text: before.slice(0, start) + insert(choice) + after, caret: start + insert(choice).length, label: choice }));
   };
   const names = Object.keys(axes);
+  const without = previous.lastIndexOf('without');
+  if (without >= 0 && previous.slice(without + 1).every((item) => item.endsWith(','))) {
+    return offer(word.split(',').at(-1)!, absent);
+  }
   const rank = previous.map((item) => ranks.has(item)).lastIndexOf(true);
   if (rank >= 0 && metrics) {
     const [count, metric, per, ...rest] = previous.slice(rank + 1);
@@ -94,5 +100,9 @@ export function ruleCompletions(rule: string, caret: number, { axes, metrics }: 
   if (isAxis(word)) return follow(operators);
   if (isMetric(spelled(word)) && word === ruleWord(spelled(word))) return follow(metricOperators);
   if (word && !/^(?:[a-zA-Z_][\w-]*|"[^"]*)$/.test(word)) return [];
-  return [...offer(word, names), ...metrics ? [...offer(word, metrics, ruleWord), ...offer(word, [...ranks])] : []];
+  return [
+    ...offer(word, names),
+    ...metrics ? [...offer(word, metrics, ruleWord), ...offer(word, [...ranks])] : [],
+    ...absent.length ? offer(word, ['without']) : [],
+  ];
 }

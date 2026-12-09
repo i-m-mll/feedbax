@@ -1,6 +1,6 @@
 import { expect, test } from './fixtures/studio';
 import { mapStep, seedManagedProject, sweepLabel } from './fixtures/canonicalTrain';
-import { setFieldLoads } from './fixtures/seeds/setField';
+import { seedsAndLoads, setFieldLoads } from './fixtures/seeds/setField';
 import { mappedStep, storedStep } from './fixtures/stored';
 import { readSaved, written } from './fixtures/studioKeyboard';
 import { trialField } from './fixtures/trialFields';
@@ -97,4 +97,34 @@ test('a Set in the trials takes a condition on Task variables, refuses an unknow
   await expect.poll(async () => (await trialField(request, snapshot.project_id, ['set_fields', 'load', 'condition']))?.text || '')
     .toBe('');
   await expect(condition).not.toHaveAttribute('aria-invalid', 'true');
+});
+
+// Catches a Use in Trials made with some runs selected that is stored for the whole step, reaches the other runs'
+// trials, or whose exception does not name the Set.
+test('Use in Trials with one seed\'s runs selected puts the Set in those runs\' trials only, as an exception', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await seedsAndLoads());
+  const primary = page.locator('[data-slot="primary"]');
+  const used = primary.locator('[data-set-use="loads"]');
+  const seed = page.getByRole('region', { name: 'Seed field', exact: true });
+  const task = page.getByRole('tab', { name: 'Task', exact: true });
+  const runs = page.getByRole('tab', { name: 'Runs', exact: true });
+
+  await page.goto(`/?project=${snapshot.project_id}`);
+  await mapStep(page, 'train').click();
+  await seed.getByRole('button', { name: 'Select Seed 1', exact: true }).click();
+  await task.click();
+  await primary.getByRole('button', { name: 'Add Set', exact: true }).click();
+  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'Loads', exact: true }).click());
+  await expect(used).toHaveCount(1);
+  const stored = storedStep(await readSaved(request, projectPath), 'train');
+  expect(stored?.set_fields ?? {}).toEqual({});
+  expect(Object.values(stored?.sweep?.exceptions ?? {}).map((exception) => Object.keys(exception?.patches ?? {}))).toEqual([['set_fields.loads']]);
+
+  await runs.click();
+  const exceptions = page.getByRole('list').filter({ has: page.getByRole('button', { name: 'Remove Exception' }) });
+  await expect(exceptions.getByRole('listitem')).toContainText('Loads in trials');
+  await seed.getByRole('button', { name: 'Select Seed 0', exact: true }).click();
+  await task.click();
+  await expect(primary.getByRole('button', { name: 'Add Set', exact: true })).toBeVisible();
+  await expect(used).toHaveCount(0);
 });

@@ -1,7 +1,8 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import type { StudioProjectSnapshot, StudioSideRunLaunch } from '../../src/generated/studioContracts';
 import { isPlan } from './fixtures/heldRequest';
-import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { palette } from './fixtures/studioKeyboard';
 import type { Page } from '@playwright/test';
 import { stepKeys } from './fixtures/stored';
 
@@ -48,7 +49,7 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
   });
 
   await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step Train\b/ }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   await saveSent;
   await page.keyboard.press('Meta+Z');
   await page.keyboard.press('Meta+Shift+Z');
@@ -149,7 +150,7 @@ test('New Step chosen in the palette while the plan of an edit loads opens once 
   const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
   const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/members/command`);
   await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step Train\b/ }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   expect((await saved).ok()).toBe(true);
   await newStepFromPalette(page, release);
 });
@@ -207,4 +208,46 @@ test('Rename chosen from an Analyze canvas menu while an edit saves opens a fiel
   await operationName.fill('Summary');
   await operationName.press('Enter');
   await expect(analysis.getByRole('group', { name: 'Select Summary', exact: true })).toBeVisible();
+});
+
+// Catches: a Run with Changes made while its step compiles that opens on a run of the plan before, launches more than
+// once, or launches on a revision other than the one saved.
+test('Run with Changes chosen while the plan of an edit loads opens once it loads and launches once on the saved revision', async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
+  const launches: StudioSideRunLaunch[] = [];
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && new URL(sent.url()).pathname === `${projectPath}/side-runs`) {
+      launches.push(sent.postDataJSON() as StudioSideRunLaunch);
+    }
+  });
+  const table = page.getByRole('table', { name: 'Runs', exact: true });
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  await table.getByRole('button').first().click();
+  await expect(table.getByText('Not run', { exact: true })).toBeVisible();
+
+  // The plan of the edit's revision does not arrive until released.
+  const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
+  const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' &&
+    new URL(response.url()).pathname === projectPath);
+  const batches = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('textbox', { name: 'Batches', exact: true });
+  await batches.fill('3');
+  await batches.press('Enter');
+  const edited = await saved;
+  expect(edited.ok(), await edited.text()).toBe(true);
+  const { revision } = await edited.json() as StudioProjectSnapshot;
+
+  await palette(page, 'runWithChanges', 'Run with Changes');
+  const dialog = page.getByRole('dialog', { name: /^Run with Changes / });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(dialog).toHaveCount(0);
+  release();
+  const field = dialog.getByRole('textbox', { name: 'Batches', exact: true });
+  await expect(field).toHaveValue('3');
+  await field.fill('5');
+  await field.press('Enter');
+  await dialog.getByRole('button', { name: 'Run with Changes', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(launches).toHaveLength(1);
+  expect(launches[0]).toMatchObject({ revision, patches: { 'training_config.n_batches': { value: 5 } } });
 });

@@ -1,4 +1,5 @@
 import { Plus, X } from 'lucide-react';
+import { stepName } from '@/components/pipeline/mapGroups';
 import { useId, useState, type ReactNode } from 'react';
 import { studioAccessibleName, studioFormat, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { Button, IconButton } from '@/components/ui/Button';
@@ -9,7 +10,7 @@ import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/com
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type {
-  DocumentInputReference, FollowedReference, InputBinding, InputRole, StepReference, StudioSavedTrainKey,
+  DocumentInputReference, DocumentSubject, FollowedReference, InputBinding, InputRole, StepReference, StudioSavedTrainKey,
 } from '@/generated/studioContracts';
 import type { AuthoredProject } from './authoredEdits';
 import {
@@ -20,7 +21,7 @@ import {
 } from './referenceChoices';
 import type { ShownDocuments } from './memberLabels';
 import { savedRunId } from './projectWindowPlan';
-import { stepSelections } from './authoredInputs';
+import { documentSubjects, stepSelections } from './authoredInputs';
 import { changedSelections, type SelectionProblems } from './selectionEdits';
 import { CheckpointEditor } from './StudioEvaluateAuthoring';
 import { outputChoice, outputChoiceId, type CardOutput } from './AnalyzeReferences';
@@ -34,6 +35,8 @@ import { studioLabel } from '@/help/StudioName';
 export type InputGesture =
   | { kind: 'select'; binding: InputBinding }
   | { kind: 'document'; document: string; role: DocumentKind }
+  /** Several Model or Loaded Model documents, or the one left of them. */
+  | { kind: 'documents'; binding: DocumentSubject | DocumentSubject[] }
   | { kind: 'follow'; binding: FollowedReference }
   | { kind: 'absent' };
 
@@ -95,7 +98,7 @@ function BlockedMark({ blockedBy, steps, onReveal }: {
     if (!row) throw new Error(`The plan has no run ${savedRunId(first)} of ${first.step}.`);
     return row.label;
   };
-  const label = blockedBy.length === 1 ? studioFormat('stepRun', { step: source.label, run: run() }) : source.label;
+  const label = blockedBy.length === 1 ? studioFormat('stepRun', { step: stepName(source), run: run() }) : stepName(source);
   return <span className="inline-flex shrink-0 items-center gap-1.5">
     <StatusMark status="cannot_run" label={studioRunStatus('cannot_run')} />
     {onReveal ? <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
@@ -163,7 +166,12 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
   const documentGroups = role.documents.length ? [documentGroup(project, role.documents)]
     .map((group) => ({ ...group, choices: group.choices.filter(({ id }) => id !== absent?.id) })) : [];
   const selections = stepSelections(binding);
+  const listed = documentSubjects(binding);
   const document = documentOf(binding);
+  const subjectKind = (subject: DocumentSubject): DocumentKind => subject.kind === 'loaded_model' ? 'loaded_model' : 'model';
+  /** The listed documents after `change`; one left is written as its one reference. */
+  const changedDocuments = (next: DocumentSubject[]): InputGesture =>
+    ({ kind: 'documents', binding: next.length === 1 ? next[0] : next });
   const reads = (choice: ReferenceChoice): Pick<StepReference, 'step' | 'element' | 'product'> | undefined => {
     const step = producers.find(({ id }) => stepChoiceId(id) === choice.id);
     if (step) return { step: step.id };
@@ -191,6 +199,12 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     if (follow) return onChange({ kind: 'follow', binding: follow.binding });
     const document = chosenDocument(choice);
     const chosen = document !== undefined && documentKind(project, document, role.documents);
+    if (chosen && listed && (index === 'new' || listed.length > 1)) {
+      const subject = documentBinding(chosen, document) as DocumentSubject;
+      setAdding(false);
+      return onChange(changedDocuments(index === 'new' ? [...listed, subject]
+        : listed.map((held, at) => at === index ? subject : held)));
+    }
     if (chosen) return onChange({ kind: 'document', document, role: chosen });
     const reference = reads(choice);
     if (!reference) return;
@@ -219,6 +233,8 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     ? rules[0] : undefined;
   const rows: { value: ReferenceChoice | null; reference?: StepReference }[] = selections
     ? selections.map((reference) => ({ value: shown(reference), reference }))
+    : listed && listed.length > 1
+      ? listed.map((subject) => ({ value: documentChoice(documents, subjectKind(subject), subject.source.document) }))
     : followed ? [{ value: { id: 'followed', label: followed } }]
     : role.gathers && !document ? []
       : [{ value: document !== undefined
@@ -240,7 +256,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
       }}
       onToSweep={checkpoint?.onToSweep} />;
   }
-  const addable = onChange && role.gathers && document === undefined && !followed;
+  const addable = onChange && role.gathers && (document === undefined || listed !== undefined) && !followed;
   /** A refusal with no picker to land on: the input's own, at its label's end. */
   const unplaced = !rows.length && !adding && refusal !== undefined;
   const removable = (count: number) => onChange && (role.gathers ? count > 1 : !role.required && !absent);
@@ -269,7 +285,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
         return <li key={index} className="grid min-w-0 gap-1">
           <div className="flex min-w-0 items-center gap-1">
             <ReferenceField className="flex-1" label={label} aria-labelledby={labelId} picking={picking}
-              groups={groups(rows.length === 1)} value={value}
+              groups={listed && rows.length > 1 ? documentGroups : groups(rows.length === 1)} value={value}
               problem={(index === 0 ? refusal : undefined) ?? problems?.picker}
               onChoose={onChange && ((choice) => { if (choice.id !== value?.id) choose(index, choice); })} />
             {problems?.blockedBy.length ? <BlockedMark blockedBy={problems.blockedBy} steps={steps} onReveal={onReveal} /> : null}
@@ -277,6 +293,9 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
               label={studioAccessibleName('remove', value?.label)} icon={<X aria-hidden="true" />}
               onClick={() => onChange!(selections!.length === 1 ? { kind: 'absent' }
                 : { kind: 'select', binding: changedSelections(selections!, { kind: 'remove', index }) })} />}
+            {removable(rows.length) && listed && listed.length > 1 && <IconButton size="mark"
+              label={studioAccessibleName('remove', value?.label)} icon={<X aria-hidden="true" />}
+              onClick={() => onChange!(changedDocuments(listed.filter((_, at) => at !== index)))} />}
           </div>
           {own && checkpointEditor(own, rules.length > 1 && reference ? shown(reference).label : undefined)}
           {parts[index]?.runs}
@@ -284,7 +303,8 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
       })}
       {adding && <li className="flex min-w-0 items-center gap-1">
         <ReferenceField className="flex-1" label={label} aria-labelledby={labelId} picking={picking}
-          groups={rows.length ? stepGroups : [...stepGroups, ...followGroup]} value={null} problem={rows.length ? undefined : refusal}
+          groups={listed ? documentGroups : rows.length ? stepGroups : [...stepGroups, ...followGroup]} value={null}
+          problem={rows.length ? undefined : refusal}
           onChoose={(choice) => choose('new', choice)} />
         <IconButton size="mark" label={studioAccessibleName('remove', label)} icon={<X aria-hidden="true" />}
           onClick={() => setAdding(false)} />

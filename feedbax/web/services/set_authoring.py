@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from itertools import count
 from typing import Any
 
@@ -15,11 +17,11 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCo
 from feedbax.planner.project_plan import RunKey, _sweep_problem
 from feedbax.contracts.project_sweep import (
     DEFAULT_SWEEP_ROW, CooccurringSetTrials, ListedSetTrials, ManualCombination, NamedAxis, SetAxis,
-    SweepExpansionError, TrialSetField, WeightedSetTrials, numbered_run_name,
+    SweepExpansionError, TrialSetField, WeightedSetTrials, numbered_run_name, patched_set_fields,
 )
 from feedbax.contracts.set_document import (
     SET_DOCUMENT_SCHEMA_ID, SetMisfit, SetEntry, axis_from_set, check_fit, entry_pointer,
-    read_set, resolve_set_axes, set_from_axis, sets_offered, step_model, step_training,
+    MODELS_DIFFER, ModelsDiffer, StepModel, read_set, resolve_set_axes, set_from_axis, sets_offered, step_model, step_training,
 )
 from feedbax.contracts.studio_project import (
     AuthoredFileAddress, CreateNamedDocument, RemoveProjectValue, StudioProjectFilePatch,
@@ -39,13 +41,13 @@ from feedbax.contracts.trial_record import TrialSetEntry
 from feedbax.execution.trial_record import SetChoice
 from feedbax.project_members import generated_name, new_document_name
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
-from feedbax.web.services.axis_values import axis_values
+from feedbax.web.services.axis_values import axis_values, gather_axes
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.store_choice import EditStore
 from feedbax.web.services.set_entries import add_named_entry, entry_edit, rename_variable
 from feedbax.web.services.trial_scope import (
     StoredEdit, SweepValuesRuns, _composed, content_edits, file_value, selected_value, selection_scope,
-    preview_stored, reached_steps, set_document_write, set_fields_file, set_readers,
+    preview_stored, reached_steps, set_document_write, set_fields_file, set_readers, trial_uses_file,
 )
 
 
@@ -58,10 +60,13 @@ def set_entry_member_count(id: str, entry: SetEntry) -> int | None:
         return None  # Plan reports the invalid rule on the authored entry.
 
 
-def trial_set_fields(project: Project, step: str, set_name: str | None = None) -> list[StudioSetField]:
-    """The step's uses of Sets in trials, of ``set_name`` alone when it is given, with each entry's weight and chance."""
+def trial_set_fields(
+    project: Project, uses: Mapping[str, TrialSetField], set_name: str | None = None,
+) -> list[StudioSetField]:
+    """Uses of Sets in trials (a step's, or its runs'), of ``set_name`` alone when it is given, with each entry's
+    weight and chance."""
     fields = []
-    for axis, field in step_set_fields(project.steps, step).items():
+    for axis, field in uses.items():
         if set_name is not None and field.axis.set != set_name:
             continue
         try:
@@ -100,11 +105,11 @@ def trial_set_fields(project: Project, step: str, set_name: str | None = None) -
     return fields
 
 
-def trial_set_choices(project: Project, step: str) -> list[SetChoice]:
-    """Each entry and member a trial of the step can get of each Set it uses in trials, as the trial lowering draws
-    it: one choice of the axis numbered from 1 in expanded order, or for co-occurring entries one switch each."""
+def trial_set_choices(project: Project, uses: Mapping[str, TrialSetField]) -> list[SetChoice]:
+    """Each entry and member a trial can get of each Set in ``uses``, a run's uses in trials, as the trial lowering
+    draws it: one choice of the axis numbered from 1 in expanded order, or for co-occurring entries one switch each."""
     choices = []
-    for axis, field in step_set_fields(project.steps, step).items():
+    for axis, field in uses.items():
         try:
             expanded = list(expand_members(read_set(project.documents.get, field.axis.set).entries, unique_labels=True))
         except (FamilyProblem, ValueError):
@@ -147,17 +152,17 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
     elif isinstance(command, InlineSet):
         stored, diagnoses = _inline_set(project, command)
     elif isinstance(command, ApplySet):
-        stored = _apply_set(project, command, folders.components)
+        stored = _apply_set(project, command, folders.components, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, NewSet):
-        stored = _new_set(project, command)
+        stored = _new_set(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, SetToField | SetToSweep):
         stored = _move_set(project, command, folders.components)
     elif isinstance(command, SetFieldWeight):
-        stored = _set_field_weight(project, command)
+        stored = _set_field_weight(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, SetFieldSampling):
-        stored = _set_field_sampling(project, command)
+        stored = _set_field_sampling(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, RemoveSetField):
-        stored = _remove_set_field(project, command)
+        stored = _remove_set_field(project, command, _trial_uses(folders, project_id, project, step, body))
     elif isinstance(command, AddSetEntry) and command.set is not None:
         stored, key = add_named_entry(project, command)
         added = StudioSetEntryRef(set=command.set, entry=key)
@@ -191,7 +196,11 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
                 names = {command.axis}
             affected = sweep.model_copy(update={"axes": {name: axis for name, axis in sweep.axes.items() if name in names}})
             try:
-                resolve_set_axes(affected, preview.documents.get, step_model(preview, step), step_training(preview, step))
+                try:
+                    model = step_model(preview, step)
+                except ModelsDiffer as error:
+                    raise ModelsDiffer(f"sweep.axes.{min(names)}.set") from error
+                resolve_set_axes(affected, preview.documents.get, model, step_training(preview, step))
             except SweepExpansionError as error:
                 diagnoses.append(_sweep_problem(error, step=step))
     return StudioSetEdit(
@@ -359,6 +368,16 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
         raise ProjectFolderInvalid("Duplicate Run names a run of the step.")
     plan = folders.read_plan(project_id, revision=revision).plan
     key = RunKey(command.run.variant, command.run.step, command.run.row)
+    stored, value, _ = copied_runs(project, plan, key, tuple(command.rows), command.axes or None)
+    return stored, value
+
+
+def copied_runs(
+    project: Project, plan, key: RunKey, chosen: tuple[str, ...] = (), axes=None,
+    patches: dict[str, Any] | None = None,
+) -> tuple[StoredEdit, StudioAxisValue, dict[str, str]]:
+    """The edit Duplicate Run makes for ``chosen`` rows of ``key``'s step (``key``'s row when none), with ``patches`` on
+    the value it adds; the value; and each copied row's copy."""
     if key.variant != plan.variants[0]:
         raise ProjectFolderInvalid("Duplicate Run is made in the default variant.")
     step = key.step
@@ -366,14 +385,17 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
     ids = {row.key.row for row in rows}
     if key.row not in ids:
         raise ProjectFolderInvalid("The selected run no longer belongs to this step.")
-    selected = set(command.rows) or {key.row}
-    whole = not command.rows or selected == ids
-    scope = None if whole else selection_scope(project, plan, key, tuple(command.rows), command.axes or None)
+    selected = set(chosen) or {key.row}
+    whole = not chosen or selected == ids
+    scope = None if whole else selection_scope(project, plan, key, chosen, axes)
     named = selected_value(project, step, scope) if scope is not None else None
     address, raw = _step_raw(project, step)
     sweep = raw.get("sweep") or {}
-    axes = sweep.get("axes", {})
+    axes_raw = sweep.get("axes", {})
+    changes = {"patches": patches} if patches else {}
     if named is not None and named.set is not None:
+        if patches:
+            raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
         content = _composed(project, named.set)
         entries = content["entries"]
         copy = _copy_key(named.value, entries.__contains__)
@@ -382,23 +404,33 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
         readers = set_readers(project, named.set)
         stored = set_document_write(project, named.set, edits, readers)
         stored = stored.then(_entry_copied(project, named.set, readers, named.value, copy))
-        return stored, StudioAxisValue(axis=named.axis, value=copy)
-    if named is not None:
-        values = axes[named.axis]["values"]
-        copy = _copy_key(named.value, values.__contains__)
-        value = values[named.value] | {"label": _next_run_name(values)}
         copies = {row: _recolumned(row, named.axis, named.value, copy) for row in selected}
-        updated = sweep | {"axes": axes | {named.axis: axes[named.axis] | {"values": values | {copy: value}}}}
-        return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=named.axis, value=copy)
+        return stored, StudioAxisValue(axis=named.axis, value=copy), copies
+    if named is not None:
+        values = axes_raw[named.axis]["values"]
+        copy = _copy_key(named.value, values.__contains__)
+        value = values[named.value] or {}
+        value = value | {"label": _next_run_name(values)}
+        if patches:
+            value["patches"] = value.get("patches", {}) | patches
+        copies = {row: _recolumned(row, named.axis, named.value, copy) for row in selected}
+        updated = sweep | {"axes": axes_raw | {named.axis: axes_raw[named.axis] | {"values": values | {copy: value}}}}
+        return (
+            StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=named.axis, value=copy), copies,
+        )
     authored = project.steps[step].sweep
     if authored is not None and isinstance(authored.combination, ManualCombination) or sweep.get("rows"):
         raise ProjectFolderInvalid("Duplicate Run needs a sweep whose axes are crossed.")
     for name, axis in (authored.axes.items() if authored is not None else ()):
         if isinstance(axis, NamedAxis | SetAxis) and axis.optional and selected == _kept_rows(rows, name):
-            return _optional_value_added(project, address, raw, name, axis, selected)
-    name = generated_name("run", axes.__contains__)
+            if isinstance(axis, SetAxis) and patches:
+                raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
+            return _optional_value_added(project, address, raw, name, axis, selected, changes)
+    # The step's runs may also vary along axes it takes from its base; a new axis of the same name would redefine one.
+    taken = {axis.id for axis in gather_axes(rows)[0]} | set(axes_raw)
+    name = generated_name("run", taken.__contains__)
     value = generated_name(name, name.__eq__)
-    axis: dict[str, Any] = {"values": {value: {"label": numbered_run_name(2)}}, "optional": True}
+    axis: dict[str, Any] = {"values": {value: {"label": numbered_run_name(2)} | changes}, "optional": True}
     if isinstance(scope, SweepValuesRuns):
         axis["where"] = {"rule": scope.rule}
         values = axis_values(rows)
@@ -414,21 +446,22 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
     else:
         picked = ids
     copies = {row: _divided(row, name, value) for row in picked}
-    updated = sweep | {"axes": axes | {name: axis}}
-    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value)
+    updated = sweep | {"axes": axes_raw | {name: axis}}
+    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value), copies
 
 
-def _optional_value_added(project: Project, address, raw, name: str, axis, kept: set[str]):
-    """Another copy of the rows an optional axis applies to: a value with no differences."""
+def _optional_value_added(project: Project, address, raw, name: str, axis, kept: set[str], changes: dict[str, Any]):
+    """Another copy of the rows an optional axis applies to: a value with ``changes``."""
     sweep = raw["sweep"]
     if isinstance(axis, SetAxis):
-        return _insert_set_entry(project, name, axis.set)
+        stored, added_value = _insert_set_entry(project, name, axis.set)
+        return stored, added_value, {row: _divided(row, name, added_value.value) for row in kept}
     values = sweep["axes"][name]["values"]
     value = generated_name(name, lambda key: key == name or key in values)
-    added = values | {value: {"label": _next_run_name(values)}}
+    added = values | {value: {"label": _next_run_name(values)} | changes}
     updated = sweep | {"axes": sweep["axes"] | {name: sweep["axes"][name] | {"values": added}}}
     copies = {row: _divided(row, name, value) for row in kept}
-    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value)
+    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value), copies
 
 
 def _insert_set_entry(project: Project, axis: str, name: str) -> tuple[StoredEdit, StudioAxisValue]:
@@ -451,7 +484,9 @@ def _set_entry_task(project: Project, command: SetEntryTask) -> StoredEdit:
     if command.set is not None:
         return prepare_set_entry_task(project, command.set, command)
     assert command.axis is not None
-    field = step_set_fields(project.steps, command.step).get(command.axis)
+    field = step_set_fields(project.steps, command.step).get(command.axis) or dict(
+        patched_set_fields(project.steps[command.step].sweep),
+    ).get(command.axis)
     axis = field.axis if field is not None else _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):
         raise ProjectFolderInvalid(f"{command.axis} reads no Set.")
@@ -473,13 +508,22 @@ def prepare_set_entry_task(project: Project, name: str, command: SetEntryTask, c
     )
 
 
+def _set_model(project: Project, step: str) -> StepModel:
+    """The Model a Set made or inlined on ``step`` is read against; refused when the step reads none or several."""
+    try:
+        model = step_model(project, step)
+    except ModelsDiffer as error:
+        raise ProjectFolderInvalid(f"{member_name(project.steps, step)}: {MODELS_DIFFER}") from error
+    if model is None:
+        raise ProjectFolderInvalid(f"{member_name(project.steps, step)} reads no Model document of its own.")
+    return model
+
+
 def _save_set(project: Project, command: SaveSet) -> StoredEdit:
     axis = _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, NamedAxis):
         raise ProjectFolderInvalid("Only an axis of named values is saved as a set.")
-    model = step_model(project, command.step)
-    if model is None:
-        raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} reads no Model document of its own.")
+    model = _set_model(project, command.step)
     try:
         document = set_from_axis(axis, model[0], train=project.steps[command.step].kind == "train")
     except ValueError as error:
@@ -503,9 +547,7 @@ def _inline_set(project: Project, command: InlineSet) -> tuple[StoredEdit, list[
     axis = _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):
         raise ProjectFolderInvalid(f"{command.axis} reads no set.")
-    model = step_model(project, command.step)
-    if model is None:
-        raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} reads no Model document of its own.")
+    model = _set_model(project, command.step)
     try:
         document = read_set(project.documents.get, axis.set)
         if not document.entries:
@@ -529,7 +571,35 @@ def _inline_set(project: Project, command: InlineSet) -> tuple[StoredEdit, list[
     return StoredEdit([file]), problems
 
 
-def _apply_set(project: Project, command: ApplySet, components) -> StoredEdit:
+@dataclass(frozen=True)
+class _TrialUses:
+    """The Sets the selected runs use in trials, as the first of them has them, and how a change to them is stored:
+    in the step's ``set_fields`` for the step, else as sweep patches for the selected axis value, values or rows."""
+
+    uses: dict[str, TrialSetField]
+    write: Callable[[Mapping[str, TrialSetField]], StoredEdit]
+    names: frozenset[str] = frozenset()
+    """Names of uses that sweep patches of the step write, which a new use does not take."""
+
+
+def _trial_uses(folders, project_id: str, project: Project, step: str, body: StudioSetEditRequest) -> _TrialUses:
+    names = frozenset(name for name, _ in patched_set_fields(project.steps[step].sweep))
+    selection = body.selection
+    if selection is None or selection.run is None or not selection.rows:
+        return _TrialUses(
+            step_set_fields(project.steps, step), lambda uses: StoredEdit([set_fields_file(project, step, uses)]), names,
+        )
+    key = RunKey(selection.run.variant, selection.run.step, selection.run.row)
+    plan = folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
+    if key.step != step or plan.row(key) is None:
+        raise ProjectFolderInvalid("The selected runs changed.")
+    scope = selection_scope(project, plan, key, tuple(selection.rows), selection.axes or None)
+    return _TrialUses(
+        dict(plan.run_set_fields(key)), lambda uses: trial_uses_file(project, plan, key, scope, uses), names,
+    )
+
+
+def _apply_set(project: Project, command: ApplySet, components, trial: _TrialUses) -> StoredEdit:
     document = project.documents.get(command.set)
     if (
         document is None or document.schema_id != SET_DOCUMENT_SCHEMA_ID
@@ -537,10 +607,10 @@ def _apply_set(project: Project, command: ApplySet, components) -> StoredEdit:
     ):
         name, step = member_name(project.documents, command.set), member_name(project.steps, command.step)
         raise ProjectFolderInvalid(f"{step} cannot use the Set {name}.")
-    return _use_set(project, command.step, command.set, command.use, components)
+    return _use_set(project, command.step, command.set, command.use, components, trial)
 
 
-def _use_set(project: Project, step: str, name: str, use: str, components) -> StoredEdit:
+def _use_set(project: Project, step: str, name: str, use: str, components, trial: _TrialUses) -> StoredEdit:
     address, raw = _step_raw(project, step)
     if use == "across_runs":
         axes = (raw.get("sweep") or {}).get("axes", {})
@@ -549,11 +619,11 @@ def _use_set(project: Project, step: str, name: str, use: str, components) -> St
     if project.steps[step].kind not in {"train", "evaluate"}:
         raise ProjectFolderInvalid("Only a Train or Evaluate step uses a Set in its trials.")
     _refuse_between_runs(project, step, name, components)
-    fields = step_set_fields(project.steps, step)
+    fields = trial.uses
     axes = (raw.get("sweep") or {}).get("axes", {})
-    axis = generated_name(name, lambda key: key in fields or key in axes)
+    axis = generated_name(name, lambda key: key in fields or key in axes or key in trial.names)
     field = TrialSetField(axis=SetAxis(set=name), sampling=WeightedSetTrials(kind="weighted"))
-    return StoredEdit([set_fields_file(project, step, fields | {axis: field})])
+    return trial.write(fields | {axis: field})
 
 
 def _refuse_between_runs(project: Project, step: str, name: str, components) -> None:
@@ -567,14 +637,14 @@ def _refuse_between_runs(project: Project, step: str, name: str, components) -> 
         )
 
 
-def _new_set(project: Project, command: NewSet) -> StoredEdit:
+def _new_set(project: Project, command: NewSet, trial: _TrialUses) -> StoredEdit:
     name = new_document_name(project.documents, SET_DOCUMENT_SCHEMA_ID)
     created = CreateNamedDocument(kind="document", id=name.id, document=RootDocument(
         schema=SET_DOCUMENT_SCHEMA_ID, label=name.label, payload={"entries": {}},
     ))
     if command.use is None:
         return StoredEdit([], (created,))
-    used = _use_set(preview_stored(project, StoredEdit([], (created,))), command.step, name.id, command.use, None)
+    used = _use_set(preview_stored(project, StoredEdit([], (created,))), command.step, name.id, command.use, None, trial)
     return StoredEdit(used.files, (created,))
 
 
@@ -645,19 +715,18 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
     return StoredEdit([fields.model_copy(update={"patches": [*fields.patches, *sweep_file.patches]})])
 
 
-def _used_set_field(project: Project, step: str, axis: str) -> tuple[TrialSetField, dict[str, TrialSetField]]:
-    """The use ``axis`` of a Set in the step's trials, and all the step's uses, its base step's included."""
-    fields = step_set_fields(project.steps, step)
-    field = fields.get(axis)
+def _used_set_field(project: Project, step: str, axis: str, trial: _TrialUses) -> TrialSetField:
+    """The use ``axis`` of a Set in the selected runs' trials."""
+    field = trial.uses.get(axis)
     if project.steps[step].kind not in {"train", "evaluate"} or field is None:
         raise ProjectFolderInvalid(f"{member_name(project.steps, step)} does not use this Set in its trials.")
-    return field, fields
+    return field
 
 
-def _with_sampling(project: Project, step: str, axis: str, sampling: dict[str, Any]) -> StoredEdit:
-    field, fields = _used_set_field(project, step, axis)
+def _with_sampling(project: Project, step: str, axis: str, sampling: dict[str, Any], trial: _TrialUses) -> StoredEdit:
+    field = _used_set_field(project, step, axis, trial)
     changed = TrialSetField.model_validate(field.model_dump(mode="json", exclude_unset=True) | {"sampling": sampling})
-    return StoredEdit([set_fields_file(project, step, fields | {axis: changed})])
+    return trial.write(trial.uses | {axis: changed})
 
 
 def _set_entries(project: Project, field: TrialSetField):
@@ -667,14 +736,14 @@ def _set_entries(project: Project, field: TrialSetField):
         raise ProjectFolderInvalid(str(error)) from error
 
 
-def _set_field_sampling(project: Project, command: SetFieldSampling) -> StoredEdit:
+def _set_field_sampling(project: Project, command: SetFieldSampling, trial: _TrialUses) -> StoredEdit:
     """Set a use's sampling, keeping each entry's chance where the new sampling can hold it.
 
     Weighted to Co-occurring writes each entry's chance as On over On and Off. Co-occurring to Weighted writes each
     chance as the entry's part and the rest as None's; where the chances sum past one, None gets no part and the
     entries keep their proportions. Listed has no weights or Condition, and leaving it starts from equal parts.
     """
-    field, _ = _used_set_field(project, command.step, command.axis)
+    field = _used_set_field(project, command.step, command.axis, trial)
     old = field.sampling
     if old.kind == command.sampling:
         return StoredEdit([])
@@ -705,17 +774,16 @@ def _set_field_sampling(project: Project, command: SetFieldSampling) -> StoredEd
             sampling["weights"] = weights
         if none != 1.0:
             sampling["none"] = none
-    return _with_sampling(project, command.step, command.axis, sampling)
+    return _with_sampling(project, command.step, command.axis, sampling, trial)
 
 
-def _remove_set_field(project: Project, command: RemoveSetField) -> StoredEdit:
-    _, fields = _used_set_field(project, command.step, command.axis)
-    kept = {axis: field for axis, field in fields.items() if axis != command.axis}
-    return StoredEdit([set_fields_file(project, command.step, kept)])
+def _remove_set_field(project: Project, command: RemoveSetField, trial: _TrialUses) -> StoredEdit:
+    _used_set_field(project, command.step, command.axis, trial)
+    return trial.write({axis: field for axis, field in trial.uses.items() if axis != command.axis})
 
 
-def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
-    field, _ = _used_set_field(project, command.step, command.axis)
+def _set_field_weight(project: Project, command: SetFieldWeight, trial: _TrialUses) -> StoredEdit:
+    field = _used_set_field(project, command.step, command.axis, trial)
     entry, part, weight = command.entry, command.part, command.weight
     if entry is not None:
         try:
@@ -731,7 +799,7 @@ def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
         if field.sampling.weight_for(entry) == weight:
             return StoredEdit([])
         if entry is None:
-            return _with_sampling(project, command.step, command.axis, sampling | {"none": weight})
+            return _with_sampling(project, command.step, command.axis, sampling | {"none": weight}, trial)
         weights = weights | {entry: weight}
     elif isinstance(field.sampling, CooccurringSetTrials) and entry is not None and part is not None:
         if getattr(field.sampling.weight_for(entry), part) == weight:
@@ -739,7 +807,7 @@ def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
         weights = weights | {entry: weights.get(entry, {}) | {part: weight}}
     else:
         raise ProjectFolderInvalid("This Set sampling has no weight at that entry and part.")
-    return _with_sampling(project, command.step, command.axis, sampling | {"weights": weights})
+    return _with_sampling(project, command.step, command.axis, sampling | {"weights": weights}, trial)
 
 
 def _remove_value(project: Project, command: RemoveAxisValue) -> StoredEdit:

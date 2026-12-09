@@ -2,7 +2,7 @@ import {
   commandAttributes as shellCommandAttributes, editsText, shortcutLabel, type Command, type Shortcut,
 } from '@window-shell/browser/commands';
 import {
-  ArrowLeft, ArrowRight, Command as CommandGlyph, Grid2x2, OctagonX, PanelLeft, PanelRight, Play, Square, SquareArrowOutUpRight, StepForward,
+  ArrowLeft, ArrowRight, ArrowRightToLine, ChevronLast, Command as CommandGlyph, Grid2x2, OctagonX, PanelLeft, PanelRight, Play, SlidersHorizontal, Square, SquareArrowOutUpRight, StepForward,
   type LucideIcon,
 } from 'lucide-react';
 import { studioAccessibleName, studioFormat, studioName, type StudioNameId } from '@/components/activity/studioVocabulary';
@@ -66,23 +66,26 @@ const glyphs: Partial<Record<StudioCommandId, LucideIcon>> = {
   stop: Square,
   forceStop: OctagonX,
   resume: StepForward,
+  runUntil: ArrowRightToLine,
+  resumeUntil: ChevronLast,
+  runWithChanges: SlidersHorizontal,
   openRun: SquareArrowOutUpRight,
   pivot: Grid2x2,
 };
 
 export type StudioCommandId = keyof typeof shortcuts | ProjectWindowView | AppearanceCommandId |
-  'newStep' | 'newSweep' | 'useSet' | 'duplicateStep' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'followRun' | 'openRun' | 'resume' | 'forceStop' | 'activity' | 'problems' | 'retry' |
-  'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'collapseGroup' | 'hideGroup' |
+  'newStep' | 'newSweep' | 'useSet' | 'duplicateStep' | 'editBaseRuns' | 'setBaseOptional' | 'duplicateRun' | 'export' | 'removeValue' | 'addEntry' | 'split' | 'merge' | 'saveSet' | 'inlineSet' | 'toField' | 'toSweep' | 'followRun' | 'openRun' | 'resume' | 'runUntil' | 'resumeUntil' | 'runWithChanges' | 'promoteSideRun' | 'dismissSideRun' | 'addGuard' | 'removeGuard' | 'forceStop' | 'activity' | 'problems' | 'retry' |
+  'pivot' | 'pin' | 'dismiss' | 'connectPorts' | 'group' | 'ungroup' | 'renameGroup' | 'moveGroup' | 'collapseGroup' | 'hideGroup' |
   'flip' | 'arrange' | 'enter' | 'collapseAll' | 'lock' | 'portTypes' | 'addDelay' | 'addHold' | 'addIntervention' | 'addProbe' | 'addWaypoint' | 'removeWaypoint' |
-  'addText' | 'addFigure' | 'addTable' | 'moveEarlier' | 'moveLater' | 'remove' |
+  'addText' | 'addFigure' | 'addTable' | 'editBlockRuns' | 'editRepeatLayout' | 'moveEarlier' | 'moveLater' | 'remove' |
   'isolateUpstream' | 'isolateDownstream' |
   'fitView' | 'zoomIn' | 'zoomOut' | 'rename' | 'projects' | 'editHelp';
 
 const selectionCommands = new Set<StudioCommandId>([
-  'run', 'stop', 'forceStop', 'resume', 'openRun', 'newStep', 'newSweep', 'useSet', 'pivot',
-  'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'moveEarlier', 'moveLater', 'remove',
+  'run', 'runUntil', 'runWithChanges', 'promoteSideRun', 'dismissSideRun', 'stop', 'forceStop', 'resume', 'resumeUntil', 'openRun', 'newStep', 'newSweep', 'useSet', 'pivot',
+  'addComponent', 'connectPorts', 'addText', 'addFigure', 'addTable', 'editBlockRuns', 'editRepeatLayout', 'moveEarlier', 'moveLater', 'remove',
   'flip', 'arrange', 'enter', 'leave', 'collapseAll', 'lock', 'addDelay', 'addHold', 'addIntervention', 'addProbe', 'addWaypoint', 'removeWaypoint',
-  'renameStep', 'renameElement', 'duplicateStep', 'duplicateRun', 'split', 'merge', 'group', 'ungroup', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
+  'renameStep', 'renameElement', 'duplicateStep', 'editBaseRuns', 'setBaseOptional', 'duplicateRun', 'split', 'merge', 'group', 'ungroup', 'modelSelectAll', 'modelRemove', 'modelRename', 'modelDuplicate', 'modelGroup', 'modelUngroup',
   'modelCopy', 'modelCut', 'modelPaste', 'isolate', 'isolateUpstream', 'isolateDownstream',
 ]);
 

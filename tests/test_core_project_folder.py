@@ -278,7 +278,7 @@ def test_named_files_and_patch_batches_have_core_and_http_parity(tmp_path, model
         patch["patches"][0]["value"] = "three"
         body = StudioProjectPatchBatch.model_validate({"revision": snapshot.revision, "files": [
             patch, {"address": {"kind": "step", "id": "next"}, "patches": [
-                {"op": "add", "path": "/group", "value": "An experiment"},
+                {"op": "add", "path": "/group", "value": ["An experiment"]},
             ]},
         ]})
         snapshot = compare("PATCH", "", body, core.patch("project", body))

@@ -28,6 +28,7 @@ from tests.support.host import (
     wait_until_async,
 )
 from tests.support.inline_host import inline_host_at, serving_at
+from tests.support.host import no_guards
 
 
 def _exited(client: HostClient) -> bool:
@@ -204,9 +205,9 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     stop(job.id)
     assert eligible() == {job.id}
     cursor = service.jobs().cursor
-    successor = service.resume(job.id, "resume")
+    successor = service.resume(job.id, "resume", guards=no_guards)
     assert successor.continues == job.id
-    assert service.resume(job.id, "resume").job_id == successor.job_id
+    assert service.resume(job.id, "resume", guards=no_guards).job_id == successor.job_id
     assert eligible() == set()
     _, events = service.events(after=cursor, projects=(), wait=0, machine=True)
     assert any(
@@ -219,10 +220,10 @@ with Path(os.environ["FEEDBAX_HOST_EVENT_LOG"]).open("a") as log:
     restart(local_host)
     assert eligible() == {successor.job_id}
     with pytest.raises(HostError) as refusal:
-        service.resume(job.id, "retired")
+        service.resume(job.id, "retired", guards=no_guards)
     assert refusal.value.code == "invalid_resume"
 
-    newest = service.resume(successor.job_id, "current")
+    newest = service.resume(successor.job_id, "current", guards=no_guards)
     assert newest.continues == successor.job_id
 
 
@@ -695,8 +696,8 @@ from pathlib import Path
 from feedbax.training.method_runtime import TrainingLoop
 run_block = TrainingLoop.run_block
 
-def pause_first_update(self, state, *, completed, count):
-    result = run_block(self, state, completed=completed, count=count)
+def pause_first_update(self, state, *, completed, count, limit=None):
+    result = run_block(self, state, completed=completed, count=count, limit=limit)
     if completed == 0:
         Path({str(stop_ready)!r}).touch()
 {until_exists('os.environ["FEEDBAX_HOST_STOP_FILE"]', indent="        ")}    return result

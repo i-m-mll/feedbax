@@ -139,6 +139,7 @@ all = [
 [project.scripts]
 feedbax = "feedbax.cli:main"
 feedbax-run = "feedbax.bin.run:main"
+feedbax-resume = "feedbax.bin.resume:main"
 
 [project.entry-points."feedbax.plugins"]
 feedbax = "feedbax.builtins"

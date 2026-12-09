@@ -141,11 +141,27 @@ export interface OpeningObservation {
   venue?: VenueObservation | null;
 }
 
+export interface GuardValue {
+  metric: string;
+  label: string;
+  value: number | "nan" | "inf" | "-inf";
+}
+
+export interface GuardViolation {
+  holds: string;
+  from?: number | null;
+  through?: number | null;
+  update: number;
+  replicate: number;
+  values: GuardValue[];
+}
+
 export interface JobError {
   code: string;
   message: string;
   phase?: string | null;
   path?: string | null;
+  guard?: GuardViolation | null;
 }
 
 export interface JobOutcome {
@@ -268,6 +284,7 @@ export interface StudioTrainMetricHistory {
 
 export interface StudioJobResumeRequest {
   token: string;
+  until?: number | null;
 }
 
 export interface StudioJobSnapshot {
@@ -446,6 +463,7 @@ export interface StudioSavedTrainAttempt {
   successful_receipt: JobReceipt | null;
   continues: string | null;
   checkpoint_source: StudioTrainCheckpointSource | null;
+  guard?: GuardViolation | null;
 }
 
 export interface StudioSavedTrainChange {
@@ -490,6 +508,7 @@ export interface StudioSavedTrainRunRequest {
   run_keys: StudioSavedTrainKey[];
   target?: string;
   continues?: string | null;
+  until?: number | null;
   token: string;
   start_trains?: StudioSavedTrainKey[];
 }
@@ -499,11 +518,74 @@ export interface StudioSavedMachineQuoteRequest {
   run_keys: StudioSavedTrainKey[];
   target?: string;
   continues?: string | null;
+  until?: number | null;
 }
 
 export interface StudioRunRefusal {
   code: "trains_unconfirmed";
   run_keys: StudioSavedTrainKey[];
+}
+
+export interface SideRunRecord {
+  schema_version: "feedbax.side_run.v1";
+  step: string;
+  row: string;
+  patches: Record<string, SetValue | RemoveValue>;
+  note?: string | null;
+  request_id: string;
+  revision: string;
+}
+
+export interface StudioSideRun {
+  id: string;
+  step: string;
+  row: string;
+  patches: Record<string, SetValue | RemoveValue>;
+  note?: string | null;
+  request_id: string;
+  revision: string;
+  run_key: string;
+  status: "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt";
+  job_id?: string | null;
+  progress?: JobProgress | null;
+}
+
+export interface StudioSideRunLaunch {
+  revision: string;
+  run: StudioSavedTrainKey;
+  patches: Record<string, SetValue | RemoveValue>;
+  note?: string | null;
+  token: string;
+  until?: number | null;
+  start_trains?: StudioSavedTrainKey[];
+}
+
+export interface StudioSideRunLaunched {
+  id: string;
+  record: SideRunRecord;
+  submission: StudioJobSubmission;
+}
+
+export interface StudioSideRunPromoted {
+  revision: string;
+  run: StudioSavedTrainKey;
+  kept: boolean;
+}
+
+export interface StudioSideRunRefusal {
+  code: "unknown_run" | "ambiguous_run" | "side_run_kind" | "side_run_path" | "side_run_is_a_row" | "step_changed" | "side_run_live" | "unknown_side_run";
+  path: string;
+  detail: string;
+}
+
+export interface StudioSideRunRerun {
+  token: string;
+  until?: number | null;
+  start_trains?: StudioSavedTrainKey[];
+}
+
+export interface StudioSideRuns {
+  side_runs: StudioSideRun[];
 }
 
 export interface StudioMachineApproval {
@@ -3457,6 +3539,10 @@ export type BarrierCheckpoint = {
 
 export type Base = InlineBase | DocumentReference | StepBase | RunBase | ExternalBase;
 
+export type BaseRuns = {
+  "rule": string;
+};
+
 export type BasedDocument = {
   "schema": string;
   "label": string;
@@ -3673,6 +3759,8 @@ export type DocumentReference = {
   "unresolved"?: true | null;
 };
 
+export type DocumentSubject = InitialModelReference_DocumentReference_ | LoadedModelReference;
+
 export type DrawCadence = "run" | "trial";
 
 export type DrawValue = {
@@ -3887,6 +3975,13 @@ export type GroupPresentation = {
   "name": string;
   "collapsed"?: true | null;
   "hidden"?: true | null;
+  "groups"?: Array<GroupPresentation>;
+};
+
+export type Guard = {
+  "holds": string;
+  "from"?: number | null;
+  "through"?: number | null;
 };
 
 export type ImportedModelProvenance = {
@@ -3929,7 +4024,7 @@ export type InputAxis = {
   "input": string;
 };
 
-export type InputBinding = Reference | Array<StepReference>;
+export type InputBinding = Reference | Array<StepReference> | Array<DocumentSubject>;
 
 export type InputDifference = {
   "kind"?: "input";
@@ -4386,7 +4481,7 @@ export type ReceiptValidity = {
 
 export type Reduction = "mean" | "sum" | "last" | "max";
 
-export type Reference = StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference | FollowedReference;
+export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
 
 export type RegistryBinding = {
   "family": string;
@@ -4545,11 +4640,18 @@ export type ReportDocument = {
 export type ReportFigure = {
   "figure": string;
   "caption"?: string | null;
+  "repeat"?: ReportRepeat | null;
+};
+
+export type ReportRepeat = {
+  "axis": string;
+  "layout"?: "stacked" | "side_by_side";
 };
 
 export type ReportTable = {
   "table": string;
   "caption"?: string | null;
+  "repeat"?: ReportRepeat | null;
 };
 
 export type ReportText = {
@@ -4969,12 +5071,15 @@ export type Step = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StepBase = {
   "step": string;
   "row"?: string | null;
+  "where"?: BaseRuns | null;
+  "optional"?: boolean;
   "unresolved"?: true | null;
 };
 
@@ -5006,13 +5111,6 @@ export type StepReference = {
 };
 
 export type StoreKind = "all_readers" | "selected_readers" | "sweep_value" | "set_entry" | "row_exception" | "variant" | "other_runs" | "whole_step";
-
-export type StoreSubset = {
-  "rule"?: string;
-  "bound_ranks"?: Array<BoundRank> | null;
-  "clauses"?: Array<AxisSelectionClause>;
-  "query": ManifestPredicate;
-};
 
 export type StoredAddressedMembers_StoredMemberKey_ = Record<string, StoredMemberKey>;
 
@@ -5456,7 +5554,8 @@ export type StudioAnalyzeStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioAnalyzeTableColumnValues = {
@@ -5737,7 +5836,8 @@ export type StudioEvaluateStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioEvaluationCheckpointAttempt = {
@@ -6131,7 +6231,7 @@ export type StudioPlanStep = {
   "step_id": string;
   "label": string;
   "kind": StepKind;
-  "group": string | null;
+  "group"?: Array<string>;
   "inputs": Array<StudioPlanInput>;
   "followed"?: Array<StudioPlanFollowedInput>;
   "document_ids": Record<string, string>;
@@ -6139,6 +6239,7 @@ export type StudioPlanStep = {
   "exceptions"?: Array<StudioProjectWindowMapException>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
+  "set_uses"?: Array<StudioSetUse>;
 };
 
 export type StudioPlanSubset = {
@@ -6277,6 +6378,7 @@ export type StudioProjectWindowMapAxis = {
   "name": string;
   "values": Array<StudioProjectWindowMapAxisValue>;
   "kind"?: "sweep" | "set" | "copies" | null;
+  "optional"?: boolean;
 };
 
 export type StudioProjectWindowMapAxisValue = {
@@ -6399,7 +6501,7 @@ export type StudioProjectWindowMapStep = {
   "step_id": string;
   "label": string;
   "kind": StepKind;
-  "group": string | null;
+  "group"?: Array<string>;
   "inputs": Array<StudioProjectWindowMapInput>;
   "followed"?: Array<StudioPlanFollowedInput>;
   "document_ids": Record<string, string>;
@@ -6407,6 +6509,7 @@ export type StudioProjectWindowMapStep = {
   "exceptions"?: Array<StudioProjectWindowMapException>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
+  "set_uses"?: Array<StudioSetUse>;
   "status_counts": Record<string, number>;
   "rule_metrics"?: Array<string>;
 };
@@ -6472,7 +6575,8 @@ export type StudioReportStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioReportValues = {
@@ -6504,6 +6608,7 @@ export type StudioRunRuleRequest = {
   "step": string;
   "rule": string;
   "ranked"?: boolean;
+  "base"?: boolean;
 };
 
 export type StudioRunSelection = {
@@ -6623,6 +6728,14 @@ export type StudioSetPlace = {
   "entry"?: string | null;
 };
 
+export type StudioSetUse = {
+  "set": string;
+  "axis": string;
+  "use": "across_runs" | "in_trials";
+  "sampling"?: "listed" | "weighted" | "cooccurring" | null;
+  "some_runs"?: boolean;
+};
+
 export type StudioSetVariable = {
   "key": string;
   "variable": StoredVariable;
@@ -6665,6 +6778,7 @@ export type StudioSetViewRequest = {
   "revision": string;
   "step": string;
   "set": string;
+  "run"?: StudioSavedTrainKey | null;
 };
 
 export type StudioSetsOffered = {
@@ -6728,7 +6842,8 @@ export type StudioSynthesizeStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioTaskCatalog = {
@@ -6811,7 +6926,8 @@ export type StudioTrainStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioTrainingPlace = {
@@ -8100,6 +8216,29 @@ export const OpeningObservationSchema: z.ZodType<OpeningObservation> = z.lazy(()
     .strict()
 ) as unknown as z.ZodType<OpeningObservation>;
 
+export const GuardValueSchema: z.ZodType<GuardValue> = z.lazy(() =>
+  z
+    .object({
+      "metric": z.string(),
+      "label": z.string(),
+      "value": z.union([z.number().finite(), z.union([z.literal("nan"), z.literal("inf"), z.literal("-inf")])]),
+    })
+    .strict()
+) as unknown as z.ZodType<GuardValue>;
+
+export const GuardViolationSchema: z.ZodType<GuardViolation> = z.lazy(() =>
+  z
+    .object({
+      "holds": z.string(),
+      "from": z.number().int().safe().nullable().optional(),
+      "through": z.number().int().safe().nullable().optional(),
+      "update": z.number().int().safe().gte(1),
+      "replicate": z.number().int().safe().gte(0),
+      "values": z.array(GuardValueSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<GuardViolation>;
+
 export const JobErrorSchema: z.ZodType<JobError> = z.lazy(() =>
   z
     .object({
@@ -8107,6 +8246,7 @@ export const JobErrorSchema: z.ZodType<JobError> = z.lazy(() =>
       "message": z.string(),
       "phase": z.string().nullable().optional(),
       "path": z.string().nullable().optional(),
+      "guard": GuardViolationSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<JobError>;
@@ -8303,6 +8443,7 @@ export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z
   z
     .object({
       "token": z.string().min(1).max(128),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioJobResumeRequest>;
@@ -8569,6 +8710,7 @@ export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt> =
       "successful_receipt": JobReceiptSchema.nullable(),
       "continues": z.string().nullable(),
       "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
+      "guard": GuardViolationSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainAttempt>;
@@ -8633,6 +8775,7 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
       "continues": z.string().nullable().optional(),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
       "token": z.string().min(1).max(128),
       "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
     })
@@ -8646,6 +8789,7 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
       "continues": z.string().nullable().optional(),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedMachineQuoteRequest>;
@@ -8658,6 +8802,100 @@ export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<StudioRunRefusal>;
+
+export const SideRunRecordSchema: z.ZodType<SideRunRecord> = z.lazy(() =>
+  z
+    .object({
+      "schema_version": z.literal("feedbax.side_run.v1"),
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "row": z.string().min(1),
+      "patches": z.record(z.string(), z.union([SetValueSchema, RemoveValueSchema])),
+      "note": z.string().min(1).nullable().optional(),
+      "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+    })
+    .strict()
+) as unknown as z.ZodType<SideRunRecord>;
+
+export const StudioSideRunSchema: z.ZodType<StudioSideRun> = z.lazy(() =>
+  z
+    .object({
+      "id": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "row": z.string(),
+      "patches": z.record(z.string(), z.union([SetValueSchema, RemoveValueSchema])),
+      "note": z.string().nullable().optional(),
+      "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "run_key": z.string(),
+      "status": z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt")]),
+      "job_id": z.string().nullable().optional(),
+      "progress": JobProgressSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRun>;
+
+export const StudioSideRunLaunchSchema: z.ZodType<StudioSideRunLaunch> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "run": StudioSavedTrainKeySchema,
+      "patches": z.record(z.string(), z.union([SetValueSchema, RemoveValueSchema])),
+      "note": z.string().min(1).nullable().optional(),
+      "token": z.string().min(1).max(128),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
+      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunLaunch>;
+
+export const StudioSideRunLaunchedSchema: z.ZodType<StudioSideRunLaunched> = z.lazy(() =>
+  z
+    .object({
+      "id": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "record": SideRunRecordSchema,
+      "submission": StudioJobSubmissionSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunLaunched>;
+
+export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "run": StudioSavedTrainKeySchema,
+      "kept": z.boolean(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunPromoted>;
+
+export const StudioSideRunRefusalSchema: z.ZodType<StudioSideRunRefusal> = z.lazy(() =>
+  z
+    .object({
+      "code": z.union([z.literal("unknown_run"), z.literal("ambiguous_run"), z.literal("side_run_kind"), z.literal("side_run_path"), z.literal("side_run_is_a_row"), z.literal("step_changed"), z.literal("side_run_live"), z.literal("unknown_side_run")]),
+      "path": z.string(),
+      "detail": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunRefusal>;
+
+export const StudioSideRunRerunSchema: z.ZodType<StudioSideRunRerun> = z.lazy(() =>
+  z
+    .object({
+      "token": z.string().min(1).max(128),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
+      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunRerun>;
+
+export const StudioSideRunsSchema: z.ZodType<StudioSideRuns> = z.lazy(() =>
+  z
+    .object({
+      "side_runs": z.array(StudioSideRunSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRuns>;
 
 export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
   z
@@ -13754,6 +13992,12 @@ export const BaseSchema: z.ZodType<Base> = z.lazy(() =>
   z.union([InlineBaseSchema, DocumentReferenceSchema, StepBaseSchema, RunBaseSchema, ExternalBaseSchema])
 ) as unknown as z.ZodType<Base>;
 
+export const BaseRunsSchema: z.ZodType<BaseRuns> = z.lazy(() =>
+  z.object({
+    "rule": z.string(),
+  }).strict()
+) as unknown as z.ZodType<BaseRuns>;
+
 export const BasedDocumentSchema: z.ZodType<BasedDocument> = z.lazy(() =>
   z.object({
     "schema": z.string().min(1),
@@ -14052,6 +14296,10 @@ export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<DocumentReference>;
 
+export const DocumentSubjectSchema: z.ZodType<DocumentSubject> = z.lazy(() =>
+  z.union([InitialModelReference_DocumentReference_Schema, LoadedModelReferenceSchema])
+) as unknown as z.ZodType<DocumentSubject>;
+
 export const DrawCadenceSchema: z.ZodType<DrawCadence> = z.lazy(() =>
   z.union([z.literal("run"), z.literal("trial")])
 ) as unknown as z.ZodType<DrawCadence>;
@@ -14333,8 +14581,17 @@ export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =
     "name": z.string().min(1),
     "collapsed": z.union([z.literal(true), z.null()]).optional(),
     "hidden": z.union([z.literal(true), z.null()]).optional(),
+    "groups": z.array(GroupPresentationSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<GroupPresentation>;
+
+export const GuardSchema: z.ZodType<Guard> = z.lazy(() =>
+  z.object({
+    "holds": z.string().min(1),
+    "from": z.union([z.number().int().safe().min(1), z.null()]).optional(),
+    "through": z.union([z.number().int().safe().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<Guard>;
 
 export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance> = z.lazy(() =>
   z.object({
@@ -14395,7 +14652,7 @@ export const InputAxisSchema: z.ZodType<InputAxis> = z.lazy(() =>
 ) as unknown as z.ZodType<InputAxis>;
 
 export const InputBindingSchema: z.ZodType<InputBinding> = z.lazy(() =>
-  z.union([ReferenceSchema, z.array(StepReferenceSchema)])
+  z.union([ReferenceSchema, z.array(StepReferenceSchema), z.array(DocumentSubjectSchema)])
 ) as unknown as z.ZodType<InputBinding>;
 
 export const InputDifferenceSchema: z.ZodType<InputDifference> = z.lazy(() =>
@@ -15024,7 +15281,7 @@ export const ReductionSchema: z.ZodType<Reduction> = z.lazy(() =>
 ) as unknown as z.ZodType<Reduction>;
 
 export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
-  z.union([StepReferenceSchema, RunReferenceSchema, StoreSubsetSchema, NamedSubsetSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
+  z.union([StepReferenceSchema, RunReferenceSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
 ) as unknown as z.ZodType<Reference>;
 
 export const RegistryBindingSchema: z.ZodType<RegistryBinding> = z.lazy(() =>
@@ -15231,13 +15488,22 @@ export const ReportFigureSchema: z.ZodType<ReportFigure> = z.lazy(() =>
   z.object({
     "figure": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "caption": z.union([z.string().min(1), z.null()]).optional(),
+    "repeat": z.union([ReportRepeatSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportFigure>;
+
+export const ReportRepeatSchema: z.ZodType<ReportRepeat> = z.lazy(() =>
+  z.object({
+    "axis": z.string().min(1),
+    "layout": z.union([z.literal("stacked"), z.literal("side_by_side")]).optional(),
+  }).strict()
+) as unknown as z.ZodType<ReportRepeat>;
 
 export const ReportTableSchema: z.ZodType<ReportTable> = z.lazy(() =>
   z.object({
     "table": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "caption": z.union([z.string().min(1), z.null()]).optional(),
+    "repeat": z.union([ReportRepeatSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportTable>;
 
@@ -15791,14 +16057,17 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict().superRefine((value, ctx) => { if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 ) as unknown as z.ZodType<Step>;
 
 export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
   z.object({
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
-    "row": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_=-]*$")), z.null()]).optional(),
+    "row": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+    "where": z.union([BaseRunsSchema, z.null()]).optional(),
+    "optional": z.boolean().optional(),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StepBase>;
@@ -15843,15 +16112,6 @@ export const StepReferenceSchema: z.ZodType<StepReference> = z.lazy(() =>
 export const StoreKindSchema: z.ZodType<StoreKind> = z.lazy(() =>
   z.union([z.literal("all_readers"), z.literal("selected_readers"), z.literal("sweep_value"), z.literal("set_entry"), z.literal("row_exception"), z.literal("variant"), z.literal("other_runs"), z.literal("whole_step")])
 ) as unknown as z.ZodType<StoreKind>;
-
-export const StoreSubsetSchema: z.ZodType<StoreSubset> = z.lazy(() =>
-  z.object({
-    "rule": z.string().optional(),
-    "bound_ranks": z.union([z.array(BoundRankSchema), z.null()]).optional(),
-    "clauses": z.array(AxisSelectionClauseSchema).min(1).optional(),
-    "query": ManifestPredicateSchema,
-  }).strict()
-) as unknown as z.ZodType<StoreSubset>;
 
 export const StoredAddressedMembers_StoredMemberKey_Schema: z.ZodType<StoredAddressedMembers_StoredMemberKey_> = z.lazy(() =>
   z.record(StoredModelAddressKeySchema, StoredMemberKeySchema)
@@ -16468,7 +16728,8 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
@@ -16843,7 +17104,8 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluateStep>;
 
@@ -17357,7 +17619,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "step_id": z.string(),
     "label": z.string(),
     "kind": StepKindSchema,
-    "group": z.union([z.string(), z.null()]),
+    "group": z.array(z.string()).optional(),
     "inputs": z.array(StudioPlanInputSchema),
     "followed": z.array(StudioPlanFollowedInputSchema).optional(),
     "document_ids": z.record(z.string(), z.string()),
@@ -17365,6 +17627,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
+    "set_uses": z.array(StudioSetUseSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanStep>;
 
@@ -17543,6 +17806,7 @@ export const StudioProjectWindowMapAxisSchema: z.ZodType<StudioProjectWindowMapA
     "name": z.string(),
     "values": z.array(StudioProjectWindowMapAxisValueSchema),
     "kind": z.union([z.union([z.literal("sweep"), z.literal("set"), z.literal("copies")]), z.null()]).optional(),
+    "optional": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapAxis>;
 
@@ -17689,7 +17953,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "step_id": z.string(),
     "label": z.string(),
     "kind": StepKindSchema,
-    "group": z.union([z.string(), z.null()]),
+    "group": z.array(z.string()).optional(),
     "inputs": z.array(StudioProjectWindowMapInputSchema),
     "followed": z.array(StudioPlanFollowedInputSchema).optional(),
     "document_ids": z.record(z.string(), z.string()),
@@ -17697,6 +17961,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
+    "set_uses": z.array(StudioSetUseSchema).optional(),
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "rule_metrics": z.array(z.string()).optional(),
   }).strict()
@@ -17782,7 +18047,8 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioReportStep>;
 
@@ -17824,6 +18090,7 @@ export const StudioRunRuleRequestSchema: z.ZodType<StudioRunRuleRequest> = z.laz
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "rule": z.string(),
     "ranked": z.boolean().optional(),
+    "base": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioRunRuleRequest>;
 
@@ -17976,6 +18243,16 @@ export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioSetPlace>;
 
+export const StudioSetUseSchema: z.ZodType<StudioSetUse> = z.lazy(() =>
+  z.object({
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "use": z.union([z.literal("across_runs"), z.literal("in_trials")]),
+    "sampling": z.union([z.union([z.literal("listed"), z.literal("weighted"), z.literal("cooccurring")]), z.null()]).optional(),
+    "some_runs": z.boolean().optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetUse>;
+
 export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =>
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -18027,6 +18304,7 @@ export const StudioSetViewRequestSchema: z.ZodType<StudioSetViewRequest> = z.laz
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSetViewRequest>;
 
@@ -18112,7 +18390,8 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSynthesizeStep>;
 
@@ -18215,7 +18494,8 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrainStep>;
 
@@ -19007,6 +19287,8 @@ export const contractSchemas = {
   ExecutionTargets: ExecutionTargetsSchema,
   VenueObservation: VenueObservationSchema,
   OpeningObservation: OpeningObservationSchema,
+  GuardValue: GuardValueSchema,
+  GuardViolation: GuardViolationSchema,
   JobError: JobErrorSchema,
   JobOutcome: JobOutcomeSchema,
   JobProgress: JobProgressSchema,
@@ -19052,6 +19334,14 @@ export const contractSchemas = {
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequestSchema,
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequestSchema,
   StudioRunRefusal: StudioRunRefusalSchema,
+  SideRunRecord: SideRunRecordSchema,
+  StudioSideRun: StudioSideRunSchema,
+  StudioSideRunLaunch: StudioSideRunLaunchSchema,
+  StudioSideRunLaunched: StudioSideRunLaunchedSchema,
+  StudioSideRunPromoted: StudioSideRunPromotedSchema,
+  StudioSideRunRefusal: StudioSideRunRefusalSchema,
+  StudioSideRunRerun: StudioSideRunRerunSchema,
+  StudioSideRuns: StudioSideRunsSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioSpendingBudget: StudioSpendingBudgetSchema,
@@ -19276,6 +19566,8 @@ export interface ContractTypeMap {
   ExecutionTargets: ExecutionTargets;
   VenueObservation: VenueObservation;
   OpeningObservation: OpeningObservation;
+  GuardValue: GuardValue;
+  GuardViolation: GuardViolation;
   JobError: JobError;
   JobOutcome: JobOutcome;
   JobProgress: JobProgress;
@@ -19321,6 +19613,14 @@ export interface ContractTypeMap {
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequest;
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequest;
   StudioRunRefusal: StudioRunRefusal;
+  SideRunRecord: SideRunRecord;
+  StudioSideRun: StudioSideRun;
+  StudioSideRunLaunch: StudioSideRunLaunch;
+  StudioSideRunLaunched: StudioSideRunLaunched;
+  StudioSideRunPromoted: StudioSideRunPromoted;
+  StudioSideRunRefusal: StudioSideRunRefusal;
+  StudioSideRunRerun: StudioSideRunRerun;
+  StudioSideRuns: StudioSideRuns;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioSpendingBudget: StudioSpendingBudget;

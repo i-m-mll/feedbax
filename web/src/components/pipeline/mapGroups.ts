@@ -2,87 +2,290 @@ import type { GroupPresentation } from '@/generated/studioContracts';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import type { MapEdge, MapLayout } from './pipelineMapLayout';
 
+/** A group's place: its ancestors' names and its own, outermost first. Empty for the top level. */
+export type GroupPath = readonly string[];
+
+const pathSeparator = ' / ';
+
+/** A group named outside its frame or heading: its path, joined ("Hold pilot / Test bank"). Never parsed. */
+export function groupText(path: GroupPath) {
+  return path.join(pathSeparator);
+}
+
+/** A step named outside its group's frame: its group's path and its label ("Hold pilot / Test bank / Responses"). */
+export function stepText(path: GroupPath | undefined, label: string) {
+  return [...path ?? [], label].join(pathSeparator);
+}
+
+/** A step named outside its group's frame, by `stepText`; a step in no group is named by its label. */
+export function stepName(step: { readonly label: string; readonly group?: GroupPath }) {
+  return stepText(step.group, step.label);
+}
+
+export function samePath(a: GroupPath, b: GroupPath) {
+  return a.length === b.length && a.every((name, index) => name === b[index]);
+}
+
+/** Whether `path` is `ancestor` or lies beneath it. */
+export function pathWithin(path: GroupPath, ancestor: GroupPath) {
+  return ancestor.length <= path.length && ancestor.every((name, index) => name === path[index]);
+}
+
 /** A group of steps as the map shows it. */
-export interface MapGroup {
+export interface MapGroup<Step extends GroupedStep = PlanStepView> {
   readonly name: string;
-  /** Its steps, in the order they were given. */
-  readonly steps: readonly PlanStepView[];
+  readonly path: GroupPath;
+  /** The steps directly in it, in the order they were given. */
+  readonly steps: readonly Step[];
+  /** Every step beneath it, its child groups' included, in the order they were given. */
+  readonly allSteps: readonly Step[];
+  /** Its child groups, in the author's order. */
+  readonly groups: readonly MapGroup<Step>[];
   readonly collapsed: boolean;
   readonly hidden: boolean;
 }
 
 type GroupedStep = Pick<PlanStepView, 'id' | 'group'>;
 
-/**
- * The project's groups in the author's order: those the presentation lists, in its order, then the others in the order
- * of their first step. A listed group that no step is in is not shown.
- */
-export function mapGroups<Step extends GroupedStep>(steps: readonly Step[], stored: readonly GroupPresentation[] = []) {
-  const members = new Map<string, Step[]>();
-  for (const step of steps) if (step.group) (members.get(step.group) ?? members.set(step.group, []).get(step.group)!).push(step);
-  const listed = new Map(stored.map((entry) => [entry.name, entry]));
-  const order = [...stored.map(({ name }) => name).filter((name) => members.has(name)),
-    ...[...members.keys()].filter((name) => !listed.has(name))];
-  return order.map((name) => ({
-    name, steps: members.get(name)!, collapsed: !!listed.get(name)?.collapsed, hidden: !!listed.get(name)?.hidden,
-  }));
+/** The state a group is shown in, and its child groups': what the presentation stores. */
+export interface ShownGroup {
+  readonly name: string;
+  readonly collapsed: boolean;
+  readonly hidden: boolean;
+  readonly groups: readonly ShownGroup[];
 }
 
-/**
- * The presentation's list for groups shown in this order and state: the shortest one that `mapGroups` reads back as
- * them, so that groups in their unlisted order and state are not written.
- */
-export function storedGroups(groups: readonly Pick<MapGroup, 'name' | 'collapsed' | 'hidden'>[], steps: readonly GroupedStep[]) {
-  const unlisted = mapGroups(steps).map(({ name }) => name);
-  const plain = (group: (typeof groups)[number]) => !group.collapsed && !group.hidden;
-  let start = groups.length;
-  while (start > 0 && plain(groups[start - 1])) {
-    const rest = groups.slice(start - 1).map(({ name }) => name);
-    const own = unlisted.filter((name) => rest.includes(name));
-    if (own.some((name, index) => name !== rest[index])) break;
-    start -= 1;
+interface Branch<Step> {
+  readonly path: GroupPath;
+  readonly steps: Step[];
+  readonly all: Step[];
+  /** In the order of their first step. */
+  readonly children: Map<string, Branch<Step>>;
+}
+
+/** The groups the steps' paths pass through, as a tree. */
+function branches<Step extends GroupedStep>(steps: readonly Step[]): Branch<Step> {
+  const root: Branch<Step> = { path: [], steps: [], all: [], children: new Map() };
+  for (const step of steps) {
+    let at = root;
+    for (const name of step.group ?? []) {
+      let next = at.children.get(name);
+      if (!next) at.children.set(name, next = { path: [...at.path, name], steps: [], all: [], children: new Map() });
+      next.all.push(step);
+      at = next;
+    }
+    if (at !== root) at.steps.push(step);
   }
-  return groups.slice(0, start).map(({ name, collapsed, hidden }): GroupPresentation => ({
-    name, ...collapsed && { collapsed: true }, ...hidden && { hidden: true },
-  }));
+  return root;
 }
 
-/** The presentation's list after a change to one group's state. */
+/** The siblings' order: those the presentation lists, in its order, then the others in the order of their first step. */
+function siblingOrder(children: ReadonlyMap<string, unknown>, stored: readonly { readonly name: string }[]) {
+  const listed = new Set(stored.map(({ name }) => name));
+  return [...stored.map(({ name }) => name).filter((name) => children.has(name)), ...[...children.keys()].filter((name) => !listed.has(name))];
+}
+
+/**
+ * The project's top-level groups, each holding its child groups, in the author's order: at each level those the
+ * presentation lists, in its order, then the others in the order of their first step. A listed group that no step is
+ * in is not shown.
+ */
+export function mapGroups<Step extends GroupedStep>(steps: readonly Step[], stored: readonly GroupPresentation[] = []): MapGroup<Step>[] {
+  const level = (children: ReadonlyMap<string, Branch<Step>>, entries: readonly GroupPresentation[]): MapGroup<Step>[] => {
+    const listed = new Map(entries.map((entry) => [entry.name, entry]));
+    return siblingOrder(children, entries).map((name) => {
+      const branch = children.get(name)!;
+      const entry = listed.get(name);
+      return {
+        name, path: branch.path, steps: branch.steps, allSteps: branch.all, groups: level(branch.children, entry?.groups ?? []),
+        collapsed: !!entry?.collapsed, hidden: !!entry?.hidden,
+      };
+    });
+  };
+  return level(branches(steps).children, stored);
+}
+
+/** Every group of the tree, each before its child groups. */
+export function everyGroup<Group extends { readonly groups: readonly Group[] }>(groups: readonly Group[]): Group[] {
+  return groups.flatMap((group) => [group, ...everyGroup(group.groups)]);
+}
+
+/** The group at `path`, if any. */
+export function groupAt<Group extends { readonly name: string; readonly groups: readonly Group[] }>(groups: readonly Group[], path: GroupPath): Group | undefined {
+  let found: Group | undefined;
+  let siblings = groups;
+  for (const name of path) {
+    found = siblings.find((group) => group.name === name);
+    if (!found) return undefined;
+    siblings = found.groups;
+  }
+  return found;
+}
+
+/**
+ * The presentation's tree for groups shown in this order and state: at each level the shortest list that `mapGroups`
+ * reads back as them, so that a group with no state of its own, in its unlisted order and with no written descendant,
+ * is not written. A group no step is in is not written.
+ */
+export function storedGroups(groups: readonly ShownGroup[], steps: readonly GroupedStep[]) {
+  const level = (shown: readonly ShownGroup[], children: ReadonlyMap<string, Branch<GroupedStep>>): GroupPresentation[] => {
+    const present = shown.filter(({ name }) => children.has(name));
+    const written = present.map(({ name, collapsed, hidden, groups: inner }): GroupPresentation => {
+      const stored = level(inner, children.get(name)!.children);
+      return { name, ...collapsed && { collapsed: true }, ...hidden && { hidden: true }, ...stored.length && { groups: stored } };
+    });
+    const unlisted = [...children.keys()];
+    const plain = (entry: GroupPresentation) => !entry.collapsed && !entry.hidden && !entry.groups;
+    let start = written.length;
+    while (start > 0 && plain(written[start - 1])) {
+      const rest = present.slice(start - 1).map(({ name }) => name);
+      const own = unlisted.filter((name) => rest.includes(name));
+      if (own.some((name, index) => name !== rest[index])) break;
+      start -= 1;
+    }
+    return written.slice(0, start);
+  };
+  return level(groups, branches(steps).children);
+}
+
+/** The tree with the siblings at `parent` replaced. */
+function withSiblings(groups: readonly ShownGroup[], parent: GroupPath, change: (siblings: readonly ShownGroup[]) => readonly ShownGroup[]): readonly ShownGroup[] {
+  if (!parent.length) return change(groups);
+  const [name, ...rest] = parent;
+  return groups.map((group) => group.name === name ? { ...group, groups: withSiblings(group.groups, rest, change) } : group);
+}
+
+/**
+ * `added` put among `siblings` at `at`: one with a sibling's name joins it, recursively, and the sibling keeps its place
+ * and state; the others go in at `at`, in their order.
+ */
+function joined(siblings: readonly ShownGroup[], added: readonly ShownGroup[], at = siblings.length): ShownGroup[] {
+  const result = [...siblings];
+  const inserted: ShownGroup[] = [];
+  for (const group of added) {
+    const index = result.findIndex(({ name }) => name === group.name);
+    if (index < 0) inserted.push(group);
+    else result[index] = { ...result[index], groups: joined(result[index].groups, group.groups) };
+  }
+  result.splice(at, 0, ...inserted);
+  return result;
+}
+
+/** Each step's path after `change`, for the steps it changes. */
+export function movedSteps<Step extends GroupedStep>(steps: readonly Step[], change: (path: GroupPath) => GroupPath | undefined) {
+  const moved = new Map<string, GroupPath>();
+  for (const step of steps) {
+    const path = change(step.group ?? []);
+    if (path && !samePath(path, step.group ?? [])) moved.set(step.id, path);
+  }
+  return moved;
+}
+
+function withPaths<Step extends GroupedStep>(steps: readonly Step[], paths: ReadonlyMap<string, GroupPath>) {
+  return steps.map((step) => paths.has(step.id) ? { ...step, group: [...paths.get(step.id)!] } : step);
+}
+
+/** The presentation's tree after a change to one group's state. */
 export function changedGroup(
-  groups: readonly MapGroup[], steps: readonly GroupedStep[], name: string,
+  groups: readonly MapGroup<GroupedStep>[], steps: readonly GroupedStep[], path: GroupPath,
   change: Partial<Pick<MapGroup, 'collapsed' | 'hidden'>>,
 ) {
-  return storedGroups(groups.map((group) => group.name === name ? { ...group, ...change } : group), steps);
+  const name = path[path.length - 1];
+  return storedGroups(withSiblings(groups, path.slice(0, -1), (siblings) =>
+    siblings.map((group) => group.name === name ? { ...group, ...change } : group)), steps);
 }
 
-/** The presentation's list with one group moved one place earlier or later, or undefined where it cannot move. */
-export function movedGroup(groups: readonly MapGroup[], steps: readonly GroupedStep[], name: string, by: -1 | 1) {
-  const from = groups.findIndex((group) => group.name === name);
+/** The presentation's tree with one group moved one place earlier or later among its siblings, or undefined where it cannot move. */
+export function movedGroup(groups: readonly MapGroup<GroupedStep>[], steps: readonly GroupedStep[], path: GroupPath, by: -1 | 1) {
+  const siblings = path.length > 1 ? groupAt(groups, path.slice(0, -1))?.groups ?? [] : groups;
+  const from = siblings.findIndex(({ name }) => name === path[path.length - 1]);
   const to = from + by;
-  if (from < 0 || to < 0 || to >= groups.length) return undefined;
-  const order = [...groups];
-  [order[from], order[to]] = [order[to], order[from]];
-  return storedGroups(order, steps);
+  if (from < 0 || to < 0 || to >= siblings.length) return undefined;
+  return storedGroups(withSiblings(groups, path.slice(0, -1), (order) => {
+    const swapped = [...order];
+    [swapped[from], swapped[to]] = [swapped[to], swapped[from]];
+    return swapped;
+  }), steps);
+}
+
+/** A change to the steps' paths and the presentation's tree, as one edit. */
+export interface Regrouping {
+  readonly steps: ReadonlyMap<string, GroupPath>;
+  readonly groups: readonly GroupPresentation[];
 }
 
 /**
- * The presentation's list after a group's steps take another name. Renamed to a group that exists, the steps join it
- * and it keeps its own place and state.
+ * A group renamed: its name replaced in the path of every step beneath it. Renamed to a sibling's name, the two join,
+ * recursively, and the sibling keeps its place and state.
  */
-export function renamedGroup(groups: readonly MapGroup[], steps: readonly GroupedStep[], from: string, to: string) {
-  const joins = groups.some(({ name }) => name === to);
-  const renamed = steps.map((step) => step.group === from ? { ...step, group: to } : step);
-  return storedGroups(joins ? groups.filter(({ name }) => name !== from)
-    : groups.map((group) => group.name === from ? { ...group, name: to } : group), renamed);
+export function renamedGroup(groups: readonly MapGroup<GroupedStep>[], steps: readonly GroupedStep[], path: GroupPath, to: string): Regrouping {
+  const depth = path.length - 1;
+  const paths = movedSteps(steps, (at) => pathWithin(at, path) ? [...at.slice(0, depth), to, ...at.slice(depth + 1)] : undefined);
+  const tree = withSiblings(groups, path.slice(0, -1), (siblings) => {
+    const moving = siblings.find(({ name }) => name === path[depth]);
+    if (!moving) return siblings;
+    const others = siblings.filter((group) => group !== moving);
+    const at = siblings.indexOf(moving);
+    return others.some(({ name }) => name === to) ? joined(others, [{ ...moving, name: to }], at)
+      : siblings.map((group) => group === moving ? { ...group, name: to } : group);
+  });
+  return { steps: paths, groups: storedGroups(tree, withPaths(steps, paths)) };
 }
 
+/**
+ * A group moved, with everything beneath it, into another group or to the top level (`into` empty). Where the
+ * destination holds a group of its name, the two join and that group keeps its place and state.
+ */
+export function movedInto(groups: readonly MapGroup<GroupedStep>[], steps: readonly GroupedStep[], path: GroupPath, into: GroupPath): Regrouping {
+  const name = path[path.length - 1];
+  const paths = movedSteps(steps, (at) => pathWithin(at, path) ? [...into, name, ...at.slice(path.length)] : undefined);
+  const moving = groupAt(groups, path);
+  const removed = withSiblings(groups, path.slice(0, -1), (siblings) => siblings.filter((group) => group.name !== name));
+  const tree = moving ? withSiblings(removed, into, (siblings) => joined(siblings, [moving])) : removed;
+  return { steps: paths, groups: storedGroups(tree, withPaths(steps, paths)) };
+}
+
+/** A group dissolved: its steps and child groups move into the group that holds it, at its place. */
+export function dissolvedGroup(groups: readonly MapGroup<GroupedStep>[], steps: readonly GroupedStep[], path: GroupPath): Regrouping {
+  const depth = path.length - 1;
+  const paths = movedSteps(steps, (at) => pathWithin(at, path) ? [...at.slice(0, depth), ...at.slice(depth + 1)] : undefined);
+  const tree = withSiblings(groups, path.slice(0, -1), (siblings) => {
+    const at = siblings.findIndex(({ name }) => name === path[depth]);
+    if (at < 0) return siblings;
+    return joined(siblings.filter((_, index) => index !== at), siblings[at].groups, at);
+  });
+  return { steps: paths, groups: storedGroups(tree, withPaths(steps, paths)) };
+}
+
+/** Where a group can move: the top level and every group that is not it, not beneath it, and not where it already is. */
+export function groupDestinations(groups: readonly MapGroup<GroupedStep>[], path: GroupPath): GroupPath[] {
+  const parent = path.slice(0, -1);
+  return [[], ...everyGroup(groups).map((group) => group.path)]
+    .filter((into) => !pathWithin(into, path) && !samePath(into, parent));
+}
+
+/** The longest path all the steps' paths begin with: the deepest group that holds every one of them. */
+export function sharedPath(steps: readonly GroupedStep[]): GroupPath {
+  const [first, ...rest] = steps.map(({ group }) => group ?? []);
+  if (!first) return [];
+  let length = first.length;
+  for (const path of rest) {
+    let shared = 0;
+    while (shared < length && shared < path.length && path[shared] === first[shared]) shared += 1;
+    length = shared;
+  }
+  return first.slice(0, length);
+}
+
+const groupPrefix = 'group:';
+
 /** The id of a collapsed group's card or an expanded group's frame; no step's key can take it. */
-export function mapGroupId(name: string) {
-  return `group:${name}`;
+export function mapGroupId(path: GroupPath) {
+  return groupPrefix + JSON.stringify(path);
 }
 
 export function isMapGroupId(id: string) {
-  return id.startsWith('group:');
+  return id.startsWith(groupPrefix);
 }
 
 /** An edge between two cards on the map, either of which may be a collapsed group: `count` edges between steps. */
@@ -91,30 +294,65 @@ export interface MapSceneEdge extends MapEdge {
 }
 
 /**
- * What the map draws: the steps outside collapsed or hidden groups, in their layout order; each expanded group as a
- * frame around its steps; each collapsed group as one card. A group holds only the steps the layout has, and one with
- * none is not drawn. An edge to or from a collapsed group's step is merged with the others between the same two
- * cards; an edge to or from a hidden step is not drawn.
+ * One thing the map lays out: a step's card, or a group's frame or collapsed card. An expanded group's items are its
+ * steps' cards then its child groups', each drawn; a collapsed group has none.
+ */
+export type MapSceneItem =
+  | { readonly kind: 'step'; readonly step: PlanStepView }
+  | { readonly kind: 'group'; readonly group: MapGroup; readonly items: readonly MapSceneItem[] };
+
+/**
+ * What the map draws: the steps with no collapsed or hidden group on their path, in their layout order; each expanded
+ * group with no collapsed or hidden ancestor as a frame around what is drawn of it; each collapsed group with none as
+ * one card. A group holds only the steps the layout has, and one with none is not drawn. An edge is drawn between the
+ * cards of its two ends, a step's card being its outermost collapsed group's: edges between the same two cards and
+ * input row are merged, an edge whose ends have one card is not drawn, and an edge to or from a hidden step is not drawn.
  */
 export interface MapScene {
   readonly steps: readonly PlanStepView[];
   readonly frames: readonly MapGroup[];
   readonly collapsed: readonly MapGroup[];
   readonly edges: readonly MapSceneEdge[];
-  /** Ungrouped steps, then each group's frame or card, in the author's order. */
-  readonly order: readonly ({ readonly kind: 'step'; readonly step: PlanStepView } | { readonly kind: 'group'; readonly group: MapGroup })[];
+  /** The top level: ungrouped steps, then each drawn group, in the author's order. */
+  readonly order: readonly MapSceneItem[];
+}
+
+/** The groups holding only the steps in `laid`, those holding none dropped. */
+function laidGroups(groups: readonly MapGroup[], laid: ReadonlySet<string>): MapGroup[] {
+  return groups.flatMap((group) => {
+    const allSteps = group.allSteps.every(({ id }) => laid.has(id)) ? group.allSteps : group.allSteps.filter(({ id }) => laid.has(id));
+    if (!allSteps.length) return [];
+    if (allSteps === group.allSteps) return [group];
+    return [{ ...group, allSteps, steps: group.steps.filter(({ id }) => laid.has(id)), groups: laidGroups(group.groups, laid) }];
+  });
 }
 
 export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, allGroups: readonly MapGroup[]): MapScene {
   const laid = new Set(layout.steps.map(({ id }) => id));
-  const groups = allGroups.map((group) => group.steps.every(({ id }) => laid.has(id)) ? group
-    : { ...group, steps: group.steps.filter(({ id }) => laid.has(id)) }).filter(({ steps }) => steps.length);
-  const owner = new Map<string, MapGroup>();
-  for (const group of groups) for (const step of group.steps) owner.set(step.id, group);
-  const card = (stepId: string) => {
-    const group = owner.get(stepId);
-    return group?.hidden ? undefined : group?.collapsed ? mapGroupId(group.name) : stepId;
-  };
+  const groups = laidGroups(allGroups, laid);
+  const cardOf = new Map<string, string | undefined>();
+  const items = (group: MapGroup): MapSceneItem[] => [
+    ...group.steps.map((step) => ({ kind: 'step' as const, step })),
+    ...group.groups.flatMap(visit),
+  ];
+  function visit(group: MapGroup): MapSceneItem[] {
+    if (group.hidden) {
+      for (const { id } of group.allSteps) cardOf.set(id, undefined);
+      return [];
+    }
+    if (group.collapsed) {
+      const id = mapGroupId(group.path);
+      for (const step of group.allSteps) cardOf.set(step.id, id);
+      return [{ kind: 'group', group, items: [] }];
+    }
+    const drawn = items(group);
+    if (!drawn.length) return [];
+    return [{ kind: 'group', group, items: drawn }];
+  }
+  const grouped = groups.flatMap(visit);
+  const drawnGroups = (each: readonly MapSceneItem[]): MapSceneItem[] => each.flatMap((item) => item.kind === 'group' ? [item, ...drawnGroups(item.items)] : []);
+  const shown = drawnGroups(grouped).flatMap((item) => item.kind === 'group' ? [item.group] : []);
+  const card = (stepId: string) => cardOf.has(stepId) ? cardOf.get(stepId) : stepId;
   const edges = new Map<string, MapSceneEdge>();
   for (const edge of layout.edges) {
     const from = card(edge.from);
@@ -129,15 +367,12 @@ export function mapScene(layout: Pick<MapLayout, 'steps' | 'edges'>, allGroups: 
     const merged = edges.get(id);
     edges.set(id, { id, from, to, inputId: null, row, count: (merged?.count ?? 0) + 1 });
   }
-  const shown = groups.filter(({ hidden }) => !hidden);
+  const inGroup = new Set(groups.flatMap(({ allSteps }) => allSteps.map(({ id }) => id)));
   return {
     steps: layout.steps.filter(({ id }) => card(id) === id),
     frames: shown.filter(({ collapsed }) => !collapsed),
     collapsed: shown.filter(({ collapsed }) => collapsed),
     edges: [...edges.values()],
-    order: [
-      ...layout.steps.filter(({ id }) => !owner.has(id)).map((step) => ({ kind: 'step' as const, step })),
-      ...shown.map((group) => ({ kind: 'group' as const, group })),
-    ],
+    order: [...layout.steps.filter(({ id }) => !inGroup.has(id)).map((step) => ({ kind: 'step' as const, step })), ...grouped],
   };
 }

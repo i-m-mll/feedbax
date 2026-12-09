@@ -1,11 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { stepName } from "./mapGroups";
+import { StepName } from "./StepName";
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type RegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
-  studioAccessibleName, studioChangeDetail, studioCountOf, studioMentionReason, studioName, studioPlaceName, studioProblemName,
+  studioAccessibleName, studioChangeDetail, studioCountOf, studioMentionReason, studioName, studioPlaceName, studioProblemDetail, studioProblemName,
   studioReason, studioRunReason, studioRunStatus, studioValidityReason, studioVersionNotice, type StudioPlace, type StudioResultState, type StudioValidityRows,
 } from "@/components/activity/studioVocabulary";
 import { StatusMark } from "@/components/ui/StatusMark";
@@ -44,6 +46,8 @@ interface StudioRunsProps extends RunSelectionProps {
   axisMenu?: AxisMenu;
   /** The runs a rule field chooses, and while they are picked, the toggle a press on a row of their step takes. */
   choosing?: RuleChoice | null;
+  /** The step's Side Runs, under its runs. */
+  sideRuns?: ReactNode;
 }
 
 const noRuns: RunSetsByStep = new Map();
@@ -70,9 +74,9 @@ function StudioRunLineage({
       if (!members?.size) return null;
       const summary = studioCountOf(members.size, step.runs.length);
       return <li key={`${name}:${step.id}`}>
-        <InspectorRow aria-label={studioAccessibleName("select", `${studioName(name)} ${step.label} ${summary}`)}
+        <InspectorRow aria-label={studioAccessibleName("select", `${studioName(name)} ${stepName(step)} ${summary}`)}
           onClick={() => onChoose(step.id)}>
-          <span className="text-shell-muted"><StudioName id={name} /></span>{" · "}{step.label}{" · "}
+          <span className="text-shell-muted"><StudioName id={name} /></span>{" · "}<StepName step={step} />{" · "}
           <span className="tabular-nums text-shell-muted">{summary}</span>
         </InspectorRow>
         {single && step.runs.length > 1 && <ul className="ps-4 text-shell-muted">
@@ -258,7 +262,7 @@ export function StudioStepInspector({
   for (const run of chosen ? selected : []) {
     counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
     const named: RunMention[] = [
-      ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.place, detail: problem.detail, problem })),
+      ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.place, detail: studioProblemDetail(problem), problem })),
       ...run.change ? [{ name: studioPlaceName(run.change.place), place: run.change.place, detail: studioChangeDetail(run.change) }] : [],
     ];
     for (const mention of named) mentions.set(studioMentionReason(mention.name, mention.detail), { run, mention });
@@ -273,7 +277,7 @@ export function StudioStepInspector({
       }
     }
   }
-  const title = chosen && single && step.runs.length > 1 ? `${step.label} · ${selected[0].label}` : step.label;
+  const title = chosen && single && step.runs.length > 1 ? `${stepName(step)} · ${selected[0].label}` : stepName(step);
   const related = upstream.size > 0 || downstream.size > 0;
   return <div className="studio-step-inspector grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 text-sm [overflow-wrap:anywhere]">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -334,9 +338,9 @@ function namedByStep({ place, problem }: RunMention) {
   return !problem?.document_path && (place === null || place.part === "step" && !place.field);
 }
 
-const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot"]);
+const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot", "runUntil", "resumeUntil", "runWithChanges"]);
 
-/** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run and Pivot are low. */
+/** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run, Pivot, Run with Changes and the Until commands are low. */
 export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, sending = false }: {
   commands?: readonly StudioCommand[];
   machine?: BarControl;
@@ -372,16 +376,19 @@ export function StudioRunControls({ commands = [], machine, combination, pivotCo
     })} />;
 }
 
-function RunsContent({ plan, step, state, onSelectionChange, pivotActive, runMenu, axisMenu, choosing }: StudioRunsProps) {
+function RunsContent({ plan, step, state, onSelectionChange, pivotActive, runMenu, axisMenu, choosing, sideRuns }: StudioRunsProps) {
   const lineage = useMemo(() => indexPlanLineage(plan.edges), [plan.edges]);
   const related = useMemo(() => lineage.related(lineageRoots(state)), [lineage, state]);
   const selection = { step, state, onSelectionChange };
-  return <ScrollFade axis="both" className="h-full min-h-0">
-    {pivotActive
-      ? <StudioRunPivot {...selection} rows={step.runs} related={related} runMenu={runMenu} />
-      : <StudioRunTable {...selection} rows={step.runs} related={related} runMenu={runMenu} axisMenu={axisMenu} fillSlot
-        picking={choosing?.step === step.id && choosing.toggle ? { runs: choosing.runs, toggle: choosing.toggle } : undefined} />}
-  </ScrollFade>;
+  return <div className="flex h-full min-h-0 flex-col">
+    <ScrollFade axis="both" className="min-h-0 flex-1">
+      {pivotActive
+        ? <StudioRunPivot {...selection} rows={step.runs} related={related} runMenu={runMenu} />
+        : <StudioRunTable {...selection} rows={step.runs} related={related} runMenu={runMenu} axisMenu={axisMenu} fillSlot
+          picking={choosing?.step === step.id && choosing.toggle ? { runs: choosing.runs, toggle: choosing.toggle } : undefined} />}
+    </ScrollFade>
+    {sideRuns && <ScrollFade axis="y" className="max-h-[40%] shrink-0">{sideRuns}</ScrollFade>}
+  </div>;
 }
 
 export function StudioRuns(props: StudioRunsProps) {

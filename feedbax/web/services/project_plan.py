@@ -63,6 +63,7 @@ from feedbax.contracts.jobs import (
     StudioPlanMapRow,
     StudioPlanRequest,
     StudioPlanStep,
+    StudioSetUse,
     StudioPlanStepAddress,
     StudioPlanCheckFailed,
     StudioPlanStepCheck,
@@ -110,7 +111,7 @@ from feedbax.contracts.project import InlineBase, Step
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.project_inputs import (
     BatchCheckpoint, BoundRank, FollowedReference, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
-    producer_member_key, subset_to_rows,
+    producer_member_key, step_selections, subset_to_rows,
 )
 from feedbax.contracts.studio_analyze import StudioOperationDatasetPage
 from feedbax.contracts.studio_place import (
@@ -137,7 +138,8 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
     Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target,
-    patched_bindings, sweep_value_name,
+    PatchValue, Sweep, SweepCoordinate, patched_bindings, patched_set_fields, set_field_target, set_field_use,
+    sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -160,15 +162,18 @@ from feedbax.host import HostError
 from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
+from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     AutomaticRuns,
+    StepGuards,
     JobConflict,
     JobNotFound,
     StoreReads,
     host_absent,
     JobService,
     PlanRunAdmission,
+    SideRunAdmission,
     PlanJobAttempt,
     PlanJobAttempts,
     PlanJobReader,
@@ -826,6 +831,36 @@ def plan_map(
                     ) if isinstance(reference.where, SubsetTerms) else None,
                 )
 
+    def trial_set_label(
+        variant: str, step_id: str, sweep: Sweep, name: str, patch: PatchValue,
+    ) -> str | None:
+        """The label of the Set a sweep patch at ``set_fields.<name>…`` uses in trials."""
+        if (project := plan.variant_projects.get(variant)) is None:
+            return None
+        try:
+            use = set_field_use(patch)
+        except ValueError:
+            use = plan.set_fields(variant, step_id).get(name) or dict(patched_set_fields(sweep)).get(name)
+        document = project.documents.get(use.axis.set) if use is not None else None
+        return document.label if document is not None else None
+
+    def set_uses(variant: str, step_id: str) -> Iterator[StudioSetUse]:
+        sweep = plan.steps[variant, step_id].sweep
+        if sweep is None and (project := plan.variant_projects.get(variant)) is not None:
+            sweep = project.steps[step_id].sweep
+        for axis, read in (sweep.axes.items() if sweep is not None else ()):
+            if isinstance(read, SetAxis):
+                yield StudioSetUse(set=read.set, axis=axis, use="across_runs")
+        uses = plan.set_fields(variant, step_id)
+        for axis, use in uses.items():
+            yield StudioSetUse(set=use.axis.set, axis=axis, use="in_trials", sampling=use.sampling.kind)
+        patched = {}
+        for axis, use in patched_set_fields(sweep):
+            if uses.get(axis) != use:
+                patched.setdefault((axis, use.axis.set), use.sampling.kind)
+        for (axis, name), sampling in patched.items():
+            yield StudioSetUse(set=name, axis=axis, use="in_trials", sampling=sampling, some_runs=True)
+
     def exceptions(variant: str, step_id: str) -> Iterator[StudioProjectWindowMapException]:
         at = variant, step_id
         step = plan.steps[at]
@@ -841,7 +876,10 @@ def plan_map(
                 for path, patch in rule.patches.items():
                     if patch is None:
                         continue
-                    if label := step.exception_field_labels.get(path):
+                    if (use := set_field_target(path)) is not None:
+                        if (label := trial_set_label(variant, step_id, sweep, use.name, patch)) is not None:
+                            field_labels[path] = label
+                    elif label := step.exception_field_labels.get(path):
                         field_labels[path] = label
                     elif (target := model_field_target(path)) is not None and isinstance(
                         target.address.element, FieldElement,
@@ -873,7 +911,7 @@ def plan_map(
             sweep = project.steps[step_id].sweep
         if sweep is not None:
             for number, (key, axis) in enumerate(sweep.axes.items(), 1):
-                if axis is None:
+                if axis is None or key in sweep.untaken_axes:
                     continue
                 if key not in projected:
                     title = step.unexpanded_axis_titles.get(key)
@@ -886,7 +924,9 @@ def plan_map(
                     )
                 elif axis.label is not None:
                     projected[key] = projected[key].model_copy(update={"name": axis.label})
-                projected[key] = projected[key].model_copy(update={"kind": axis_kind(axis)})
+                projected[key] = projected[key].model_copy(update={
+                    "kind": axis_kind(axis), "optional": isinstance(axis, NamedAxis | SetAxis) and axis.optional,
+                })
         return list(projected.values())
 
     def view_reference(
@@ -930,13 +970,14 @@ def plan_map(
         steps=[
             StudioPlanStep(
                 variant=variant, step_id=step_id, label=step.label,
-                kind=step.kind, group=step.group,
+                kind=step.kind, group=list(step.group),
                 inputs=list(inputs(variant, step_id)),
                 followed=list(followed(variant, step_id)),
                 document_ids=document_ids.get((variant, step_id), {}),
                 document_uses=sorted(document_uses[variant, step_id]),
                 exceptions=list(exceptions(variant, step_id)),
                 axes=axes(variant, step_id),
+                set_uses=list(set_uses(variant, step_id)),
                 editors=step_editors(
                     project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
                     objective_required=any(
@@ -1065,7 +1106,7 @@ def row_problems(
             continue
         if steps is not None and (row.key.variant, row.key.step) not in steps:
             continue
-        fields = plan.set_fields(row.key.variant, row.key.step)
+        fields = plan.run_set_fields(row.key)
         documents = row.document_ids.get
 
         def document(slot: str, fields=fields, documents=documents) -> str | None:
@@ -1153,7 +1194,7 @@ def step_editors(step: Step | None, *, objective_required: bool = False) -> list
         ):
             editors.append("trials")
     subject = step.inputs.get("subject")
-    selections = [subject] if isinstance(subject, StepReference) else subject if isinstance(subject, list) else []
+    selections = step_selections(subject)
     sweep = step.sweep
     axes = [axis for axis in sweep.axes.values() if axis is not None] if sweep is not None else []
     subject_axis = sweep.axes.get("subject") if sweep is not None else None
@@ -1173,7 +1214,7 @@ def _step_references(
     if isinstance(binding, StepReference):
         yield role, binding
     elif isinstance(binding, list):
-        for index, reference in enumerate(binding):
+        for index, reference in enumerate(step_selections(binding)):
             yield f"{role}.{index}", reference
 
 
@@ -1203,7 +1244,7 @@ class RunSelectionRow:
 
 def _run_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
     if isinstance(row, PlannedRun):
-        return row.inputs.values()
+        return chain.from_iterable(row.input_groups.values())
     if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
         return chain.from_iterable(row.inputs.values())
     return ()
@@ -1289,26 +1330,48 @@ def run_refusals(
     return refused
 
 
+def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
+    """The guards of a project's step as its files hold them now."""
+    def guards(project: str, step: str) -> tuple[Guard, ...]:
+        saved = folders.read_authored_snapshot(project, revision=None).project.steps.get(step)
+        return saved.guards if saved is not None else ()
+
+    return guards
+
+
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
-    actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+    actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
+    side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
 ) -> StudioJobSubmission:
+    """Admit ``targets`` and the rows they wait for. With ``side_run``, the one target is the row a side run was
+    launched from, and the side run's row in its edited plan is admitted in its place."""
     selected = run_selection(read, targets)
+    reviewed = read.settled
+    if side_run is not None:
+        reviewed, admission = side_run
+        origin, = targets
+        selected = tuple(
+            replace(row, key=admission.row, action="submit", live_target=None, reason=None) if row.key == origin else row
+            for row in selected
+        )
+        targets = (admission.row,)
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
     refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
     confirmed = set(start_trains).intersection(keys)
-    trains = {row.key for row in read.settled.plan.runs if row.kind == "train"}
+    trains = {row.key for row in reviewed.plan.runs if row.kind == "train"}
     trains_to_confirm = tuple(
         row.key for row in selected
         if row.action == "submit" and not row.target
         and row.key in trains and row.key not in refused and row.key not in confirmed
     )
     return jobs.admit_plan(
-        folders, read.settled, run_keys=keys, token=token, actor=actor,
+        folders, reviewed, run_keys=keys, token=token, actor=actor,
         reuse_completed=not rerun_targets,
-        expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm),
+        expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm), until=until,
+        side_run=side_run[1] if side_run is not None else None,
     )
 
 
@@ -1369,7 +1432,7 @@ def _labelled_operation_descriptor(
     for element in elements:
         for axis, values in element.names.items():
             for value_id, name in values.items():
-                names.setdefault(axis, {}).setdefault(value_id, name.printed)
+                names.setdefault(axis, {}).setdefault(value_id, name.outside)
     if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:
         trials = tuple(dict.fromkeys(value for value in trial.inline_values if isinstance(value, str)))
         parts = {
@@ -1387,6 +1450,17 @@ def _labelled_operation_descriptor(
         for name, field in descriptor.coords.items()
     }
     return descriptor.model_copy(update={"coords": coords})
+
+
+def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...]) -> StudioRunRuleCheck:
+    """What a base rule chooses among the runs its step has without it, as expansion chooses them."""
+    try:
+        chosen = choose(rule, runs, coordinates=lambda run: run[1], producer="this step", ranked=False)
+    except RuleRefusal as refusal:
+        return StudioRunRuleCheck(total=len(runs), result=StudioRunRuleRefused(reason=refusal.detail, span=refusal.span))
+    return StudioRunRuleCheck(
+        total=len(runs), result=StudioRunRuleChosen(runs=[row for row, _ in chosen.rows], count=len(chosen.rows)),
+    )
 
 
 class ProjectPlanService:
@@ -1913,11 +1987,15 @@ class ProjectPlanService:
         if step is None:
             raise ProjectFolderInvalid(f"{body.step} is not a step of {body.variant}.")
         rows = [row for row in plan.rows if (row.key.variant, row.key.step) == (body.variant, body.step)]
+        if body.base:
+            return _check_base_rule(body.rule, step.base_runs if step.base_runs is not None else tuple(
+                (row.key.row, row.selection_coordinates) for row in rows
+            ))
         coordinates = {id(row): row.selection_coordinates for row in rows}
         metrics = sorted(common_train_metrics(rows)) if body.ranked else []
         try:
             chosen = choose(
-                body.rule, rows, coordinates=lambda row: coordinates[id(row)], producer=step.label,
+                body.rule, rows, coordinates=lambda row: coordinates[id(row)], producer=step.name,
                 ranked=body.ranked, final_metrics=common_train_metrics if step.kind == "train" else None,
             )
         except RuleRefusal as refusal:
@@ -2047,7 +2125,7 @@ class ProjectPlanService:
     ) -> StudioTrialReplayResponse:
         settled, result = self._evaluation_result(project_id, body)
         key = RunKey(body.key.variant, body.key.step, body.key.row)
-        choices = trial_set_choices(settled.plan.variant_projects[key.variant], key.step)
+        choices = trial_set_choices(settled.plan.variant_projects[key.variant], settled.plan.run_set_fields(key))
         try:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,
@@ -2250,6 +2328,7 @@ def read_settled_project_plan(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
+                guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
             ))
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:
@@ -2327,7 +2406,7 @@ def _dependency_state(
     ):
         if (source := next((key for key, state in inputs.items() if state in states), None)) is not None:
             key = source.run if isinstance(source, ElementKey) else source
-            label = plan.steps[key.variant, key.step].label
+            label = plan.steps[key.variant, key.step].name
             return status, message.format(label)
     return None
 

@@ -27,6 +27,7 @@ from tests.support.managed_train_fixture import managed_train_payload
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.support.host import job_row, restart, token, wait_until
 from tests.test_saved_update_series import definition
+from tests.support.host import no_guards
 
 
 @pytest.mark.real_process(
@@ -212,7 +213,7 @@ _Events.append = append
     assert service.evaluation_objective(project, read) == active_curve
     assert jobs.admit_plan(folders, plan, run_keys=run_keys, token=token("joint")) == admission
 
-    resumed = jobs.resume(producer, token("exact-resume"))
+    resumed = jobs.resume(producer, token("exact-resume"), guards=no_guards)
     wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
     result = wait_until(lambda: job_row(host, evaluation, "succeeded"))
     wait_until(lambda: job_row(host, ordinary, "succeeded"))

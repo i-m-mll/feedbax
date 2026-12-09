@@ -44,6 +44,7 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
+from tests.support.host import no_guards
 
 
 @pytest.fixture
@@ -575,7 +576,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
 
     restart(host)
     assert jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain")) == submitted
-    prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"))
+    prefix_resume = jobs.resume(prefix_id, token=token("resume-prefix"), guards=no_guards)
     assert prefix_resume.actor == StudioSubmissionActor(client="studio")
     attempts = {job.job_id: job for job in jobs.jobs(project=project).jobs}
     assert attempts[prefix_id].actor == actor
@@ -605,8 +606,8 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     assert initialization["metadata"]["manifest_sha256"] == producer["checkpoint"]["manifest_sha256"]
 
     restart(host)
-    resumed = jobs.resume(child_id, token=token("resume-child"))
-    assert jobs.resume(child_id, token=token("resume-child")).job_id == resumed.job_id
+    resumed = jobs.resume(child_id, token=token("resume-child"), guards=no_guards)
+    assert jobs.resume(child_id, token=token("resume-child"), guards=no_guards).job_id == resumed.job_id
     child_done = wait_until(lambda: job_row(host, resumed.job_id, "succeeded"))
     verify_bound_training_completion(reviewed.store_path, child_done["outcome"]["completion"])
     store = SuccessView(ImmutableArtifactBlobProvider(reviewed.store_path))

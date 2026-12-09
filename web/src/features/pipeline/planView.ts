@@ -2,7 +2,7 @@ import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/compo
 import type { RegionPending } from "@/components/activity/StudioRegion";
 import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
-  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange,
+  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange, StudioSetUse,
 } from "@/generated/studioContracts";
 
 export interface RunAddress {
@@ -115,7 +115,8 @@ export interface PlanStepView {
   readonly kind: StepKind;
   /** The one fact a card draws under its name, such as the method a Synthesize step determines its model by. */
   readonly detail?: { readonly name: StudioNameId; readonly value: string };
-  readonly group?: string | null;
+  /** The path of the group the step is shown in, outermost first; empty or absent for none. */
+  readonly group?: readonly string[];
   readonly sweeps: readonly PlanSweepView[];
   readonly runs: readonly PlanRunView[];
   readonly inputs: readonly PlanInputView[];
@@ -123,10 +124,14 @@ export interface PlanStepView {
   readonly followed?: readonly StudioPlanFollowedInput[];
   readonly documentIds?: Readonly<Record<string, string>>;
   readonly documentUses?: readonly string[];
+  /** The Sets the step uses, as the Service reads them: across runs first, then in trials, those of some runs last. */
+  readonly setUses?: readonly StudioSetUse[];
   /** How many of the runs that count are in each state; absent while any run's results are unread. */
   readonly statusCounts?: Readonly<Partial<Record<StudioResultState, number>>>;
   /** How a run rule reading the step writes each of its axes' values, by axis and value id. */
   readonly ruleAxes?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Whether the step has an optional axis: runs beside its own, which a step based on it takes only when it asks. */
+  readonly optionalRuns?: true;
   /** Why the last gesture on the step was refused; its problem mark carries it. */
   readonly refusal?: string;
   /** A step being added: drawn from the gesture until the plan that has it is read, and taking no gestures. */

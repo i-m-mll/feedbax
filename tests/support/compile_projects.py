@@ -137,3 +137,72 @@ def set_entries(entries: int, rows: int) -> Project:
     evaluate["set_fields"] = {"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}}}
     evaluate["sweep"] = {"axes": {"seed": {"path": "params.seed", "values": list(range(rows))}}}
     return Project.model_validate(raw)
+
+
+def patched_set_entries(entries: int, rows: int) -> Project:
+    """``set_entries``, with the Evaluate's Set used in trials only on the runs of an optional axis value, crossed with
+    ``rows`` seeds: half its runs use the Set and half use none."""
+    raw = set_entries(entries, rows).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    evaluate = raw["steps"]["baseline"]
+    use = evaluate.pop("set_fields")["bank"]
+    evaluate["sweep"]["axes"]["banked"] = {"optional": True, "values": {"on": {"patches": {
+        "set_fields.bank": {"value": use},
+    }}}}
+    return Project.model_validate(raw)
+
+
+def kept_runs(rows: int, copies: int = 0) -> Project:
+    """A Train `train` swept over `rows` seeds, with `copies` copies of its runs on an optional axis, and a Train `kept`
+    based on it that keeps its seed-0 run by rule and does not take the copies.
+
+    `kept` has one run at every size; work for it that grows with `rows` or `copies` runs for the base's runs it drops.
+    """
+    documents, train, _ = parts()
+    axes: dict = {"seed": {"path": "seed", "values": list(range(rows))}}
+    if copies:
+        axes["copy"] = {"optional": True, "values": {
+            f"copy-{number}": {"patches": {"training_config.n_batches": {"value": 3}}} for number in range(copies)
+        }}
+    return Project.model_validate({"documents": documents, "steps": {
+        "train": _seeded(train, 0) | {"sweep": {"axes": axes}},
+        "kept": {"label": "Kept", "kind": "train", "base": {"step": "train", "where": {"rule": "seed=0"}}, "deltas": [{
+            "layer_id": "kept", "patches": [{"path": "training_config.n_batches", "value": 7}],
+        }]},
+    }})
+
+
+def repeated_report(rows: int) -> Project:
+    """`shared_rows(rows)`'s Train, Evaluate and `velocity`, and a Report that draws `velocity`'s figure once per run.
+
+    The Report's one block repeats over `velocity`'s `model` axis, so its one row binds `rows` members.
+    """
+    documents, _, report = parts()
+    steps = shared_rows(rows).model_dump(mode="json", by_alias=True, exclude_unset=True)["steps"]
+    documents["velocity-report"]["payload"]["blocks"][1]["repeat"] = {"axis": "model"}
+    return Project.model_validate({"documents": documents, "steps": {
+        **{name: steps[name] for name in ("train", "evaluate", "velocity")},
+        "report": report | {"inputs": {"velocity_summary": {
+            "step": "velocity", "element": "profile", "product": "figure",
+        }}},
+    }})
+
+
+def listed_subjects(rows: int) -> Project:
+    """An Evaluate `ensemble` of two Model documents, listed with an input axis, crossed with `rows` seeds.
+
+    The second document is based on the first and changes one field; work on a document that runs once per run grows
+    with `rows`.
+    """
+    documents, train, _ = parts()
+    trial = train["base"]["inline"]["trial_documents"]
+    model = trial["model"]["document"]
+    documents["heavy"] = {
+        "label": "Heavy", "schema": documents[model]["schema"], "base": {"document": model},
+        "differences": {"/interior/components/plant/fields/mass": {"value": 2.0}},
+    }
+    subjects = [{"kind": "initial_model", "source": {"document": name}} for name in (model, "heavy")]
+    return Project.model_validate({"documents": documents, "steps": {
+        "ensemble": evaluate_step("Ensemble", 0, subjects, trial["task"]["document"]) | {"sweep": {"axes": {
+            "model": {"input": "subject"}, "seed": {"path": "params.seed", "values": list(range(rows))},
+        }}},
+    }})

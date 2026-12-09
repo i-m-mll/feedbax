@@ -11,8 +11,8 @@ import {
 import { modelSourceSubset } from './createCheckpointTrain';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 import { savedRunId } from './projectWindowPlan';
-import { stepSelections } from './authoredInputs';
-import { subjectAxisEdits } from './selectionEdits';
+import { documentSubjects, stepSelections } from './authoredInputs';
+import { inputAxisEdits } from './selectionEdits';
 
 const rollout = 'feedbax.rollout';
 export const checkpointLabel = (update: number) => studioFormat('checkpointAtUpdate', { update });
@@ -358,6 +358,7 @@ export type AuthoredSubject = DocumentSubject | { kind: 'steps'; selections: Ste
 /** The subject an edit points an Evaluate step at: a document, or one Train step's checkpoint or Synthesize step's model. */
 export type EvaluateSubject = DocumentSubject | { kind: 'step'; step: string; reads: 'checkpoint' | 'model' };
 
+/** What an Evaluate step's subject reads; of listed documents, the first, on the Task and Objective they share. */
 export function evaluateSubject(step: Step): AuthoredSubject | undefined {
   const inputs = step.inputs ?? {};
   const subject = inputs.subject;
@@ -365,11 +366,12 @@ export function evaluateSubject(step: Step): AuthoredSubject | undefined {
     const parsed = binding as { kind?: string; source?: { document?: unknown } } | null | undefined;
     return parsed?.kind === kind && typeof parsed.source?.document === 'string' ? parsed.source.document : undefined;
   };
-  for (const reads of ['initial_model', 'loaded_model'] as const) {
-    const document = source(subject, reads);
-    if (document !== undefined) {
-      return { kind: 'document', reads, document, task: source(inputs.task, 'task'), objective: statedObjective(step) };
-    }
+  const [first] = documentSubjects(subject) ?? [];
+  if (first) {
+    return {
+      kind: 'document', reads: first.kind, document: first.source.document, task: source(inputs.task, 'task'),
+      objective: statedObjective(step),
+    };
   }
   const selections = stepSelections(subject);
   return selections ? { kind: 'steps', selections } : undefined;
@@ -414,7 +416,7 @@ export function evaluateSubjectEdits(step: Step, next: EvaluateSubject): Project
       set('/inputs/subject', 'subject' in inputs, read(undefined)),
       ...Object.keys(inputs).filter((role) => role === 'task' || role === 'objective').reverse()
         .map((role) => ({ op: 'remove', path: `/inputs/${role}` }) as const),
-      ...subjectAxisEdits(step),
+      ...inputAxisEdits(step, 'subject'),
     ];
   }
   const edits: ProjectValueEdit[] = [];

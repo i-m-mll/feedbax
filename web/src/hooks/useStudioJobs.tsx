@@ -358,11 +358,12 @@ export function useStudioJobActions() {
     refresh,
     stop: stopStudioJobs,
     seen: acknowledge,
-    async resume(jobId: string) {
-      const token = resumeTokens.current.get(jobId) ?? crypto.randomUUID();
-      resumeTokens.current.set(jobId, token);
-      const result = await resumeStudioJob(jobId, token);
-      resumeTokens.current.delete(jobId);
+    async resume(jobId: string, until?: number) {
+      const key = JSON.stringify([jobId, until]);
+      const token = resumeTokens.current.get(key) ?? crypto.randomUUID();
+      resumeTokens.current.set(key, token);
+      const result = await resumeStudioJob(jobId, token, until);
+      resumeTokens.current.delete(key);
       return result;
     },
   }), [refresh, acknowledge]);

@@ -5,7 +5,8 @@ import {
 import { applyAuthoredEdits, presentationAddress, presentationHistoryEdits, removeAuthoredMember, type ProjectEditContent } from './authoredEdits';
 import { evaluateSubjectEdits } from './evaluateAuthoring';
 import { stepSelections } from './authoredInputs';
-import { bindingEdit, changedSelections, connection, subjectAxisEdits } from './selectionEdits';
+import { bindingEdit, changedSelections, connection, inputAxisEdits } from './selectionEdits';
+import { testInputRole } from '@/test/inputRoles';
 
 const revision = 'a'.repeat(64);
 const base = { inline: {
@@ -45,12 +46,12 @@ function subjectEdits(step: Step): Record<string, ProjectValueEdit[]> {
   const edits: Record<string, ProjectValueEdit[]> = {
     'point at a Train step': evaluateSubjectEdits(step, { kind: 'step', step: 'train_b', reads: 'checkpoint' }),
     'point at an initial Model': evaluateSubjectEdits(step, { kind: 'document', reads: 'initial_model', document: 'arm', task: 'reach', objective: undefined }),
-    'wire a Train step': connection(project(step).steps, 'train_c', 'evaluate')?.edits ?? [],
+    'wire a Train step': connection(project(step).steps, 'train_c', 'evaluate', testInputRole)?.edits ?? [],
   };
   const selections: StepReference[] = stepSelections(step.inputs?.subject) ?? [];
   if (selections.length && !('kind' in (step.inputs?.subject ?? {}))) {
     const bind = (binding: ReturnType<typeof changedSelections>, fans: boolean) =>
-      [bindingEdit(step.inputs, 'subject', binding), ...fans ? subjectAxisEdits(step) : []];
+      [bindingEdit(step.inputs, 'subject', binding), ...fans ? inputAxisEdits(step, 'subject') : []];
     edits['add a subject'] = bind(changedSelections(selections, {
       kind: 'add', reference: { step: 'train_c', checkpoint: selections[0].checkpoint ?? 'last' },
     }), true);

@@ -33,6 +33,15 @@ test('lowest and highest take a result name, quoted when it is not a rule name, 
   expect(offered('lowest 1 loss per ')).toEqual(['lowest 1 loss per seed', 'lowest 1 loss per lr']);
 });
 
+test('without is offered where some runs have no value on an axis, then those axes, in a list', () => {
+  const words = { ...vocabulary, absent: ['dose', 'cell'] };
+  expect(offered('w', 1, words)).toEqual(['without']);
+  expect(offered('w')).toEqual([]);
+  expect(offered('without ', 8, words)).toEqual(['without dose', 'without cell']);
+  expect(offered('without dose, c', 15, words)).toEqual(['without dose, cell']);
+  expect(offered('without dose s', 14, words)).toEqual(['without dose seed']);
+});
+
 test('a completion inside the rule keeps what follows the caret', () => {
   const [first] = ruleCompletions('se lr>=0.1', 2, vocabulary);
   expect(first).toEqual({ text: 'seed lr>=0.1', caret: 4, label: 'seed' });

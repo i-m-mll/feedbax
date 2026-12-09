@@ -6,7 +6,7 @@ import {
   showProjectWindowView, type ProjectWindowSlot, type ProjectWindowState, type ProjectWindowView,
 } from '@/features/projectWindow/projectWindowState';
 import { documentPayload } from '../documentPayload';
-import { projectSets, runRows, stepSetUses, type EntryPlace, type RunRows } from './setUses';
+import { projectSets, runRows, stepSetUses, type EntryPlace, type RunRows } from './setReads';
 
 /** The Set the Set view shows, and the entry, or the member of a family entry, chosen in it. */
 export interface SetShown {
@@ -26,7 +26,7 @@ export function setEntries(project: Project, composed: Readonly<Record<string, J
 }
 
 /** The Set the view shows on `step`: the one chosen while it exists, else the first the step uses, else the first. */
-export function shownSet(project: Project, step: string | undefined, chosen: SetShown | undefined): SetShown | undefined {
+export function shownSet(project: Project, step: PlanStepView | undefined, chosen: SetShown | undefined): SetShown | undefined {
   if (chosen && project.documents?.[chosen.set]) return chosen;
   const { used, others } = projectSets(project, step);
   const first = used[0] ?? others[0];
@@ -43,7 +43,7 @@ export function setSelection({ project, composed, step, selection, shown }: {
   selection: PipelineSelection | null; shown: SetShown | undefined;
 }): RunRows & { readonly axis?: string; readonly scope?: EntryScope } {
   if (!shown) return { entries: new Set() };
-  const across = step && stepSetUses(project, step.id).find(({ set, use }) => set === shown.set && use === 'across_runs');
+  const across = step && stepSetUses(step).find(({ set, use }) => set === shown.set && use === 'across_runs');
   if (step && across) {
     const rows = runRows(step, selection, across.axis, setEntries(project, composed, shown.set));
     return { ...rows, axis: across.axis, scope: rows.scope && { set: shown.set, ...rows.scope } };

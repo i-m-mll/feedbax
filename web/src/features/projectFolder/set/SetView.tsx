@@ -31,7 +31,7 @@ import { Drawer, DrawerSection, type DrawerSections } from '@/features/projectWi
 import type { ProjectWindowViewRegion } from '@/features/projectWindow/ProjectWindow';
 import type {
   AuthoredExpressionValue, Project, StoredVariable, StudioSetChange, StudioSetMember, StudioSetVariable, StudioSetView,
-  StudioSetViewEntry, StudioTrialReset,
+  StudioSavedTrainKey, StudioSetViewEntry, StudioTrialReset,
 } from '@/generated/studioContracts';
 import { StudioName, studioLabel } from '@/help/StudioName';
 import { FamilyCount } from '../FamilyOver';
@@ -42,7 +42,7 @@ import { stepRead } from '../stepReads';
 import { Initializes } from '../task/TaskVariables';
 import { fits, sameType, startOf, typeName } from '../task/trialTask';
 import type { EntryScope, SetShown } from './setShown';
-import { projectSets, setSteps, stepSetUses, type SetUse } from './setUses';
+import { projectSets, setSteps, stepSetUses, type SetUse } from './setReads';
 
 type EntryCommand<K extends SetCommand['kind']> = Omit<Extract<SetCommand, { kind: K }>, 'step' | 'set' | 'entry' | 'kind'>;
 /** A refusal's reason, or nothing once the edit is stored or kept. */
@@ -53,6 +53,8 @@ export interface SetViewModel {
   readonly editor: ProjectEditController;
   readonly project: Project;
   readonly step: PlanStepView;
+  /** The plan's steps, which the Set's Steps list by their uses of it. */
+  readonly steps: readonly PlanStepView[];
   readonly shown: SetShown;
   /** The rows the selection marks, and the entry in scope. */
   readonly marks: { readonly entries: ReadonlySet<string>; readonly scope?: EntryScope };
@@ -71,15 +73,19 @@ export interface SetViewModel {
   readonly resets?: readonly StudioTrialReset[];
 }
 
-const setViewKey = (project: string, revision: string, step: string, set: string) => ['set-view', project, revision, step, set] as const;
+const setViewKey = (project: string, revision: string, step: string, set: string, run?: StudioSavedTrainKey) =>
+  ['set-view', project, revision, step, set, run ?? null] as const;
 
-/** The read of Set `set`'s projection on step `step`'s Model, made while `set` is given. */
-export function useSetProjectionOn(editor: ProjectEditController, step: string, set: string | undefined) {
+/**
+ * The read of Set `set`'s projection on step `step`'s Model, made while `set` is given; with `run`, the first of the
+ * selected runs, its uses in trials are those runs'.
+ */
+export function useSetProjectionOn(editor: ProjectEditController, step: string, set: string | undefined, run?: StudioSavedTrainKey) {
   const queries = useQueryClient();
   const { project_id: project, revision } = editor.getSnapshot().saved;
   return useQuery({
-    queryKey: setViewKey(project, revision, step, set ?? ''),
-    ...stepRead(editor, revision, (signal) => readSetView(project, { revision, step, set: set! }, signal)),
+    queryKey: setViewKey(project, revision, step, set ?? '', run),
+    ...stepRead(editor, revision, (signal) => readSetView(project, { revision, step, set: set!, ...run && { run } }, signal)),
     placeholderData: () => newestRead<StudioSetView>(queries, ['set-view', project],
       (key) => key[3] === step && key[4] === set),
     enabled: set !== undefined,
@@ -87,8 +93,8 @@ export function useSetProjectionOn(editor: ProjectEditController, step: string, 
 }
 
 /** The read of the shown Set's projection on the step's Model, made while the view is shown. */
-function useSetProjection({ editor, step, shown }: Pick<SetViewModel, 'editor' | 'step' | 'shown'>) {
-  return useSetProjectionOn(editor, step.id, shown.set);
+function useSetProjection({ editor, step, shown, sets }: Pick<SetViewModel, 'editor' | 'step' | 'shown' | 'sets'>) {
+  return useSetProjectionOn(editor, step.id, shown.set, sets.trialRuns(step.id)?.run ?? undefined);
 }
 
 const valueText = (value: AuthoredExpressionValue | null | undefined) => value == null ? '' : String(value);
@@ -139,11 +145,14 @@ function setEdits(model: SetViewModel) {
 type Edits = ReturnType<typeof setEdits>;
 
 /** The name of a sampling, as the header and the Steps name a use in trials. */
-const samplingName = (sampling: Extract<SetUse, { use: 'in_trials' }>['sampling']) => studioName(sampling);
+const samplingName = (sampling: NonNullable<SetUse['sampling']>) => studioName(sampling);
+
+/** In trials, or In trials on some runs where only some of the step's runs use the Set so. */
+const inTrialsName = (use: SetUse) => use.some_runs ? studioFormat('someRunsInTrials', {}) : studioName('inTrials');
 
 /** A use's text: Across runs and its run count, or In trials and its sampling. */
 function useText(project: Project, plan: PlanStepView | undefined, use: SetUse) {
-  if (use.use === 'in_trials') return studioFormat('setUseSampling', { use: studioName('inTrials'), sampling: samplingName(use.sampling) });
+  if (use.use === 'in_trials') return studioFormat('setUseSampling', { use: inTrialsName(use), sampling: samplingName(use.sampling ?? 'weighted') });
   const count = plan?.sweeps.find(({ id }) => id === use.axis)?.values.length;
   return count === undefined ? studioName('acrossRuns') : studioFormat('setUseRuns', { use: studioName('acrossRuns'), count });
 }
@@ -154,7 +163,7 @@ function SetHeader({ model }: { model: SetViewModel }) {
   const [renaming, setRenaming] = useState(false);
   const [refusal, setRefusal] = useState<string>();
   const label = labelOf(project.documents, shown.set);
-  const uses = stepSetUses(project, step.id).filter(({ set }) => set === shown.set);
+  const uses = stepSetUses(step).filter(({ set }) => set === shown.set);
   const edits = setEdits(model);
   const settle = (made: Made) => { void made.then(setRefusal); };
   const trials = step.kind === 'train' || step.kind === 'evaluate';
@@ -169,7 +178,7 @@ function SetHeader({ model }: { model: SetViewModel }) {
       }}>
       <Button variant="bare" size="content" disabled={!sets.applies} onClick={() => setRenaming(true)}>{label}</Button>
     </InlineEdit>
-    {uses.map((use) => <Button key={use.axis} variant="bare" size="content" className="text-shell-muted underline-offset-2 hover:underline"
+    {uses.map((use) => <Button key={`${use.axis}:${use.some_runs ?? false}`} variant="bare" size="content" className="text-shell-muted underline-offset-2 hover:underline"
       onClick={() => model.goToUse(use)}>{useText(project, step, use)} ↗</Button>)}
     {!uses.length && <>
       <span className="text-shell-muted">{studioFormat('notUsedByStep')}</span>
@@ -460,17 +469,17 @@ function SetBody({ model }: { model: SetViewModel }) {
 /** The drawer: the Sets the step uses, each with its use, then the others; New Set, Duplicate, Rename and Detach. */
 function SetDrawer({ model, sections }: { model: SetViewModel; sections: DrawerSections }) {
   const { project, step, shown, sets, editor } = model;
-  const { used, others } = projectSets(project, step.id);
-  const uses = stepSetUses(project, step.id);
+  const { used, others } = projectSets(project, step);
+  const uses = stepSetUses(step);
   const documents = project.documents ?? {};
   const member = (name: string, command: Parameters<ProjectEditController['memberCommand']>[1]) =>
     editor.memberCommand(name, command, editor.getSnapshot().saved);
   const node = (set: string, usedHere: boolean): TreeNode => {
-    const steps = setSteps(project, set).length;
+    const steps = setSteps(model.steps, set).length;
     const holds = usedHere && set === shown.set && model.marks.entries.size > 0;
     return {
       id: set, name: documents[set].label,
-      detail: usedHere ? uses.filter((use) => use.set === set).map((use) => studioName(use.use === 'across_runs' ? 'acrossRuns' : 'inTrials')).join(', ')
+      detail: usedHere ? uses.filter((use) => use.set === set).map((use) => use.use === 'across_runs' ? studioName('acrossRuns') : inTrialsName(use)).join(', ')
         : steps > 1 ? String(steps) : undefined,
       trailing: holds ? <span aria-hidden="true" className="size-1.5 rounded-full bg-shell-accent" /> : undefined,
     };
@@ -504,17 +513,17 @@ function SetInspector({ model }: { model: SetViewModel }) {
   const { project, shown } = model;
   const read = useSetProjection(model);
   const label = labelOf(project.documents, shown.set);
-  const steps = setSteps(project, shown.set);
+  const steps = setSteps(model.steps, shown.set);
   const entries = read.data?.entries ?? [];
   const placed = entries.filter(({ changes }) => !changes?.some(({ between_runs }) => between_runs)).length;
   return <Inspector name={label} type={studioName('set')}>
     {steps.length > 0 && <FieldRow {...studioLabel('steps')}>
       <ul className="grid gap-0.5">
-        {steps.flatMap((id) => stepSetUses(project, id).filter(({ set }) => set === shown.set).map((use) =>
-          <li key={`${id}:${use.axis}`}>
-            <Button variant="bare" size="content" className="underline-offset-2 hover:underline" onClick={() => model.goToStep(id)}>
-              {labelOf(project.steps, id)} · {use.use === 'in_trials'
-                ? `${studioName('inTrials')}, ${samplingName(use.sampling)}` : studioName('acrossRuns')}
+        {steps.flatMap((step) => stepSetUses(step).filter(({ set }) => set === shown.set).map((use) =>
+          <li key={`${step.id}:${use.axis}:${use.some_runs ?? false}`}>
+            <Button variant="bare" size="content" className="underline-offset-2 hover:underline" onClick={() => model.goToStep(step.id)}>
+              {labelOf(project.steps, step.id)} · {use.use === 'in_trials'
+                ? `${inTrialsName(use)}, ${samplingName(use.sampling ?? 'weighted')}` : studioName('acrossRuns')}
             </Button>
           </li>))}
       </ul>

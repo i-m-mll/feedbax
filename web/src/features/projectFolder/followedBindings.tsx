@@ -1,4 +1,5 @@
 import { useQueries } from '@tanstack/react-query';
+import { stepName } from '@/components/pipeline/mapGroups';
 import { fetchRunFollowed } from '@/api/jobs';
 import { studioFieldLabel, studioFormat } from '@/components/activity/studioVocabulary';
 import { UnreadStatus } from '@/components/ui/StatusMark';
@@ -148,7 +149,7 @@ export function memberText(members: readonly StudioRunFollowedMember[] | undefin
     const step = steps.find(({ id }) => id === run.step);
     if (!step) return run.step;
     const shown = step.runs.length > 1 ? step.runs.find(({ id }) => id === savedRunId(run)) : undefined;
-    return shown ? studioFormat('stepRun', { step: step.label, run: shown.label }) : step.label;
+    return shown ? studioFormat('stepRun', { step: stepName(step), run: shown.label }) : stepName(step);
   }).join(', ');
 }
 

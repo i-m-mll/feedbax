@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from feedbax.application.bundle import ApplicationRegistryBundle
     from feedbax.contracts.method_checkpoint import MethodCheckpointClock
     from feedbax.contracts.receipt_validity import ResultReplay, ValidityCheckEvidence
+    from feedbax.contracts.train_guard import GuardViolation
     from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
     from feedbax.runtime.graph import Graph
     from feedbax.execution.trial_execution import TrialExecution
@@ -187,6 +188,16 @@ class _FrameRollout:
         return self._compile(model)(model, jnp.uint32(completed))
 
 
+class GuardViolated(Exception):
+    """A Train's metrics did not meet one of its step's guards."""
+
+    def __init__(self, violation: GuardViolation) -> None:
+        from feedbax.contracts.train_guard import violation_sentence
+
+        super().__init__(violation_sentence(violation))
+        self.violation = violation
+
+
 class MemoryRefused(Exception):
     """The Train's update program needs more memory than runs may use."""
 
@@ -225,6 +236,11 @@ def _error(exc: Exception, phase: str) -> dict[str, str]:
 
     if isinstance(exc, MemoryRefused):
         return exc.refused.error()
+    if isinstance(exc, GuardViolated):
+        return {
+            "code": "guard_violated", "phase": "running", "message": str(exc),
+            "guard": exc.violation.model_dump(mode="json"),
+        }
     if isinstance(exc, CompletionFileError):
         code = "dependency_corrupt"
     elif isinstance(exc, FloatingPointError):
@@ -572,6 +588,7 @@ def _run(
     from feedbax.compiler.trainability import model_trainability
     from feedbax.training.method_runtime import replica_value
     from feedbax.training.train_driver import drive_train
+    from feedbax.contracts.train_guard import GuardCheck
     from feedbax.persistence.evidence import stage_checkpoint_evidence
     from feedbax.validity.recording import numerical_work, record_computation, set_execution_prefix
     from feedbax.host.train_validity import (
@@ -700,6 +717,7 @@ def _run(
 
     def finish_manifest(status: Literal["completed", "cancelled", "failed"], *, error: dict | None = None) -> dict:
         kind = "diverged" if error and error["code"] == "numerical_failure" else "crashed" if error else status
+        guarded = error is not None and error["code"] == "guard_violated"
         inherited = None
         terminal = None
         if status == "completed" and not checkpoints and resume is not None:
@@ -709,7 +727,7 @@ def _run(
         write_manifest(TrainingRunManifest(
             id=manifest_id, job_id=job_id, status=status, completed_batches=events.completed_updates,
             completed_at=utc_now(), stopped=status != "completed",
-            failure_kind="nan_guard" if kind == "diverged" else None,
+            failure_kind="nan_guard" if kind == "diverged" else "guard" if guarded else None,
             checkpoint_custody=committed,
             artifacts=[train_metric_artifact(metric_prefix, replica_ids)] if metric_prefix is not None else [],
             summary_metrics=shown_summary(latest_metric_arrays), metadata={"error": error} if error else {},
@@ -797,6 +815,8 @@ def _run(
         labels = method.metric_labels(spec.trial_documents.objective)
         shown = {path for path, _ in labels}
         metric_problem: str | None = None
+        guards = GuardCheck.of(launch.attempt.guards, labels, target=target)
+        violation: GuardViolation | None = None
 
         def progress_detail() -> dict[str, Any]:
             nonlocal reduction_start, metric_problem
@@ -883,7 +903,7 @@ def _run(
         )
 
         def record_block(block, batch) -> None:
-            nonlocal state, completed, latest_metric_arrays
+            nonlocal state, completed, latest_metric_arrays, violation
             previous = completed
             state, completed = batch.state, batch.completed
             events.completed_updates = completed
@@ -892,6 +912,10 @@ def _run(
                 latest_metric_arrays = delta.write(block.completed, completed, batch.metrics, replicas=config.replicates)
                 pending.append(latest_metric_arrays)
                 updates.advance(completed - previous)
+                if violation is None and guards.guards:
+                    violation = guards.first_violation(
+                        block.completed, completed, latest_metric_arrays, replicates=config.replicates,
+                    )
 
         def commit_checkpoint(final: bool) -> None:
             publish_checkpoint(delta, final=final)
@@ -899,7 +923,7 @@ def _run(
 
         def run_numerical_block(current, block):
             with numerical_work():
-                return loop.run_block(current, completed=block.completed, count=block.count)
+                return loop.run_block(current, completed=block.completed, count=block.count, limit=block.limit)
 
         if prepared.schedule.checkpoints[:1] == (prepared.schedule.start,):
             commit_checkpoint(False)
@@ -912,7 +936,9 @@ def _run(
             driven = drive_train(
                 prepared.schedule, state,
                 step=run_numerical_block,
-                record=record_block, checkpoint=commit_checkpoint, should_stop=stop_file.exists,
+                record=record_block, checkpoint=commit_checkpoint,
+                should_stop=lambda: violation is not None or stop_file.exists(),
+                end=min(until, target) if (until := launch.attempt.until) is not None else None,
             )
 
         if predicted is not None:
@@ -921,6 +947,8 @@ def _run(
         events.phase("finalizing")
         if driven.rejected:
             raise FloatingPointError("A training update produced non-finite state and was not committed.")
+        if violation is not None:
+            raise GuardViolated(violation)
         if driven.stopped:
             return _Result("stopped", receipt=finish_manifest("cancelled"))
 

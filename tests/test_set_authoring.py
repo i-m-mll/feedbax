@@ -988,3 +988,158 @@ def test_the_set_view_names_a_changed_training_setting_by_its_label(studio):
     assert optimizer["value"] not in (None, "adamw")
     for change in (rate, optimizer):
         assert not {"optimizer", "learning_rate", "value"} & set(change["name"].split(" › "))
+
+
+_MASS = "/interior/components/plant/fields/mass"
+
+
+def _set_document(pointer: str) -> dict:
+    return {"label": "Masses", "schema": "feedbax.set_document.v2", "payload": {
+        "entries": {"light": {"label": "Light", "differences": {pointer: {"value": 0.5}}}},
+    }}
+
+
+def _loaded(model: str) -> dict:
+    """A Loaded Model of ``model``; nothing here reads its weights."""
+    from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
+
+    digest = {"sha256": "a" * 64, "size_bytes": 1}
+    return {"label": f"Loaded {model}", "schema": LOADED_MODEL_SCHEMA_ID, "payload": {
+        "model": {"document": model}, "model_revision": digest, "weights": digest, "encoding_sha256": "c" * 64,
+    }}
+
+
+def _loaded_project(*subjects: str) -> dict:
+    """Loaded Models of ``point-mass`` (``a``, ``b``) and of ``heavy`` (``h``), Sets that fit and do not fit the point
+    mass, an Evaluate ``single`` of ``a``, and an Evaluate ``listed`` of ``subjects`` with an axis over them."""
+    from tests.test_document_subjects import _evaluate, _project
+
+    def loaded(name):
+        return {"kind": "loaded_model", "source": {"document": name}}
+
+    raw = _project(
+        single=_evaluate(loaded("a")),
+        listed=_evaluate([loaded(name) for name in subjects], {"axes": {"model": {"input": "subject"}}}),
+    )
+    raw["documents"] |= {
+        "a": _loaded("point-mass"), "b": _loaded("point-mass"), "h": _loaded("heavy"),
+        "masses": _set_document(_MASS), "misfit": _set_document("/interior/components/absent/fields/mass"),
+    }
+    return raw
+
+
+def _sets_reading(folders, client, step):
+    """The Sets offered to ``step``, the Set view of ``masses`` on it, and Use Set of ``masses`` across its runs."""
+    revision = folders.read(PROJECT).revision
+    offered = client.post(f"{BASE}/authoring/sets-offered", json={"revision": revision, "step": step})
+    assert offered.status_code == 200, offered.text
+    view = client.post(f"{BASE}/authoring/set-view", json={"revision": revision, "step": step, "set": "masses"})
+    assert view.status_code == 200, view.text
+    reply = client.post(f"{BASE}/authoring/sets", json={
+        "revision": revision, "command": {"kind": "apply_set", "step": step, "set": "masses"},
+    })
+    assert reply.status_code == 200, reply.text
+    return offered.json()["sets"], [entry["label"] for entry in view.json()["entries"]], reply.json()["problems"]
+
+
+def test_a_set_applies_to_listed_loaded_models_that_read_one_model(tmp_path):
+    """Catches a list of Loaded Models of one Model that the Set view, Use Set or the offered Sets treat as reading
+    no Model, or as reading another than its single-subject step."""
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, PROJECT, Project.model_validate(_loaded_project("a", "b")))
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        single = _sets_reading(folders, client, "single")
+        listed = _sets_reading(folders, client, "listed")
+    assert single == listed == (["masses"], ["Light"], [])
+
+
+def test_a_set_on_listed_train_steps_of_one_model_applies_as_on_one(studio):
+    """Catches a list of Train steps of one Model whose Set uses refuse, or offer other Sets than one Train step."""
+    folders, client = studio
+    raw = _raw()
+    raw["documents"]["masses"] = _set_document(_MASS)
+    raw["documents"]["misfit"] = _set_document("/interior/components/absent/fields/mass")
+    both = deepcopy(raw["steps"]["baseline"])
+    both["inputs"]["subject"] = [{"step": "train", "checkpoint": "last"}, {"step": "other", "checkpoint": "last"}]
+    both["sweep"] = {"axes": {"model": {"input": "subject"}}}
+    raw["steps"]["both"] = both
+    _save_project(folders, PROJECT, Project.model_validate(raw))
+    assert _sets_reading(folders, client, "baseline") == _sets_reading(folders, client, "both") == (
+        ["masses"], ["Light"], [],
+    )
+
+
+def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
+    """Catches a Set used by an Evaluate whose members read different Models planned without a Problem, refused in
+    more than one place, or still refused once the step names its own Model."""
+    from feedbax.contracts.project_resolution import ResolutionCode
+
+    raw = _loaded_project("a", "h")
+    raw["steps"]["listed"]["set_fields"] = {"masses": {"axis": {"set": "masses"}, "sampling": {"kind": "listed"}}}
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, PROJECT, Project.model_validate(raw))
+
+    def problems():
+        plan = folders.read_plan(PROJECT, revision=None).plan
+        return [(problem.code, problem.path) for problem in plan.diagnostics if problem.step == "listed"]
+
+    assert problems() == [(ResolutionCode.MODELS_DIFFER, "set_fields.masses")]
+    raw["steps"]["listed"]["base"]["inline"]["trial_documents"] = {"model": {"document": "point-mass"}}
+    _save_project(folders, PROJECT, Project.model_validate(raw))
+    assert all(code != ResolutionCode.MODELS_DIFFER for code, _ in problems())
+
+
+def test_set_in_trials_edits_of_one_axis_values_runs_are_patches_on_that_value(tmp_path):
+    """Catches a Use in Trials, weight or Remove made with some runs selected that reaches the step's other runs, or a
+    Remove that leaves a patch behind on the value."""
+    from tests.test_trial_set_fields import _bank_axis, _bank_evaluate
+
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, PROJECT, Project.model_validate(_bank_evaluate(fields={}, axes=_bank_axis({}))))
+
+    def uses():
+        plan = folders.read_plan(PROJECT, revision=None).plan
+        assert not plan.diagnostics, plan.diagnostics
+        return {
+            row.key.row: {name: field.sampling.model_dump(exclude_defaults=True) for name, field in plan.run_set_fields(row.key).items()}
+            for row in plan.rows if row.key.step == "baseline"
+        }
+
+    rows = {row: dict(fields) for row, fields in uses().items()}
+    on = [row for row in rows if "on" in row]
+    assert on and len(on) < len(rows)
+    selection = {"run": {"variant": "default", "step": "baseline", "row": on[0]}, "rows": on, "axes": {"banked": ["on"]}}
+
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        def _scoped(command):
+            revision = folders.read(PROJECT).revision
+            reply = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": command, "selection": selection})
+            assert reply.status_code == 200, reply.text
+            written = client.patch(BASE, json={"revision": revision, "files": reply.json()["files"]})
+            assert written.status_code == 200, written.text
+
+        _scoped({"kind": "apply_set", "step": "baseline", "set": "bank", "use": "in_trials"})
+        used = uses()
+        assert {row for row, fields in used.items() if fields} == set(on)
+        (axis,) = used[on[0]]
+        _scoped({"kind": "set_field_weight", "step": "baseline", "axis": axis, "entry": None, "weight": 3})
+        assert {row: fields for row, fields in uses().items() if fields} == {
+            row: {axis: {"kind": "weighted", "none": 3}} for row in on
+        }
+        revision = folders.read(PROJECT).revision
+        reply = client.post(f"{BASE}/authoring/trials", json={
+            "revision": revision, "run": selection["run"], "scope": {"kind": "axis_value", "axis": "banked", "value": "on"},
+            "change": {"kind": "expression", "path": f"/set_fields/{axis}/condition", "edit": {"kind": "text", "text": "1 > 0"}},
+        })
+        assert reply.status_code == 200, reply.text
+        written = client.patch(BASE, json={"revision": revision, "files": reply.json()["files"]})
+        assert written.status_code == 200, written.text
+        plan = folders.read_plan(PROJECT, revision=None).plan
+        assert {
+            row.key.row for row in plan.rows if row.key.step == "baseline"
+            and (use := plan.run_set_fields(row.key).get(axis)) is not None and use.condition is not None
+        } == set(on)
+        _scoped({"kind": "remove_set_field", "step": "baseline", "axis": axis})
+    assert uses() == {row: {} for row in rows}
+    stored = json.loads((tmp_path / PROJECT / "steps" / "baseline.json").read_bytes())
+    assert not stored["sweep"]["axes"]["banked"]["values"]["on"].get("patches")

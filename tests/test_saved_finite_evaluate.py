@@ -27,6 +27,7 @@ from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored_documents, document_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.finite_train import damaged_checkpoint_model, install_finite_gate
+from tests.support.host import no_guards
 
 
 
@@ -127,7 +128,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         row = job_row(host, item.job_id, "queued")
         assert row["delivery"] == 0 and not row["edges"][0]["satisfied"]
 
-    resumed = jobs.resume(producer.job_id, token=token("resume"))
+    resumed = jobs.resume(producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     host.policy(compute=2)
     try:
@@ -372,7 +373,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     plan, by_step = save()
     service = ProjectPlanService(folders, jobs)
     assert service.read(project, revision=plan.revision).evaluations[by_step["late"].key].can_run
-    resumed = jobs.resume(producer.job_id, token=token("resume"))
+    resumed = jobs.resume(producer.job_id, token=token("resume"), guards=no_guards)
     wait_until(lambda: (tmp_path / "resumed-interior").exists())
     pending(last)
     try:
@@ -543,8 +544,8 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host,
 
     run_block = TrainingLoop.run_block
 
-    def revised(self, state, *, completed, count):
-        result = run_block(self, state, completed=completed, count=count)
+    def revised(self, state, *, completed, count, limit=None):
+        result = run_block(self, state, completed=completed, count=count, limit=limit)
         model = jax.tree.map(
             lambda value: value * 1.25 if eqx.is_inexact_array(value) else value,
             result.state.model,

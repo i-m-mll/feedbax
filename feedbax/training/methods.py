@@ -8,6 +8,7 @@ from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from feedbax.contracts.objective_document import objective_term_labels
+from feedbax.contracts.train_guard import Guard, guard_problems, metric_name
 from feedbax.contracts.trial_bindings import DrivenInputs, InputDriver, input_driver
 from feedbax.plugins.declarations import (
     CallableDeclaration,
@@ -290,6 +291,15 @@ class RegisteredTrainingMethod:
                 else () if isinstance(metric, ArrayMetric)
                 else tuple(((metric.key, key), f"{metric.label} · {label}") for key, label in terms.items())
             )
+        )
+
+    def guard_problems(
+        self, guards: Sequence[Guard], objective: ObjectiveDocument, *, target: int,
+    ) -> list[tuple[str, str]]:
+        """Each problem of ``guards`` on a Train of this method, under ``objective``, whose last update is ``target``."""
+        return guard_problems(
+            guards, metrics={metric_name(path): label for path, label in self.metric_labels(objective)},
+            arrays=frozenset(metric.key for metric in self.metrics if isinstance(metric, ArrayMetric)), target=target,
         )
 
     def input_driver(self, settings: BaseModel) -> InputDriver | None:

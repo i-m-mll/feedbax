@@ -626,7 +626,8 @@ def compare_environment_prefix(
         return PrefixUnavailable(reason="output_unavailable")
     if not isinstance(old, TrainPrefix) or not isinstance(new, TrainPrefix):
         return PrefixUnavailable(reason="profile")
-    if len(old.losses) != _TRAIN_PREFIX_STEPS or len(new.losses) != _TRAIN_PREFIX_STEPS:
+    # A witness is complete when it covers the segment's first updates, up to five; two complete witnesses compare.
+    if len(old.losses) != min(_TRAIN_PREFIX_STEPS, previous.completed_steps) or len(new.losses) != len(old.losses):
         return PrefixUnavailable(reason="profile")
     if old.precision != new.precision:
         return PrefixChanged(reason="output_shape_or_dtype")

@@ -4,7 +4,7 @@ import type {
   ValueType,
   CodeDifference, EnvironmentDifference, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource, VersionNotice,
   StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioSavedEvaluationResult,
-  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem,
+  StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation,
 } from '@/generated/studioContracts';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { ValueKind } from '@/components/values/fieldModel';
@@ -327,14 +327,31 @@ export function studioProblemName({ place, document_path }: StudioProjectWindowM
   return field ? humanizeLabel(field) : studioPlaceName(place);
 }
 
+/** What a problem says, in Studio's words where the plan states it by code. */
+export function studioProblemDetail({ code, detail, missing_subject }: StudioProjectWindowMapProblem) {
+  if (code === 'models_differ') return studioReason('modelsDiffer', studioName('subject'));
+  return code === 'unknown_row' && missing_subject ? studioReason('noBaseRow', missing_subject) : detail;
+}
+
 /** A problem as one line of text: the name of what it is about, then what it says. */
 export function studioProblemReason(problem: StudioProjectWindowMapProblem) {
-  return studioMentionReason(studioProblemName(problem), problem.detail);
+  return studioMentionReason(studioProblemName(problem), studioProblemDetail(problem));
 }
 
 /** What a definition change says: the values it changed, or the field it changed when it carries none. */
 export function studioChangeDetail(change: StudioDefinitionChange | StudioSavedTrainChange) {
   return 'before' in change ? studioChange(change.before, change.after) : studioValidity('changed');
+}
+
+const guardValue = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
+
+/** What a guard a Train run did not meet says: each metric it read, its value, the update, and the guard. */
+export function studioGuardReason({ values, update, holds }: GuardViolation) {
+  return studioFormat('guardViolated', {
+    label: values.map(({ label }) => label).join(', '),
+    value: values.map(({ value }) => typeof value === 'number' ? guardValue.format(value) : value).join(', '),
+    update: String(update), holds,
+  });
 }
 
 /** A run's reason as one line of text, for its status tooltip. */

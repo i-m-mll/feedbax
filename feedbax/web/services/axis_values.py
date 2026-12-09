@@ -12,7 +12,7 @@ import json
 
 from feedbax.contracts.jobs import StudioProjectWindowMapAxis, StudioProjectWindowMapAxisValue
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputCoordinate, sweep_axis_name, sweep_value_labels
-from feedbax.contracts.run_rule import value_text
+from feedbax.contracts.run_rule import KEPT_VALUE_ID, value_text
 from feedbax.planner.project_plan import PlannedRow, RunKey
 
 
@@ -22,7 +22,7 @@ type _ValueIdentity = tuple[str, object]
 def _value_identity(coordinate: SweepCoordinate, *, member: bool) -> _ValueIdentity:
     """What makes two coordinates one value: a member is its key; a number is its number; otherwise its name."""
     value = coordinate.value
-    if coordinate.value_id == "":
+    if coordinate.value_id == KEPT_VALUE_ID:
         return "kept", ""
     if member:
         return "member", coordinate.value_id

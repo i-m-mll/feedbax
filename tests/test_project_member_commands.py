@@ -204,7 +204,7 @@ def evaluated(tmp_path):
         raw["sweep"] = {"axes": {"batch": {"values": {
             name: {"value": value, "patches": {target: {"value": value}}} for name, value in (("nominal", 4), ("heavy", 8))
         }}}}
-        raw["steps"]["train"]["group"] = "fitting"
+        raw["steps"]["train"]["group"] = ["fitting"]
         _save_project(folders, PROJECT, Project.model_validate(raw))
         (folders.root / PROJECT / "presentation.json").write_text(
             '{"steps": {"train": {"sweep_order": ["batch"]}}}\n',

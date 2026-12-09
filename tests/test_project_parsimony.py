@@ -43,6 +43,7 @@ from feedbax.contracts.project_storage import (
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord
 from feedbax.contracts.studio_authoring import StudioAuthoringChange, StudioAuthoringSequence
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -116,6 +117,7 @@ _ANALYSIS = {
 _REPORT = {
     "title": "Report", "blocks": [
         {"markdown": "## Summary"}, {"figure": "velocity", "caption": None}, {"table": "values", "caption": None},
+        {"figure": "gains", "caption": None, "repeat": {"axis": "ensemble", "layout": "stacked"}},
     ],
     "completeness": "complete",
 }
@@ -170,7 +172,10 @@ _PRESENTATION = {
         "camera": {"x": 0, "y": 0, "zoom": 0.5},
     }},
     "steps": {"train": {"sweep_order": ["length"], "model_positions": {"model": {"component.point": {"x": 2, "y": 0}}}}},
-    "groups": [{"name": "Imported ensembles", "collapsed": True}, {"name": "Trial", "hidden": True}],
+    "groups": [
+        {"name": "Imported ensembles", "collapsed": True},
+        {"name": "Hold pilot", "groups": [{"name": "Test bank", "groups": [{"name": "Responses", "hidden": True}]}]},
+    ],
 }
 
 type _Observe = Callable[[Project], object]
@@ -413,7 +418,8 @@ def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
     step = Step.model_validate({
-        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]}, "group": "Imported ensembles",
+        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
+        "group": ["Hold pilot", "Test bank", "Responses"],
     })
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
@@ -506,6 +512,26 @@ def test_followed_bindings_and_input_patches_are_parsimonious(tmp_path):
     assert stored["inputs"]["adversary"] == {"of": "model"}
 
 
+def test_listed_and_patched_document_subjects_are_parsimonious(tmp_path):
+    def subject(document: str, **seed: int) -> dict:
+        return {"kind": "initial_model", "source": {"document": document}} | seed
+
+    def evaluate(binding, axis: dict) -> dict:
+        return {
+            "kind": "evaluate", "label": "Evaluate", "base": {"inline": _STEP_FIXTURES["evaluate"]},
+            "inputs": {"subject": binding}, "sweep": {"axes": {"ensemble": axis}},
+        }
+
+    project = Project.model_validate({"steps": {
+        "listed": evaluate([subject("light"), subject("heavy", seed=3)], {"input": "subject", "label": "Ensemble"}),
+        "patched": evaluate(subject("light"), {"values": {
+            "light": {}, "heavy": {"patches": {"inputs.subject": {"value": subject("heavy")}}},
+        }}),
+    }})
+    files = _verify_parsimony(tmp_path, project)
+    assert json.loads(files["steps/listed.json"])["inputs"]["subject"][0] == subject("light")
+
+
 def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     field = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}}
     project = Project.model_validate({
@@ -531,6 +557,45 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     files = _verify_parsimony(tmp_path, project, observe=observe)
     assert json.loads(files["steps/derived.json"])["set_fields"]["removed"] is None
     assert list(observe(project)["derived"]) == ["kept", "replaced"]
+
+
+def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
+    use = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}, "condition": "1 == 1"}
+    project = Project.model_validate({
+        "documents": {"perturbations": {
+            "schema": "feedbax.set_document.v2", "label": "Perturbations",
+            "payload": _DOCUMENT_FIXTURES["feedbax.set_document.v2"],
+        }},
+        "steps": {"train": {
+            "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+            "set_fields": {"kept": use},
+            "sweep": {
+                "axes": {"bank": {"optional": True, "values": {"on": {
+                    "patches": {"set_fields.added": {"value": use}},
+                }}}},
+                "exceptions": {"plain": {
+                    "where": {"rule": "bank=on"}, "patches": {"set_fields.kept": {"op": "remove"}},
+                }},
+            },
+        }},
+    })
+    files = _verify_parsimony(tmp_path, project)
+    sweep = json.loads(files["steps/train.json"])["sweep"]
+    assert sweep["axes"]["bank"]["values"]["on"]["patches"]["set_fields.added"] == {"value": use}
+
+
+def test_a_step_based_on_some_runs_of_another_stores_its_rule_as_written(tmp_path):
+    project = Project.model_validate({"steps": {
+        "train": {
+            "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+            "sweep": {"axes": {"arm": {"values": {"a": {"patches": {"seed": {"value": 1}}}, "b": {}}}}},
+        },
+        "derived": {"kind": "train", "label": "Derived", "base": {"step": "train", "where": {"rule": " arm = b "}, "optional": True}},
+        "plain": {"kind": "train", "label": "Plain", "base": {"step": "train", "optional": False}},
+    }})
+    files = _verify_parsimony(tmp_path, project)
+    assert json.loads(files["steps/derived.json"])["base"] == {"step": "train", "where": {"rule": " arm = b "}, "optional": True}
+    assert json.loads(files["steps/plain.json"])["base"] == {"step": "train"}
 
 
 def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path):
@@ -879,31 +944,82 @@ def test_a_based_type_switch_with_new_shape_replaces_the_typed_object():
     assert result.payload["settings"]["optimizer"] == optimizer
 
 
-_SETTINGS_FIXTURES = {
-    MACHINES_SCHEMA: {"schema_id": MACHINES_SCHEMA, "machines": {
-        "runpod-rtx-4090": {"label": "RTX 4090", "gpu": "NVIDIA GeForce RTX 4090", "hourly_microusd": 700_000},
-        "runpod-a40": {
-            "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000,
-            "compute_slots": 6,
+def _machines(stored):
+    return Machines.model_validate(stored).profiles(RUNPOD_PLATFORM)
+
+
+def _side_run(stored):
+    record = SideRunRecord.model_validate(stored)
+    return record, record.id
+
+
+_RECORD_FIXTURES = {
+    MACHINES_SCHEMA: (_machines, lambda stored: Machines.model_validate(stored).stored(), {
+        "schema_id": MACHINES_SCHEMA, "machines": {
+            "runpod-rtx-4090": {"label": "RTX 4090", "gpu": "NVIDIA GeForce RTX 4090", "hourly_microusd": 700_000},
+            "runpod-a40": {
+                "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000,
+                "compute_slots": 6,
+            },
         },
-    }},
+    }),
+    SIDE_RUN_SCHEMA: (_side_run, lambda stored: json.loads(SideRunRecord.model_validate(stored).stored()), {
+        "schema_version": SIDE_RUN_SCHEMA, "step": "hold-adversary", "row": "window=random",
+        "patches": {
+            "training_config.replicates": {"value": 2}, "settings.optimizer.learning_rate.value": {"value": "2 * 1e-3"},
+            "training_config.batch_size": {"op": "remove"}, "training_config.schedule": {"value": [1, 2], "op": "add"},
+        },
+        "note": "two replicates", "request_id": "train:" + "a" * 64, "revision": "b" * 64,
+    }),
 }
+"""Files and Store records outside a project's documents: what each means, how it is written, and a fixture."""
 
 
-def test_the_machine_document_is_parsimonious():
-    def meaning(stored):
-        return Machines.model_validate(stored).profiles(RUNPOD_PLATFORM)
-
-    stored = _SETTINGS_FIXTURES[MACHINES_SCHEMA]
+@pytest.mark.parametrize("schema", sorted(_RECORD_FIXTURES))
+def test_each_registered_record_is_parsimonious(schema):
+    meaning, written, stored = _RECORD_FIXTURES[schema]
     expected = meaning(stored)
-    assert Machines.model_validate(stored).stored() == stored
-    restated = deepcopy(stored)
-    restated["machines"]["runpod-rtx-4090"]["maximum_microusd"] = 700_000
-    restated["machines"]["runpod-rtx-4090"]["compute_slots"] = GPU_COMPUTE_SLOTS
-    assert Machines.model_validate(restated).stored() == stored
+    assert written(stored) == stored
     for path in authored_key_paths(stored):
         try:
             changed = meaning(without_authored_key(stored, path))
         except ValueError:
             continue
-        assert changed != expected, f"machines.json repeats a default at {path}"
+        assert changed != expected, f"{schema} repeats a default at {path}"
+
+
+def test_the_machine_document_writes_no_default():
+    stored = _RECORD_FIXTURES[MACHINES_SCHEMA][2]
+    restated = deepcopy(stored)
+    restated["machines"]["runpod-rtx-4090"]["maximum_microusd"] = 700_000
+    restated["machines"]["runpod-rtx-4090"]["compute_slots"] = GPU_COMPUTE_SLOTS
+    assert Machines.model_validate(restated).stored() == stored
+
+
+def test_a_side_run_writes_no_default():
+    stored = _RECORD_FIXTURES[SIDE_RUN_SCHEMA][2]
+    restated = deepcopy(stored)
+    restated["patches"]["training_config.replicates"]["op"] = "replace"
+    assert json.loads(SideRunRecord.model_validate(restated).stored()) == stored
+    unnoted = {key: value for key, value in stored.items() if key != "note"}
+    assert json.loads(SideRunRecord.model_validate(unnoted | {"note": None}).stored()) == unnoted
+
+
+@pytest.mark.parametrize(("path", "value"), [(("guards", 0, "from"), 1), (("guards",), [])])
+def test_a_train_steps_guards_are_parsimonious(tmp_path, path, value):
+    guards = [{"holds": "train_loss < 50", "from": 3, "through": 9}, {"holds": "finite(train_loss)"}]
+    step = Step.model_validate({
+        "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]}, "guards": guards,
+    })
+    files = _verify_parsimony(tmp_path, Project(steps={"train": step}))
+    authored = json.loads(files["steps/train.json"])
+    assert authored["guards"] == guards
+    if path == ("guards",):
+        del authored["guards"]
+        files = _verify_parsimony(tmp_path, Project(steps={"train": step.model_copy(update={"guards": ()})}))
+        authored = json.loads(files["steps/train.json"])
+    reduce(getitem, path[:-1], authored)[path[-1]] = value
+    redundant = files | {"steps/train.json": json.dumps(authored).encode()}
+    _, _, expected = _read(redundant, tmp_path, None)
+    with pytest.raises(AssertionError, match="repeats a default"):
+        _verify_essential_keys(redundant, tmp_path, None, expected)

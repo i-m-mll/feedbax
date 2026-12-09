@@ -103,7 +103,10 @@ def drive_train[State, Block: CommittedBlock](
     should_stop: Callable[[], bool],
     end: int | None = None,
 ) -> TrainProgress[State]:
-    """Commit the accepted prefix of each block before exposing its checkpoint."""
+    """Commit the accepted prefix of each block before exposing its checkpoint.
+
+    An ``end`` before the schedule's target stops there as a stop does: it saves a checkpoint at ``end``.
+    """
     completed = schedule.start
     last_checkpoint = None
     for block in schedule.blocks(end=end):
@@ -126,6 +129,11 @@ def drive_train[State, Block: CommittedBlock](
         if stopped or result.rejected:
             return TrainProgress(state, completed, stopped, result.rejected)
 
-    if completed != (schedule.target if end is None else end):
+    end = schedule.target if end is None else end
+    if completed != end:
         raise ValueError("Train finished at a different coordinate from its scheduled end")
+    if end < schedule.target:
+        if completed != last_checkpoint:
+            checkpoint(True)
+        return TrainProgress(state, completed, stopped=True, rejected=False)
     return TrainProgress(state, completed, stopped=False, rejected=False)

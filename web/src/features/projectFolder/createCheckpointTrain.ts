@@ -11,12 +11,13 @@ import { authoredSubset } from './selectionEdits';
 const initializationPath = 'checkpoint_initialization';
 
 /**
- * A new Train step, labelled `label`, continuing `source`'s step from its last checkpoint, initializing its model from it. `inherited` says
- * whether that step is itself a continuation, whose initialization policy the new step replaces.
+ * A new Train step, labelled `label`, continuing every run of `source`'s step, its optional runs included, from its last
+ * checkpoint, initializing its model from it. `inherited` says whether that step is itself a continuation, whose
+ * initialization policy the new step replaces.
  */
 function continuation(source: StepReference, inherited: boolean, label: string): Step {
   return {
-    kind: 'train', label, base: { step: source.step }, inputs: { checkpoint: source },
+    kind: 'train', label, base: { step: source.step, optional: true }, inputs: { checkpoint: source },
     deltas: [{
       layer_id: 'initialize',
       patches: [{ path: initializationPath, op: inherited ? 'replace' : 'add', value: 'initialize_from' }],

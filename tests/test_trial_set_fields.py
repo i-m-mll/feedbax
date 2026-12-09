@@ -714,3 +714,149 @@ def test_an_evaluate_based_on_another_compiles_its_sets_in_trials_restated_or_no
     restated = requests({"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}}})
     assert restated["derived"] == inherited["derived"]
     assert requests({"bank": None})["derived"] == requests(None, {})["baseline"] != inherited["baseline"]
+
+
+def _bank_use(none=0):
+    return {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": none}}
+
+
+def _bank_evaluate(seeds=1, *, fields="keep", **sweep):
+    """The ``set_entries`` Evaluate ``baseline`` over ``seeds`` seeds, its step-wide Set use kept or replaced, and its
+    sweep given ``sweep``'s members beside the seed axis."""
+    from tests.support.compile_projects import set_entries
+
+    raw = set_entries(2, seeds).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    baseline = raw["steps"]["baseline"]
+    if fields != "keep":
+        baseline["set_fields"] = fields
+        if not fields:
+            del baseline["set_fields"]
+    for member, value in sweep.items():
+        baseline["sweep"].setdefault(member, {}).update(value)
+    return raw
+
+
+def _bank_axis(patches):
+    return {"banked": {"optional": True, "label": "Bank", "values": {"on": {"label": "With bank", "patches": patches}}}}
+
+
+def _runs(raw, step):
+    plan = compile_project(Project.model_validate(raw))
+    assert not plan.diagnostics, plan.diagnostics
+    return {run.key.row: run.request_id for run in plan.runs if run.key.step == step}, plan
+
+
+def test_an_axis_value_puts_a_set_in_trials_on_its_runs_only():
+    from feedbax.contracts.project_sweep import patched_set_fields
+
+    patched = _bank_evaluate(fields={}, axes=_bank_axis({"set_fields.bank": {"value": _bank_use()}}))
+    runs, plan = _runs(patched, "baseline")
+    plain = set(_runs(_bank_evaluate(fields={}), "baseline")[0].values())
+    stepwide = set(_runs(_bank_evaluate(), "baseline")[0].values())
+    assert set(runs.values()) == plain | stepwide and len(runs) == 2 and plain != stepwide
+    uses = {row.key.row: row.set_fields for row in plan.rows if row.key.step == "baseline"}
+    assert sorted(len(fields) for fields in uses.values()) == [0, 1]
+    assert dict(patched_set_fields(Project.model_validate(patched).steps["baseline"].sweep)) == {
+        "bank": TrialSetField.model_validate(_bank_use()),
+    }
+
+    _, train = _conditioned_project({"kind": "weighted", "none": 1})
+    stepwide = _requests(train)[0]["train"]
+    hold = train["steps"]["train"]["set_fields"].pop("hold")
+    plain = _requests(train)[0]["train"]
+    train["steps"]["train"]["sweep"] = {"axes": _bank_axis({"set_fields.hold": {"value": hold}})}
+    runs, _ = _runs(train, "train")
+    assert set(runs.values()) == {plain, stepwide} and len(runs) == 2
+
+
+def test_an_exception_replaces_or_removes_a_use_on_the_runs_it_chooses():
+    replaced = _bank_use(none=1)
+    exceptions = {
+        "replace": {"where": {"rule": "seed=0"}, "patches": {"set_fields.bank": {"value": replaced}}},
+        "remove": {"where": {"rule": "seed=1"}, "patches": {"set_fields.bank": {"op": "remove"}}},
+    }
+    runs, plan = _runs(_bank_evaluate(2, exceptions=exceptions), "baseline")
+    by_seed = {row.coordinates["seed"].value: row.key.row for row in plan.rows if row.key.step == "baseline"}
+    stepwide = _runs(_bank_evaluate(2, fields={"bank": replaced}), "baseline")[0]
+    unused = _runs(_bank_evaluate(2, fields={}), "baseline")[0]
+    assert runs[by_seed[0]] == stepwide[by_seed[0]]
+    assert runs[by_seed[1]] == unused[by_seed[1]]
+    assert len({*runs.values(), *_runs(_bank_evaluate(2), "baseline")[0].values()}) == 4
+
+
+def test_a_listed_axis_sweeps_one_weight_of_a_use():
+    path = "set_fields.bank.sampling.weights.pulse-0"
+    axes = {"weight": {"path": path, "values": [2, 5]}}
+    runs, plan = _runs(_bank_evaluate(axes=axes), "baseline")
+    swept = {row.coordinates["weight"].value: runs[row.key.row] for row in plan.rows if row.key.step == "baseline"}
+    for weight, request in swept.items():
+        written = _bank_use() | {"sampling": {"kind": "weighted", "none": 0, "weights": {"pulse-0": weight}}}
+        (alone,) = _runs(_bank_evaluate(fields={"bank": written}), "baseline")[0].values()
+        assert request == alone
+    assert len(set(swept.values())) == 2
+
+
+@pytest.mark.parametrize(("path", "write", "detail"), [
+    ("set_fields.bank", {"value": {"axis": "bank"}}, "The value is not a use of a Set in trials."),
+    ("set_fields.bank", {"value": {"axis": {"set": "task"}, "sampling": {"kind": "listed"}}}, "Choose a Set document."),
+    ("set_fields.other.sampling.none", {"value": 2}, "The run does not use this Set in trials."),
+    ("set_fields.other", {"op": "remove"}, "The run does not use this Set in trials."),
+    ("set_fields.bank.sampling.weights.pulse-0", {"op": "remove"}, "The use of this Set in trials has no such member."),
+    ("set_fields.seed", {"value": _bank_use()}, "The step has an axis of this name."),
+])
+def test_a_refused_set_patch_is_one_problem_on_the_value_that_wrote_it(path, write, detail):
+    raw = _bank_evaluate(axes=_bank_axis({path: write}))
+    raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline"}}
+    plan = compile_project(Project.model_validate(raw))
+    problems = [problem for problem in plan.diagnostics if problem.detail == detail]
+    assert [(problem.step, problem.path, problem.authored_file, problem.authored_path) for problem in problems] == [
+        ("baseline", path, "steps/baseline.json", f"/sweep/axes/banked/values/on/patches/{path}/value"),
+    ], plan.diagnostics
+
+
+def test_a_based_step_inherits_an_axis_that_puts_a_set_in_trials():
+    from feedbax.contracts.project import step_set_fields
+
+    raw = _bank_evaluate(fields={}, axes=_bank_axis({"set_fields.bank": {"value": _bank_use()}}))
+    raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline", "optional": True}}
+    plan = compile_project(Project.model_validate(raw))
+    assert not plan.diagnostics, plan.diagnostics
+    requests = {step: {run.request_id for run in plan.runs if run.key.step == step} for step in ("baseline", "derived")}
+    assert requests["derived"] == requests["baseline"] and len(requests["derived"]) == 2
+    assert step_set_fields(Project.model_validate(raw).steps, "derived") == {}
+
+
+def test_an_analyze_axis_value_cannot_put_a_set_in_trials():
+    from tests.support.compile_projects import branching
+
+    raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["documents"]["bank"] = {"label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {}}}
+    raw["steps"]["velocity"]["sweep"] = {"axes": _bank_axis({"set_fields.bank": {"value": _bank_use()}})}
+    plan = compile_project(Project.model_validate(raw))
+    assert [(problem.step, problem.authored_path) for problem in plan.diagnostics
+            if problem.detail == "An Analyze step cannot use a Set in trials."] == [
+        ("velocity", "/sweep/axes/banked/values/on/patches/set_fields.bank/value"),
+    ], plan.diagnostics
+
+
+def test_an_exception_names_the_set_it_puts_in_or_takes_out_of_trials_by_label(tmp_path):
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from feedbax.web.services.project_plan import plan_map
+    from tests.test_canonical_evaluate_admission import _save_project
+
+    raw = _bank_evaluate(2, exceptions={
+        "remove": {"where": {"rule": "seed=1"}, "patches": {"set_fields.bank": {"op": "remove"}}},
+        "weight": {"where": {"rule": "seed=0"}, "patches": {"set_fields.bank.sampling.none": {"value": 2}}},
+    })
+    raw["documents"]["other"] = raw["documents"]["bank"] | {"label": "Other bank"}
+    raw["steps"]["baseline"]["sweep"]["exceptions"]["add"] = {
+        "where": {"rule": "seed=0"}, "patches": {"set_fields.other": {"value": _bank_use() | {"axis": {"set": "other"}}}},
+    }
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, "sets", Project.model_validate(raw))
+    (step,) = (step for step in plan_map(folders.read_plan("sets", revision=None)).steps if step.step_id == "baseline")
+    assert {exception.id: exception.field_labels for exception in step.exceptions} == {
+        "remove": {"set_fields.bank": "Bank"},
+        "weight": {"set_fields.bank.sampling.none": "Bank"},
+        "add": {"set_fields.other": "Other bank"},
+    }

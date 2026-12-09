@@ -1,4 +1,5 @@
 import type { SourceNaming } from '@/components/values/adapters/fieldView';
+import { stepName } from '@/components/pipeline/mapGroups';
 import { documentPayload } from './documentPayload';
 import type { NamedRun } from './namedRun';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
@@ -412,10 +413,10 @@ export function useManagedProjectDetails(input: DetailInputs): Record<DetailName
   const left = canEdit && graphScope && !graphScope.localVariant
     ? input.planSteps.filter(({ id }) => graphScope.users.has(id) && !graphScope.lit.has(id)) : [];
   const readOnly: ModelReadOnly | undefined = named ? undefined : editedIn?.id !== stepId
-    ? { kind: 'editedIn', step: editedIn && { label: editedIn.label, select: () => input.selectStep(editedIn.id) } }
+    ? { kind: 'editedIn', step: editedIn && { label: stepName(editedIn), select: () => input.selectStep(editedIn.id) } }
     : topologyApplies || !settled ? undefined
-      : left.length && graphScope ? { kind: 'leavesOut', left: left.map(({ label }) => label), restore: () => input.restoreScope(graphScope.key) }
-        : { kind: 'editedIn', step: { label: editedIn.label, select: () => input.selectStep(editedIn.id) } };
+      : left.length && graphScope ? { kind: 'leavesOut', left: left.map(stepName), restore: () => input.restoreScope(graphScope.key) }
+        : { kind: 'editedIn', step: { label: stepName(editedIn), select: () => input.selectStep(editedIn.id) } };
   const storedView = useStoredModelView({
     readOnly,
     model: activeView === 'model' ? stored : undefined, editor, saved, elements: input.elements,
