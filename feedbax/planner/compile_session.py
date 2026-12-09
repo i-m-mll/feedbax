@@ -2,17 +2,21 @@
 
 One thread compiles a session's steps, one top-level step at a time under the session's lock. A request names the steps
 it needs and waits for them and the steps they read, and for no other; with nothing waiting, the thread compiles the
-remaining steps in the compiler's order until the session is cancelled. Closing the session stops the thread between
+remaining steps in the compiler's order until the session is cancelled, starting each only while the process answers
+no request (`answering`): a step nothing waits for would otherwise slow every request for its whole length. Closing the session stops the thread between
 steps and waits for it to end. After each top-level step the thread publishes
 the plan compiled so far, and tells its listener which steps that step completed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from enum import Enum
 from itertools import count
-from threading import Condition, RLock, Thread
+from threading import Condition, Lock, RLock, Thread
+from weakref import WeakSet
 
 from feedbax.planner.collection import collect_less_often
 from feedbax.planner.project_plan import (
@@ -41,6 +45,48 @@ type CompiledListener = Callable[[CompiledSteps], None]
 
 type WorkKeeper = Callable[[_PlanWork, bool], None]
 """Told, on the session's thread, of the work after each top-level step, and whether every step is compiled."""
+
+
+class _Requests:
+    """The requests the process is answering, and the sessions whose background compile waits for them to end."""
+
+    def __init__(self) -> None:
+        self.lock = Lock()
+        self.count = 0
+        self.held: WeakSet[CompileSession] = WeakSet()
+
+
+_requests = _Requests()
+
+
+@contextmanager
+def answering() -> Iterator[None]:
+    """A request being answered: until it ends, no session starts a step that nothing waits for.
+
+    A stream's body and a long poll are not answering; the span ends when the response starts.
+    """
+    with _requests.lock:
+        _requests.count += 1
+    try:
+        yield
+    finally:
+        with _requests.lock:
+            _requests.count -= 1
+            held: tuple[CompileSession, ...] = ()
+            if _requests.count == 0:
+                held = tuple(_requests.held)
+                _requests.held.clear()
+        for session in held:
+            with session._changed:
+                session._changed.notify_all()
+
+
+class Held(Enum):
+    HELD = "held"
+    """A background step remains, and a request is being answered."""
+
+
+HELD = Held.HELD
 
 
 class SessionClosed(RuntimeError):
@@ -108,6 +154,7 @@ class CompileSession:
                 return state.latest if state.latest is not None else state.prepared
             state.demands.append(demand)
             self._run()
+            self._changed.notify_all()
             while demand.plan is None and state.failure is None:
                 self._changed.wait()
             if demand.plan is None:
@@ -132,6 +179,7 @@ class CompileSession:
         """Stop compiling in the background. Requests are still answered."""
         with self._changed:
             self._state.background = False
+            self._changed.notify_all()
 
     def close(self) -> None:
         """Stop compiling once the step in progress is done, answer each waiting request with `SessionClosed`, and wait
@@ -180,17 +228,22 @@ class CompileSession:
             self._thread = Thread(target=self._compile, name="compile-session", daemon=True)
             self._thread.start()
 
-    def _next(self) -> StepAt | None:
-        """The first step a waiting request needs, else the next step in order if compiling in the background."""
+    def _next(self) -> StepAt | Held | None:
+        """The first step a waiting request needs, else the next step in order if compiling in the background, or
+        `HELD` while a request is being answered. Called holding ``_changed``."""
         state = self._state
         order = self._order()
         for demand in state.demands:
             for at in order:
                 if (demand.steps is None or at in demand.steps) and at not in state.published:
                     return at
-        if state.background:
-            return next((at for at in order if at not in state.published), None)
-        return None
+        if not state.background or (at := next((at for at in order if at not in state.published), None)) is None:
+            return None
+        with _requests.lock:
+            if _requests.count:
+                _requests.held.add(self)
+                return HELD
+        return at
 
     def _compile(self) -> None:
         try:
@@ -202,7 +255,10 @@ class CompileSession:
                             return
                         if self._state.prepared is None:
                             at = None
-                        elif (at := self._next()) is None:
+                        elif (at := self._next()) is HELD:
+                            self._changed.wait()
+                            continue
+                        elif at is None:
                             self._state.running = False
                             self._changed.notify_all()
                             return

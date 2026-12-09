@@ -517,6 +517,37 @@ def test_asking_for_one_step_compiles_the_steps_it_reads_and_then_each_step_once
     assert dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys((step for _, step in whole.steps), 1)
 
 
+def test_a_request_being_answered_holds_the_background_compile_and_its_end_resumes_it(tmp_path, monkeypatch):
+    """Caught: a step that nothing waits for starts while a request is being answered, so every request is slowed for
+    its length; or the background compile does not continue when the request ends; or the app does not count a
+    request until its response starts."""
+    from queue import Queue
+
+    from feedbax.planner.compile_session import HELD, CompileSession, answering, _requests
+    from tests.support.compile_projects import CHAIN
+
+    folders, project = _branching_folder(tmp_path)
+    revision = folders.read(project).revision
+    decided: Queue = Queue()
+    next_step = CompileSession._next
+    monkeypatch.setattr(CompileSession, "_next", lambda self: decided.put(found := next_step(self)) or found)
+    with counting(_STEP_COMPILES) as counts:
+        with answering():
+            folders.read_plan(project, revision=revision, steps={("default", CHAIN[-1])})
+            while (found := decided.get(timeout=HANG_SECONDS)) in {("default", step) for step in CHAIN}:
+                pass
+            assert found is HELD
+            assert set(counts["_Compiler.compile_step"].inputs) == set(CHAIN)
+        whole = folders.read_plan(project, revision=revision).plan
+    assert dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys((step for _, step in whole.steps), 1)
+
+    app = create_app(projects_dir=tmp_path / "projects", automatic_run="off")
+    app.get("/answering")(lambda: _requests.count)
+    with TestClient(app) as client:
+        assert client.get("/answering").json() == 1
+    assert _requests.count == 0
+
+
 def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     """Caught: an edit to one step compiles the project's other steps again."""
     from tests.support.compile_projects import branching
