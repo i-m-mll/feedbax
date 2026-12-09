@@ -54,7 +54,10 @@ PROJECT_COMMANDS = {
         configure="configure_run_parser", execute="run_saved_project", delegated=True, backend=True,
     ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
-    "store": ProjectCommand("store", "Inspect the project Store or transfer a local receipt packet."),
+    "store": ProjectCommand(
+        "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
+        configure="configure_store_parser", backend=True,
+    ),
 }
 
 
@@ -246,6 +249,60 @@ def configure_run_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--start-trains", action="store_true", help="Confirm starting upstream Trains.")
     parser.add_argument("--label", help="Label the submission (default: FEEDBAX_ACTOR_LABEL).")
     add_home_argument(parser)
+
+
+_PROJECT_DIR_HELP = "Project declaration file or directory (default: search from current directory)."
+
+
+def configure_store_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="store_command", required=True)
+
+    def project_argument(command: argparse.ArgumentParser, *, option: bool = False) -> None:
+        if option:
+            command.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        else:
+            command.add_argument("project_dir", nargs="?", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        add_home_argument(command)
+
+    gc = commands.add_parser("gc", help="Report retained and potentially collectable Store bytes.")
+    gc.add_argument("--dry-run", action="store_true", required=True)
+    project_argument(gc)
+
+    retire = commands.add_parser(
+        "retire", help="Remove chosen attempts and what only they reach from the Store; without --apply, show the plan.",
+    )
+    retire.add_argument("--attempt", action="append", default=[], metavar="ID", help="Retire this attempt.")
+    retire.add_argument(
+        "--request", action="append", default=[], metavar="ID", help="Retire every attempt of this request.",
+    )
+    retire.add_argument(
+        "--host-db", type=Path, metavar="PATH", help="Retire the jobs this Host database ran against the Store.",
+    )
+    retire.add_argument("--since", metavar="TIME", help="With --host-db, jobs queued at or after this ISO time.")
+    retire.add_argument("--until", metavar="TIME", help="With --host-db, jobs queued at or before this ISO time.")
+    retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
+    retire.add_argument("--reason", help="Why the results are retired; required with --apply.")
+    project_argument(retire)
+
+    retired = commands.add_parser("retired", help="List the Store's retirements, or show one.")
+    retired.add_argument("record", nargs="?", metavar="ID", help="A retirement record id or its prefix.")
+    project_argument(retired, option=True)
+
+    export = commands.add_parser("export", help="Export an exact committed receipt to a same-volume packet.")
+    export.add_argument("attempt", metavar="ATTEMPT", help="Committed receipt attempt ID.")
+    export.add_argument("--dest", dest="packet_dir", type=Path, required=True, help="Destination packet directory.")
+    export.add_argument(
+        "--product", metavar="ROLE", help="Select a product role (add --member for multi-member roles).",
+    )
+    export.add_argument("--member", metavar="NAME", help="Select a named member of that role.")
+    export.add_argument(
+        "--include-ancestry", action="store_true", help="Include exact bound inputs transitively.",
+    )
+    project_argument(export, option=True)
+    receive = commands.add_parser("import", help="Import a local receipt packet into a project Store.")
+    receive.add_argument("packet_dir", type=Path, metavar="PACKET", help="Source packet directory.")
+    receive.add_argument("--name", required=True, help="Destination ref name under packets/.")
+    project_argument(receive, option=True)
 
 
 def _configure(parser: argparse.ArgumentParser, command: ProjectCommand) -> None:

@@ -162,6 +162,33 @@ class _CompletionCandidate(NamedTuple):
     observation: dict | None = None
 
 
+class StoreJob(NamedTuple):
+    id: str
+    request: str
+    state: str
+    queued_at: float
+
+
+def jobs_written_to_store(database: Path, store_id: str, *, since: float | None, until: float | None) -> list[StoreJob]:
+    """The jobs of the Host database at ``database`` against the Store ``store_id`` that were queued in
+    [``since``, ``until``], in any state, oldest first. Opens the database read-only."""
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        rows = connection.execute(
+            """SELECT jobs.id, jobs.request, jobs.state, (
+                   SELECT time FROM events WHERE job=jobs.id AND kind='queued' ORDER BY cursor LIMIT 1
+               ) AS queued_at
+               FROM jobs WHERE store_id=? ORDER BY seq""",
+            (store_id,),
+        ).fetchall()
+    finally:
+        connection.close()
+    return [
+        StoreJob(*row) for row in rows
+        if row[3] is not None and (since is None or row[3] >= since) and (until is None or row[3] <= until)
+    ]
+
+
 def dump(value, *, sort_keys: bool = False) -> str:
     return json.dumps(value, sort_keys=sort_keys, separators=(",", ":"), allow_nan=False)
 

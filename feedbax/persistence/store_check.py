@@ -171,7 +171,9 @@ class _Check:
     def receipt(self, attempt: str) -> ContentObjectRef:
         index = decode_success_index(self.store.read_ref(INDEX_REF))
         if (ref := index.attempts.get(attempt)) is None:
-            raise ValueError(f"No committed receipt for attempt {attempt!r}")
+            from feedbax.persistence.retirement import no_committed_receipt
+
+            raise ValueError(no_committed_receipt(self.store, attempt))
         self.record(ref)
         self.verify()
         if not self.sound[ref.sha256]:
@@ -206,6 +208,24 @@ class _Check:
                     self.incomplete(root.name, str(error))
         for error in errors:
             self.incomplete(str(self.store.root), error)
+        self.retirements()
+
+    def retirements(self) -> None:
+        """Read every retirement record, and report one whose commit was interrupted."""
+        from feedbax.persistence.retirement import RETIRING_REF, retirement_records, unfinished_retirement
+
+        try:
+            retirement_records(self.store)
+            unfinished = unfinished_retirement(self.store)
+        except (ValueError, OSError) as error:
+            self.incomplete(str(self.store.root / "refs" / "retired"), str(error))
+            return
+        if unfinished is not None:
+            self.incomplete(
+                str(self.store.root / "refs" / RETIRING_REF),
+                f"the retirement of {len(unfinished.plan.attempts)} attempts on {unfinished.retired_at.isoformat()} "
+                "was interrupted; feedbax store retire finishes it",
+            )
 
     def verified_objects(self) -> int:
         return sum(self.sound.values())

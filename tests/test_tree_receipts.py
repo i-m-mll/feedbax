@@ -1,10 +1,11 @@
 import errno
 import json
+from pathlib import Path
+import sys
 
 import numpy as np
 import pytest
 
-from feedbax.cli import main
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import INDEX_REF, Product, Selection, success_content_ref
 from feedbax.contracts.graph import GraphSpec
@@ -28,9 +29,23 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, store_request
 from tests.test_request_identity import _managed_train
 from scripts.proofs.effective_binding_witness import report_request
+from tests.support.commands import backend, command
 
 
-def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def main(tmp_path):
+    """``feedbax <argv>`` run in a backend of the test's own, from the current directory."""
+    with backend(tmp_path / "backend-projects") as state:
+        def run(argv):
+            code, out, err = command(state, *argv, cwd=Path.cwd())
+            sys.stdout.write(out)
+            sys.stderr.write(err)
+            return code
+
+        yield run
+
+
+def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, capsys, main):
     source_dir, destination_dir = tmp_path / "source", tmp_path / "destination"
     for root in (source_dir, destination_dir):
         for name, raw in dump_text_project(

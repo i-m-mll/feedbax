@@ -53,7 +53,7 @@ from feedbax.contracts.synthesis import SynthesisMethodExecution
 from feedbax.contracts.studio_figure import FigureNames
 from feedbax.contracts.table_document import TABLE_ROLE, StoredTableContent, TableDocument, TableProduct
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.persistence.content_retention import read_active_roots
+from feedbax.persistence.content_retention import light_staging_id, read_active_roots
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.plugins.declarations import DistributionSource, ResolvedDeclaration, missing_declaration
 
@@ -351,10 +351,6 @@ def report_artifacts(
             assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
             assets[path] = ref
     return documents, assets
-
-
-def light_staging_id(job_id: str) -> str:
-    return f"light-staging:{job_id}"
 
 
 def light_staging_target(ref: ContentObjectRef | ContentTreeRef) -> ContentRetentionTarget:
