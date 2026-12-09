@@ -53,7 +53,7 @@ def test_a_changed_layer_size_reads_cant_run_on_the_component():
     problem = _problem(_variant(_data(), _hidden))
     assert problem.model_address.element.id == "cell"
     assert problem.path == "/trial_documents/model/interior/components/cell"
-    assert problem.detail == "hidden_size is 4 in the checkpoint and 8 here."
+    assert problem.detail == "input_kernel is float32 (12, 2) in the checkpoint and float32 (24, 2) here; hidden_size is 4 in the checkpoint and 8 here."
 
 
 @pytest.mark.parametrize("edit", [

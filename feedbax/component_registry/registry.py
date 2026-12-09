@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional
 
 from pydantic import BaseModel
 
+from feedbax.contracts.model_values import register_owner_type
 from feedbax.contracts.portable import ComponentOwner, GraphTemplate
 
 from feedbax.contracts.component import (
@@ -126,6 +127,7 @@ class ComponentRegistry:
                 key, source, owner,
                 replace(meta, source_paths=(*definition_sources, *_declared_source_paths(meta))),
             )
+            register_owner_type(owner, key)
         changed_targets = set(components.keys()) - set(self._components.keys())
         for migration in edges:
             if not migration.owner:

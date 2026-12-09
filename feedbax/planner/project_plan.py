@@ -2154,14 +2154,29 @@ def _checkpoint_fit_problem(
     source: _TrainedSource, preparation: _TrainPreparation, spec: DocumentTrainingRequestSpec,
     components: ComponentRegistry,
 ) -> RunProblem | None:
-    from feedbax.compiler.checkpoint_fit import checkpoint_misfit
+    from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_transfer
+    from feedbax.contracts.model_occurrence import graph_leaf_specs
+    from feedbax.contracts.model_values import component_model_facts
 
     if source.replicates != spec.training_config.replicates:
         return RunProblem("/training_config/replicates", f"The checkpoint has {source.replicates} replicates.")
     continuation = spec.continuation
-    if continuation is not None and continuation.state == "preserve" and source.method != spec.method:
+    preserve = continuation is not None and continuation.state == "preserve"
+    if preserve and source.method != spec.method:
         return RunProblem("/method", f"Carrying state needs the checkpoint's method, {source.method!r}.")
-    if (misfit := checkpoint_misfit(source.graph, preparation.graph, components)) is None:
+    misfit = checkpoint_transfer(source.graph, preparation.graph, components)
+    if not isinstance(misfit, Misfit):
+        nodes = dict(graph_leaf_specs(preparation.graph))
+        if preserve and (misfit.fresh or any(
+            (facts := component_model_facts(nodes[path], components)) is not None
+            and not facts.is_fixed_configuration(nodes[path])
+            and any(value.kind == "parameter" for value in facts.values)
+            for path in misfit.added
+        )):
+            return RunProblem(
+                "/checkpoint_initialization/state",
+                "Carrying training state needs a Model with the checkpoint's learned values and no others.",
+            )
         return None
     if not misfit.path:
         return RunProblem("/trial_documents/model", misfit.reason)

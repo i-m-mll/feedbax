@@ -42,3 +42,9 @@ def driven_probe_bundle(tmp_path, monkeypatch):
 def budget_bundle(tmp_path, monkeypatch):
     """The application with `tests.support.budget_input`'s synthesis method, operation and training method."""
     yield from _install("budget_input", tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def modulated_gru_bundle(tmp_path, monkeypatch):
+    """The application with `tests.support.modulated_gru`'s recurrent cells."""
+    yield from _install("modulated_gru", tmp_path, monkeypatch)

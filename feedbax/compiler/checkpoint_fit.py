@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING
 
 from feedbax.contracts.model_attachment import is_generated_attachment_node
 from feedbax.contracts.model_occurrence import graph_leaf_specs
-from feedbax.contracts.model_values import component_model_facts
+from feedbax.contracts.model_values import component_model_facts, model_owner_class, model_value_schema
+from feedbax.contracts.semantic_values import semantic_key
 
 if TYPE_CHECKING:
     from feedbax.component_registry import ComponentRegistry
@@ -121,10 +122,34 @@ def checkpoint_projection(
     return CheckpointProjection(frozenset(retained), frozenset(placed_only), frozenset(product_only))
 
 
-def checkpoint_misfit(source: GraphSpec, destination: GraphSpec, components: ComponentRegistry) -> Misfit | None:
-    """The first owner of the source graph whose checkpointed values the destination graph cannot take."""
+@dataclass(frozen=True)
+class CheckpointTransfer:
+    """How a checkpoint initialises another Model: every value it has goes to the value of the same name and schema.
+
+    `fresh` holds the semantic addresses of values in shared components that have no source, and `added` the
+    components the checkpoint lacks; both keep the target's own initialisation.
+    """
+
+    fresh: frozenset[str] = frozenset()
+    added: frozenset[tuple[str, ...]] = frozenset()
+
+
+@dataclass(frozen=True)
+class _Value:
+    schema: str
+    shape: ValueShape | None
+    """None for a scalar source value."""
+
+
+def checkpoint_transfer(
+    source: GraphSpec, destination: GraphSpec, components: ComponentRegistry,
+) -> CheckpointTransfer | Misfit:
+    """Match a checkpoint's values to a destination graph's, or the first owner whose values cannot be matched."""
     leaves = dict(graph_leaf_specs(destination))
+    fresh: set[str] = set()
+    sources = set()
     for path, node in graph_leaf_specs(source):
+        sources.add(path)
         facts = component_model_facts(node, components)
         learned = facts is not None and any(value.kind == "parameter" for value in facts.values)
         target = leaves.get(path)
@@ -132,24 +157,54 @@ def checkpoint_misfit(source: GraphSpec, destination: GraphSpec, components: Com
             if is_generated_attachment_node(path[-1], node.type) and not learned:
                 continue
             return Misfit((), f"{'.'.join(path)} is in the checkpoint and not in this Model.")
-        if (target.type, target.revision) != (node.type, node.revision):
-            return Misfit(path, f"{node.type} in the checkpoint, {target.type} here.")
-        if not learned or target.params == node.params or facts.is_fixed_configuration(target):
-            continue
-        after = learned_shapes(path[-1], target, components)
-        if isinstance(after, BuildRefusal):
-            return Misfit(path, after.reason)
-        before = learned_shapes(path[-1], node, components)
+        if target.type == node.type:
+            if target.revision != node.revision:
+                return Misfit(path, f"{node.type} in the checkpoint, {target.type} here.")
+            if not learned or target.params == node.params or facts.is_fixed_configuration(target):
+                continue
+        before = _values(path[-1], node, components)
         if isinstance(before, BuildRefusal):
             return Misfit(path, before.reason)
-        if before != after:
-            changed = sorted(
-                field for field in node.params.keys() | target.params.keys()
-                if node.params.get(field) != target.params.get(field)
-            )
-            return Misfit(path, "; ".join(
-                f"{field} is {json.dumps(node.params.get(field))} in the checkpoint and "
-                f"{json.dumps(target.params.get(field))} here"
-                for field in changed
-            ) + ".")
-    return None
+        after = _values(path[-1], target, components)
+        if isinstance(after, BuildRefusal):
+            return Misfit(path, after.reason)
+        for symbol, value in before.items():
+            if (match := after.get(symbol)) is None or match.schema != value.schema:
+                return Misfit(path, f"{symbol} is in the checkpoint and not in this component.")
+            if match.shape != value.shape:
+                changed = sorted(
+                    field for field in node.params.keys() | target.params.keys()
+                    if node.params.get(field) != target.params.get(field)
+                ) if target.type == node.type else ()
+                return Misfit(path, "; ".join((
+                    f"{symbol} is {_shown(value.shape)} in the checkpoint and {_shown(match.shape)} here",
+                    *(
+                        f"{field} is {json.dumps(node.params.get(field))} in the checkpoint and "
+                        f"{json.dumps(target.params.get(field))} here"
+                        for field in changed
+                    ),
+                )) + ".")
+        fresh.update(
+            semantic_key("model", "value", path, symbol)
+            for symbol in after.keys() - before.keys()
+        )
+    return CheckpointTransfer(frozenset(fresh), frozenset(leaves.keys() - sources))
+
+
+def _values(name: str, node: ComponentSpec, components: ComponentRegistry) -> dict[str, _Value] | BuildRefusal:
+    """The values a checkpoint of this owner holds, by name."""
+    owner = model_owner_class(node, components)
+    facts = None if owner is None else owner.model_facts
+    if facts is None or facts.is_fixed_configuration(node):
+        return {}
+    shapes = learned_shapes(name, node, components) if any(value.kind == "parameter" for value in facts.values) else {}
+    if isinstance(shapes, BuildRefusal):
+        return shapes
+    return {
+        value.symbol: _Value(model_value_schema(owner, node.type, value), shapes.get(value.symbol))
+        for value in facts.values if value.kind == "source" or value.symbol in shapes
+    }
+
+
+def _shown(shape: ValueShape | None) -> str:
+    return "a scalar" if shape is None else f"{shape.dtype} {shape.shape}"

@@ -11,7 +11,7 @@ import pytest
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import application_python_tasks
 from feedbax.component_registry import ComponentRegistry
-from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_misfit, checkpoint_projection
+from feedbax.compiler.checkpoint_fit import Misfit, checkpoint_transfer, checkpoint_projection
 from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.project import Project, RootDocument
 from feedbax.contracts.project_storage import apply_document_differences
@@ -159,16 +159,16 @@ def test_a_consumer_cannot_omit_learned_values_or_the_models_own_curl():
     changed = controller.model_copy(update={"nodes": {name: node for name, node in controller.nodes.items() if name != "cell"}})
     changed = wrapper.model_copy(update={"subgraphs": {"controller": changed}})
     missing_cell = original.model_copy(update={"subgraphs": {"wrapper": changed}})
-    refusal = checkpoint_misfit(original, missing_cell, components)
-    assert refusal is not None and "wrapper.controller.cell is in the checkpoint" in refusal.reason
+    refusal = checkpoint_transfer(original, missing_cell, components)
+    assert isinstance(refusal, Misfit) and "wrapper.controller.cell is in the checkpoint" in refusal.reason
 
     raw = document_project(authored_documents())["documents"]["reach-model"]["payload"]
     bank = SetDocument.model_validate(_curl_bank().payload)
     authored = apply_document_differences(STORED_MODEL_DOCUMENT_SCHEMA_ID, raw, bank.entries["curl"].differences)
     with_curl = StoredModelDocument.model_validate(authored).lower(components)
     curl_graph = prepare(with_curl, product.task).resolved.graph
-    refusal = checkpoint_misfit(curl_graph, original, components)
-    assert refusal is not None and "curl is in the checkpoint" in refusal.reason
+    refusal = checkpoint_transfer(curl_graph, original, components)
+    assert isinstance(refusal, Misfit) and "curl is in the checkpoint" in refusal.reason
 
 
 def test_synthesis_with_curl_publishes_the_same_product_as_unplaced_synthesis(tmp_path):
