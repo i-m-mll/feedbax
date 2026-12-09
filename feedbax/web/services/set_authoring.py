@@ -19,7 +19,7 @@ from feedbax.contracts.project_sweep import (
 )
 from feedbax.contracts.set_document import (
     SET_DOCUMENT_SCHEMA_ID, SetMisfit, SetEntry, axis_from_set, check_fit, entry_pointer,
-    read_set, resolve_set_axes, set_from_axis, sets_offered, step_model, step_training,
+    MODELS_DIFFER, ModelsDiffer, StepModel, read_set, resolve_set_axes, set_from_axis, sets_offered, step_model, step_training,
 )
 from feedbax.contracts.studio_project import (
     AuthoredFileAddress, CreateNamedDocument, RemoveProjectValue, StudioProjectFilePatch,
@@ -191,7 +191,11 @@ def set_edit(folders, project_id: str, body: StudioSetEditRequest) -> StudioSetE
                 names = {command.axis}
             affected = sweep.model_copy(update={"axes": {name: axis for name, axis in sweep.axes.items() if name in names}})
             try:
-                resolve_set_axes(affected, preview.documents.get, step_model(preview, step), step_training(preview, step))
+                try:
+                    model = step_model(preview, step)
+                except ModelsDiffer as error:
+                    raise ModelsDiffer(f"sweep.axes.{min(names)}.set") from error
+                resolve_set_axes(affected, preview.documents.get, model, step_training(preview, step))
             except SweepExpansionError as error:
                 diagnoses.append(_sweep_problem(error, step=step))
     return StudioSetEdit(
@@ -473,13 +477,22 @@ def prepare_set_entry_task(project: Project, name: str, command: SetEntryTask, c
     )
 
 
+def _set_model(project: Project, step: str) -> StepModel:
+    """The Model a Set made or inlined on ``step`` is read against; refused when the step reads none or several."""
+    try:
+        model = step_model(project, step)
+    except ModelsDiffer as error:
+        raise ProjectFolderInvalid(f"{member_name(project.steps, step)}: {MODELS_DIFFER}") from error
+    if model is None:
+        raise ProjectFolderInvalid(f"{member_name(project.steps, step)} reads no Model document of its own.")
+    return model
+
+
 def _save_set(project: Project, command: SaveSet) -> StoredEdit:
     axis = _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, NamedAxis):
         raise ProjectFolderInvalid("Only an axis of named values is saved as a set.")
-    model = step_model(project, command.step)
-    if model is None:
-        raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} reads no Model document of its own.")
+    model = _set_model(project, command.step)
     try:
         document = set_from_axis(axis, model[0], train=project.steps[command.step].kind == "train")
     except ValueError as error:
@@ -503,9 +516,7 @@ def _inline_set(project: Project, command: InlineSet) -> tuple[StoredEdit, list[
     axis = _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):
         raise ProjectFolderInvalid(f"{command.axis} reads no set.")
-    model = step_model(project, command.step)
-    if model is None:
-        raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} reads no Model document of its own.")
+    model = _set_model(project, command.step)
     try:
         document = read_set(project.documents.get, axis.set)
         if not document.entries:

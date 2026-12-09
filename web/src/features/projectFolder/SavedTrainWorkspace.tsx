@@ -418,9 +418,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         if (selection.stepId !== stepId) selection.select(selectStep(latestState.current, stepId));
         setShown.open({ set: reads.set }, focusSlot);
       } : undefined,
-      commands: sets.axisCommands(stepId, axis, { model: !!model, empty: !values.some(({ id }) => id !== unvalued) }),
+      commands: sets.axisCommands(stepId, axis, {
+        model: !!model, empty: !values.some(({ id }) => id !== unvalued),
+        refused: problem?.code === 'models_differ' ? studioProblemDetail(problem) : undefined,
+      }),
       removeValue: (value, label) => sets.removeValue(stepId, axis, value, label),
-      refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem?.detail,
+      refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem && studioProblemDetail(problem),
     };
   };
   const step = plan.steps.find(({ id }) => id === selection.stepId);

@@ -329,6 +329,7 @@ export function studioProblemName({ place, document_path }: StudioProjectWindowM
 
 /** What a problem says, in Studio's words where the plan states it by code. */
 export function studioProblemDetail({ code, detail, missing_subject }: StudioProjectWindowMapProblem) {
+  if (code === 'models_differ') return studioReason('modelsDiffer', studioName('subject'));
   return code === 'unknown_row' && missing_subject ? studioReason('noBaseRow', missing_subject) : detail;
 }
 

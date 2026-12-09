@@ -113,3 +113,18 @@ def test_an_analyze_gathers_listed_documents_keyed_by_run_along_the_input_axis()
     (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
     members = {binding.member.key: binding.member.labels["ensemble"].value_id for binding in run.inputs["states"]}
     assert members == {"ensemble=point-mass": "point-mass", "ensemble=heavy": "heavy"}
+
+
+def test_listed_documents_of_one_model_plan_a_set_in_trials():
+    """Caught: an Evaluate whose listed documents read one Model refuses or drops a Set in its trials."""
+    raw = _project(listed=_evaluate([_subject("point-mass"), _subject("point-mass")], _AXIS))
+    raw["documents"]["masses"] = {"label": "Masses", "schema": "feedbax.set_document.v2", "payload": {"entries": {
+        "light": {"label": "Light", "differences": {"/interior/components/plant/fields/mass": {"value": 0.5}}},
+        "heavier": {"label": "Heavier", "differences": {"/interior/components/plant/fields/mass": {"value": 3.0}}},
+    }}}
+    raw["steps"]["listed"]["set_fields"] = {"masses": {"axis": {"set": "masses"}, "sampling": {"kind": "listed"}}}
+    plan = _plan(raw)
+    assert not [problem for problem in plan.diagnostics if problem.step == "listed"]
+    assert sorted(row.key.row for row in plan.rows if row.key.step == "listed") == [
+        "ensemble=point-mass", "ensemble=point-mass-2",
+    ]

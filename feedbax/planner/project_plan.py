@@ -159,7 +159,10 @@ from feedbax.contracts.project_sources import (
 )
 from feedbax.contracts.report_document import ReportDocument, ReportFigure, ReportTable
 from feedbax.contracts.table_document import TABLE_ROLE, TableDocument, TablePort
-from feedbax.contracts.set_document import SetProblem, document_subject_model, model_slot, resolve_set_axes, trial_model_path
+from feedbax.contracts.set_document import (
+    MODELS_DIFFER, ModelsDiffer, SetProblem, document_subject_model, model_slot, resolve_set_axes, step_model,
+    trial_model_path,
+)
 from feedbax.contracts.request_identity import EncodedRequest, RequestDocumentMemo
 from feedbax.contracts.request_refs import (
     BarrierMember,
@@ -1632,6 +1635,11 @@ def _sweep_problem(
     error: SweepExpansionError, *, step: str | None = None, variant: str | None = None,
     document: str | None = None,
 ) -> ProjectDiagnostic:
+    if isinstance(error, ModelsDiffer):
+        return ProjectDiagnostic(
+            ResolutionCode.MODELS_DIFFER, error.path, error.detail, step=step, variant=variant,
+            authored_file=f"steps/{step}.json" if step else None, authored_path=pointer(error.path.split(".")),
+        )
     if isinstance(error, SetProblem):
         path = pointer(error.location)
         return ProjectDiagnostic(
@@ -3499,20 +3507,18 @@ class _Compiler:
                     if isinstance(resolved, ProjectDiagnostic):
                         return _ExpandedSweep(resolved)
                     read = read_document or self.variants[variant].documents.get
+                    used = next(
+                        f"sweep.axes.{name}.set" for name, axis in composition.sweep.axes.items() if isinstance(axis, SetAxis)
+                    )
                     model = model_slot(resolved.payload, resolved.document_ids, resolved.document_pointers)
                     if model is None and kind == "evaluate":
-                        model = document_subject_model(resolved, read)
+                        model = document_subject_model(resolved, read, used)
                     if model is None and kind == "evaluate":
-                        source_models = {
-                            (source.document, to_json(source.model.model_dump(mode="json"))) for source in subjects
-                            if source is not None and source.document is not None
-                        }
+                        source_models = {source.document for source in subjects if source is not None and source.document is not None}
                         if len(source_models) > 1:
-                            raise SweepExpansionError(
-                                SweepExpansionCode.INVALID_SET, "inputs.subject", "the subject runs read different Models",
-                            )
+                            raise ModelsDiffer(used)
                         if source_models:
-                            (document, _), = source_models
+                            (document,) = source_models
                             # The row patches the composed document. Its stored key
                             # presence selects each strict Add or Replace.
                             composed = compose_document(read, document, regions=self.regions)
@@ -5070,6 +5076,9 @@ class _Compiler:
         if kind == "synthesize":
             return self.compile_synthesize_step(variant, name, template, active)
         assert role is not None
+        if kind == "evaluate" and (refused := self.models_differ(variant, name, sweep)):
+            self.diagnostics.extend(refused)
+            return ()
         initial = "model" in role.documents and document_subject(template.inputs.get(role.name))
         roles = {"subject", "task", "objective"} if initial else (
             {role.name, "objective"} if kind == "evaluate" else {role.name}
@@ -5825,6 +5834,23 @@ class _Compiler:
                 if (run := self.record_run(key, lowered, inputs, {})) is not None:
                     result.append(run)
         return tuple(result)
+
+    def models_differ(self, variant: str, name: str, sweep: Sweep | None) -> list[ProjectDiagnostic]:
+        """One Problem on each use of a Set by an Evaluate whose subject's members read different Models."""
+        uses = [
+            f"sweep.axes.{axis}.set" for axis, value in (sweep.axes.items() if sweep is not None else ())
+            if isinstance(value, SetAxis)
+        ] + [f"set_fields.{axis}" for axis in sorted(self.set_fields(variant, name))]
+        if not uses:
+            return []
+        try:
+            step_model(self.variants[variant], name)
+        except ModelsDiffer:
+            return [ProjectDiagnostic(
+                ResolutionCode.MODELS_DIFFER, path, MODELS_DIFFER, name, variant=variant,
+                authored_file=f"steps/{name}.json", authored_path=pointer(path.split(".")),
+            ) for path in uses]
+        return []
 
     def compile_analyze_step(
         self, variant: str, name: str, template: StepComposition, active: tuple[tuple[str, str], ...],

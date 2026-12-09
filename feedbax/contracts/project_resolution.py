@@ -118,6 +118,8 @@ class ResolutionCode(StrEnum):
     UNKNOWN_SCHEMA = "unknown_schema"
     INVALID_DOCUMENT = "invalid_document"
     UNSUPPORTED_PLAN = "unsupported_plan"
+    MODELS_DIFFER = "models_differ"
+    """An Evaluate uses a Set while the members of its subject read different Models."""
     BLOCKED_INPUT = "blocked_input"
     MISSING_PACKAGE = "missing_package"
     """A row names a declaration of a package this process does not have; ``PACKAGE_UNAVAILABLE`` says why."""
