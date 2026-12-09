@@ -331,7 +331,11 @@ def test_a_root_published_during_the_scan_keeps_what_it_reaches_or_stops_the_com
 
     planned = _retire(store, list(stores.base_attempts))
     walked.clear()
-    kept = next(ref for ref in planned.plan.objects if ref.size_bytes > 1000)
+    receipts = {item.receipt.sha256 for item in planned.plan.attempts if item.receipt is not None}
+    kept = max(
+        (ref for ref in planned.plan.objects if ref.sha256 not in receipts),
+        key=lambda ref: (ref.size_bytes, ref.sha256),
+    )
     late = StoreClosureRef(roots=(kept,)).model_dump(mode="json")
     assert store.compare_and_swap_ref("holds/late", expected=None, replacement=late)
     record = apply_retirement(planned, planned.plan.id, reason="test", source="test")
