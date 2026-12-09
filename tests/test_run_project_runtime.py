@@ -28,6 +28,7 @@ from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, project_environment
+from tests.support.device_number import renumber_devices
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project, write_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -99,6 +100,20 @@ def test_an_environment_holding_another_feedbax_is_refused(tmp_path, monkeypatch
     environment = project_environment(folder, uv=str(uv), feedbax=host_source())
     assert isinstance(environment, EnvironmentFailure)
     assert environment.fault is EnvironmentFault.FEEDBAX_DIFFERS
+
+
+def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, monkeypatch):
+    """Caught: the sync record keeping the interpreter's device number, which macOS assigns at boot, so every project's
+    first open after a reboot ran `uv sync` again."""
+    folder = _uv_project(tmp_path / "repository")
+    calls = tmp_path / "calls"
+    uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=host_source(), preparing=lambda: None), EnvironmentFailure)
+    synced = calls.read_text()
+
+    renumber_devices(monkeypatch)
+    assert not isinstance(project_environment(folder, uv=str(uv), feedbax=host_source(), preparing=lambda: None), EnvironmentFailure)
+    assert calls.read_text() == synced
 
 
 @pytest.mark.real_process(

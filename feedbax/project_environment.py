@@ -122,7 +122,7 @@ def _environment_state(interpreter: Path, package: Path) -> dict:
     site_packages = sorted(site.glob("python*/site-packages"))
     return {
         "interpreter": str(interpreter),
-        "python": [info.st_dev, info.st_ino, info.st_mtime_ns],
+        "python": [info.st_ino, info.st_mtime_ns],  # no device number: macOS assigns those at boot
         "package": str(package),
         "site_packages": {
             str(directory): [

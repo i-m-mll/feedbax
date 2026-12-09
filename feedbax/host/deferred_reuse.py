@@ -198,9 +198,9 @@ class DeferredAdmissions:
             "SELECT observation FROM deferred_projections WHERE id=?", (pending["projection"],),
         ).fetchone()
         assert projection_json is not None
-        projection = AdmissionProjection.model_validate_json(projection_json[0])
         root = Path(launch["project_root"])
         try:
+            projection = AdmissionProjection.model_validate_json(projection_json[0])
             traces = receipt_traces(view, published.receipt)
             if projection.current(traces):
                 observer = ProjectValidity(root, projection, quick_duration=threshold)
