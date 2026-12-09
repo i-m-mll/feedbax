@@ -627,3 +627,26 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "unknown_side_run"
 
+
+
+def test_a_side_run_of_a_project_with_variants_is_of_the_default_variants_row(inline_host, tmp_path, backend_at):
+    """Catches `run <step> --set` refused as matching several rows when the step has a row in each variant."""
+    from feedbax.contracts.side_run import StudioSideRunLaunched
+    from feedbax.host import HostClient
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    project = managed_train_project(batches=4).model_copy(update={"sweep": Sweep.model_validate({"rows": {
+        "base": {}, "longer": {"patches": {"steps.train.base.inline.training_config.n_batches": {"value": 6}}},
+    }})})
+    for relative, data in dump_text_project(project, ProjectConfiguration(project="managed", store="results")).items():
+        path = declaration.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    assert command(state, "status", declaration, "--json")[0] == 0
+    code, out, err = command(state, "run", declaration, "train", "--set", "training_config.batch_size=2", "--json")
+    assert code == 0, err
+    launched = StudioSideRunLaunched.model_validate_json(out)
+    assert launched.record.row == "default"
+    assert [item.disposition for item in launched.submission.items] == ["admitted"]

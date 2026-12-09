@@ -24,6 +24,8 @@ test('a side run launched from its dialog stays beside the runs until Promote ma
     const dialog = page.getByRole('dialog', { name: /^Run with Changes / });
     const changed = dialog.getByRole('textbox', { name: field, exact: true });
     await changed.fill(value);
+    // A run by another method is another step, so the dialog offers no method.
+    await expect(dialog.locator('[data-field="/method"]')).toHaveCount(0);
     await changed.press('Enter');
     if (note) await dialog.getByRole('textbox', { name: 'Note', exact: true }).fill(note);
     const sent = page.waitForRequest((made) => made.method() === 'POST' && new URL(made.url()).pathname === `${projectPath}/side-runs`);

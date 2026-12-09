@@ -445,9 +445,8 @@ function useTrainForm(props: Props) {
   }), help: fieldHelp[field.id], anchor: field.id });
   const definedFields = shown?.fields ?? [];
   const savedMethod = definedFields.find(({ id }) => id === '/method');
-  const chosenMethod = savedMethod && collect?.values.get(savedMethod.id);
-  /** The method field, showing a method collect mode gathered; the settings stay those of the saved method. */
-  const methodField = savedMethod && chosenMethod ? { ...savedMethod, value: chosenMethod.value } : savedMethod;
+  /** The method field; a run by another method is another step, so collect mode does not offer it. */
+  const methodField = collect ? undefined : savedMethod;
   const methods = catalogEntries(catalog.data, 'training_methods');
   const method = catalog.data?.registries.training_methods.entries
     .find((entry) => 'key' in entry && entry.key === savedMethod?.value);

@@ -89,9 +89,8 @@ export function sideRunCommands({ step, run, chosen, applies, hold, open, promot
   promote: (line: SideRunLine) => void;
   dismiss: (line: SideRunLine) => void;
 }) {
-  const kind = step?.kind === 'train' || step?.kind === 'evaluate';
   return {
-    runWithChanges: kind ? bindStudioCommand('runWithChanges', () => { if (run) open(run); }, {
+    runWithChanges: step?.kind === 'train' ? bindStudioCommand('runWithChanges', () => { if (run) open(run); }, {
       enabled: applies && !!run, hold, instance: step.id,
     }) : undefined,
     promoteSideRun: chosen && bindStudioCommand('promoteSideRun', () => promote(chosen), {
@@ -222,7 +221,9 @@ export interface SideRunInputs {
   openResults(): void;
 }
 
-/** The step's side runs: their section, the selected one's Inspector, Results and commands, and Run with Changes. */
+/** The step's side runs: their section, the selected one's Inspector, Results and commands, and Run with Changes.
+ * A Train or Evaluate step's side runs are listed; Run with Changes is a Train run's only, since Results does not yet
+ * draw an Evaluate side run's result. */
 export function useSideRuns(inputs: SideRunInputs) {
   const { editor, project, step, shown, state, jobs, applies, perform } = inputs;
   const queries = useQueryClient();
@@ -383,7 +384,7 @@ export function useSideRuns(inputs: SideRunInputs) {
     /** Promote and Dismiss on the selected side run. */
     commands: [promoteCommand, dismissCommand].filter((command) => !!command),
     /** Run with Changes on a run of the Runs table's context menu. */
-    runMenu: (runs: readonly PlanRunView[]) => kind && runs.length === 1 ? [bindStudioCommand('runWithChanges', () => {
+    runMenu: (runs: readonly PlanRunView[]) => step?.kind === 'train' && runs.length === 1 ? [bindStudioCommand('runWithChanges', () => {
       inputs.select(selectRun(state, { stepId: step.id, runId: runs[0].id }));
       setLaunching({ run: savedRunKey(runs[0].id), label: runs[0].label, values: new Map(), note: '' });
     }, { enabled: applies, hold: inputs.hold, instance: runs[0].id })] : [],
