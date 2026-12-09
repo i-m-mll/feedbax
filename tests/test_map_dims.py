@@ -242,7 +242,7 @@ def test_mapped_and_listed_outputs_stack_by_their_labels_when_run(inline_host, p
     assert not plan.diagnostics, plan.diagnostics
     assert sum(run.key.step in {"conditions", "conditions_b"} for run in plan.runs) == 8
 
-    assert command_on(host, projects, "run", projects / "mapped")[0] == 0
+    assert command_on(host, projects, "run", projects / "mapped", "--start-trains")[0] == 0
     jobs = wait_until(lambda: (
         jobs if (jobs := host.jobs(project=review.project_id)) and all(job["outcome"] for job in jobs) else None
     ))

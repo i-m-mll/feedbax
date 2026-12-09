@@ -258,7 +258,7 @@ def configure_run_parser(parser: argparse.ArgumentParser) -> None:
         help="Project declaration file or directory. Use . before selectors for the current project.",
     )
     parser.add_argument("runs", nargs="*", metavar="step[@row][:axis=value,...]")
-    parser.add_argument("--start-trains", action="store_true", help="Confirm starting upstream Trains.")
+    parser.add_argument("--start-trains", action="store_true", help="Confirm starting every Train without a current result, including those no selector names.")
     parser.add_argument(
         "--set", dest="changes", action="append", default=[], metavar="PATH=VALUE",
         help="Run the one selected row with this change as a side run, which the project does not record. VALUE is "

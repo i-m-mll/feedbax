@@ -193,7 +193,8 @@ class SideRuns:
                 steps=settled.plan.closure((key.variant, key.step)),
             )
             submission = admit_run_selection(
-                read, (key,), self.folders, self.jobs, token=token, start_trains=start_trains, rerun_targets=rerun,
+                read, (key,), self.folders, self.jobs, token=token, named=(key,), start_trains=start_trains,
+                rerun_targets=rerun,
                 actor=actor, until=until, side_run=(launch.edited, launch.admission),
             )
         except BaseException:

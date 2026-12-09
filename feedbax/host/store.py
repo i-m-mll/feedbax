@@ -33,7 +33,7 @@ from feedbax.persistence.completion import (
     CompletionFileError, completion_checkpoint,
     train_source_slots, verify_completion_files,
 )
-from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions
+from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions, upgrade_deferred_reuses
 from feedbax.host import memory
 from feedbax.host.plan_history import advance_plan, plan_ref_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
@@ -289,6 +289,7 @@ class Store:
         self._upgrade_job_keys()
         self._upgrade_train_entries()
         self._upgrade_progress()
+        upgrade_deferred_reuses(self.db)
         self.deferred = DeferredAdmissions(self)
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")

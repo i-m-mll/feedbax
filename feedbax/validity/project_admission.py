@@ -30,9 +30,11 @@ if TYPE_CHECKING:
 
 def reuse_disposition(
     validity: ReceiptValidity, policy: ReusePolicy, *, quick: Callable[[], bool],
-) -> Literal["reuse", "execute", "explicit_run"]:
+) -> Literal["reuse", "execute", "explicit_run", "unconfirmed_train"]:
     if validity.state == "current":
         return "reuse"
+    if policy == "unconfirmed_train":
+        return "unconfirmed_train"
     if policy == "automatic" and not quick():
         return "explicit_run"
     return "execute"

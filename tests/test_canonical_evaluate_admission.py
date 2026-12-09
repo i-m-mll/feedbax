@@ -189,7 +189,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
     view = read_settled_project_plan(plan, jobs)
     with pytest.raises(TrainsUnconfirmed) as unconfirmed:
-        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"))
+        admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), named=(baseline,))
     assert unconfirmed.value.refusal.model_dump() == {
         "code": "trains_unconfirmed", "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
     }
