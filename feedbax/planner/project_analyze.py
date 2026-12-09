@@ -57,6 +57,7 @@ from feedbax.planner.project_plan import (
     LabelName,
     LabelNames,
     label_value_names,
+    printed_names,
     PlannedElement,
     PlannedInput,
     RunKey,
@@ -424,9 +425,7 @@ class _Lowerer:
         port = _with_stack(port, fields)
         names = self._names({"input": inputs})
         labels = {
-            coordinate: {**port.value_labels.get(coordinate, {}), **{
-                key: name.printed for key, name in names.get(coordinate, {}).items()
-            }}
+            coordinate: {**port.value_labels.get(coordinate, {}), **printed_names(names.get(coordinate, {}))}
             for coordinate, field in fields.items() if field.stack_kind in ("member", "axis")
         }
         return with_coordinate_value_labels(port, labels)
@@ -563,21 +562,26 @@ class _Lowerer:
     ) -> DatasetInputNames:
         """Use the names already projected by Plan when a stack needs to identify members."""
         names = self._names({role: bindings}) if names is None else names
-        members = names.get(MEMBER, {})
+        members = printed_names(names.get(MEMBER, {}))
+        printed = {label: printed_names(values) for label, values in names.items()}
+        sources = printed_names({
+            binding.member.key: binding.named.get("source", LabelName(binding.member.key, kind="row"))
+            for binding in bindings
+        })
         shown = {}
         for binding in bindings:
             key = binding.member.key
             element = self._producer(binding)
             if key in members:
-                shown[key] = members[key].printed
+                shown[key] = members[key]
             elif element is not None:
                 mapped = [
-                    named.printed for label, value in element.mapped.items()
-                    if (named := names.get(label, {}).get(value.value_id)) is not None
+                    printed[label][value.value_id] for label, value in element.mapped.items()
+                    if value.value_id in printed.get(label, {})
                 ]
                 shown[key] = " · ".join(mapped) or LabelName(key, element.label, kind="element").printed
             else:
-                shown[key] = binding.named.get("source", LabelName(key, kind="row")).printed
+                shown[key] = sources[key]
         return DatasetInputNames(members=shown, fields=dict(fields))
 
     def _record(
@@ -598,8 +602,7 @@ class _Lowerer:
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
             spec = spec.model_copy(update={"names": {
-                label: {value_id: name.printed for value_id, name in values.items()}
-                for label, values in sorted(names.items()) if label in printed
+                label: printed_names(values) for label, values in sorted(names.items()) if label in printed
             }})
         encoded = encode_request(
             spec, {role: tuple(binding.request_member for binding in bindings) for role, bindings in inputs.items()}

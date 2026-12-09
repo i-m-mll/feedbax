@@ -319,12 +319,47 @@ class LabelName:
     kind: Literal["step", "row", "run", "document", "element"] = "step"
     card: str | None = None
     """The Analyze card holding an element, which tells apart elements of one key in two cards."""
+    group: tuple[str, ...] = ()
+    """A step's group path, outermost first, which a figure prints only to tell apart two steps of one label."""
 
     @property
     def printed(self) -> str:
+        """The name alone, as a figure prints it when no other value of its label has the same name."""
         return self.label or {
             "step": "Step", "row": "Run", "run": "Recorded run", "document": "Document", "element": "Element",
         }[self.kind]
+
+    @property
+    def outside(self) -> str:
+        """The name as text outside a figure prints it: a step with its group path."""
+        return step_text(self.group, self.printed)
+
+
+def step_label_name(step: Step, key: str) -> LabelName:
+    """What a step-valued label names: the step ``key``, by its label and group path."""
+    return LabelName(key, step.label, group=tuple(step.group))
+
+
+def printed_names[K](names: Mapping[K, LabelName]) -> dict[K, str]:
+    """What a figure, table or Report view prints for each value of one label: its name, and for values that share a
+    name but not a group path, the part of each path after the prefix they share, then the name.
+
+    A group's name is printed, and so enters a render's request, only where it tells two of the render's own values
+    apart.
+    """
+    alike: dict[str, list[K]] = {}
+    for key, name in names.items():
+        alike.setdefault(name.printed, []).append(key)
+    printed: dict[K, str] = {}
+    for text, keys in alike.items():
+        paths = {names[key].group for key in keys}
+        shared = 0
+        if len(paths) > 1:
+            while all(len(path) > shared for path in paths) and len({path[shared] for path in paths}) == 1:
+                shared += 1
+        for key in keys:
+            printed[key] = step_text(names[key].group[shared:], text) if len(paths) > 1 else text
+    return printed
 
 
 type LabelNames = Mapping[str, Mapping[str, LabelName]]
@@ -724,7 +759,7 @@ class PlannedStep:
 
     @property
     def name(self) -> str:
-        """The step named outside its group's frame: its group's path and its label."""
+        """The step named outside its group's frame and outside a figure: its group's path and its label."""
         return step_text(self.group, self.label)
 
 
@@ -1213,8 +1248,10 @@ def _identified(
     ), ids
 
 
-def _member_label(binding: PlannedInput, group: Mapping[str, SweepCoordinate]) -> str:
-    """What a member no row produces reads as.
+def _member_label(
+    binding: PlannedInput, group: Mapping[str, SweepCoordinate], printed: Mapping[tuple[str, LabelName], str],
+) -> str:
+    """What a member no row produces reads as, with ``printed`` the figure names of its role's named values.
 
     Ranks are distinguished by rank before a producer is chosen. Grouped and listed ranks also name their source.
     """
@@ -1223,9 +1260,18 @@ def _member_label(binding: PlannedInput, group: Mapping[str, SweepCoordinate]) -
         label = f"Rank {rank.rank}"
         if (rank.group or binding.member.key != rank.key) and "source" in binding.named:
             values = (sweep_value_name(group[axis]) for axis in sorted(rank.group))
-            return " · ".join((binding.named["source"].printed, *values, label))
+            return " · ".join((printed["source", binding.named["source"]], *values, label))
         return label
-    return next((name.printed for name in binding.named.values()), "Input")
+    return next((printed[label, name] for label, name in binding.named.items()), "Input")
+
+
+def _role_printed_names(items: Iterable[PlannedInput]) -> dict[tuple[str, LabelName], str]:
+    """The figure names of the values the members of one role name, by label."""
+    values: dict[str, dict[LabelName, LabelName]] = {}
+    for item in items:
+        for label, name in item.named.items():
+            values.setdefault(label, {})[name] = name
+    return {(label, name): text for label, names in values.items() for name, text in printed_names(names).items()}
 
 
 def _labelled(role: _Role, members: _Members) -> bool:
@@ -3347,8 +3393,9 @@ class _Compiler:
             group = {
                 axis: producer.coordinates[axis] for axis in item.member.reference.group
             } if producer is not None and isinstance(item.member.reference, BestRank) else {}
-            return SweepInputMember(item.member.key, group, _member_label(item, group), horizon)
+            return SweepInputMember(item.member.key, group, _member_label(item, group, printed[role]), horizon)
 
+        printed = {role: _role_printed_names(item for item, _ in bindings) for role, bindings in members.items()}
         fanout = {
             role: tuple(member(role, item, producer) for item, producer in bindings)
             for role, bindings in members.items()
@@ -6595,7 +6642,7 @@ class _Compiler:
         best = subset.best
         assert best is not None
         written = subset.terms.rule[best.span.start:best.span.end]
-        source = LabelName(reference.step, self.variants[members[0][1].key.variant].steps[reference.step].name) \
+        source = step_label_name(self.variants[members[0][1].key.variant].steps[reference.step], reference.step) \
             if members else None
 
         def refusal(detail: str, field: str = path) -> ProjectDiagnostic:
@@ -6705,7 +6752,7 @@ class _Compiler:
         )
         if subject is not None and subject.producer is not None:
             producer = subject.producer
-            return producer, LabelName(producer.step, self.variants[producer.variant].steps[producer.step].name)
+            return producer, step_label_name(self.variants[producer.variant].steps[producer.step], producer.step)
         if subject is not None and "source" in subject.named:
             return None, subject.named["source"]
         if subject is not None and isinstance(trained := subject.member.reference, ProductRef):
@@ -6735,7 +6782,7 @@ class _Compiler:
             if prior.value_id != coordinate.value_id:
                 project = self.variants[run.key.variant]
                 step_name = member_name(project.steps, run.key.step)
-                subject_name = member_name(project.documents, name.key) if name.kind == "document" else name.printed
+                subject_name = member_name(project.documents, name.key) if name.kind == "document" else name.outside
                 raise ValueError(
                     f"{step_name}/{run.key.row} and its subject {subject_name!r} "
                     f"give label {label!r} different values"
@@ -6746,7 +6793,7 @@ class _Compiler:
         self, run: PlannedRow, coordinates: Mapping[str, SweepCoordinate], *, gathers_variants: bool,
     ) -> tuple[dict[str, MemberLabel], dict[str, LabelName]]:
         """The labels a stacked dataset carries: the content labels, and the step-valued ones by what they name."""
-        named = {"source": LabelName(run.key.step, self.variants[run.key.variant].steps[run.key.step].name)}
+        named = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
         if (model := self.subject_model(run)) is not None:
             named["model"] = model[1]
         labels = {"variant": MemberLabel(value_id=run.key.variant)} if gathers_variants else {}

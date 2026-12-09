@@ -496,7 +496,7 @@ class Step(StrictModel):
 
     @property
     def name(self) -> str:
-        """The step named outside its group's frame: its group's path and its label."""
+        """The step named outside its group's frame and outside a figure: its group's path and its label."""
         return step_text(self.group, self.label)
 
     @model_validator(mode="after")
@@ -525,7 +525,10 @@ def group_text(path: Sequence[str]) -> str:
 
 
 def step_text(path: Sequence[str], label: str) -> str:
-    """A step named outside its group's frame: its group's path and its label ("Hold pilot / Test bank / Responses")."""
+    """A step named outside its group's frame: its group's path and its label ("Hold pilot / Test bank / Responses").
+
+    A figure, table or Report view prints a step's label alone, and a path only to tell apart two of its values that
+    share a label (``printed_names``)."""
     return PATH_SEPARATOR.join((*path, label))
 
 

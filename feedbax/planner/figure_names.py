@@ -10,7 +10,7 @@ from feedbax.contracts.request_specs import ReportPrintedNames
 from feedbax.contracts.studio_figure import FigureNames, FigureTaskNames
 from feedbax.contracts.table_document import TableDocument, table_header
 from feedbax.planner.project_plan import (
-    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, RunKey,
+    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, RunKey, printed_names,
 )
 from feedbax.plot.figure_labels import categorical_axis_fields, inferred_figure_axes, legend_coordinate_fields
 
@@ -76,7 +76,7 @@ def dataset_view_names(
                     axes={name: table_header(name, field) for name, field in
                           (table.variables | table.coordinates).items()},
                     coordinates={
-                        name: {value_id: item.printed for value_id, item in members.items()}
+                        name: printed_names(members)
                         for name, members in element.names.items() if name in table.coordinates
                     } | table.value_labels,
                     variables={},

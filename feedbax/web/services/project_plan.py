@@ -1432,7 +1432,7 @@ def _labelled_operation_descriptor(
     for element in elements:
         for axis, values in element.names.items():
             for value_id, name in values.items():
-                names.setdefault(axis, {}).setdefault(value_id, name.printed)
+                names.setdefault(axis, {}).setdefault(value_id, name.outside)
     if (trial := descriptor.coords.get("trial")) is not None and trial.inline_values is not None:
         trials = tuple(dict.fromkeys(value for value in trial.inline_values if isinstance(value, str)))
         parts = {
