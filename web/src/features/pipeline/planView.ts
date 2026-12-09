@@ -115,7 +115,8 @@ export interface PlanStepView {
   readonly kind: StepKind;
   /** The one fact a card draws under its name, such as the method a Synthesize step determines its model by. */
   readonly detail?: { readonly name: StudioNameId; readonly value: string };
-  readonly group?: string | null;
+  /** The path of the group the step is shown in, outermost first; empty or absent for none. */
+  readonly group?: readonly string[];
   readonly sweeps: readonly PlanSweepView[];
   readonly runs: readonly PlanRunView[];
   readonly inputs: readonly PlanInputView[];

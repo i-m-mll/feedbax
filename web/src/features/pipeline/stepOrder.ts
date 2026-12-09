@@ -1,3 +1,4 @@
+import { groupText } from '@/components/pipeline/mapGroups';
 import type { PlanStepView, PlanView } from './planView';
 
 function byLabel(a: PlanStepView, b: PlanStepView) {
@@ -50,7 +51,7 @@ export function distinguishingLabels(steps: readonly PlanStepView[], edges: Plan
   for (const shared of namesakes.values()) {
     if (shared.length < 2) continue;
     const context = new Map(shared.map((step) => [step.id, [
-      ...step.group ? [step.group] : [], ...named(sources.get(step.id)!), ...named(readers.get(step.id)!),
+      ...step.group?.length ? [groupText(step.group)] : [], ...named(sources.get(step.id)!), ...named(readers.get(step.id)!),
     ]]));
     shared.forEach((step, index) => {
       const others = new Set(shared.flatMap(({ id }) => id === step.id ? [] : context.get(id)!));

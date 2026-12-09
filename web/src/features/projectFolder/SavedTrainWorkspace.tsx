@@ -38,7 +38,7 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
-import { mapGroups, type MapGroup } from '@/components/pipeline/mapGroups';
+import { mapGroups, type GroupPath, type MapGroup } from '@/components/pipeline/mapGroups';
 import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
 import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
@@ -2020,14 +2020,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     requestSlotFocus((count) => count + 1);
   };
   const groups = useMemo(() => mapGroups(plan.steps, saved.presentation?.groups), [plan.steps, saved.presentation?.groups]);
-  const [renamingGroup, setRenamingGroup] = useState<string | null>(null);
+  const [renamingGroup, setRenamingGroup] = useState<GroupPath | null>(null);
   const groupEditing: GroupEditing = {
     steps: plan.steps, groups, editable: documentEditable,
-    regroup: (name, members, list) => {
+    regroup: (name, { steps: members, groups: list }) => {
       void perform(async (current) => {
         const files: StudioProjectFilePatch[] = [...members].map(([id, group]) => ({
-          address: { kind: 'step', id }, patches: [group === null ? { op: 'remove', path: '/group' }
-            : { op: current.project.steps?.[id]?.group ? 'replace' : 'add', path: '/group', value: group }],
+          address: { kind: 'step', id }, patches: [!group.length ? { op: 'remove', path: '/group' }
+            : { op: current.project.steps?.[id]?.group?.length ? 'replace' : 'add', path: '/group', value: [...group] }],
         }));
         const stored = !!current.presentation?.groups?.length;
         if (list && (stored || list.length)) files.push({ address: presentationAddress, patches: [list.length
@@ -2122,7 +2122,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     pending: planPending,
     groups: {
       groups, commands: (group: MapGroup) => groupCommands(groupEditing, group),
-      rename: (from: string, to: string) => renameGroup(groupEditing, from, to),
+      rename: (from: GroupPath, to: string) => renameGroup(groupEditing, from, to),
       renaming: renamingGroup, renamed: () => setRenamingGroup(null),
     },
   };
