@@ -20,8 +20,8 @@ Never edit a receipt, a trace or a source list in the Store.
 ## Processes
 
 - For each project environment, two kinds of process import the project's packages: the project's backend, which answers every read, plan, check and admission, and the Host's job workers, which compute. The Service alone prepares an environment and starts a backend.
-- Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend and makes the calls a window makes. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
-- A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits.
+- Everything else is a client: a Studio window, every `feedbax` command, a script, an agent. A client asks the Service for the project's backend. A window makes its calls; a `feedbax` command sends its arguments to the backend's command route and prints what returns. It imports no project package, loads no registry, compiles no plan and runs no `uv`.
+- A client starts nothing that is already running. With no Service at the installed home it says Studio is not running; at any other home it starts that home's Service and ends it when it exits. A Host is not ended with the Service or the command that started it: admitted jobs run to their end.
 - A new command or entry adds a call to the backend, never a second way to load a project.
 
 ## Speed
