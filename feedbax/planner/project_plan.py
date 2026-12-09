@@ -1376,7 +1376,10 @@ class _Selection:
     """For each member, the key of its root role's member it was followed from."""
     refused: dict[str, dict[str, ProjectDiagnostic]] = field(default_factory=dict)
     """Why a root member's producer cannot be followed, by followed role and root member key."""
+    followed_roles: dict[str, _Role] = field(default_factory=dict)
+    """Each role that follows an input, which labels the members a row reads as an authored binding of it would."""
     problems: list[ProjectDiagnostic] = field(default_factory=list)
+    _labelled_rows: dict[tuple[str, str | None], tuple[PlannedInput, ...]] = field(default_factory=dict, repr=False)
 
     def add(self, role: str, members: _Members) -> None:
         self.members[role] = members
@@ -1390,8 +1393,20 @@ class _Selection:
         if (key := row.input_keys.get(role)) is not None:
             return tuple(binding for binding, _ in members if binding.member.key == key)
         root = self.roots[role]
-        if root != role and (key := row.input_keys.get(root)) is not None:
-            return tuple(binding for (binding, _), owner in zip(members, self.owners[role], strict=True) if owner == key)
+        owner = row.input_keys.get(root) if root != role else None
+        if (followed := self.followed_roles.get(role)) is not None:
+            if (role, owner) not in self._labelled_rows:
+                read = tuple(
+                    pair for pair, member_owner in zip(members, self.owners[role], strict=True)
+                    if owner is None or member_owner == owner
+                )
+                self._labelled_rows[role, owner] = tuple(
+                    binding for binding, _ in _identified(read, labelled=_labelled(followed, read))[0]
+                )
+            return self._labelled_rows[role, owner]
+        if owner is not None:
+            return tuple(binding for (binding, _), member_owner in zip(members, self.owners[role], strict=True)
+                         if member_owner == owner)
         return tuple(binding for binding, _ in members)
 
     def refusal(self, role: str, row: ExpandedRow) -> ProjectDiagnostic | None:
@@ -5064,7 +5079,7 @@ class _Compiler:
                 return ()
             static.add(dataset_role, chosen_dataset[0])
             self.record_subsets(variant, name, chosen_dataset[2])
-        self.follow_roles(variant, name, static, followed)
+        self.follow_roles(variant, name, static, followed, dataset_role_of)
         if static.problems:
             self.diagnostics.extend(static.problems)
             return ()
@@ -5093,7 +5108,7 @@ class _Compiler:
                     selection.problems.append(replace(chosen, variant=variant))
                     continue
                 selection.add(bound, chosen[0])
-            self.follow_roles(variant, name, selection, references)
+            self.follow_roles(variant, name, selection, references, dataset_role_of)
             return selection
 
         axis_roles = {
@@ -5787,6 +5802,12 @@ class _Compiler:
             documents: dict[str, DocumentInputReference] = {"objective": objective} if objective is not None else {}
             subsets: dict[str, PlannedSubset] = {}
             followed: dict[str, FollowedReference] = {}
+
+            def followed_role(name_of_role: str) -> _Role:
+                role = _analyze_role(name_of_role, declarations[name_of_role])
+                assert role is not None, "a Task role cannot follow"
+                return role
+
             for name_of_role, declaration in declarations.items():
                 reference = bindings.get(name_of_role)
                 if reference is None or isinstance(reference, OmittedReference):
@@ -5853,7 +5874,7 @@ class _Compiler:
                         continue
                 selection.add(name_of_role, members)
                 subsets.update(chosen_subsets)
-            self.follow_roles(variant, name, selection, followed)
+            self.follow_roles(variant, name, selection, followed, followed_role)
             for name_of_role in followed:
                 members = selection.members.get(name_of_role)
                 if members is not None and isinstance(declarations[name_of_role], AnalyzeModelInput) and not self.model_members(members):
@@ -6508,12 +6529,14 @@ class _Compiler:
 
     def follow_roles(
         self, variant: str, name: str, selection: _Selection, references: Mapping[str, FollowedReference],
+        role_of: Callable[[str], _Role],
     ) -> None:
         """Resolve each followed role into ``selection`` after the role it follows.
 
         A followed member is the binding its root member's producer row gave the followed role, under that member's
         key; a member of a role read for its definition is the producer row itself. A member whose producer cannot be
-        followed is refused, by its root member's key."""
+        followed is refused, by its root member's key. The producer's labels stay with the producer: a row labels the
+        followed members it reads as ``role_of`` labels an authored binding of them."""
         failed: set[str] = set()
 
         def problem(role: str, detail: str, **fields: Any) -> ProjectDiagnostic:
@@ -6571,13 +6594,15 @@ class _Compiler:
                     member_key = key if len(found) == 1 else f"{key}/{item.member.key}"
                     members.append((
                         replace(
-                            item, member=item.member.model_copy(update={"key": member_key}), selection=None,
-                            followed=reference,
+                            item, member=item.member.model_copy(update={"key": member_key, "labels": {}}),
+                            selection=None, followed=reference,
                         ),
                         self.rows.get(item.producer) if item.producer is not None else None,
                     ))
                     owners.append(owner)
             selection.members[role] = tuple(members)
+            if reference.input is not None:
+                selection.followed_roles[role] = role_of(role)
             selection.roots[role] = selection.roots[source]
             selection.owners[role] = tuple(owners)
             if refused:

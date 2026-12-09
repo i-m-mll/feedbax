@@ -64,7 +64,7 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_identity import EncodedRequest, encode_request
-from feedbax.contracts.project_sweep import SweepInputMember, sweep_value_name
+from feedbax.contracts.project_sweep import SweepInputMember, differing_labels, sweep_value_name
 from feedbax.contracts.request_refs import InputMember, MemberLabel, ProductRef, UpdateSeriesMember
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.contracts.request_specs import (
@@ -458,8 +458,10 @@ class _Lowerer:
                         path, f"Member {outer.key!r} already holds the outputs of several operations; "
                         "a list stacks one level of operation outputs.",
                     )
-                if shared := sorted(outer.coordinates.keys() & inner.coordinates.keys()):
-                    raise _ElementIssue(path, f"Member {outer.key!r} already carries the labels {shared!r}.")
+                if differing := differing_labels(outer.coordinates, inner.coordinates):
+                    raise _ElementIssue(
+                        path, f"Member {outer.key!r} carries the labels {differing!r} with values its entries differ from.",
+                    )
                 entries.append(SweepInputMember(
                     f"{outer.key}/{inner.key}", {**outer.coordinates, **inner.coordinates},
                 ))
