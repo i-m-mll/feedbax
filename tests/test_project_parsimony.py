@@ -397,6 +397,18 @@ def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
         assert type(term["measure"]) is int and term["measure"] == 2
 
 
+def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
+    payload = deepcopy(_MODEL)
+    payload["interior"]["components"]["cell"] = {
+        "kind": "leaf", "label": "Cell", "type": "feedbax.GRU",
+        "fields": {"hidden_size": 4, "trainable": ["recurrent_kernel", "input_kernel"]},
+    }
+    document = RootDocument(schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="Fixture", payload=payload)
+    files = _verify_parsimony(tmp_path, Project(documents={"fixture": document}))
+    stored = json.loads(files["documents/fixture.json"])["payload"]["interior"]["components"]["cell"]["fields"]
+    assert stored["trainable"] == ["recurrent_kernel", "input_kernel"]
+
+
 @pytest.mark.parametrize("kind", get_args(StepKind.__value__))
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."

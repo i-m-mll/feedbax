@@ -711,3 +711,74 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
     incompatible_result = settled(attempts["incompatible"])
     assert incompatible_result["state"] == "failed", incompatible_result["outcome"]
     assert "checkpoint" in incompatible_result["outcome"]["error"]["message"].lower()
+
+
+def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatch):
+    import equinox as eqx
+    import jax
+
+    from feedbax.compiler.trainability import model_trainability
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    registries = load_application().bundle
+    jobs = JobService(host, registries)
+    folders = ProjectFolderService(
+        tmp_path / "projects", components=registries.components,
+        functions=registries.expression_functions, python_tasks=registries.python_tasks,
+        training_methods=registries.training_methods,
+    )
+    snapshot = folders.new("selected-values").snapshot
+    source = managed_stored_train_payload(batches=2)
+    snapshot = _saved_step(folders, snapshot, "prefix", {"label": "Train", "kind": "train", "base": {"inline": source}})
+    child = deepcopy(source)
+    child["seed"] = 19
+    child["training_config"]["n_batches"] = 3
+    child["checkpoint_initialization"] = {
+        "mode": "continue_from", "source_completed_updates": 2, "state": "reset",
+        "schedule": "continue", "rng": "reset",
+    }
+    child["settings"]["optimizer"] = {
+        "type": "adamw", "weight_decay": {"type": "constant_schedule", "value": 0.5}, "learning_rate": {"type": "constant_schedule", "value": 0.01},
+    }
+    child["trial_documents"]["model"]["interior"]["components"]["cell"]["fields"]["trainable"] = ["recurrent_kernel"]
+    snapshot = _saved_step(folders, snapshot, "selected", {
+        "label": "Train", "kind": "train", "base": {"inline": child},
+        "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
+    })
+    reviewed = folders.read_plan(snapshot.project_id, revision=snapshot.revision)
+    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
+    names = ("prefix", "selected")
+    submitted = jobs.admit_plan(
+        folders, reviewed, run_keys=tuple(RunKey("default", name, "default") for name in names), token=token("selected"),
+    )
+    attempts = dict(zip(names, (item.job_id for item in submitted.items), strict=True))
+
+    def finished(name):
+        row = wait_until(lambda: (
+            observed if (observed := job_row(host, attempts[name])) and observed["outcome"] is not None else None
+        ))
+        assert row["state"] == "succeeded", row["outcome"]
+        return row["outcome"]["completion"]
+
+    def values(completion):
+        _, slot = verify_training_model_product(reviewed.store_path, completion)
+        return slot, {name: np.asarray(tensor) for name, tensor in slot.read_replica(0).tensors.items()}
+
+    _, before = values(finished("prefix"))
+    completion = finished("selected")
+    slot, after = values(completion)
+    cell = {name for name in before if name.startswith("/v1/model/value/cell/")}
+    assert {name for name in cell if not np.array_equal(before[name], after[name])} == {
+        "/v1/model/value/cell/recurrent_kernel",
+    }
+    assert all(before[name].tobytes() == after[name].tobytes() for name in cell - {"/v1/model/value/cell/recurrent_kernel"})
+    assert any(name.startswith("/v1/model/value/readout/") and not np.array_equal(before[name], after[name]) for name in before)
+
+    receipt = completion["receipt"]
+    manifest = load_manifest(canonical_manifest_path("TrainingRunManifest", receipt["manifest_id"], root=reviewed.store_path))
+    assert sorted(manifest.provenance.metadata["trained"]) == ["cell.recurrent_kernel", "readout"]
+
+    model = slot.restore()
+    _, trainable = model_trainability(model)
+    seen = jax.tree.leaves(eqx.filter(model.nodes["cell"], trainable.nodes["cell"]))
+    assert len(seen) == 1 and seen[0] is model.nodes["cell"].cell.weight_hh

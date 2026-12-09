@@ -23,6 +23,7 @@ from feedbax.compiler.model_signals import (
 )
 from feedbax.compiler.prototypes import prototypes_from_task_bindings
 from feedbax.compiler.retained_state import resolve_retained_state_fields
+from feedbax.compiler.trainability import trainable_selection_problem
 from feedbax.compiler.state_outputs import classify_state_outputs, is_state_only_output
 from feedbax.compiler.model_edit import model_graph_problems
 from feedbax.compiler.model_ports import (
@@ -656,6 +657,12 @@ class _Lower:
                     input_ports=list(layout.input_ports if layout else definition.input_ports),
                     output_ports=list(layout.output_ports if layout else definition.output_ports),
                 )
+                if isinstance(params.get("trainable"), list) and (
+                    reason := trainable_selection_problem(key, nodes[key], self.components)
+                ):
+                    raise self.problem(
+                        path, "field", reason, parent={"kind": "component", "id": key}, path=("fields", "trainable"),
+                    )
 
         def emit(source, target, key, origin, *, reset=None):
             self.remember(path, ("wires", str(len(wires))), origin)
