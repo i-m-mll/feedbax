@@ -453,3 +453,71 @@ def test_writers_cannot_name_an_object_a_retirement_removed(stores, tmp_path):
         with pytest.raises(ValueError, match="absent object"):
             store.compare_and_swap_ref(name, expected=None, replacement=named)
         assert store.read_ref(name) is None
+
+
+def _state(root: Path) -> dict:
+    """What a retirement can remove or change, by the path its listing gives."""
+    files = {
+        path.relative_to(root).as_posix(): path.stat().st_size
+        for path in root.rglob("*")
+        if path.is_file() and not path.relative_to(root).as_posix().startswith(("index/", "retention/"))
+    }
+    index = json.loads((root / "refs" / INDEX_REF).read_bytes())
+    parts = {
+        f"refs/{INDEX_REF}#{field}/{key}": value
+        for field in ("attempts", "authored", "effective", "supersession_times")
+        for key, value in index.get(field, {}).items()
+    }
+    parts.update({
+        f"retention/index.json#{root_id['root_id']}": True
+        for root_id in json.loads((root / "retention" / "index.json").read_bytes())["roots"]
+    })
+    connection = sqlite3.connect(root / "index" / "feedbax.sqlite")
+    parts.update({f"index/feedbax.sqlite#manifests/{row}": True for (row,) in connection.execute("SELECT id FROM manifests")})
+    connection.close()
+    return {"files": files, "parts": parts}
+
+
+def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_host, tmp_path):
+    store = _store(stores, stores.rerun, tmp_path)
+    folders = ProjectFolderService(tmp_path / "projects")
+    project = _save(folders, "p", _project(), store.root)
+    selectors = [
+        argument for attempt in (*stores.base_attempts, stores.rerun_attempt, stores.attempts["render-0"])
+        for argument in ("--attempt", attempt)
+    ]
+    before = _state(store.root)
+    with backend(folders.root, host=inline_host) as state:
+        code, out, err = command(state, "store", "retire", *selectors, project, "--json")
+        assert code == 0, (err, json.loads(out)["refusals"] if out else None)
+        listing = json.loads(out)
+        code, _, err = command(state, "store", "retire", *selectors, project, "--apply", listing["plan"], "--reason", "t")
+        assert code == 0, err
+        code, out, err = command(state, "store", "retired", "--project-dir", project, "--json")
+        assert code == 0, err
+        recorded = json.loads(out)
+    after = _state(store.root)
+
+    entries = [*listing["removes"], *(entry for item in listing["attempts"] for entry in item["removes"])]
+    assert listing["keeps"] and any(entry.get("restores") for entry in entries)
+    assert {kind for kind in listing["totals"]} >= {"object", "file", "ref", "retention record", "index entry", "manifest row"}
+    removed_files = {path: size for path, size in before["files"].items() if path not in after["files"]}
+    changed_files = {
+        path for path in before["files"].keys() & after["files"].keys()
+        if (store.root / path).read_bytes() != (stores.rerun / path).read_bytes()
+    }
+    restored = {entry["path"] for entry in entries if entry.get("restores") and entry["size"] is not None}
+    assert removed_files == {
+        entry["path"]: entry["size"] for entry in entries if entry["size"] is not None and entry["path"] not in restored
+    }
+    assert changed_files - {f"refs/{INDEX_REF}"} == restored
+    assert set(after["files"]) - set(before["files"]) <= {
+        path for path in after["files"] if path.startswith(("refs/retired/", "artifacts/"))
+    }
+    removed_parts = {path for path, value in before["parts"].items() if after["parts"].get(path) != value}
+    assert removed_parts == {entry["path"] for entry in entries if entry["size"] is None}
+    for entry in listing["keeps"]:
+        assert entry["path"] in after["files"]
+    assert {key: recorded[key] for key in ("plan", "attempts", "removes", "keeps")} == {
+        key: listing[key] for key in ("plan", "attempts", "removes", "keeps")
+    }
