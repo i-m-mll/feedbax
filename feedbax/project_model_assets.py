@@ -68,13 +68,13 @@ def _projection_path(source: ImportedModelSource) -> str:
 
 @contextmanager
 def _models_directory(
-    root: Path, *, create: bool = False, identity: tuple[int, int] | None = None,
+    root: Path, *, create: bool = False, inode: int | None = None,
 ) -> Iterator[tuple[int, list[DirectoryRecord]]]:
     context = "Project models directory"
     chain = open_directory_chain(root, create=False, error_factory=ModelAssetError, context=context)
     try:
         parent, root_fd, info = chain[-1]
-        if identity is not None and (info.st_dev, info.st_ino) != identity:
+        if inode is not None and info.st_ino != inode:
             raise ModelAssetError("The selected project folder was replaced.")
         if create:
             try:
@@ -119,12 +119,12 @@ def _require_pinned_model(raw: bytes, pin: ContentObjectRef, *, path: str) -> Mo
 
 
 def write_model_assets(
-    root: Path, identity: tuple[int, int], archive: str, raw: bytes, source: ImportedModelSource, projection: bytes,
+    root: Path, inode: int, archive: str, raw: bytes, source: ImportedModelSource, projection: bytes,
     *, check: Callable[[], None],
 ) -> None:
     """Write both exact project files without replacing existing names."""
     assets = {_ARCHIVE.validate_python(archive): raw, _projection_path(source): projection}
-    with _models_directory(root, create=True, identity=identity) as (directory, chain):
+    with _models_directory(root, create=True, inode=inode) as (directory, chain):
         missing = []
         for path, data in assets.items():
             try:

@@ -29,7 +29,7 @@ from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.persistence.evidence import stage_evidence
-from tests.support.device_number import renumber_devices
+from tests.support.device_number import boot
 
 
 @pytest.mark.parametrize("action", [
@@ -38,6 +38,7 @@ from tests.support.device_number import renumber_devices
 def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatch, action):
     """Caught, among others: a declaration stamp keeping its device number, which macOS assigns at boot, so no
     reservation made before a reboot was reused; and a projection stored in that older shape raising in the Host."""
+    booted = boot(monkeypatch)
     path = tmp_path / "jobs.sqlite3"
     store = Store(path)
     blobs = ImmutableArtifactBlobProvider(tmp_path / "products")
@@ -150,7 +151,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
     elif action == "file_changed":
         configuration.write_text("three")
     elif action == "rebooted":
-        renumber_devices(monkeypatch)
+        booted.reboot()
     elif action == "stamp_with_device":
         stored = projection.model_dump(mode="json")
         for observation in stored["declarations"]["feedbax"]:

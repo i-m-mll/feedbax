@@ -94,21 +94,21 @@ class TextProjectExternalInputs:
 
     def __init__(
         self, text: TextProject, *, authority: Path | None = None,
-        authority_identity: tuple[int, int] | None = None,
+        authority_inode: int | None = None,
     ) -> None:
         self.root = text.root
         self.store = text.store_path
         self.authority = authority
-        self.authority_identity = authority_identity
+        self.authority_inode = authority_inode
         self.paths: set[Path] = set()
         self.inputs = AuthoringInputs(read=self._read_target)
 
     def _read_target(self, target: Path) -> bytes:
         context = "pinned project input"
         with directory_chain(target.parent, create=False, error_factory=OSError, context=context) as chain:
-            if self.authority_identity is not None:
+            if self.authority_inode is not None:
                 for path, _, info in chain:
-                    if path == self.authority and (info.st_dev, info.st_ino) == self.authority_identity:
+                    if path == self.authority and info.st_ino == self.authority_inode:
                         break
                 else:
                     raise OSError("The authorized project folder changed")

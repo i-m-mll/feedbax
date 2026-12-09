@@ -157,7 +157,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
             assert terminal(refused) == {"state": "refused", "fault": "lock_stale"}
             assert started == [first.parent, other.parent]
             represented = client.post("/_desktop/represented-project", json={
-                "project_id": expected["first"].project_id, "folder_identity": expected["first"].identity,
+                "project_id": expected["first"].project_id, "folder_inode": expected["first"].inode,
                 "generation": aa["generation"],
             })
             assert represented.json()["declaration"] == str(first / "first.feedbax")

@@ -77,7 +77,7 @@ class _TicketRequest(StrictModel):
     """A path in or of a project, which the Service locates as a command takes its project argument."""
     project_file: Path | None = None
     project_id: str | None = None
-    folder_identity: tuple[int, int] | None = None
+    folder_inode: int | None = None
     activity: bool = False
     client: ScriptedClient | None = None
 
@@ -169,7 +169,7 @@ def _line(state: dict) -> bytes:
 
 class _RepresentedProject(StrictModel):
     project_id: ProjectName
-    folder_identity: tuple[int, int]
+    folder_inode: int
     generation: str
 
 
@@ -237,11 +237,11 @@ class DesktopTransport:
             declaration = None
             if request.project_folder is not None:
                 location = await run_in_threadpool(
-                    folders.select_native_folder, request.project_folder, request.folder_identity,
+                    folders.select_native_folder, request.project_folder, request.folder_inode,
                 )
             elif request.project_file is not None:
                 location = await run_in_threadpool(
-                    folders.select_native_document, request.project_file, request.folder_identity,
+                    folders.select_native_document, request.project_file, request.folder_inode,
                 )
                 declaration = request.project_file.name
             elif request.project_path is not None:
@@ -254,7 +254,7 @@ class DesktopTransport:
                 if routed is None:
                     location = await run_in_threadpool(folders.select_native_id, request.project_id)
                 else:
-                    location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.identity)
+                    location = await run_in_threadpool(folders.select_native_folder, routed.path, routed.inode)
             else:
                 yield await admit(ready(_SpecialWindow.START))
                 return
@@ -263,7 +263,7 @@ class DesktopTransport:
             project_id = location.project_id
             identified = {
                 "project": {"id": project_id, "title": path.name.removesuffix(PROJECT_DECLARATION_SUFFIX)},
-                "folder": {"path": str(location.path), "identity": location.identity},
+                "folder": {"path": str(location.path), "inode": location.inode},
             }
             yield {"state": "opening", **identified}
             if backends is not None:
@@ -322,7 +322,7 @@ class DesktopTransport:
                 request.project_folder is not None, request.project_file is not None, request.project_path is not None,
                 request.project_id is not None, request.activity,
             )) > 1 or (
-                request.folder_identity is not None
+                request.folder_inode is not None
                 and request.project_folder is None and request.project_file is None
             ):
                 raise HTTPException(422, "Select one folder, declaration, project, or Activity.")
@@ -347,7 +347,7 @@ class DesktopTransport:
             try:
                 path = await run_in_threadpool(
                     self.app.state.project_folders.represented_declaration,
-                    request.project_id, request.folder_identity,
+                    request.project_id, request.folder_inode,
                 )
             except (OSError, ValueError):
                 return {"declaration": None}

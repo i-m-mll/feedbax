@@ -128,22 +128,22 @@ class ProjectFolderService(ProjectFolder):
         return self.open_native_folder(folder)[0]
 
     def open_native_folder(
-        self, folder: Path, expected_identity: tuple[int, int] | None = None,
+        self, folder: Path, expected_inode: int | None = None,
     ) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
-        location = self.select_native_folder(folder, expected_identity)
+        location = self.select_native_folder(folder, expected_inode)
         return self.open_native_selection(location), location
 
     def open_native_document(self, file: Path) -> tuple[StudioProjectDocument, ProjectFolderLocation]:
         location = self.select_native_document(file)
         return self.open_native_selection(location, declaration=file.name), location
 
-    def select_native_document(self, file: Path, expected_identity: tuple[int, int] | None = None) -> ProjectFolderLocation:
+    def select_native_document(self, file: Path, expected_inode: int | None = None) -> ProjectFolderLocation:
         if not file.is_absolute() or ".." in file.parts or not file.name.endswith(PROJECT_DECLARATION_SUFFIX):
             raise ProjectFolderInvalid("Choose a .feedbax project declaration.")
-        return self.select_native_folder(file.parent, expected_identity)
+        return self.select_native_folder(file.parent, expected_inode)
 
     def select_native_folder(
-        self, folder: Path, expected_identity: tuple[int, int] | None = None,
+        self, folder: Path, expected_inode: int | None = None,
     ) -> ProjectFolderLocation:
         if not folder.is_absolute() or ".." in folder.parts:
             raise ProjectFolderInvalid("Choose an absolute Studio project folder.")
@@ -156,7 +156,7 @@ class ProjectFolderService(ProjectFolder):
         location = ProjectFolderLocation.selected(path)
         if location.path == self.root:
             raise ProjectFolderInvalid("Choose an individual Studio project folder.")
-        if expected_identity is not None and location.identity != expected_identity:
+        if expected_inode is not None and location.inode != expected_inode:
             raise ProjectFolderNotFound("The saved project folder was replaced")
         if not os.access(location.path, os.R_OK | os.W_OK | os.X_OK):
             raise ProjectFolderInvalid("The selected project folder must be readable and writable.")
@@ -178,7 +178,7 @@ class ProjectFolderService(ProjectFolder):
         if location.path.parent == self.root:
             return super()._base_readers(location, text)
         read_pin = TextProjectExternalInputs(
-            text, authority=location.path, authority_identity=location.identity,
+            text, authority=location.path, authority_inode=location.inode,
         ).read
         return BaseReaders(external=read_pin, figure_external=read_pin, stored_regions=self._stored_regions)
 

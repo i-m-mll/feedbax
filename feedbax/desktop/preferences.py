@@ -67,7 +67,7 @@ def register_preferences(app: FastAPI, path: Path) -> Callable[[str, ProjectFold
             if alias not in windows:
                 return
             bindings = _legacy_bindings(path.parent, alias)
-            expected = {"path": str(location.path), "identity": list(location.identity)}
+            expected = {"path": str(location.path), "inode": location.inode}
             if bindings and all(folder == expected for folder in bindings):
                 windows.setdefault(project_id, windows.pop(alias))
                 save(preferences)

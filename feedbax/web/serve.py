@@ -73,7 +73,7 @@ def studio_app() -> ASGIApp:
     return create_studio_app(
         launcher=LauncherChannel(Path(channel)) if channel else None,
         rules=os.environ[RULES_VARIABLE], host=HostClient(interpreter=None) if running_environment() else None,
-        opened_folders=tuple((folder.path, folder.identity) for folder in BrowserBackendRecord.read(path).folders),
+        opened_folders=tuple((folder.path, folder.inode) for folder in BrowserBackendRecord.read(path).folders),
         opened_location=opened,
     )
 

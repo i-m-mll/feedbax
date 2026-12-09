@@ -95,7 +95,7 @@ def create_app(
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
-    opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
+    opened_folders: tuple[tuple[Path, int | None], ...] = (),
     opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Serve Studio; ``launcher`` holds the project folders opened in place, wherever they lie, and opens more, and
@@ -123,9 +123,9 @@ def create_app(
             compile_cache=Path(cache) if (cache := os.environ.get(COMPILE_CACHE_VARIABLE)) else None,
         )
         opened = []
-        for folder, identity in opened_folders:
+        for folder, inode in opened_folders:
             try:
-                opened.append(app.state.project_folders.open_native_folder(folder, identity)[1].project_id)
+                opened.append(app.state.project_folders.open_native_folder(folder, inode)[1].project_id)
             except (OSError, ValueError):
                 service_log.warning("Could not open %s in place.", folder, exc_info=True)
         app.state.job_service = JobService(
@@ -230,7 +230,7 @@ def create_studio_app(
     launcher: StudioLauncher | None = None,
     rules: str | None = None,
     host: HostClient | None = None,
-    opened_folders: tuple[tuple[Path, tuple[int, int] | None], ...] = (),
+    opened_folders: tuple[tuple[Path, int | None], ...] = (),
     opened_location: Callable[[str], ProjectFolderLocation | None] | None = None,
 ) -> FastAPI:
     """Start a Studio Service on the same JAX cache as the workers it submits to."""

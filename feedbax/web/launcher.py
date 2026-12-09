@@ -56,14 +56,14 @@ class OpenedFolders(StrictModel):
 
 class BrowserFolder(StrictModel):
     path: Path
-    identity: tuple[int, int]
+    inode: int
     listed: bool
 
     @property
     def location(self) -> ProjectFolderLocation:
         from feedbax.project_folder import ProjectFolderLocation
 
-        return ProjectFolderLocation(self.path, self.identity)
+        return ProjectFolderLocation(self.path, self.inode)
 
 
 class BrowserBackendRecord(StrictModel):

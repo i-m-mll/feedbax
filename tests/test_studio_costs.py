@@ -43,6 +43,7 @@ from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, shared_rows
+from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
 
@@ -846,6 +847,17 @@ def test_a_new_process_over_unchanged_project_and_code_compiles_no_step(kept_cod
     """Caught: a backend restart compiles the whole project again although nothing it read changed."""
     first, composed = _kept_read(kept_code, tmp_path / "cache")
     assert composed
+    again, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert (again, composed) == (first, Counter())
+
+
+def test_a_compile_kept_before_a_reboot_is_used_after_it(kept_code, tmp_path, monkeypatch):
+    """Caught: kept work keyed by a project id derived from the volume's device number, which macOS assigns at boot,
+    so the first read of every project after a reboot compiled it whole."""
+    booted = boot(monkeypatch)
+    first, composed = _kept_read(kept_code, tmp_path / "cache")
+    assert composed
+    booted.reboot()
     again, composed = _kept_read(kept_code, tmp_path / "cache")
     assert (again, composed) == (first, Counter())
 

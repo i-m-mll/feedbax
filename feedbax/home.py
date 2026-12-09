@@ -15,6 +15,8 @@ HOME_VARIABLE = "FEEDBAX_HOME"
 """The Studio home a command addresses when it is given no ``--home``; only ``addressed_home`` reads it."""
 COMPILE_CACHE_VARIABLE = "FEEDBAX_COMPILE_CACHE"
 """Where Studio keeps compile work for later processes. A process that names none keeps none."""
+KEPT_PROJECT_IDS_VARIABLE = "FEEDBAX_KEPT_PROJECT_IDS"
+"""The home's file of project ids kept for a folder's path and inode; a process that names none derives every id."""
 
 
 def home_directory(variable: str) -> Path:

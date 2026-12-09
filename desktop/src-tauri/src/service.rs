@@ -1005,8 +1005,8 @@ mod tests {
     };
 
     const STOP_WAIT: Duration = Duration::from_secs(30);
-    const OPENING: &str = r#"{"state":"opening","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","identity":[1,2]}}"#;
-    const READY: &str = r#"{"state":"ready","origin":"http://127.0.0.1:41000","generation":"g","ticket":"token","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","identity":[1,2]},"declaration":"/projects/reach/Reach.feedbax"}"#;
+    const OPENING: &str = r#"{"state":"opening","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","inode":2}}"#;
+    const READY: &str = r#"{"state":"ready","origin":"http://127.0.0.1:41000","generation":"g","ticket":"token","project":{"id":"p","title":"Reach"},"folder":{"path":"/projects/reach","inode":2},"declaration":"/projects/reach/Reach.feedbax"}"#;
 
     /// What the fake Service's socket and `owner.lock` show, which the test changes.
     #[derive(Default)]
