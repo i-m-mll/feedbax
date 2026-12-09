@@ -818,7 +818,7 @@ def test_a_based_step_inherits_an_axis_that_puts_a_set_in_trials():
     from feedbax.contracts.project import step_set_fields
 
     raw = _bank_evaluate(fields={}, axes=_bank_axis({"set_fields.bank": {"value": _bank_use()}}))
-    raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline"}}
+    raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline", "optional": True}}
     plan = compile_project(Project.model_validate(raw))
     assert not plan.diagnostics, plan.diagnostics
     requests = {step: {run.request_id for run in plan.runs if run.key.step == step} for step in ("baseline", "derived")}
