@@ -263,7 +263,7 @@ class BrowserBackends:
                 if isinstance(runtime, str):
                     raise ValueError(runtime)
                 running = self.start(runtime)
-            running.remember(launcher.BrowserFolder(path=location.path, identity=location.identity, listed=listed))
+            running.remember(launcher.BrowserFolder(path=location.path, inode=location.inode, listed=listed))
         return project_location(running.record.port, location.project_id)
 
     def remove(self, folder: Path) -> None:

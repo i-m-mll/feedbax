@@ -98,7 +98,7 @@ impl Entry {
             Self::Restore(_, SavedWindow { folder, .. })
             | Self::Reconnect(_, SavedWindow { folder, .. })
             | Self::Recent(RecentProject { folder, .. }) => {
-                json!({"project_folder": folder.path, "folder_identity": folder.identity})
+                json!({"project_folder": folder.path, "folder_inode": folder.inode})
             }
         }
     }
@@ -146,7 +146,7 @@ impl Windows {
     fn restore(&mut self, path: PathBuf, open: OpenWindows) {
         let mut folders = BTreeSet::new();
         for (id, saved) in &open {
-            if folders.insert((&saved.folder.path, saved.folder.identity)) {
+            if folders.insert((&saved.folder.path, saved.folder.inode)) {
                 self.pending
                     .push_back(Entry::Restore(id.clone(), saved.clone()));
             }
@@ -1567,13 +1567,13 @@ mod tests {
     fn project(id: &str, title: &str) -> Opening {
         serde_json::from_value(json!({
             "project": { "id": id, "title": title },
-            "folder": { "path": format!("/projects/{id}"), "identity": [1, 2] },
+            "folder": { "path": format!("/projects/{id}"), "inode": 2 },
         }))
         .unwrap()
     }
 
     #[test]
-    fn reopening_uses_the_stable_folder_identity() {
+    fn reopening_uses_the_stable_folder_inode() {
         let first = project("first", "Shared title");
         let second = project("second", "Shared title");
         let renamed = project("first", "Renamed title");
@@ -1736,7 +1736,7 @@ mod tests {
         state.queue_open_urls(&[Url::from_directory_path(&first.folder.path).unwrap()]);
         assert_eq!(state.next(), Some(Entry::Folder(first.folder.path.clone())));
         let replaced = Folder {
-            identity: [7, 8],
+            inode: 8,
             ..first.folder.clone()
         };
         assert_eq!(state.saved_size("canonical-one", &replaced), None);

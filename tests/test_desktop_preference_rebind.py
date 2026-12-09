@@ -34,11 +34,11 @@ def test_native_ticket_rebinds_arrangements_only_for_the_same_folder(tmp_path, h
         preferences[canonical] = current
     write_private_json(path, {"windows": preferences})
 
-    binding = {"path": str(location.path), "identity": list(location.identity)}
+    binding = {"path": str(location.path), "inode": location.inode}
     if history != "recent":
         write_private_json(tmp_path / "studio-windows.json", {"legacy": {"folder": binding}})
     if history != "restore":
-        recent = binding if history == "recent" else {**binding, "identity": [0, 0]}
+        recent = binding if history == "recent" else {**binding, "inode": 0}
         write_private_json(tmp_path / "studio-recents.json", [{"id": "legacy", "folder": recent}])
 
     app = create_app(projects_dir=managed)

@@ -432,7 +432,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
     browser.cookies.clear()
     for original in opened:
         folder = original["folder"]
-        request = {"project_folder": folder["path"], "folder_identity": folder["identity"]}
+        request = {"project_folder": folder["path"], "folder_inode": folder["inode"]}
         restored = ticket(control, **request)
         assert restored["project"] == original["project"]
         assert restored["folder"] == folder
@@ -446,7 +446,7 @@ def test_restore_revalidates_both_windows_after_a_service_restart(tmp_path):
     _write_train(repo)
     control, _, _ = desktop()
     refused = control.post("/_desktop/ticket", json={
-        "project_folder": str(repo), "folder_identity": opened[1]["folder"]["identity"],
+        "project_folder": str(repo), "folder_inode": opened[1]["folder"]["inode"],
     })
     assert _ticket_result(refused, state="refused")["fault"] == "not_found"
     assert not (repo / STUDIO_WRITE_LOCK_FILENAME).exists()
@@ -476,7 +476,7 @@ def test_recent_ticket_returns_the_latest_acknowledged_title(tmp_path):
     revision = browser.get(f"{url}/open").json()["snapshot"]["revision"]
     renamed = browser.post(f"{url}/rename", json={"revision": revision, "name": "renamed"}, headers=origin)
     assert renamed.status_code == 200, renamed.text
-    request = {"project_folder": location["path"], "folder_identity": location["identity"]}
+    request = {"project_folder": location["path"], "folder_inode": location["inode"]}
     assert browser.post("/_desktop/ticket", json=request, headers=origin).status_code == 403
     reopened = _ticket_result(control.post("/_desktop/ticket", json=request))
     assert reopened["project"] == {"id": project_id, "title": "renamed"}
@@ -569,7 +569,7 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path):
     assert Path(ticket["declaration"]) == original
     binding = {
         "project_id": ticket["project"]["id"],
-        "folder_identity": ticket["folder"]["identity"],
+        "folder_inode": ticket["folder"]["inode"],
         "generation": transport.endpoint.generation,
     }
     route = "/_desktop/represented-project"
@@ -620,7 +620,7 @@ def test_represented_declaration_uses_the_private_window_binding(tmp_path):
     outside.write_bytes(raw)
 
     restored = _ticket_result(control.post("/_desktop/ticket", json={
-        "project_folder": ticket["folder"]["path"], "folder_identity": binding["folder_identity"],
+        "project_folder": ticket["folder"]["path"], "folder_inode": binding["folder_inode"],
     }))
     assert Path(restored["declaration"]) == outside
     repo.rename(projects / "moved")

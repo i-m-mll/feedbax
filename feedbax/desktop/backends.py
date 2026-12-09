@@ -39,7 +39,7 @@ _LOG = logging.getLogger("uvicorn.error")
 
 class OpenedFolder(StrictModel):
     path: Path
-    identity: tuple[int, int]
+    inode: int
 
 
 class BackendRecord(StrictModel):
@@ -79,12 +79,12 @@ class _Backend:
                 raise TicketRefused(self.closed)
             previous = self.record
             folders = {entry.path: entry for entry in previous.folders}
-            folders[location.path] = OpenedFolder(path=location.path, identity=location.identity)
+            folders[location.path] = OpenedFolder(path=location.path, inode=location.inode)
             if tuple(folders.values()) != previous.folders:
                 updated = previous.model_copy(update={"folders": tuple(folders.values())})
                 updated.write(self.record_path)
                 self.record = updated
-        selected = {"project_file": str(location.path / declaration), "folder_identity": location.identity}
+        selected = {"project_file": str(location.path / declaration), "folder_inode": location.inode}
         try:
             try:
                 return call_ticket(self.control, selected, timeout=60)
@@ -136,7 +136,7 @@ class Backends:
         for backend in self._supervisor.active():
             with backend.lock:
                 for folder in backend.record.folders:
-                    location = ProjectFolderLocation(folder.path, folder.identity)
+                    location = ProjectFolderLocation(folder.path, folder.inode)
                     if location.project_id == project:
                         return location
         return None

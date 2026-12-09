@@ -766,7 +766,7 @@ mod tests {
             title: "Project".into(),
             folder: crate::window_session::Folder {
                 path: "/project".into(),
-                identity: [1, 2],
+                inode: 2,
             },
         };
         let menu = RecentMenu {

@@ -132,7 +132,7 @@ def _project_backend(root: Path, interpreter: Path, environment: Path, location:
         port = listener.getsockname()[1]
         BackendRecord(
             port=port, generation="fixture", session="fixture", frontend=root, preferences=root / "preferences.json",
-            last_seen=root / "last-seen", folders=(OpenedFolder(path=location.path, identity=location.identity),),
+            last_seen=root / "last-seen", folders=(OpenedFolder(path=location.path, inode=location.inode),),
             remote_runs=owner,
         ).write(record)
         process = subprocess.Popen(
@@ -144,7 +144,7 @@ def _project_backend(root: Path, interpreter: Path, environment: Path, location:
     try:
         ticket = call_ticket(control, {
             "project_file": str(location.path / project_declaration_name(PROJECT)),
-            "folder_identity": list(location.identity),
+            "folder_inode": location.inode,
         }, timeout=HANG_SECONDS)["ticket"]
         origin = f"http://127.0.0.1:{port}"
         browser = build_opener(HTTPCookieProcessor(CookieJar()))

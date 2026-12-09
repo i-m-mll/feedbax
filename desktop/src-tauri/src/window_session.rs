@@ -15,7 +15,7 @@ static NEXT_WRITE: AtomicU64 = AtomicU64::new(0);
 #[serde(deny_unknown_fields)]
 pub struct Folder {
     pub path: PathBuf,
-    pub identity: [u64; 2],
+    pub inode: u64,
 }
 
 impl Folder {
@@ -202,7 +202,7 @@ mod tests {
                 SavedWindow {
                     folder: Folder {
                         path: directory.join(index.to_string()),
-                        identity: [7, index],
+                        inode: index,
                     },
                     size: Size {
                         width,
@@ -213,6 +213,11 @@ mod tests {
         }
         write(&path, &windows).unwrap();
         assert_eq!(read::<OpenWindows>(&path).unwrap(), windows);
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            stored["project-1"]["folder"],
+            serde_json::json!({"path": directory.join("1"), "inode": 1})
+        );
         windows.remove("project-2");
         write(&path, &windows).unwrap();
         assert_eq!(read::<OpenWindows>(&path).unwrap(), windows);
@@ -231,7 +236,7 @@ mod tests {
             title: format!("Name-{number}"),
             folder: Folder {
                 path: directory.join(number.to_string()),
-                identity: [3, number],
+                inode: number,
             },
         };
         for number in 1..=11 {
@@ -265,9 +270,9 @@ mod tests {
 
         let mut canonical = project(2);
         canonical.id = "canonical-project".into();
-        canonical.folder.identity = [0, 0];
+        canonical.folder.inode = 0;
         assert!(!projects.rebind("p-2", &canonical));
-        canonical.folder.identity = project(2).folder.identity;
+        canonical.folder.inode = project(2).folder.inode;
         assert!(projects.rebind("p-2", &canonical));
         assert_eq!(projects.entries()[0], canonical);
         assert_eq!(projects.entries()[1].title, "Renamed");

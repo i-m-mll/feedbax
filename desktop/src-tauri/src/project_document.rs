@@ -171,7 +171,7 @@ fn resolve(client: &Client, target: &Target) -> Option<PathBuf> {
     }
     client.post(ROUTE)
         .json(&json!({
-            "project_id": target.project, "folder_identity": target.folder.identity, "generation": target.generation,
+            "project_id": target.project, "folder_inode": target.folder.inode, "generation": target.generation,
         }))
         .send().ok()?.error_for_status().ok()?.json::<Reply>().ok()?
         .declaration.filter(|path| belongs_to(path, &target.folder))
@@ -263,7 +263,7 @@ mod tests {
             project: "reach".into(),
             folder: Folder {
                 path: "/projects/reach".into(),
-                identity: [1, 2],
+                inode: 2,
             },
             generation: "service".into(),
         };

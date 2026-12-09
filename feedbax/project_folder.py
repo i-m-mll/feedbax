@@ -23,11 +23,13 @@ from types import MappingProxyType
 from typing import Any, Literal, Protocol, TYPE_CHECKING
 from weakref import WeakSet
 
-from pydantic import JsonValue, TypeAdapter, ValidationError
+from pydantic import Field, JsonValue, TypeAdapter, ValidationError
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax._atomic import sync_parent_directories, write_bytes_atomic
+from feedbax._private_json import read_private_json_value
+from feedbax.home import KEPT_PROJECT_IDS_VARIABLE
 from feedbax._secure_fs import (
     DirectoryRecord, SecurePathRigor, close_directory_chain, directory_open_flags, open_directory_chain,
     open_existing_directory, open_existing_file, recheck_directory_chain, rename_no_replace,
@@ -1088,14 +1090,41 @@ def _check_file_spellings(root: Path, files: Iterable[str]) -> None:
         folded.add(normalized)
 
 
+class KeptProjectId(StrictModel):
+    id: str = Field(pattern=f"^{_CANONICAL_PROJECT_ID.pattern}$")
+    path: Path
+    inode: int
+
+
+_KEPT_PROJECT_IDS = TypeAdapter(list[KeptProjectId])
+
+
+@lru_cache(maxsize=1)
+def _kept_project_ids(file: str | None) -> Mapping[tuple[Path, int], str]:
+    if file is None:
+        return {}
+    try:
+        raw = read_private_json_value(Path(file), max_bytes=1024 * 1024)
+    except FileNotFoundError:
+        return {}
+    return MappingProxyType({(entry.path, entry.inode): entry.id for entry in _KEPT_PROJECT_IDS.validate_python(raw)})
+
+
 @dataclass(frozen=True)
 class ProjectFolderLocation:
-    path: Path
-    identity: tuple[int, int]
+    """A project folder as it is recorded: its canonical path and its inode. The device number is not part of it,
+    because a volume's changes when it is mounted again."""
 
-    @property
+    path: Path
+    inode: int
+
+    @cached_property
     def project_id(self) -> str:
-        locator = os.fsencode(self.path) + b"\0" + str(self.identity).encode("ascii")
+        """The id the Studio home keeps for this folder, or else one derived from its path and inode."""
+        kept = _kept_project_ids(os.environ.get(KEPT_PROJECT_IDS_VARIABLE)).get((self.path, self.inode))
+        if kept is not None:
+            return kept
+        locator = os.fsencode(self.path) + b"\0" + str(self.inode).encode("ascii")
         return f"external-{sha256_bytes(locator)}"
 
     @classmethod
@@ -1106,13 +1135,13 @@ class ProjectFolderLocation:
                 # APFS can open a differently cased spelling of the same folder.
                 spelling = fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024))
                 opened = Path(os.fsdecode(spelling.split(b"\0", 1)[0]))
-            return cls(opened, (info.st_dev, info.st_ino))
+            return cls(opened, info.st_ino)
 
     def verify_declaration(self, *, expected: str | None = None) -> Path:
         """Recognize a Studio project before preparing anything in its environment."""
         with _project_directory_chain(self.path) as chain:
             _, directory, info = chain[-1]
-            if self.identity != (info.st_dev, info.st_ino):
+            if self.inode != info.st_ino:
                 raise ProjectFolderNotFound("The selected project folder was replaced")
             try:
                 return read_text_project_declaration(self.path, directory, expected=expected)
@@ -1166,7 +1195,7 @@ def _folder_lock(
     root = location.path
     with _project_directory_chain(root) as chain:
         _, directory, info = chain[-1]
-        if (info.st_dev, info.st_ino) != location.identity:
+        if info.st_ino != location.inode:
             raise ProjectFolderNotFound("The selected project folder was replaced")
 
         def check_folder() -> None:
@@ -1223,7 +1252,7 @@ def _delete_project_folder(location: ProjectFolderLocation, parent: int) -> None
             )
             empty = False
             moved = os.stat("project", dir_fd=staged, follow_symlinks=False)
-            if not stat.S_ISDIR(moved.st_mode) or (moved.st_dev, moved.st_ino) != location.identity:
+            if not stat.S_ISDIR(moved.st_mode) or moved.st_ino != location.inode:
                 rename_no_replace(
                     "project", location.path.name, source_dir_fd=staged, destination_dir_fd=parent,
                     error_factory=OSError, context="restore replaced Studio project folder",
@@ -1621,13 +1650,13 @@ class ProjectFolder:
             modified=datetime.fromtimestamp(modified_ns / 1_000_000_000, tz=timezone.utc), place=place,
         )
 
-    def represented_declaration(self, project_id: str, identity: tuple[int, int]) -> Path:
+    def represented_declaration(self, project_id: str, inode: int) -> Path:
         location = self._folder(project_id)
-        if location.identity != identity:
+        if location.inode != inode:
             raise ProjectFolderNotFound("The saved project folder was replaced")
         with _project_directory_chain(location.path) as chain:
             _, directory, info = chain[-1]
-            if (info.st_dev, info.st_ino) != identity:
+            if info.st_ino != inode:
                 raise ProjectFolderNotFound("The saved project folder was replaced")
             try:
                 declaration = read_text_project_declaration(location.path, directory)
@@ -1886,7 +1915,7 @@ class ProjectFolder:
             def publish() -> None:
                 try:
                     write_model_assets(
-                        folder.path, folder.location.identity, archive, raw_archive, source,
+                        folder.path, folder.location.inode, archive, raw_archive, source,
                         staging.get_object(source.model), check=check,
                     )
                     publish_project_model(text.store_path, staging, source)

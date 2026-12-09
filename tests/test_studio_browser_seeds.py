@@ -119,7 +119,7 @@ def _check_map(text: TextProject, plan: ProjectPlan) -> None:
         name: compose_document(documents.get, name).payload
         for name, document in documents.items() if isinstance(document, BasedDocument)
     }
-    structure = plan_structure(SettledProjectPlan.from_text(ProjectFolderLocation(text.root, (0, 0)), text, plan))
+    structure = plan_structure(SettledProjectPlan.from_text(ProjectFolderLocation(text.root, 0), text, plan))
     drawer = _map_drawer()
     assert drawer.stdin is not None and drawer.stdout is not None
     print(json.dumps({
