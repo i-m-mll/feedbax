@@ -16,7 +16,7 @@ from feedbax.contracts.request_refs import InputMember, ProductRef
 from feedbax.contracts.request_specs import AnalysisRequestSpec, RenderRequestSpec
 from feedbax.contracts.table_document import TableDocument
 from feedbax.dataset import Dataset, Variable
-from feedbax.dataset_sweep import stack_dataset_members
+from feedbax.dataset_sweep import dataset_entries, stack_dataset_members
 from feedbax.host.delivery import Delivery, Pinned, delivering
 from feedbax.host.light_jobs import LightDelivery
 from feedbax.host.light_worker import main
@@ -290,3 +290,18 @@ def test_worker_names_a_field_omitted_because_its_size_differs(tmp_path):
     ]
     assert error["code"] == "omitted_dataset_field"
     assert all(label in error["message"] for label in ("Test response", "Short test row", "Long test row"))
+
+
+def test_an_entry_carries_a_label_its_member_also_carries_once_and_refuses_another_value():
+    def member(key, arm):
+        return SweepInputMember(key, {"arm": SweepCoordinate(arm), "class": SweepCoordinate("low")})
+
+    stacked = stack_dataset_members([
+        (member(arm, arm), Dataset.from_arrays({"v": Variable(np.zeros(2), ("trial",))})) for arm in ("a", "b")
+    ])
+    entries = dataset_entries(SweepInputMember("outer", {"class": SweepCoordinate("low")}), stacked)
+    assert [(entry.key, entry.coordinates["class"].value_id) for entry, _ in entries] == [
+        ("outer/a", "low"), ("outer/b", "low"),
+    ]
+    with pytest.raises(ValueError, match="'class'"):
+        dataset_entries(SweepInputMember("outer", {"class": SweepCoordinate("high")}), stacked)

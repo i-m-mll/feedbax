@@ -14,7 +14,7 @@ from feedbax.contracts.dataset_readers import DatasetInputNames, DatasetReader, 
 from feedbax.contracts.member_stack import (
     MEMBER, MemberFields, OmittedField, StackLayout, shared_member_fields, stack_layout,
 )
-from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember
+from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, differing_labels
 from feedbax.contracts.rollout_dataset import UPDATE, UPDATE_COORDINATE
 from feedbax.dataset import Dataset, Variable
 
@@ -281,8 +281,8 @@ def dataset_entries(
             )
             for name in labels if name != MEMBER and "." not in name and value(name) is not None
         }
-        if shared := sorted(inner.keys() & member.coordinates.keys()):
-            raise ValueError(f"Member {member.key!r} already carries the labels {shared!r}")
+        if differing := differing_labels(member.coordinates, inner):
+            raise ValueError(f"Member {member.key!r} carries the labels {differing!r} with values its entries differ from")
         kept = {}
         for name, field in fields.items():
             if name in labels:

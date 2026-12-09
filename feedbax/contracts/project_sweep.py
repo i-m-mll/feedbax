@@ -608,6 +608,12 @@ class SweepInputMember:
     checkpoint_horizon: int | None = None
 
 
+def differing_labels(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> list[str]:
+    """The labels a member and one of its entries both carry with different values. A label both carry with one
+    value is one upstream coordinate reached by two paths, and the entry carries it once."""
+    return sorted(name for name in outer.keys() & inner.keys() if outer[name].value_id != inner[name].value_id)
+
+
 type SweepInputs = Mapping[str, Sequence[SweepInputMember] | None]
 type SweepSets = Mapping[str, NamedAxis]
 """Each set axis's entries as the inline axis they convert to, by axis name."""

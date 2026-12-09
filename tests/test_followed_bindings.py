@@ -372,3 +372,71 @@ def test_an_input_bound_for_selected_runs_binds_only_those_runs(budget_bundle, t
     low = _by_arm(plan)["a-low"].key
     followed = service.run_followed("budgets", revision=snapshot.revision, variant=low.variant, step="replay", row=low.row)
     assert [member.run.step for member in followed.roles["budget"]] == ["calibration-low"]
+
+
+def _collapsed(raw: dict) -> dict:
+    """The budget fixture with its calibrations one step, whose members carry their ``class``."""
+    steps = raw["steps"]
+    calibration = steps.pop("calibration-low") | {"label": "Calibration"}
+    del steps["calibration-high"]
+    del calibration["deltas"]
+    calibration["sweep"] = {"axes": {"class": {"values": {
+        name: {"label": name, "patches": {"operations.crossing.params.scale": {"value": CALIBRATIONS[name]}}}
+        for name in dict.fromkeys(_ARMS.values())
+    }}}}
+    steps["calibration"] = calibration
+    campaign = steps["campaign"]
+    campaign["inputs"]["budget"] = {"step": "calibration", "element": "crossing", "product": "budget"}
+    campaign["sweep"]["combination"]["manual"] = [
+        {"calibration": f"class={name}", "arm": arm} for arm, name in _ARMS.items()
+    ]
+    return raw
+
+
+def _across(raw: dict, replays: tuple[str, ...] = ("training", "nominal")) -> dict:
+    """A step that gathers the replays of ``training`` and ``nominal``, each made here, unless already made, as an
+    Analyze that replays every campaign adversary at its followed budget."""
+    for name in replays:
+        _definition_only(raw)
+        raw["steps"][name] = raw["steps"].pop("replay") | {"label": name}
+    raw["documents"]["across-analysis"] = {"label": "Across", "schema": ANALYSIS_SCHEMA, "payload": {
+        "inputs": {"training": {"kind": "dataset"}, "nominal": {"kind": "dataset"}},
+        "operations": {name: {
+            "label": name, "operation": "budget_input.replay", "inputs": {"budget": {"input": name}},
+        } for name in ("training", "nominal")},
+    }}
+    raw["steps"]["across"] = {
+        "label": "Across", "kind": "analyze", "base": {"document": "across-analysis"},
+        "inputs": {name: [{"step": name, "element": "replay", "product": "budget"}] for name in ("training", "nominal")},
+    }
+    return raw
+
+
+def test_a_followed_budget_is_a_single_binding_whatever_its_producer_listed(budget_bundle):
+    for raw in (_across(_campaign()), _across(_collapsed(_campaign()))):
+        plan = compile_budget(budget_bundle, raw)
+        problems = [problem for problem in plan.diagnostics if problem.step in {"training", "nominal", "across"}]
+        assert not problems, problems
+        for run in plan.rows:
+            if run.key.step in {"training", "nominal"}:
+                (budget,) = run.inputs["budget"]
+                assert not budget.member.labels, budget.member.labels
+
+
+def test_a_coordinate_that_reaches_a_gathered_member_by_two_paths_labels_it_once(budget_bundle):
+    """Each Analyze row carries its network's ``class``, and so does the budget it reads; the gathering step stacks
+    them by one ``class``, and refuses a member whose two paths give ``class`` different values."""
+    raw = _collapsed(_campaign())
+    for name in ("training", "nominal"):
+        _replay(raw, {"model": {"kind": "model"}}, {
+            "model": {"step": "campaign", "where": {"rule": "arm=a-low"}},
+            "budget": {"step": "calibration", "element": "crossing", "product": "budget", "where": {"rule": "class=low"}},
+        }, {"axes": {"model": {"input": "model"}}})
+        raw["steps"][name] = raw["steps"].pop("replay") | {"label": name}
+    raw = _across(raw, replays=())
+    plan = compile_budget(budget_bundle, raw)
+    assert not _problems(plan, "across"), _problems(plan, "across")
+
+    raw["steps"]["nominal"]["inputs"]["model"]["where"]["rule"] = "arm=a-high"
+    problems = _problems(compile_budget(budget_bundle, raw), "across")
+    assert problems and all("'class'" in problem.detail for problem in problems), problems
