@@ -105,7 +105,7 @@ def _recorded_devices(paths: AppPaths, booted: Boot, *records: Path) -> list[str
 def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, monkeypatch):
     """Caught: a saved window refused as moved after a reboot, because the folder's recorded identity and the id
     derived from it held the volume's device number, which macOS assigns at each boot."""
-    booted = boot(monkeypatch)
+    booted = boot(monkeypatch, tmp_path)
     paths = _home(tmp_path, monkeypatch)
     repo = tmp_path / "checkout"
     _write_train(repo)
@@ -141,7 +141,7 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, mo
 def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(tmp_path, monkeypatch):
     """Caught: after a reboot Studio named a project by a new id, so the runs admitted under its earlier id, some still
     running on a machine, were no longer listed for it."""
-    booted = boot(monkeypatch)
+    booted = boot(monkeypatch, tmp_path)
     paths = _home(tmp_path, monkeypatch)
     repo = tmp_path / "checkout"
     _write_train(repo)

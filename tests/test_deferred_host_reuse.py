@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
+from pathlib import Path
 import sys
 
 import numpy as np
@@ -38,7 +39,7 @@ from tests.support.device_number import boot
 def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatch, action):
     """Caught, among others: a declaration stamp keeping its device number, which macOS assigns at boot, so no
     reservation made before a reboot was reused; and a projection stored in that older shape raising in the Host."""
-    booted = boot(monkeypatch)
+    booted = boot(monkeypatch, tmp_path, Path(json.__file__).parent)
     path = tmp_path / "jobs.sqlite3"
     store = Store(path)
     blobs = ImmutableArtifactBlobProvider(tmp_path / "products")

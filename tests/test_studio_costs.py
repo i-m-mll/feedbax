@@ -854,7 +854,7 @@ def test_a_new_process_over_unchanged_project_and_code_compiles_no_step(kept_cod
 def test_a_compile_kept_before_a_reboot_is_used_after_it(kept_code, tmp_path, monkeypatch):
     """Caught: kept work keyed by a project id derived from the volume's device number, which macOS assigns at boot,
     so the first read of every project after a reboot compiled it whole."""
-    booted = boot(monkeypatch)
+    booted = boot(monkeypatch, tmp_path)
     first, composed = _kept_read(kept_code, tmp_path / "cache")
     assert composed
     booted.reboot()

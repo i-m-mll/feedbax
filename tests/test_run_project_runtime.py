@@ -108,7 +108,7 @@ def test_a_synced_environment_stays_synced_when_device_numbers_change(tmp_path, 
     folder = _uv_project(tmp_path / "repository")
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv"), calls=calls) / "uv"
-    booted = boot(monkeypatch)
+    booted = boot(monkeypatch, tmp_path)
     assert not isinstance(project_environment(folder, uv=str(uv), feedbax=host_source(), preparing=lambda: None), EnvironmentFailure)
     synced = calls.read_text()
 
