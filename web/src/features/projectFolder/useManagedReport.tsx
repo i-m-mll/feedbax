@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { UnreadStatusWord } from '@/components/activity/StudioRunStatus';
 import type { ShownPlan } from './shownPlan';
 import { documentPayload, stepDocument } from './documentPayload';
-import { studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { ChangeRow, ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
@@ -20,12 +20,13 @@ import {
 import type { ProjectEditController, ProjectEditSnapshot } from './projectEditController';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import { elementLabel } from './analysisElements';
-import { savedRunId } from './projectWindowPlan';
+import { savedRunId, stepSourceRows } from './projectWindowPlan';
 import { SavedReportResult } from './SavedLightProducts';
 import type { GestureFailures } from './refusals';
 import { StudioName, studioLabel } from '@/help/StudioName';
 
 type Block = ReportDocument['blocks'][number];
+type ViewBlock = Exclude<Block, { markdown: string }>;
 type BlockAction = Extract<StudioCommandId, 'moveEarlier' | 'moveLater' | 'remove'>;
 
 /**
@@ -55,6 +56,28 @@ function viewPin(where: StepReference['where']) {
   return (where?.clauses ?? []).map((clause) => Object.entries(clause).sort(([left], [right]) => left.localeCompare(right))
     .map(([axis, values]) => [axis, values.map(({ id }) => id).sort()]));
 }
+
+/** A view pin's text, equal for equal pins; none for a binding chosen otherwise than by a pin. */
+function pinText(where: StepReference['where']) {
+  const pin = viewPin(where);
+  return pin?.length ? JSON.stringify(pin) : undefined;
+}
+
+/** The block without its repeat. */
+function once(block: ViewBlock): ViewBlock {
+  const { repeat: _, ...rest } = block;
+  return rest;
+}
+
+/** The binding without a pin Studio wrote; a hand-written rule or a named subset stays. */
+function unpinned(binding: StepReference): StepReference {
+  const { where, ...rest } = binding;
+  if (!where || 'subset' in where || !where.clauses) return binding;
+  const { clauses: _, ...kept } = where;
+  return Object.keys(kept).length ? { ...rest, where: kept } : rest;
+}
+
+const eachPrefix = 'each:';
 
 /** Where a refusal lands: a field, a block by index, or the open dialog. */
 type Place = 'title' | 'completeness' | `block:${number}` | 'dialog';
@@ -100,6 +123,7 @@ export function useManagedReport({
   const [selection, setSelection] = useState<{ scope: string; index: number }>();
   /** A refused gesture's reason, on the field, block or open dialog it was made in. */
   const [refusal, setRefusal] = useState<{ scope: string; at: Place; reason: string }>();
+  const fieldId = useId();
   const shared = document && (plan.steps.some(({ id, documentUses }) => id !== stepId && documentUses?.includes(document))
     || Object.entries(draft.steps ?? {}).some(([id, { base }]) => id !== stepId && 'document' in base && base.document === document));
   const direct = !step?.sweep && !step?.deltas?.length;
@@ -115,6 +139,68 @@ export function useManagedReport({
   /** A view input's source; an unresolved one names no member, and reads by its spelling. */
   const referenceName = (step: string, element: string, unresolved?: true | null) => unresolved ? outputName(step, element)
     : outputName(labelOf(draft.steps, step), elementLabel(draft, saved.composed, step, element));
+
+  /** The runs a view block can draw: each run of its source view, and each axis a rule can name on the source step. */
+  function runChoices(block: Block) {
+    const role = blockRole(block);
+    const parsed = role !== undefined ? StepReferenceSchema.safeParse(inputs[role]) : undefined;
+    if (!parsed?.success || 'markdown' in block) return undefined;
+    const reference = parsed.data;
+    const sources = views.filter(({ view }) => view.step === reference.step && view.element === reference.element &&
+      view.product === reference.product);
+    if (sources.length < 2 && !block.repeat) return undefined;
+    const axes = projection && variant ? stepSourceRows(projection, reference.step, variant).axes : [];
+    const pinned = pinText(reference.where);
+    const chosen = block.repeat ? eachPrefix + block.repeat.axis
+      : sources.find(({ view }) => pinned !== undefined && pinText(view.where) === pinned);
+    return {
+      role: role!, reference, sources,
+      value: typeof chosen === 'string' ? chosen : chosen ? viewAddress(chosen) : null,
+      items: [
+        ...sources.map((source) => ({ value: viewAddress(source), label: viewName(names, plan, source) })),
+        ...axes.map(({ id, name }) => ({ value: eachPrefix + id, label: studioFormat('eachAxis', { axis: name }) })),
+      ],
+    };
+  }
+
+  /** Draws the role of block `index` from the run `value` names, or once per value of the axis it names. */
+  function chooseRuns(index: number, value: string) {
+    const block = report?.blocks[index];
+    const choices = block && runChoices(block);
+    if (!report || !choices || value === choices.value) return;
+    const { role, reference, sources } = choices;
+    const axis = value.startsWith(eachPrefix) ? value.slice(eachPrefix.length) : undefined;
+    const source = axis === undefined ? sources.find((item) => viewAddress(item) === value) : undefined;
+    if (axis === undefined && !source) return;
+    const blocks = report.blocks.map((item) => 'markdown' in item || blockRole(item) !== role ? item
+      : axis === undefined ? once(item) : { ...item, repeat: { ...item.repeat, axis } });
+    setBlocks(studioName('editBlockRuns'), `block:${index}`, blocks, {
+      ...inputs, [role]: axis === undefined ? source!.view : unpinned(reference),
+    });
+  }
+
+  function chooseLayout(index: number, layout: 'stacked' | 'side_by_side') {
+    const block = report?.blocks[index];
+    if (!block || 'markdown' in block || !block.repeat || (block.repeat.layout ?? 'stacked') === layout) return;
+    const path = `/payload/blocks/${index}/repeat/layout`;
+    save(studioName('editRepeatLayout'), `block:${index}`, [layout === 'stacked' ? { op: 'remove', path }
+      : { op: block.repeat.layout === undefined ? 'add' : 'replace', path, value: layout }]);
+  }
+
+  const runsField = (index: number) => `${fieldId}-runs-${index}`;
+  const layoutField = (index: number) => `${fieldId}-layout-${index}`;
+  function fieldCommand(id: 'editBlockRuns' | 'editRepeatLayout', index: number) {
+    const block = report?.blocks[index];
+    const shown = !!block && (id === 'editBlockRuns' ? !!runChoices(block) : 'repeat' in block && !!block.repeat);
+    return bindStudioCommand(id, () => {
+      globalThis.document.getElementById(id === 'editBlockRuns' ? runsField(index) : layoutField(index))?.focus();
+    }, { enabled: applies && shown, subject: block ? String(index + 1) : undefined });
+  }
+
+  /** The step's problems about block `index`, or about no block when `index` is undefined. */
+  const blockProblems = (index?: number) => (projection?.window_map?.problems ?? []).filter((problem) =>
+    problem.step === stepId && (problem.variant === null || problem.variant === variant) &&
+    (index === undefined ? !/^payload\.blocks\.\d+\./.test(problem.path) : problem.path.startsWith(`payload.blocks.${index}.`)));
 
   function save(name: string, at: Place, patches: StudioProjectFilePatch['patches'], nextInputs?: typeof inputs) {
     if (!editable || !stepId || !document) return false;
@@ -195,7 +281,10 @@ export function useManagedReport({
   const addTable = addView('table');
   const commands = focused && report ? [
     addText, addFigure, addTable,
-    ...(selected === undefined ? [] : blockActions.map((id) => blockCommand(id, selected))),
+    ...(selected === undefined ? [] : [
+      fieldCommand('editBlockRuns', selected), fieldCommand('editRepeatLayout', selected),
+      ...blockActions.map((id) => blockCommand(id, selected)),
+    ]),
   ] : [];
 
   const adding = opened === 'table' ? addTable : opened === 'figure' ? addFigure : addText;
@@ -245,8 +334,7 @@ export function useManagedReport({
       {planned.status === 'failed' && planned.reason
         && <span className="block text-shell-muted">{planned.reason}</span>}
     </p>}
-    {planned && projection?.window_map?.problems.filter((problem) => problem.step === planned.key.step &&
-      (problem.variant === null || problem.variant === planned.key.variant) && (problem.row == null || problem.row === planned.key.row))
+    {planned && blockProblems().filter((problem) => problem.row == null || problem.row === planned.key.row)
       .map((problem, index) => <ProblemRow key={index} problem={problem} />)}
     {planned?.light?.changed && <ChangeRow change={planned.light.changed} />}
     {previewUrl && <SavedReportResult key={retained.job_id} url={previewUrl} />}
@@ -277,6 +365,7 @@ export function useManagedReport({
       {report.blocks.map((block, index) => {
         const role = blockRole(block);
         const reference = role !== undefined ? StepReferenceSchema.safeParse(inputs[role]) : undefined;
+        const runs = runChoices(block);
         return <li key={index} className="grid gap-2 rounded-surface border border-shell-divider p-3"
           onFocus={() => setSelection({ scope, index })}>
           {'markdown' in block ? <label className="grid gap-1"><StudioName id="text" />
@@ -298,7 +387,23 @@ export function useManagedReport({
                 }}
                 onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
             </label>
+            {runs && <div className="flex flex-wrap gap-3">
+              <label className="grid min-w-36 flex-1 gap-1"><StudioName id="blockRuns" />
+                <Select id={runsField(index)} aria-label={studioName('blockRuns')} disabled={!editable} value={runs.value}
+                  items={runs.items} onValueChange={(value) => chooseRuns(index, value)} />
+              </label>
+              {block.repeat && <label className="grid gap-1"><StudioName id="repeatLayout" />
+                <Select id={layoutField(index)} aria-label={studioName('repeatLayout')} disabled={!editable}
+                  value={block.repeat.layout ?? 'stacked'}
+                  items={[
+                    { value: 'stacked', ...studioLabel('stacked') },
+                    { value: 'side_by_side', ...studioLabel('sideBySide') },
+                  ]}
+                  onValueChange={(value) => chooseLayout(index, value)} />
+              </label>}
+            </div>}
           </>}
+          {blockProblems(index).map((problem, at) => <ProblemRow key={at} problem={problem} />)}
           {refusalAt(`block:${index}`)}
           <div className="flex flex-wrap gap-2">{blockActions.map((id) => action(blockCommand(id, index)))}</div>
         </li>;

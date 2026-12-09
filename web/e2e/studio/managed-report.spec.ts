@@ -154,3 +154,74 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   expect(jobs.ok(), await jobs.text()).toBe(true);
   expect((await jobs.json() as StudioJobSnapshot).jobs).toEqual([]);
 });
+
+// Catches: a Runs field that leaves a pin beside a repeat or a repeat beside a pin, a Layout written at its default, and
+// a repeated block whose views are drawn before they are seen or are not named by their values.
+test('draws a Report block once per run of its source, by its Runs field', { tag: '@slow' }, async ({ page, request, studio }) => {
+  const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.managed_report', 'seed_repeat', studio.home, 'repeat'));
+  const path = '/api/projects/' + project;
+  const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
+  const runs = document.getByRole('combobox', { name: 'Runs', exact: true });
+  const layout = document.getByRole('combobox', { name: 'Layout', exact: true });
+  const stored = (saved: StudioProjectSnapshot) => ({
+    block: payloadOf(saved, 'report', 'feedbax.report_document.v1').blocks[0],
+    input: storedStep(saved, 'report')?.inputs?.['figure-profile'],
+  });
+  async function edit(action: () => Promise<unknown>) {
+    const patched = page.waitForResponse((response) =>
+      response.request().method() === 'PATCH' && new URL(response.url()).pathname === path);
+    await action();
+    const response = await patched;
+    expect(response.ok(), await response.text()).toBe(true);
+    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    return await response.json() as StudioProjectSnapshot;
+  }
+
+  await page.goto('/?project=' + encodeURIComponent(project));
+  await mapStep(page, 'report').click();
+  await page.getByRole('tab', { name: 'Document', exact: true }).click();
+  await expect(runs).toHaveText(/ · One$/);
+  await expect(layout).toBeHidden();
+
+  const repeated = stored(await edit(() => pick(runs, 'Each Scale')));
+  expect(repeated.block).toEqual({ figure: 'figure-profile', repeat: { axis: 'scale' } });
+  expect(repeated.input).toEqual({ step: 'analyze', element: 'profile', product: 'figure' });
+  const side = await edit(() => pick(layout, 'Side by Side'));
+  expect(stored(side).block).toEqual({ figure: 'figure-profile', repeat: { axis: 'scale', layout: 'side_by_side' } });
+  const map = (await trainPlan(request, path, side.revision)).window_map!;
+  expect(map.problems.filter(({ step }) => step === 'report')).toEqual([]);
+  const stacked = stored(await edit(() => pick(layout, 'Stacked')));
+  expect(stacked.block).toEqual(repeated.block);
+
+  await document.getByRole('listitem').first().focus();
+  await page.keyboard.press('Meta+K');
+  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  await palette.getByRole('combobox').fill('Edit Runs');
+  await palette.getByRole('option', { name: /^Edit Runs/ }).press('Enter');
+  await expect(runs).toBeFocused();
+
+  const once = stored(await edit(() => pick(runs, / · Two$/)));
+  expect(once.block).toEqual({ figure: 'figure-profile' });
+  expect(once.input).toEqual({
+    step: 'analyze', element: 'profile', product: 'figure', where: { clauses: [{ scale: [{ id: 'two', label: 'Two' }] }] },
+  });
+  await expect(layout).toBeHidden();
+
+  const { policy, files, names } = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.report_figures', 'render_repeated')) as {
+    policy: string; files: Record<string, string>; names: string[];
+  };
+  await page.route('http://report.test/**', (route) => {
+    const name = new URL(route.request().url()).pathname.slice(1);
+    if (!(name in files)) return route.fulfill({ status: 404 });
+    const contentType = name.endsWith('.html') ? 'text/html' : name.endsWith('.js') ? 'text/javascript' : 'application/json';
+    return route.fulfill({ body: files[name], contentType, headers: { 'Content-Security-Policy': policy } });
+  });
+  await page.goto('http://report.test/report.html');
+  const views = page.locator('main figure figure');
+  await expect(views.locator('figcaption')).toHaveText(names);
+  await expect(page.locator('main > figure > figcaption')).toHaveText('Controller gains');
+  await expect(views.first().locator('.plot-container')).toBeVisible();
+  await expect(views.last().locator('.plot-container')).toHaveCount(0);
+  await views.last().scrollIntoViewIfNeeded();
+  await expect(views.last().locator('.plot-container')).toBeVisible();
+});
