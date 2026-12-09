@@ -14,7 +14,7 @@ import operator
 from typing import Any, Protocol
 
 from feedbax.contracts.expression_values import CallValue, Expression, LiteralValue, NameValue, Problem, TextSpan
-from feedbax.contracts.expression_text import RULE_NAME, RuleBest, RuleChoice, RuleCondition, RuleInterval, RuleTerm, parse_rule
+from feedbax.contracts.expression_text import RULE_NAME, RuleBest, RuleChoice, RuleCondition, RuleInterval, RuleTerm, RuleWithout, parse_rule
 
 
 class SweepCoordinate(Protocol):
@@ -71,7 +71,10 @@ def value_text(coordinate: SweepCoordinate) -> str:
 METRIC_CONDITION_FALSE = "The producer’s final metrics did not meet the rule."
 
 
-_RESERVED = frozenset({"true", "false", "and", "or", "not", "lowest", "highest", "per"})
+_RESERVED = frozenset({"true", "false", "and", "or", "not", "lowest", "highest", "per", "without"})
+
+KEPT_VALUE_ID = ""
+"""The value ID of a run's coordinate on an optional axis it is kept beside: it has no value there."""
 
 
 def _scalar(coordinate: SweepCoordinate) -> bool | int | float | str | None:
@@ -177,6 +180,8 @@ def _term_names(term: RuleTerm) -> set[str]:
             return _names(expression)
         case RuleBest(metric=metric):
             return {metric}
+        case RuleWithout(names=names):
+            return set(names)
 
 
 def parse(rule: str) -> tuple[RuleTerm, ...]:
@@ -318,4 +323,6 @@ def _holds(rule: str, term: RuleTerm, row: Mapping[str, SweepCoordinate]) -> boo
                 return _evaluate(term.expression, _values(row))
             except (TypeError, ValueError, ArithmeticError) as error:
                 raise RuleRefusal("rule", f"{_text(rule, term.span)}: {error}", term.span) from error
+        case RuleWithout(names=names):
+            return all(name not in row or row[name].value_id == KEPT_VALUE_ID for name in names)
     raise AssertionError(term)

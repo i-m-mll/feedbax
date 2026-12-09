@@ -273,3 +273,20 @@ def test_starting_a_train_from_another_trains_checkpoint_continues_every_run_of_
     assert not plan.diagnostics
     pairs = {run.key.row: run.inputs["checkpoint"].producer.row for run in plan.runs if run.key.step == "next"}
     assert pairs == {row: row for row in ("arm=a", "arm=b", "arm=a--copy=copy", "arm=b--copy=copy")}
+
+
+def test_a_step_that_takes_the_optional_runs_can_leave_them_by_rule_and_one_that_did_not_cannot_name_them():
+    """Caught: `without copy` keeps a copy run, drops an own run, or names an optional axis the step did not take."""
+    plain = compile_project(Project.model_validate(_with_optional(_project(child=_PLAIN), copy=_optional("copy"))))
+    taken = _with_optional(_project(child=_train(
+        {"step": "fit", "optional": True, "where": {"rule": "without copy"}}, sweep={"axes": _RATES},
+    )), copy=_optional("copy"))
+    plan = compile_project(Project.model_validate(taken))
+    assert not plain.diagnostics and not plan.diagnostics
+    assert sorted(_runs(plan, "child")) == sorted(_runs(plain, "child"))
+
+    untaken = deepcopy(taken)
+    del untaken["steps"]["child"]["base"]["optional"]
+    plan = compile_project(Project.model_validate(untaken))
+    (problem,) = [problem for problem in plan.diagnostics if problem.step == "child"]
+    assert problem.path == "base.where.rule" and problem.detail.endswith("copy is not swept in this step")

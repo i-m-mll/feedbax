@@ -6,7 +6,7 @@ import { RuleField, type RuleFieldCommand, type RuleFieldProblem } from '@/compo
 import type { PlanInputView, PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type { StudioRunRuleRequest, SubsetTerms } from '@/generated/studioContracts';
-import { clauseRuns, clauseText, pinnedSelectionLabels, savedRunId, selectedRowTerms, type SourceRows } from './projectWindowPlan';
+import { clauseRuns, clauseText, pinnedSelectionLabels, savedRunId, selectedRowTerms, unvalued, type SourceRows } from './projectWindowPlan';
 import { replacedAxisValue, type RuleProblem } from './selectionEdits';
 import { studioLabel } from '@/help/StudioName';
 
@@ -104,6 +104,8 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, ba
     if (!save || !pick || !pickedWrites || !picked?.size) return;
     onCommit(pickedWrites);
   }
+  const absent = useMemo(() => Object.keys(source.ruleAxes ?? {}).filter((axis) => source.runs.some((run) => (run.values[axis] ?? unvalued) === unvalued)),
+    [source.ruleAxes, source.runs]);
   const offered = problem?.value;
   const offers = offered && offered.remaining.map((value) => ({
     label: value.label, disabled, run: () => onCommit(replacedAxisValue(terms, offered, value)),
@@ -126,7 +128,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, ba
   ];
   return <RuleField label={label} actions={actions} value={rule} disabled={disabled} count={count} pinned={pinned} clauses={lines}
     vocabulary={{ axes: Object.fromEntries(Object.entries(source.ruleAxes ?? {}).map(([axis, values]) => [axis, Object.values(values)])),
-      metrics: ranked ? checked.data?.metric_names ?? [] : undefined }}
+      metrics: ranked ? checked.data?.metric_names ?? [] : undefined, absent }}
     problem={shownProblem} picked={shownPicks}
     commands={commands} onPickEnd={endPick} onDraft={setDraft} onCommit={(written) => {
       const { rule: _written, clauses: saved, ...rest } = terms;

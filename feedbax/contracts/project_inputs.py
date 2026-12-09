@@ -22,7 +22,6 @@ from feedbax.contracts.expression_values import UnresolvedValue
 from feedbax.contracts.request_refs import CheckpointBatches, CheckpointCadence, Name, UpdateRule
 from feedbax.contracts.run_rule import RuleRefusal, SweepCoordinate, choose, parse
 from feedbax.contracts.expression_text import RuleBest, RuleCondition
-from feedbax.contracts.selection import ManifestPredicate
 
 # These names serve as file stems and path segments in project-level patches.
 ProjectName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]*$")]
@@ -158,10 +157,6 @@ class SweepExceptionTerms(StrictModel):
     )(_require_row_list)
 
 
-class StoreSubset(SubsetTerms):
-    query: ManifestPredicate
-
-
 class NamedSubset(StrictModel):
     subset: ProjectName
     unresolved: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -183,8 +178,6 @@ def select_step_rows[Row, Coordinate: SweepCoordinate](
     members = tuple(rows)
     if terms is None:
         return tuple((member_key(row), row) for row in members), None, ()
-    if isinstance(terms, StoreSubset):
-        raise RuleRefusal("query", "store queries cannot select static step rows")
     chosen_members = members
     if terms.clauses:
         indexed: dict[str, dict[str, tuple[Coordinate, set[int]]]] = {}
@@ -254,8 +247,6 @@ def select_sweep_exception_rows[Row](
 
 def subset_to_rows(terms: SubsetTerms, bound_ranks: Iterable[BoundRank]) -> SubsetTerms:
     """Settle a measured step subset on the producer run chosen for each rank."""
-    if isinstance(terms, StoreSubset):
-        raise RuleRefusal("query", "store subsets do not bind step row IDs")
     if not any(isinstance(term, RuleBest) for term in parse(terms.rule)):
         raise RuleRefusal("rule", "To Rows requires a lowest or highest term")
     return terms.model_copy(update={"bound_ranks": list(bound_ranks)})
@@ -364,8 +355,7 @@ type AuthoredValue = Annotated[FollowedValue | JsonValue, Field(union_mode="left
 
 
 type Reference = (
-    StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference
-    | FollowedReference
+    StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference
 )
 type DocumentSubject = Annotated[
     InitialModelReference[DocumentReference] | LoadedModelReference, Field(discriminator="kind"),

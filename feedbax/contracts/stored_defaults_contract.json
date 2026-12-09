@@ -1538,11 +1538,6 @@
     "product": null,
     "unresolved": null
   },
-  "feedbax.contracts.project_inputs.StoreSubset": {
-    "rule": "",
-    "bound_ranks": null,
-    "clauses": []
-  },
   "feedbax.contracts.project_inputs.SubsetTerms": {
     "rule": "",
     "bound_ranks": null,
@@ -1713,23 +1708,6 @@
     "acknowledges_ancestor_paths": [],
     "schema_id": null,
     "schema_version": null
-  },
-  "feedbax.contracts.selection.ManifestPredicate": {
-    "manifest_kind": "TrainingRunManifest",
-    "run_ids": [],
-    "source_set_ids": [],
-    "statuses": [],
-    "has_checkpoint": null,
-    "tags": [],
-    "metadata_equals": {},
-    "params_equals": {},
-    "path_equals": {},
-    "expression": null,
-    "top_k_by_metric_per_group": null
-  },
-  "feedbax.contracts.selection.TopKByMetricPerGroup": {
-    "k": 1,
-    "order": "asc"
   },
   "feedbax.contracts.set_document.SetDocument": {},
   "feedbax.contracts.set_document.SetEntry": {

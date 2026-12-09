@@ -4419,7 +4419,7 @@ export type ReceiptValidity = {
 
 export type Reduction = "mean" | "sum" | "last" | "max";
 
-export type Reference = StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference | FollowedReference;
+export type Reference = StepReference | RunReference | OmittedReference | DocumentInputReference | FollowedReference;
 
 export type RegistryBinding = {
   "family": string;
@@ -5049,13 +5049,6 @@ export type StepReference = {
 };
 
 export type StoreKind = "all_readers" | "selected_readers" | "sweep_value" | "set_entry" | "row_exception" | "variant" | "other_runs" | "whole_step";
-
-export type StoreSubset = {
-  "rule"?: string;
-  "bound_ranks"?: Array<BoundRank> | null;
-  "clauses"?: Array<AxisSelectionClause>;
-  "query": ManifestPredicate;
-};
 
 export type StoredAddressedMembers_StoredMemberKey_ = Record<string, StoredMemberKey>;
 
@@ -15121,7 +15114,7 @@ export const ReductionSchema: z.ZodType<Reduction> = z.lazy(() =>
 ) as unknown as z.ZodType<Reduction>;
 
 export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
-  z.union([StepReferenceSchema, RunReferenceSchema, StoreSubsetSchema, NamedSubsetSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
+  z.union([StepReferenceSchema, RunReferenceSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
 ) as unknown as z.ZodType<Reference>;
 
 export const RegistryBindingSchema: z.ZodType<RegistryBinding> = z.lazy(() =>
@@ -15952,15 +15945,6 @@ export const StepReferenceSchema: z.ZodType<StepReference> = z.lazy(() =>
 export const StoreKindSchema: z.ZodType<StoreKind> = z.lazy(() =>
   z.union([z.literal("all_readers"), z.literal("selected_readers"), z.literal("sweep_value"), z.literal("set_entry"), z.literal("row_exception"), z.literal("variant"), z.literal("other_runs"), z.literal("whole_step")])
 ) as unknown as z.ZodType<StoreKind>;
-
-export const StoreSubsetSchema: z.ZodType<StoreSubset> = z.lazy(() =>
-  z.object({
-    "rule": z.string().optional(),
-    "bound_ranks": z.union([z.array(BoundRankSchema), z.null()]).optional(),
-    "clauses": z.array(AxisSelectionClauseSchema).min(1).optional(),
-    "query": ManifestPredicateSchema,
-  }).strict()
-) as unknown as z.ZodType<StoreSubset>;
 
 export const StoredAddressedMembers_StoredMemberKey_Schema: z.ZodType<StoredAddressedMembers_StoredMemberKey_> = z.lazy(() =>
   z.record(StoredModelAddressKeySchema, StoredMemberKeySchema)
