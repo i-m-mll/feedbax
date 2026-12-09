@@ -1087,3 +1087,59 @@ def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
     raw["steps"]["listed"]["base"]["inline"]["trial_documents"] = {"model": {"document": "point-mass"}}
     _save_project(folders, PROJECT, Project.model_validate(raw))
     assert all(code != ResolutionCode.MODELS_DIFFER for code, _ in problems())
+
+
+def test_set_in_trials_edits_of_one_axis_values_runs_are_patches_on_that_value(tmp_path):
+    """Catches a Use in Trials, weight or Remove made with some runs selected that reaches the step's other runs, or a
+    Remove that leaves a patch behind on the value."""
+    from tests.test_trial_set_fields import _bank_axis, _bank_evaluate
+
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, PROJECT, Project.model_validate(_bank_evaluate(fields={}, axes=_bank_axis({}))))
+
+    def uses():
+        plan = folders.read_plan(PROJECT, revision=None).plan
+        assert not plan.diagnostics, plan.diagnostics
+        return {
+            row.key.row: {name: field.sampling.model_dump(exclude_defaults=True) for name, field in plan.run_set_fields(row.key).items()}
+            for row in plan.rows if row.key.step == "baseline"
+        }
+
+    rows = {row: dict(fields) for row, fields in uses().items()}
+    on = [row for row in rows if "on" in row]
+    assert on and len(on) < len(rows)
+    selection = {"run": {"variant": "default", "step": "baseline", "row": on[0]}, "rows": on, "axes": {"banked": ["on"]}}
+
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        def _scoped(command):
+            revision = folders.read(PROJECT).revision
+            reply = client.post(f"{BASE}/authoring/sets", json={"revision": revision, "command": command, "selection": selection})
+            assert reply.status_code == 200, reply.text
+            written = client.patch(BASE, json={"revision": revision, "files": reply.json()["files"]})
+            assert written.status_code == 200, written.text
+
+        _scoped({"kind": "apply_set", "step": "baseline", "set": "bank", "use": "in_trials"})
+        used = uses()
+        assert {row for row, fields in used.items() if fields} == set(on)
+        (axis,) = used[on[0]]
+        _scoped({"kind": "set_field_weight", "step": "baseline", "axis": axis, "entry": None, "weight": 3})
+        assert {row: fields for row, fields in uses().items() if fields} == {
+            row: {axis: {"kind": "weighted", "none": 3}} for row in on
+        }
+        revision = folders.read(PROJECT).revision
+        reply = client.post(f"{BASE}/authoring/trials", json={
+            "revision": revision, "run": selection["run"], "scope": {"kind": "axis_value", "axis": "banked", "value": "on"},
+            "change": {"kind": "expression", "path": f"/set_fields/{axis}/condition", "edit": {"kind": "text", "text": "1 > 0"}},
+        })
+        assert reply.status_code == 200, reply.text
+        written = client.patch(BASE, json={"revision": revision, "files": reply.json()["files"]})
+        assert written.status_code == 200, written.text
+        plan = folders.read_plan(PROJECT, revision=None).plan
+        assert {
+            row.key.row for row in plan.rows if row.key.step == "baseline"
+            and (use := plan.run_set_fields(row.key).get(axis)) is not None and use.condition is not None
+        } == set(on)
+        _scoped({"kind": "remove_set_field", "step": "baseline", "axis": axis})
+    assert uses() == {row: {} for row in rows}
+    stored = json.loads((tmp_path / PROJECT / "steps" / "baseline.json").read_bytes())
+    assert not stored["sweep"]["axes"]["banked"]["values"]["on"].get("patches")

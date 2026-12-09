@@ -135,7 +135,7 @@ import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { UseSetItems, setAuthoring } from './setAuthoring';
 import { setEntries, setSelection, shownSet, useSetShown } from './set/setShown';
 import { setViewRegion } from './set/SetView';
-import { entryValues, stepSetUses } from './set/setUses';
+import { entryValues, stepSetUses } from './set/setReads';
 import { taskSetUses } from './task/taskSetUses';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
@@ -410,7 +410,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const sets = setAuthoring({
     editor, project: saved.project, applies: !outside && reachable && variantApplies,
     perform, state: () => latestState.current, select: (next) => selection.select(next), confirmRemoval: runRemoval.confirm,
-    ask: (anchor, choices) => askStore(anchor, choices),
+    ask: (anchor, choices) => askStore(anchor, choices), planStep: (id) => plan.steps.find((planned) => planned.id === id),
   });
   const axisMenu: AxisMenu = (stepId, axis) => {
     const planned = plan.steps.find(({ id }) => id === stepId);
@@ -562,10 +562,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     results: !!plans.error || shownResult.unread || operationsUnread || !!shownResult.row || !!shownResult.evaluation?.checkpoint_series ||
       !!shownResult.evaluation?.result?.origin || operationProducts,
     report: !!stepReport(snapshot, step?.id).report,
-    sets: stepSetUses(saved.project, step.id).length > 0,
+    sets: stepSetUses(step).length > 0,
   });
   /** The Set the Set view shows on the step, and the rows and entry in scope the selection gives it. */
-  const setOnStep = step && shownSet(saved.project, step.id, setShown.shown);
+  const setOnStep = step && shownSet(saved.project, step, setShown.shown);
   const setMarks = setSelection({ project: saved.project, composed: saved.composed, step, selection: state.selection, shown: setOnStep });
   /**
    * The entry in scope as every Model view of the step reads it; `[×]` in their headers leaves it. Where the step uses
@@ -2422,7 +2422,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           if (view === 'set') {
             if (!step || !setOnStep) return { body: null };
             return setViewRegion({
-              editor, project: saved.project, step, shown: setOnStep, marks: setMarks, sets,
+              editor, project: saved.project, step, steps: plan.steps, shown: setOnStep, marks: setMarks, sets,
               choose: (entry, member) => chooseSetEntry(setOnStep.set, entry, member),
               show: setShown.choose,
               goToUse: (use) => setWindowState((current) => showProjectWindowView(current, use.use === 'across_runs' ? 'runs' : 'task', slot)),
@@ -2483,7 +2483,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const unfed = unfedTasks(value);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
               const setUses = taskSetUses({
-                sets, editor, step, someRuns: !wholeTrialStep, open: (set) => setShown.open({ set }, slot),
+                sets, editor, step, open: (set) => setShown.open({ set }, slot),
                 setName: (key) => nameIn(variantNames(plans.names, value.run.variant).documents, key),
               });
               return {

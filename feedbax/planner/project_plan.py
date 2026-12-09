@@ -1004,6 +1004,14 @@ class ProjectPlan:
         """The Sets the step uses in trials in ``variant``, its base step's included."""
         return self.once(("set fields", variant, step), lambda: step_set_fields(self.variant_projects[variant].steps, step))
 
+    def run_set_fields(self, key: RunKey) -> Mapping[str, TrialSetField]:
+        """The Sets run ``key`` uses in trials: its step's with its sweep patches applied, or its step's when its
+        definition does not resolve."""
+        row = self.row(key)
+        if row is not None and row.set_fields is not None:
+            return row.set_fields
+        return self.set_fields(key.variant, key.step)
+
     def closure(self, at: tuple[str, str]) -> tuple[tuple[str, str], ...]:
         """``at`` and the steps it reads, each after the steps it reads: the steps compiling ``at`` compiles."""
         found: dict[tuple[str, str], None] = {}

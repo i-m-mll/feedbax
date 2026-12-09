@@ -6146,6 +6146,7 @@ export type StudioPlanStep = {
   "exceptions"?: Array<StudioProjectWindowMapException>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
+  "set_uses"?: Array<StudioSetUse>;
 };
 
 export type StudioPlanSubset = {
@@ -6414,6 +6415,7 @@ export type StudioProjectWindowMapStep = {
   "exceptions"?: Array<StudioProjectWindowMapException>;
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
+  "set_uses"?: Array<StudioSetUse>;
   "status_counts": Record<string, number>;
   "rule_metrics"?: Array<string>;
 };
@@ -6631,6 +6633,14 @@ export type StudioSetPlace = {
   "entry"?: string | null;
 };
 
+export type StudioSetUse = {
+  "set": string;
+  "axis": string;
+  "use": "across_runs" | "in_trials";
+  "sampling"?: "listed" | "weighted" | "cooccurring" | null;
+  "some_runs"?: boolean;
+};
+
 export type StudioSetVariable = {
   "key": string;
   "variable": StoredVariable;
@@ -6673,6 +6683,7 @@ export type StudioSetViewRequest = {
   "revision": string;
   "step": string;
   "set": string;
+  "run"?: StudioSavedTrainKey | null;
 };
 
 export type StudioSetsOffered = {
@@ -17384,6 +17395,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
+    "set_uses": z.array(StudioSetUseSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanStep>;
 
@@ -17716,6 +17728,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
+    "set_uses": z.array(StudioSetUseSchema).optional(),
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "rule_metrics": z.array(z.string()).optional(),
   }).strict()
@@ -17996,6 +18009,16 @@ export const StudioSetPlaceSchema: z.ZodType<StudioSetPlace> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<StudioSetPlace>;
 
+export const StudioSetUseSchema: z.ZodType<StudioSetUse> = z.lazy(() =>
+  z.object({
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "axis": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "use": z.union([z.literal("across_runs"), z.literal("in_trials")]),
+    "sampling": z.union([z.union([z.literal("listed"), z.literal("weighted"), z.literal("cooccurring")]), z.null()]).optional(),
+    "some_runs": z.boolean().optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioSetUse>;
+
 export const StudioSetVariableSchema: z.ZodType<StudioSetVariable> = z.lazy(() =>
   z.object({
     "key": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
@@ -18047,6 +18070,7 @@ export const StudioSetViewRequestSchema: z.ZodType<StudioSetViewRequest> = z.laz
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSetViewRequest>;
 

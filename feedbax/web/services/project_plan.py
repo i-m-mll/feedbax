@@ -63,6 +63,7 @@ from feedbax.contracts.jobs import (
     StudioPlanMapRow,
     StudioPlanRequest,
     StudioPlanStep,
+    StudioSetUse,
     StudioPlanStepAddress,
     StudioPlanCheckFailed,
     StudioPlanStepCheck,
@@ -840,6 +841,23 @@ def plan_map(
         document = project.documents.get(use.axis.set) if use is not None else None
         return document.label if document is not None else None
 
+    def set_uses(variant: str, step_id: str) -> Iterator[StudioSetUse]:
+        sweep = plan.steps[variant, step_id].sweep
+        if sweep is None and (project := plan.variant_projects.get(variant)) is not None:
+            sweep = project.steps[step_id].sweep
+        for axis, read in (sweep.axes.items() if sweep is not None else ()):
+            if isinstance(read, SetAxis):
+                yield StudioSetUse(set=read.set, axis=axis, use="across_runs")
+        uses = plan.set_fields(variant, step_id)
+        for axis, use in uses.items():
+            yield StudioSetUse(set=use.axis.set, axis=axis, use="in_trials", sampling=use.sampling.kind)
+        patched = {}
+        for axis, use in patched_set_fields(sweep):
+            if uses.get(axis) != use:
+                patched.setdefault((axis, use.axis.set), use.sampling.kind)
+        for (axis, name), sampling in patched.items():
+            yield StudioSetUse(set=name, axis=axis, use="in_trials", sampling=sampling, some_runs=True)
+
     def exceptions(variant: str, step_id: str) -> Iterator[StudioProjectWindowMapException]:
         at = variant, step_id
         step = plan.steps[at]
@@ -954,6 +972,7 @@ def plan_map(
                 document_uses=sorted(document_uses[variant, step_id]),
                 exceptions=list(exceptions(variant, step_id)),
                 axes=axes(variant, step_id),
+                set_uses=list(set_uses(variant, step_id)),
                 editors=step_editors(
                     project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
                     objective_required=any(
@@ -1082,7 +1101,7 @@ def row_problems(
             continue
         if steps is not None and (row.key.variant, row.key.step) not in steps:
             continue
-        fields = plan.set_fields(row.key.variant, row.key.step)
+        fields = plan.run_set_fields(row.key)
         documents = row.document_ids.get
 
         def document(slot: str, fields=fields, documents=documents) -> str | None:
@@ -2079,7 +2098,7 @@ class ProjectPlanService:
     ) -> StudioTrialReplayResponse:
         settled, result = self._evaluation_result(project_id, body)
         key = RunKey(body.key.variant, body.key.step, body.key.row)
-        choices = trial_set_choices(settled.plan.variant_projects[key.variant], key.step)
+        choices = trial_set_choices(settled.plan.variant_projects[key.variant], settled.plan.run_set_fields(key))
         try:
             return result.replay(
                 body.show, checkpoint=body.checkpoint, replicate=body.replicate,

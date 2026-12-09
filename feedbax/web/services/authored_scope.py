@@ -142,7 +142,7 @@ def prepared_reach(
         if row is None:
             return None
         definition = plan.selected_definitions.get(key)
-        fields = plan.set_fields(key.variant, key.step)
+        fields = plan.run_set_fields(key)
         content = (definition.payload, definition.input_documents, definition.task_additions) if definition else None
         # Removing or duplicating one value can renumber the display positions of unchanged values.
         coordinates = {

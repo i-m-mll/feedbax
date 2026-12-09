@@ -109,7 +109,7 @@ from feedbax.web.services.trial_fields import (
 )
 from feedbax.web.services.trial_scope import (
     authored_payload, base_value_edits, changed_from_base, content_edits, document_write, evaluation_document_write, lit_steps, preview_stored, scoped_file,
-    selected_runs, set_fields_file, set_readers, source_value_file, variant_view,
+    selected_runs, set_fields_file, set_readers, source_value_file, trial_uses_file, variant_view,
 )
 
 
@@ -940,7 +940,7 @@ def _evaluate_documents(plan, key, definition, bundle, *, first: bool, objective
     project = plan.variant_projects[key.variant]
     if (
         isinstance(stored_task, StoredTaskDocument) and isinstance(task, TaskDocument)
-        and (definition.task_additions or plan.set_fields(key.variant, key.step))
+        and (definition.task_additions or plan.run_set_fields(key))
     ):
         set_ids = {id for id, _ in _set_variables(project, key, plan.row(key))}
         additions = {
@@ -1179,7 +1179,7 @@ def _pairing(plan, key, bundle, *, definition=None, first: bool = True):
         objective = StoredObjectiveDocument.model_validate(entry.payload).lower()
     step = plan.steps[key.variant, key.step]
     upstream = evaluate_subject(definition) if step.kind == "evaluate" else None
-    uses_trial_sets = first and plan.set_fields(key.variant, key.step)
+    uses_trial_sets = first and plan.run_set_fields(key)
     if uses_trial_sets:
         if step.kind == "evaluate":
             documents, stored_task, task_origins = _authored_evaluate_documents(plan, key, definition, bundle, objective)
@@ -1353,7 +1353,7 @@ def read_run_trial_sample(
 def read_run_set_choices(folders: ProjectFolderService, project: str, revision: str, key: RunKey) -> list[SetChoice]:
     """Each entry a trial of the selected run can get of each Set its step uses in trials."""
     plan = folders.read_plan(project, revision=revision, source_runs=(key,), steps={(key.variant, key.step)}).plan
-    return trial_set_choices(plan.variant_projects[key.variant], key.step)
+    return trial_set_choices(plan.variant_projects[key.variant], plan.run_set_fields(key))
 
 
 def _set_variables(
@@ -1367,7 +1367,8 @@ def _set_variables(
     arms = [(axis, read.set, row.axis_keys[axis]) for axis, read in (sweep.axes.items() if sweep is not None else ())
             if isinstance(read, SetAxis) and axis in row.axis_keys]
     if include_placements:
-        arms.extend((axis, field.axis.set, None) for axis, field in step_set_fields(project.steps, key.step).items())
+        uses = row.set_fields if row.set_fields is not None else step_set_fields(project.steps, key.step)
+        arms.extend((axis, field.axis.set, None) for axis, field in uses.items())
     for axis, name, selected in arms:
         try:
             entries = read_set(project.documents.get, name).entries
@@ -1468,7 +1469,9 @@ def _set_condition_site(definition, projection):
 
 
 def _set_condition_edit(expression, path, body, folders, project, settled, key, bundle, definition, projection):
-    fields = step_set_fields(project.steps, key.step)
+    scope = body.scope or StudioTrialStepScope(kind="step")
+    whole = isinstance(scope, StudioTrialStepScope)
+    fields = step_set_fields(project.steps, key.step) if whole else settled.plan.run_set_fields(key)
     if (
         project.steps[key.step].kind not in {"train", "evaluate"} or len(path) != 3 or path[-1] != "condition"
         or path[1] not in fields
@@ -1492,11 +1495,15 @@ def _set_condition_edit(expression, path, body, folders, project, settled, key, 
         del stored["condition"]
     else:
         return StoredEdit([]), (), None
-    file = set_fields_file(project, key.step, fields | {path[1]: TrialSetField.model_validate(stored)})
-    selected = selected_runs(settled.plan, key, body.scope or StudioTrialStepScope(kind="step"))
+    uses = dict(fields) | {path[1]: TrialSetField.model_validate(stored)}
+    if whole:
+        candidate = ("whole_step", "Whole Step", key.step, StoredEdit([set_fields_file(project, key.step, uses)]))
+    else:
+        kind, label = ("sweep_value", "Sweep Value") if isinstance(scope, AxisValueRuns) else ("row_exception", "Selected Runs")
+        candidate = (kind, label, repr(scope), trial_uses_file(project, settled.plan, key, scope, uses))
+    selected = selected_runs(settled.plan, key, scope)
     return _validate_files(
-        body, project, settled, key, selected, folders, bundle,
-        [("whole_step", "Whole Step", key.step, StoredEdit([file]))], edited_rows=edited_authored_rows,
+        body, project, settled, key, selected, folders, bundle, [candidate], edited_rows=edited_authored_rows if whole else None,
     )
 
 
@@ -1946,7 +1953,7 @@ def _changed_runs(before, after, reached) -> frozenset[RunKey]:
     def placement(plan: ProjectPlan, row: PlannedRow):
         if (
             row.kind == "evaluate" and isinstance(row, PlannedRun) and row.key in authored
-            and plan.set_fields(row.key.variant, row.key.step)
+            and plan.run_set_fields(row.key)
         ):
             # The rollout parameters contain this row's placements. Its subject also changes when the producer is edited.
             spec = decode_request(plan.requests[row.request_id], plan.documents.__getitem__).spec
@@ -2393,7 +2400,7 @@ def trial_authoring(
             authored=projected.family_editor.fields.get(path),
             family=pointer(path[:3]) in projected.family_editor.families,
         ))
-    set_fields = trial_set_fields(plan.variant_projects[key.variant], key.step)
+    set_fields = trial_set_fields(plan.variant_projects[key.variant], plan.run_set_fields(key))
     if set_fields:
         site = _set_condition_site(definition, projected)
         fields.extend(

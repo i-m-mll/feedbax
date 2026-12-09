@@ -46,6 +46,8 @@ export interface SetAuthoringInputs {
   readonly confirmRemoval: ConfirmRunRemoval;
   /** Asks where an edit that reaches beyond the selection is written. */
   readonly ask: AskStore;
+  /** The step of the plan the window draws, whose selected runs an edit of its Sets in trials is made for. */
+  readonly planStep: (id: string) => PlanStepView | undefined;
 }
 
 /** The authored axis of a step's sweep, when the step authors it. */
@@ -59,15 +61,18 @@ function runKey(run: PlanRunView) {
   return { variant, step, row };
 }
 
-export function setAuthoring({ editor, project, applies, perform, state, select, confirmRemoval, ask }: SetAuthoringInputs) {
+export function setAuthoring({ editor, project, applies, perform, state, select, confirmRemoval, ask, planStep }: SetAuthoringInputs) {
   const refuseStep = (step: string) => (reason: string): Refusal => ({ kind: 'step', step, reason });
 
   /** Stores the edit `command` makes; one that removes runs first asks when some of them cost a confirmation. */
-  async function store(name: string, command: SetCommand, removes = false): Promise<StudioSetEdit | undefined> {
+  async function store(
+    name: string, command: SetCommand, removes = false, selection?: StudioSetEditRequest['selection'],
+  ): Promise<StudioSetEdit | undefined> {
     const { saved } = editor.getSnapshot();
     const from = document.activeElement;
     const edit = await sendWithStore(ask, () => editedElement(from, from), () => editor.flush(),
-      (store_choice) => prepareSetEdit(saved.project_id, { revision: saved.revision, command, store_choice }, editor.signal),
+      (store_choice) => prepareSetEdit(saved.project_id,
+        { revision: saved.revision, command, store_choice, ...selection && { selection } }, editor.signal),
       (answer) => answer.store_choices);
     if (!edit) return undefined;
     if (removes && !await confirmRemoval(filesRemoval(saved.project_id, edit.revision, edit.files, editor.signal))) return undefined;
@@ -75,6 +80,25 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     if (stored.status === 'refused') throw stored.error;
     await editor.flush();
     return edit;
+  }
+
+  /**
+   * The selected runs of `step` an edit of the Sets it uses in trials is made for: none when the step is selected whole
+   * or every run of it is, so that the edit is the step's; else the first run, the runs' rows, and the sweep values they
+   * are exactly the runs of.
+   */
+  function trialRuns(step: string): StudioSetEditRequest['selection'] {
+    const planned = planStep(step);
+    const { selection } = state();
+    if (!planned || !selection || selection.kind === 'steps') return undefined;
+    const runs = selectedRuns(planned, selection);
+    if (!runs.length || runs.length === planned.runs.length) return undefined;
+    const terms = selection.kind === 'values' && !selection.terms.some(({ valueIds }) => valueIds.includes(unvalued))
+      ? selection.terms : [];
+    return {
+      run: runKey(runs[0]), rows: runs.map((run) => runKey(run).row),
+      axes: Object.fromEntries(terms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
+    };
   }
 
   /**
@@ -153,20 +177,20 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     return (entry, side, weight) => editor.command(async (): Promise<WeightEdit> => {
       const stored = await store(studioAccessibleName('weight', axis), {
         kind: 'set_field_weight', step, axis, entry, weight, ...side ? { part: side } : {},
-      });
+      }, false, trialRuns(step));
       return { kind: stored ? 'stored' : 'kept' };
     }).catch((error: unknown) => ({ kind: 'refused', reason: shownError(error) }));
   }
 
   /** Stores the Service's edit `command` of a step's use of a Set in trials; resolves to a refusal's reason. */
-  function fieldEdit(name: string, command: SetCommand) {
+  function fieldEdit(name: string, command: SetCommand & { readonly step: string }) {
     return editor.command(async () => {
-      await store(name, command);
+      await store(name, command, false, trialRuns(command.step));
       return undefined;
     }).catch((error: unknown) => shownError(error));
   }
 
-  /** Sets the Sampling of the Set the step uses in trials at `axis`, for every run of the step. */
+  /** Sets the Sampling of the Set the step uses in trials at `axis`, for the selected runs. */
   function fieldSampling(step: string, axis: string): TaskSet['sample'] {
     if (!applies) return undefined;
     return (sampling: SetSampling) => fieldEdit(studioAccessibleName('set', studioName('sampling')),
@@ -178,22 +202,23 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     if (!applies) return undefined;
     return (axis: string, label: string) => {
       void perform(async () => {
-        await store(studioAccessibleName('remove', label), { kind: 'remove_set_field', step, axis });
+        await store(studioAccessibleName('remove', label), { kind: 'remove_set_field', step, axis }, false, trialRuns(step));
       }, refuseStep(step));
     };
   }
 
-  /** Uses `set` in the step's trials. */
+  /** Uses `set` in the trials of the selected runs of the step. */
   function useInTrials(step: string, set: string) {
     void perform(async () => {
-      await store(studioAccessibleName('toField', labelOf(project.documents, set)), { kind: 'apply_set', step, set, use: 'in_trials' });
+      await store(studioAccessibleName('toField', labelOf(project.documents, set)), { kind: 'apply_set', step, set, use: 'in_trials' },
+        false, trialRuns(step));
     }, refuseStep(step));
   }
 
   /** Makes an empty Set, uses it in the step's trials, and hands its document to `made`. */
   function newTrialSet(step: string, made: (set: string) => void) {
     void perform(async () => {
-      const edit = await store(studioName('newSet'), { kind: 'new_set', step, use: 'in_trials' });
+      const edit = await store(studioName('newSet'), { kind: 'new_set', step, use: 'in_trials' }, false, trialRuns(step));
       const created = edit?.created?.[0]?.id;
       if (created) made(created);
     }, refuseStep(step));
@@ -312,8 +337,9 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
    */
   function editSet(name: string, command: SetCommand): Promise<SetEdited> {
     if (!applies) return Promise.resolve({ kind: 'kept' });
+    const inTrials = command.kind === 'apply_set' && command.use === 'in_trials';
     return editor.command(async (): Promise<SetEdited> => {
-      const edit = await store(name, command);
+      const edit = await store(name, command, false, inTrials ? trialRuns(command.step) : undefined);
       return edit ? { kind: 'stored', edit } : { kind: 'kept' };
     }).catch((error: unknown): SetEdited => ({ kind: 'refused', reason: shownError(error) }));
   }
@@ -358,7 +384,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
 
   return {
     duplicateRun, axisCommands, toSweep, fieldWeight, fieldSampling, removeField, useInTrials, newTrialSet, entryTask, selectedEntry,
-    removeValue, axisPicker, useSet, applySet, combination, editSet, newSet, applies,
+    removeValue, axisPicker, useSet, applySet, combination, editSet, newSet, applies, trialRuns,
   };
 }
 

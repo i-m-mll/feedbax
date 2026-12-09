@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectStep, selectSweepGroup, emptyPipelineSelection } from '@/features/pipeline/selection';
-import { entryValues, runRows } from './setUses';
+import { entryValues, runRows } from './setReads';
 
 /** A bank with a plain entry whose key starts with a family's, and two families, one keyed inside the other. */
 const entries = { nominal: {}, kick: { over: {} }, 'kick-x': {}, 'kick-y': { over: {} } };
