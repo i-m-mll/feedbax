@@ -1,5 +1,7 @@
 """Validate portable checkpoint inputs for accepted Evaluate successes."""
 
+from collections.abc import Callable
+
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTree, ContentTreeFile, ContentTreeRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import DatasetDescriptor
@@ -37,10 +39,13 @@ from feedbax.persistence.train_metrics import passes_final_metric_condition
 
 def read_terminal_train_subject(
     store: ImmutableArtifactBlobProvider, pin: TerminalTrainSubject, request_id: RequestId | None = None,
+    *, read: Callable[[ContentObjectRef], bytes] | None = None,
 ) -> tuple[Success, DocumentTrainingRequestSpec]:
-    """Authenticate the exact terminal model and its authored Train documents."""
-    success = read_success_object(pin.receipt, store.get_object)
-    decoded = read_effective_request(success, store.get_object)
+    """Authenticate the exact terminal model and its authored Train documents. ``read`` reads the receipt and its
+    request, for a caller that shares those reads."""
+    read = read or store.get_object
+    success = read_success_object(pin.receipt, read)
+    decoded = read_effective_request(success, read)
     request_id = request_id or decoded.id
     checkpoint = success.continuation
     if (
@@ -194,9 +199,11 @@ def read_evaluation_product_model(
 
 def evaluation_subject_objects(
     store: ImmutableArtifactBlobProvider, request: DecodedRequest, member: InputMember, bound: BoundMember,
-    *, visitors: ClosureVisitors | None = None,
+    *, visitors: ClosureVisitors | None = None, read: Callable[[ContentObjectRef], bytes] | None = None,
 ) -> tuple[ContentObjectRef, ...]:
-    """Verify a frozen Evaluate projection without selecting a current Train result."""
+    """Verify a frozen Evaluate projection without selecting a current Train result. ``read`` reads receipts and
+    requests, for a caller that shares those reads."""
+    read = read or store.get_object
     source, reference = bound.evaluation_subject, member.reference
     if (
         source is None or bound.key != member.key
@@ -254,7 +261,7 @@ def evaluation_subject_objects(
         metric_source = source.terminal_receipt if source.terminal_checkpoint is not None else source.metric_producer
         if metric_source is None:
             raise ValueError("Conditional Evaluate has no final Train result evidence")
-        metric_producer = read_success_object(metric_source, store.get_object)
+        metric_producer = read_success_object(metric_source, read)
         if metric_producer.request != source.producer or not passes_final_metric_condition(store, metric_producer, reference):
             raise ValueError("Evaluate subject's final metrics do not meet the rule")
         objects.extend((metric_source, *success_content_objects(store, metric_producer.products["metrics"][0], visitors=visitors)))
@@ -263,7 +270,7 @@ def evaluation_subject_objects(
     if visitors is not None:
         for ref in objects:
             visitors.object(ref)
-    producer = read_success_request(source.producer, store.get_object)
+    producer = read_success_request(source.producer, read)
     if not isinstance(producer.spec, DocumentTrainingRequestSpec):
         raise ValueError("Evaluate subject does not name a Train request")
     value = EvaluationSubjectValue.model_validate(bound.descriptor)
@@ -318,10 +325,10 @@ def evaluation_subject_objects(
             or source.checkpoints or source.ranked_candidates or resolved is None
         ):
             raise ValueError("Malformed terminal Train subject evidence")
-        success = read_success_object(source.terminal_receipt, store.get_object)
+        success = read_success_object(source.terminal_receipt, read)
         product = select_success_product(reference, success)
         pin = TerminalTrainSubject(receipt=source.terminal_receipt, model=product)
-        success, _ = read_terminal_train_subject(store, pin, reference.request_id)
+        success, _ = read_terminal_train_subject(store, pin, reference.request_id, read=read)
         occurrence = success.continuation
         (item,) = resolved.members
         if (

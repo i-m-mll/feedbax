@@ -10,6 +10,7 @@ import stat
 
 from feedbax.contracts.artifact_custody import (
     CONTENT_MANIFEST_REF_SCHEMA_ID,
+    ContentRetentionIndex,
     ContentManifestRef,
     ContentObjectRef,
     ContentRetentionTarget,
@@ -197,6 +198,71 @@ def _files(directory: Path) -> Iterator[Path]:
             yield path
 
 
+def ref_files(store: ImmutableArtifactBlobProvider) -> Iterator[tuple[str, Path]]:
+    """Every ref of the Store, by name."""
+    root = store.root / "refs"
+    for path in _files(root):
+        yield path.relative_to(root).as_posix(), path
+
+
+def read_ref_file(store: ImmutableArtifactBlobProvider, name: str, path: Path) -> tuple[bytes, dict]:
+    if path != store._ref_path(name) or (record := _read_store_document(path)) is None:
+        raise ContentRetentionError("ref changed while being read")
+    return record
+
+
+def ref_root(
+    store: ImmutableArtifactBlobProvider,
+    closures: ReceiptClosure,
+    name: str,
+    value: dict,
+    *,
+    retention_gaps: list[str],
+    visitors: ClosureVisitors | None = None,
+) -> RootObservation:
+    """The root one ref other than the proof index names; raises when it cannot be walked."""
+    if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
+        closure = closures.walk(read_store_closure_ref(value))
+        return RootObservation(f"ref:{name}", tuple(object_target(item) for item in closure))
+    if name == "plan" or name.startswith("runs/"):
+        retention_gaps.append(f"ref {name}: plan or result root contract is unavailable")
+    if value.keys() == {"content", "descriptor_sha256"}:
+        dataset = DatasetProductRef.model_validate(value)
+        if visitors is not None:
+            visitors.array(dataset.object_ref, dataset.descriptor_sha256)
+        return RootObservation(f"ref:{name}", (object_target(dataset.object_ref),))
+    if value.keys() == {"descriptor"}:
+        target = ContentRetentionTarget(ref_kind="tree", tree=ContentTreeRef.model_validate(value))
+    elif value.get("schema_id") == CONTENT_MANIFEST_REF_SCHEMA_ID:
+        target = ContentRetentionTarget(ref_kind="manifest", manifest=ContentManifestRef.model_validate(value))
+        retention_gaps.append(f"ref {name}: typed receipt closure and supersession are unavailable")
+    else:
+        raise ContentRetentionError("no known typed root contract")
+    return RootObservation(f"ref:{name}", (target,))
+
+
+def manifest_ref_files(store: ImmutableArtifactBlobProvider) -> Iterator[Path]:
+    """Every manifest ref of the Store."""
+    yield from _files(store.root / "references" / "manifests" / "sha256")
+
+
+def read_manifest_ref(store: ImmutableArtifactBlobProvider, path: Path) -> tuple[bytes, ContentManifestRef]:
+    if path != store._manifest_reference_path(path.name) or len(path.name) != 64:
+        raise ContentRetentionError("unexpected manifest ref path")
+    raw = store._read_manifest_reference(path.name, required=True)
+    assert raw is not None
+    ref = ContentManifestRef.model_validate(strict_json_loads(raw))
+    if _manifest_reference_key(ref.kind, ref.id) != path.name:
+        raise ContentRetentionError("manifest ref does not match its canonical identity")
+    return raw, ref
+
+
+def manifest_root(ref: ContentManifestRef) -> RootObservation:
+    return RootObservation(
+        f"manifest:{ref.kind}/{ref.id}", (ContentRetentionTarget(ref_kind="manifest", manifest=ref),),
+    )
+
+
 def _store_refs(
     store: ImmutableArtifactBlobProvider,
     gaps: list[str],
@@ -205,57 +271,52 @@ def _store_refs(
     include_history: bool = False,
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
-    root = store.root / "refs"
     closures = ReceiptClosure(store, visitors=visitors)
-    for path in _files(root):
-        name = path.relative_to(root).as_posix()
+    for name, path in ref_files(store):
         try:
-            if path != store._ref_path(name) or (record := _read_store_document(path)) is None:
-                raise ContentRetentionError("ref changed while being read")
-            value = record[1]
+            value = read_ref_file(store, name, path)[1]
             if name == INDEX_REF:
                 yield from _success_roots(closures, value, gaps, include_history=include_history)
                 continue
-            if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
-                closure = closures.walk(read_store_closure_ref(value))
-                yield RootObservation(f"ref:{name}", tuple(object_target(item) for item in closure))
-                continue
-            if name == "plan" or name.startswith("runs/"):
-                retention_gaps.append(f"ref {name}: plan or result root contract is unavailable")
-            if value.keys() == {"content", "descriptor_sha256"}:
-                dataset = DatasetProductRef.model_validate(value)
-                if visitors is not None:
-                    visitors.array(dataset.object_ref, dataset.descriptor_sha256)
-                yield RootObservation(f"ref:{name}", (object_target(dataset.object_ref),))
-                continue
-            if value.keys() == {"descriptor"}:
-                target = ContentRetentionTarget(ref_kind="tree", tree=ContentTreeRef.model_validate(value))
-            elif value.get("schema_id") == CONTENT_MANIFEST_REF_SCHEMA_ID:
-                target = ContentRetentionTarget(ref_kind="manifest", manifest=ContentManifestRef.model_validate(value))
-                retention_gaps.append(f"ref {name}: typed receipt closure and supersession are unavailable")
-            else:
-                raise ContentRetentionError("no known typed root contract")
-            yield RootObservation(f"ref:{name}", (target,))
+            yield ref_root(store, closures, name, value, retention_gaps=retention_gaps, visitors=visitors)
         except (ValueError, OSError) as error:
             gaps.append(f"ref {name}: {error}")
 
-    manifest_root = store.root / "references" / "manifests" / "sha256"
-    for path in _files(manifest_root):
+    for path in manifest_ref_files(store):
         name = path.relative_to(store.root).as_posix()
         try:
-            if path != store._manifest_reference_path(path.name) or len(path.name) != 64:
-                raise ContentRetentionError("unexpected manifest ref path")
-            raw = store._read_manifest_reference(path.name, required=True)
-            ref = ContentManifestRef.model_validate(strict_json_loads(raw))
-            if _manifest_reference_key(ref.kind, ref.id) != path.name:
-                raise ContentRetentionError("manifest ref does not match its canonical identity")
-            yield RootObservation(
-                f"manifest:{ref.kind}/{ref.id}",
-                (ContentRetentionTarget(ref_kind="manifest", manifest=ref),),
-            )
+            ref = read_manifest_ref(store, path)[1]
+            yield manifest_root(ref)
             retention_gaps.append(f"manifest {ref.kind}/{ref.id}: legacy receipt closure is unavailable")
         except (ValueError, OSError) as error:
             gaps.append(f"{name}: {error}")
+
+
+def retention_roots(
+    index: ContentRetentionIndex,
+    now: datetime,
+    gaps: list[str],
+    *,
+    retention_gaps: list[str],
+) -> Iterator[tuple[str, RootObservation]]:
+    """The records of a retention index that protect objects, each with its record id."""
+    if index.pending_gc is not None:
+        gaps.append("legacy Store collection has a pending generation")
+    for record in index.roots:
+        if not record.released:
+            if record.nonterminal or record.restartable or record.root_kind == "migration":
+                retention_gaps.append(f"legacy root {record.root_id} is still open")
+            yield record.root_id, RootObservation(f"legacy-root:{record.root_id}", record.targets)
+    for record in index.holds:
+        if not record.released:
+            yield record.hold_id, RootObservation(f"legacy-hold:{record.hold_id}", record.targets)
+    for record in index.leases:
+        if not record.released and (
+            record.expiry_disposition != "release" or record.expires_at > now
+        ):
+            if record.expires_at <= now:
+                retention_gaps.append(f"legacy lease {record.lease_id} expired without release")
+            yield record.lease_id, RootObservation(f"legacy-lease:{record.lease_id}", record.targets)
 
 
 def _legacy_roots(
@@ -265,24 +326,8 @@ def _legacy_roots(
     *,
     retention_gaps: list[str],
 ) -> Iterator[RootObservation]:
-    index = _read_index(store)
-    if index.pending_gc is not None:
-        gaps.append("legacy Store collection has a pending generation")
-    for record in index.roots:
-        if not record.released:
-            if record.nonterminal or record.restartable or record.root_kind == "migration":
-                retention_gaps.append(f"legacy root {record.root_id} is still open")
-            yield RootObservation(f"legacy-root:{record.root_id}", record.targets)
-    for record in index.holds:
-        if not record.released:
-            yield RootObservation(f"legacy-hold:{record.hold_id}", record.targets)
-    for record in index.leases:
-        if not record.released and (
-            record.expiry_disposition != "release" or record.expires_at > now
-        ):
-            if record.expires_at <= now:
-                retention_gaps.append(f"legacy lease {record.lease_id} expired without release")
-            yield RootObservation(f"legacy-lease:{record.lease_id}", record.targets)
+    for _, root in retention_roots(_read_index(store), now, gaps, retention_gaps=retention_gaps):
+        yield root
 
 
 def store_roots(

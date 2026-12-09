@@ -282,7 +282,7 @@ class CompileCode:
 
         with self._lock:
             if self._sources is None:
-                self._sources = _source_digest(source_catalog(None))
+                self._sources = source_digest(source_catalog(None))
         environment = EnvironmentSnapshot(installed_versions(), _lock_digest(project))
         return sha256(repr((
             self._sources, sorted(environment.versions.items()), environment.lock_sha256, sys.version,
@@ -290,7 +290,7 @@ class CompileCode:
         )).encode()).hexdigest()
 
 
-def _source_digest(catalog: SourceCatalog) -> str:
+def source_digest(catalog: SourceCatalog) -> str:
     """The digest of every file under the catalog's roots but bytecode."""
     hasher = sha256()
     for scope, root in sorted(catalog.roots.items()):

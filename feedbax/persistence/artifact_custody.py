@@ -881,7 +881,8 @@ class ImmutableArtifactBlobProvider:
         """Atomically change a ref if its canonical value matches.
 
         None denotes absence or deletion. False means a stale expectation.
-        Callers own the schema and object liveness of their ref values.
+        Callers own the schema of their ref values. A Store closure ref is written only while every object it names
+        is present, checked in the same lock hold, so that no ref names an object a retirement removed.
         """
         path = self._ref_path(name)
         previous = _encode_store_document(expected) if expected is not None else None
@@ -893,6 +894,8 @@ class ImmutableArtifactBlobProvider:
                 return False
             if current == new:
                 return True
+            if replacement is not None:
+                self._require_named_objects(replacement)
             self._ensure_store_id_locked()
             if new is None:
                 path.unlink()
@@ -902,6 +905,28 @@ class ImmutableArtifactBlobProvider:
                     self.root, path, new, error_factory=ArtifactBlobContainmentError
                 )
         return True
+
+    def _require_named_objects(self, value: dict[str, JsonValue]) -> None:
+        from feedbax.contracts.code_validity import CheckpointEvidenceRoot
+        from feedbax.contracts.store_closure import STORE_CLOSURE_REF_SCHEMA, ReceiptRoot, StoreClosureRef
+
+        if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
+            return
+        for root in StoreClosureRef.model_validate(value).roots:
+            if isinstance(root, ReceiptRoot):
+                ref = root.receipt
+            elif isinstance(root, CheckpointEvidenceRoot):
+                ref = root.evidence
+            elif isinstance(root, ContentTreeRef):
+                ref = root.descriptor
+            else:
+                ref = root
+            try:
+                size = self.object_path(ref).lstat().st_size
+            except FileNotFoundError:
+                size = None
+            if size != ref.size_bytes:
+                raise ArtifactBlobIntegrityError(f"a Store ref names an absent object: {ref.object_id}")
 
     def register_root(self, root: ContentRootRecord) -> ContentRootRecord:
         """Register one explicit canonical retention root."""

@@ -50,6 +50,7 @@ from feedbax.persistence.canonical_evaluate import (
 )
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
+from feedbax.persistence.retirement import retired_attempts
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 from feedbax.persistence.project_subject import imported_model_reader
 from feedbax.persistence.train_metrics import read_metric_prefix
@@ -79,7 +80,7 @@ def _observed(name: str, *objects: ContentObjectRef) -> RootObservation:
     return RootObservation(name, tuple(object_target(ref) for ref in objects))
 
 
-def _authored_roots(text: TextProject, gaps: list[str]) -> list[RootObservation]:
+def _authored_roots(text: TextProject, errors: list[str], gaps: list[str]) -> list[RootObservation]:
     roots = []
     graph_schemas = {GRAPH_SPEC_SCHEMA_ID: GraphSpec, ACAUSAL_GRAPH_SCHEMA_ID: AcausalGraphSpec}
     for name, document in text.project.documents.items():
@@ -92,7 +93,7 @@ def _authored_roots(text: TextProject, gaps: list[str]) -> list[RootObservation]
             continue
         composed = compose_document(text.project.documents.get, name)
         if isinstance(composed, ProjectDiagnostic):
-            gaps.append(f"document {name}: {composed.detail}")
+            errors.append(f"document {name}: {composed.detail}")
             continue
         try:
             if loaded:
@@ -106,7 +107,7 @@ def _authored_roots(text: TextProject, gaps: list[str]) -> list[RootObservation]
                 ref for _, ref in model_asset_refs(model.model_validate(composed.payload))
             )
         except ValueError as error:
-            gaps.append(f"document {name}: {error}")
+            errors.append(f"document {name}: {error}")
         else:
             if assets:
                 roots.append(_observed(f"document:{name}", *assets))
@@ -305,43 +306,56 @@ def _job_roots(
     return _observed(name, *refs) if refs else None, list(checkpoints.values())
 
 
-def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRetention:
-    """Read scoped Host evidence, then measure the Store under its existing lock."""
-    now = datetime.now(UTC)
-    days = superseded_days(
-        text.configuration.settings.get("keep_superseded", DEFAULT_SUPERSEDED_DAYS)
+@dataclass(frozen=True)
+class ProjectObservations:
+    """The roots a saved project and its Host name in a Store, read without the Store lock.
+
+    ``errors`` name roots that exist and could not be walked; ``gaps`` name evidence that is incomplete."""
+
+    roots: tuple[RootObservation, ...]
+    errors: tuple[str, ...]
+    gaps: tuple[str, ...]
+    snapshot: JobsSnapshot | None
+    checkpoint_files: Size
+    checkpoints: tuple[CheckpointSize, ...]
+
+
+def _snapshot(host: HostClient, project: str, key: str, store_id: str | None) -> JobsSnapshot:
+    return host.jobs_snapshot(
+        project=project,
+        start_host=False,
+        include_launch=True,
+        record_keys=(key,),
+        **({"live_store_id": store_id} if store_id is not None else {}),
     )
+
+
+def project_observations(
+    text: TextProject, host: HostClient, *, retired: frozenset[str] = frozenset(),
+) -> ProjectObservations:
+    """Read the project's authored roots and its Host's job roots, skipping the jobs of ``retired`` attempts."""
     store = ImmutableArtifactBlobProvider(text.store_path)
     project = text.root.name
     key = plan_ref_key(project, str(store.root))
+    errors: list[str] = []
     gaps: list[str] = []
-    roots = _authored_roots(text, gaps)
+    roots = _authored_roots(text, errors, gaps)
     summaries = {}
     checkpoint_files = {}
-    cursor = None
-
-    def read_snapshot() -> JobsSnapshot:
-        return host.jobs_snapshot(
-            project=project,
-            start_host=False,
-            include_launch=True,
-            record_keys=(key,),
-        )
-
     snapshot = None
     try:
-        snapshot = read_snapshot()
+        snapshot = _snapshot(host, project, key, store.read_store_id())
     except HostError as error:
-        gaps.append(f"Host job and admitted Plan roots unavailable: {error}")
+        errors.append(f"Host job and admitted Plan roots unavailable: {error}")
     else:
-        cursor = snapshot["cursor"]
         jobs = {
             job["id"]: job
             for job in snapshot["jobs"]
             if job["project"] == project and job["data"].get("manifest_root") == str(store.root)
+            and job["id"] not in retired
         }
         for job in snapshot["jobs"]:
-            if job["id"] not in jobs and job.get("launch", {}).get("payload", {}).get(
+            if job["id"] not in jobs and job["id"] not in retired and job.get("launch", {}).get("payload", {}).get(
                 "manifest_root"
             ) == str(store.root):
                 gaps.append(f"job:{job['id']}: Store scope lacks a supported Host authority")
@@ -350,7 +364,7 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
             try:
                 roots.append(_train_plan_root(store, record, jobs, gaps))
             except (ValueError, TypeError, KeyError, OSError) as error:
-                gaps.append(f"admitted Train Plan roots unavailable: {error}")
+                errors.append(f"admitted Train Plan roots unavailable: {error}")
         elif any(job["request"].startswith("train:") for job in jobs.values()):
             gaps.append("admitted Train Plan root is unavailable")
         successes = set()
@@ -377,7 +391,7 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
             try:
                 observation, checkpoints = _job_roots(store.root, job, gaps)
             except (ValueError, TypeError, KeyError, OSError) as error:
-                gaps.append(f"job:{job['id']}: {error}")
+                errors.append(f"job:{job['id']}: {error}")
                 continue
             if observation is not None:
                 roots.append(observation)
@@ -390,16 +404,33 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
                     sum(files.values()),
                 )
                 checkpoint_files.update(files)
+    return ProjectObservations(
+        tuple(roots), tuple(errors), tuple(gaps), snapshot,
+        Size(len(checkpoint_files), sum(checkpoint_files.values())),
+        tuple(summary for _, summary in sorted(summaries.items())),
+    )
+
+
+def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRetention:
+    """Read scoped Host evidence, then measure the Store under its existing lock."""
+    now = datetime.now(UTC)
+    days = superseded_days(
+        text.configuration.settings.get("keep_superseded", DEFAULT_SUPERSEDED_DAYS)
+    )
+    store = ImmutableArtifactBlobProvider(text.store_path)
+    project = text.root.name
+    key = plan_ref_key(project, str(store.root))
+    observed = project_observations(text, host, retired=retired_attempts(store))
     objects = measure_store(
         store,
         now=now,
         keep_superseded_days=days,
-        observations=tuple(roots),
-        gaps=tuple(gaps),
+        observations=observed.roots,
+        gaps=(*observed.errors, *observed.gaps),
     )
     if objects.eligible is not None and objects.eligible.objects:
         try:
-            stable = snapshot == read_snapshot()
+            stable = observed.snapshot == _snapshot(host, project, key, store.read_store_id())
         except HostError:
             stable = False
         if not stable:
@@ -415,8 +446,8 @@ def inspect_project_retention(text: TextProject, host: HostClient) -> ProjectRet
         project,
         text.revision,
         str(store.root),
-        cursor,
+        observed.snapshot["cursor"] if observed.snapshot is not None else None,
         objects,
-        Size(len(checkpoint_files), sum(checkpoint_files.values())),
-        tuple(summary for _, summary in sorted(summaries.items())),
+        observed.checkpoint_files,
+        observed.checkpoints,
     )

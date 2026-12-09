@@ -68,6 +68,14 @@ class ReceiptClosure:
         self._requests: dict[str, DecodedRequest] = {}
         self._owned: dict[str, tuple[ContentObjectRef, ...]] = {}
         self._ancestries: dict[str, _Ancestry] = {}
+        self._documents: dict[str, bytes] = {}
+
+    def read(self, ref: ContentObjectRef) -> bytes:
+        """The bytes of a receipt, request or document, read once per closure."""
+        raw = self._documents.get(ref.sha256)
+        if raw is None:
+            raw = self._documents[ref.sha256] = self.store.get_object(ref)
+        return raw
 
     def committed(self, index: SuccessIndex) -> "ReceiptClosure":
         """A closure in the same snapshot that reads only receipts ``index`` commits, sharing what this one has
@@ -76,12 +84,13 @@ class ReceiptClosure:
         closure._requests = self._requests
         closure._owned = self._owned
         closure._ancestries = self._ancestries
+        closure._documents = self._documents
         return closure
 
     def receipt_at(self, ref: ContentObjectRef) -> Success:
         cached = self._receipts.get(ref.sha256)
         if cached is None:
-            read = self.store.get_object
+            read = self.read
             receipt = (
                 read_success_object(ref, read)
                 if self.index is None
@@ -103,7 +112,7 @@ class ReceiptClosure:
 
     def _request_at(self, ref: ContentObjectRef, receipt: Success) -> DecodedRequest:
         if ref.sha256 not in self._requests:
-            self._requests[ref.sha256] = read_effective_request(receipt, self.store.get_object)
+            self._requests[ref.sha256] = read_effective_request(receipt, self.read)
         return self._requests[ref.sha256]
 
     def owned_objects(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
@@ -260,7 +269,7 @@ class ReceiptClosure:
                     derive = checkpoint_model_objects if bound.checkpoint_model is not None else checkpoint_series_objects
                     needed.extend(derive(self.store, member, bound, visitors=visitors))
                 elif bound.evaluation_subject is not None:
-                    needed.extend(evaluation_subject_objects(self.store, decoded, member, bound, visitors=visitors))
+                    needed.extend(evaluation_subject_objects(self.store, decoded, member, bound, visitors=visitors, read=self.read))
                 elif isinstance(reference, ProductRef):
                     assert bound.selection is not None
                     inputs.append((ReceiptRoot(receipt=bound.selection.receipt, product=reference), (decoded, bound)))
