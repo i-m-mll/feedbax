@@ -127,6 +127,8 @@ export interface PlanStepView {
   readonly statusCounts?: Readonly<Partial<Record<StudioResultState, number>>>;
   /** How a run rule reading the step writes each of its axes' values, by axis and value id. */
   readonly ruleAxes?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Whether the step has an optional axis: runs beside its own, which a step based on it takes only when it asks. */
+  readonly optionalRuns?: true;
   /** Why the last gesture on the step was refused; its problem mark carries it. */
   readonly refusal?: string;
   /** A step being added: drawn from the gesture until the plan that has it is read, and taking no gestures. */

@@ -4987,6 +4987,7 @@ export type StepBase = {
   "step": string;
   "row"?: string | null;
   "where"?: BaseRuns | null;
+  "optional"?: boolean;
   "unresolved"?: true | null;
 };
 
@@ -6289,6 +6290,7 @@ export type StudioProjectWindowMapAxis = {
   "name": string;
   "values": Array<StudioProjectWindowMapAxisValue>;
   "kind"?: "sweep" | "set" | "copies" | null;
+  "optional"?: boolean;
 };
 
 export type StudioProjectWindowMapAxisValue = {
@@ -15828,6 +15830,7 @@ export const StepBaseSchema: z.ZodType<StepBase> = z.lazy(() =>
     "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "row": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
     "where": z.union([BaseRunsSchema, z.null()]).optional(),
+    "optional": z.boolean().optional(),
     "unresolved": z.union([z.literal(true), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StepBase>;
@@ -17572,6 +17575,7 @@ export const StudioProjectWindowMapAxisSchema: z.ZodType<StudioProjectWindowMapA
     "name": z.string(),
     "values": z.array(StudioProjectWindowMapAxisValueSchema),
     "kind": z.union([z.union([z.literal("sweep"), z.literal("set"), z.literal("copies")]), z.null()]).optional(),
+    "optional": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapAxis>;
 

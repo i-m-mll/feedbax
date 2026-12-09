@@ -1498,6 +1498,7 @@
   "feedbax.contracts.project.StepBase": {
     "row": null,
     "where": null,
+    "optional": false,
     "unresolved": null
   },
   "feedbax.contracts.project.StepNote": {

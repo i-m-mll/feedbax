@@ -1756,6 +1756,22 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, refuseField('baseRuns'));
   }
 
+  /** Writes whether step `id` also takes the optional runs of its base step, such as its copies of a run. */
+  function setBaseOptional(id: string, optional: boolean) {
+    const base = saved.project.steps?.[id]?.base;
+    if (!applies || saved.project.sweep || !base || !('step' in base) || base.row != null || (base.optional ?? false) === optional) return;
+    const files = [{ address: { kind: 'step' as const, id }, patches: [optional
+      ? { op: 'add' as const, path: '/base/optional', value: true }
+      : { op: 'remove' as const, path: '/base/optional' }] }];
+    void perform(async (current) => {
+      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
+      editor.editFiles(studioName(optional ? 'setBaseOptional' : 'excludeOptionalRuns'), files, {
+        reviewedRevision: current.revision, dependencies: [{ kind: 'step', id: base.step }],
+      });
+      await editor.flush();
+    }, refuseStep(id));
+  }
+
   function freezeEvaluationSubset(inputId: string, source: string, attempts: string[], index: number) {
     if (!step || !variant || !applies) return;
     void perform(async (current) => {
@@ -2076,6 +2092,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return (authoredStep?.kind === 'train' || authoredStep?.kind === 'evaluate') && base && 'step' in base &&
       !base.unresolved && base.row == null ? base.step : undefined;
   };
+  /** Include or Exclude Optional Runs on step `id`, when the step it is based on has optional runs. */
+  const baseOptionalCommand = (id: string, subject: string) => {
+    const baseStep = basedOnRuns(id);
+    if (baseStep === undefined || !plan.steps.find(({ id: shownId }) => shownId === baseStep)?.optionalRuns) return undefined;
+    const base = saved.project.steps?.[id]?.base;
+    const optional = !!base && 'step' in base && base.optional === true;
+    return bindStudioCommand('setBaseOptional', () => setBaseOptional(id, !optional), {
+      name: optional ? 'excludeOptionalRuns' : 'setBaseOptional', subject, instance: id,
+      enabled: applies && !saved.project.sweep,
+    });
+  };
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -2089,6 +2116,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
       setFieldFocus({ key: crypto.randomUUID(), step: target.id, target: 'baseRuns' });
     }, { subject: target.label, instance: target.id, enabled: applies && !saved.project.sweep })] : [],
+    ...[baseOptionalCommand(target.id, target.label)].filter((command) => command !== undefined),
     ...mergeCommand(target),
     ...stepGroupCommands(groupEditing, groupedWith(target)),
     ...mapIsolation.commands(target),
@@ -2561,12 +2589,19 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             const baseStep = basedOnRuns(step.id);
             const baseView = baseStep !== undefined ? plan.steps.find(({ id }) => id === baseStep) : undefined;
             const baseRule = authored?.base && 'step' in authored.base ? authored.base.where?.rule ?? '' : '';
+            const baseOptional = baseOptionalCommand(step.id, step.label);
             const baseRuns = baseStep !== undefined && shown && variant && <div data-field="baseRuns" className="contents">
               <SelectionRule scope={{ project: saved.project_id, revision: shown.revision, variant }}
-                source={{ ...step, ruleAxes: { ...step.ruleAxes, ...baseView?.ruleAxes } }} terms={{ rule: baseRule }}
-                ranked={false} base label={studioName('baseRuns')}
-                actions={baseView && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
-                  onClick={() => selection.select(selectStep(state, baseView.id))}>{baseView.label}</Button>}
+                source={{ ...step, ruleAxes: { ...step.ruleAxes, ...baseView?.ruleAxes && Object.fromEntries(
+                  Object.entries(baseView.ruleAxes).filter(([axis]) => step.ruleAxes?.[axis] !== undefined)) } }}
+                terms={{ rule: baseRule }} ranked={false} base label={studioName('baseRuns')}
+                actions={<>
+                  {baseView && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
+                    onClick={() => selection.select(selectStep(state, baseView.id))}>{baseView.label}</Button>}
+                  {baseOptional && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
+                    {...commandAttributes(baseOptional)} disabled={!baseOptional.enabled} onClick={baseOptional.run}>
+                    <StudioName id={baseOptional.name} /></Button>}
+                </>}
                 problem={refusedAt('baseRuns') !== undefined ? { reason: refusedAt('baseRuns')! }
                   : baseRuleProblem(shown.window_map?.problems ?? [], step.id, variant)}
                 disabled={!applies || !!saved.project.sweep}

@@ -69,6 +69,8 @@ from feedbax.contracts.project_sources import (
 from feedbax.contracts.project_sweep import (
     BaseRule,
     CHECKPOINT_RULE_TARGET,
+    NamedAxis,
+    SetAxis,
     checkpoint_rule_write,
     ExpandedRow,
     ListedAxis,
@@ -997,6 +999,24 @@ class _StepState:
     root_pointer: tuple[str, ...] = ()
 
 
+def _base_entry(name: str, base: StepBase, own: Sweep | None, parent: Sweep | None) -> BaseRule | None:
+    """What step ``name`` does to the runs it inherits from its base, or None when it takes them all.
+
+    It does not take the optional axes of its base unless its base says ``optional``; an optional axis it authors,
+    even one that redefines the base's by name, is its own.
+    """
+    untaken = frozenset() if base.optional or parent is None else frozenset(
+        axis for axis, value in parent.axes.items()
+        if isinstance(value, NamedAxis | SetAxis) and value.optional and (own is None or axis not in own.axes)
+        and axis not in parent.untaken_axes
+    )
+    where = base.where
+    if not untaken and where is None:
+        return None
+    inherited = frozenset(row for row, value in parent.rows.items() if value) if where and parent else frozenset()
+    return BaseRule(name, where.rule if where else "", inherited, untaken)
+
+
 class _Resolver:
     def __init__(
         self,
@@ -1161,9 +1181,10 @@ class _Resolver:
             raise _Problem(
                 ResolutionCode.INVALID_SWEEP, f"sweep.rows.{error.row}.from", str(error), step=name
             ) from error
-        if isinstance(step.base, StepBase) and step.base.where is not None:
-            inherited = frozenset(row for row, value in (parent.sweep.rows if parent.sweep else {}).items() if value)
-            sweep = (sweep or Sweep()).with_base_rule(BaseRule(name, step.base.where.rule, inherited))
+        if isinstance(step.base, StepBase) and step.base.row is None and (
+            entry := _base_entry(name, step.base, step.sweep, parent.sweep)
+        ):
+            sweep = (sweep or Sweep()).with_base_rule(entry)
         return _StepState(
             payload,
             sweep,

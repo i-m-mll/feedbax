@@ -370,13 +370,14 @@ _STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step
 
 
 def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_keeps(first_compile):
-    """Caught: a base rule that composes or compiles a step again, or resolves, lowers or encodes the runs it drops."""
+    """Caught: a base rule that composes or compiles a step again, or resolves, lowers or encodes the runs it drops,
+    including the base's optional runs the step does not take."""
     def kept(arguments) -> bool:
         spec = arguments.get("spec")
         return getattr(getattr(spec, "training_config", None), "n_batches", None) == 7
 
-    def work(rows: int) -> Counter[str]:
-        project = kept_runs(rows)
+    def work(rows: int, copies: int = 0) -> Counter[str]:
+        project = kept_runs(rows, copies)
         counts = _compile_cold(
             project, first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
             Derivation(StepTemplate.resolve, key=lambda arguments: arguments["self"].name),
@@ -393,6 +394,7 @@ def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_
     small, large = work(SMALL), work(LARGE)
     assert small["resolve"] and small["encode_request"], small
     assert large == small
+    assert work(SMALL, copies=LARGE) == small
 
 
 def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first_compile):
