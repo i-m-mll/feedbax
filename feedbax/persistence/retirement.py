@@ -498,8 +498,9 @@ OWNERSHIP: tuple[tuple[str, _Finder], ...] = (
 )
 """Per namespace, how to find what an attempt owns. The proof index comes first: the run refs read its result.
 
-A set also owns each `studio-train-plan` import root whose plan lists only requests of retired attempts and of no
-remaining attempt (`_owned_plans`), since nothing a job writes points back at the plan that admitted it."""
+A set also owns each `studio-train-plan` import root whose plan lists a request of a retired attempt and no request
+with a remaining attempt or a live job (`_owned_plans`), since nothing a job writes points back at the plan that
+admitted it."""
 
 
 def _owned(context: _Context, attempt: str) -> _Owned:
@@ -699,7 +700,7 @@ def _plan(
     for root in observations:
         if root.name.removeprefix("job:") in retired:
             walk(root.name, lambda root=root: walker.targets(root))
-    for key in _owned_plans(snapshot, walker, imports, retired, requests):
+    for key in _owned_plans(snapshot, walker, imports, retired, requests, {request for _, request in live_jobs}):
         removed.update(walker.targets(RootObservation(key, imports[key].targets)))
 
     import_roots = []
@@ -739,11 +740,12 @@ def _plan(
 
 def _owned_plans(
     snapshot: StoreSnapshot, walker: _Walker, imports: Mapping[str, object], retired: frozenset[str],
-    requests: set[str],
+    requests: set[str], live: set[str],
 ) -> Iterator[str]:
-    """The `studio-train-plan` import roots whose plan lists only requests of retired attempts that no remaining
-    attempt shares."""
-    remaining = set()
+    """The `studio-train-plan` import roots whose plan lists at least one request of a retired attempt, and no
+    request that a remaining attempt or a queued or live job has. A plan admitted with more rows than were run lists
+    requests that never ran; they keep it only while work admitted under it remains."""
+    remaining = set(live)
     for attempt, ref in snapshot.index.attempts.items():
         if attempt not in retired and (receipt := walker.receipt(ref)) is not None:
             remaining.add(receipt.request.id)
@@ -755,7 +757,7 @@ def _owned_plans(
             continue
         (target,) = record.targets  # type: ignore[attr-defined]
         listed = set(strict_json_loads(snapshot.store.get_object(target.object)).get("requests", {}).values())
-        if listed and listed <= requests and not listed & remaining:
+        if listed & requests and not listed & remaining:
             yield key
 
 

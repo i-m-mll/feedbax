@@ -16,7 +16,9 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
+from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.contracts.project_sweep import Sweep, model_field_path
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
@@ -48,6 +50,11 @@ class Stores:
     since: float
     until: float
     host_db: Path
+    plan: Path
+    """A Store where one of two Train rows admitted under one plan ran."""
+    plan_both: Path
+    """The same Store after the other row ran too."""
+    plan_attempts: tuple[str, str]
 
 
 def _save(folders: ProjectFolderService, name: str, project, store: Path) -> Path:
@@ -104,9 +111,28 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     full = _copy(results, root / "full")
     (rerun,) = _run(jobs, host, folders, "p", "baseline", "rerun")
     rerun_store = _copy(results, root / "rerun")
+    plan_results = root / "plan-results"
+    wide = _project()
+    wide.steps["train"].base.inline["training_config"]["n_batches"] = 2  # type: ignore[union-attr]
+    mass = model_field_path(ModelAddress.model_validate({
+        "composites": [],
+        "element": {"kind": "field", "parent": {"kind": "component", "id": "plant"}, "path": ["fields", "mass"]},
+    }))
+    wide.steps["train"].sweep = Sweep.model_validate({"axes": {"mass": {"values": {
+        name: {"value": value, "patches": {mass: {"value": value}}} for name, value in (("nominal", 1), ("heavy", 2))
+    }}}})
+    _save(folders, "wide", wide, plan_results)
+    plan = folders.read_plan("wide", revision=None)
+    first, second = (row.key for row in plan.plan.rows if row.key.step == "train")
+    ran = []
+    for key, stage in ((first, "plan"), (second, "plan-both")):
+        (item,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(stage)).items
+        wait_until(lambda job=item.job_id: job_row(host, job, "succeeded"))
+        ran.append(item.job_id)
+        _copy(plan_results, root / stage)
     return Stores(
         root, empty, base_store, full, rerun_store, base_attempts, attempts, rerun, since, until,
-        host.root / "host.sqlite",
+        host.root / "host.sqlite", root / "plan", root / "plan-both", (ran[0], ran[1]),
     )
 
 
@@ -521,3 +547,32 @@ def test_the_json_listing_names_exactly_what_an_apply_removes(stores, inline_hos
     assert {key: recorded[key] for key in ("plan", "attempts", "removes", "keeps")} == {
         key: listing[key] for key in ("plan", "attempts", "removes", "keeps")
     }
+
+
+def _plan_root(store: ImmutableArtifactBlobProvider):
+    (record,) = (record for record in retirement._read_index(store).roots if record.root_id.startswith("studio-train-plan:"))
+    (target,) = record.targets
+    return record.root_id, target.object, set(json.loads(store.get_object(target.object))["requests"].values())
+
+
+def test_a_plan_admitted_with_more_rows_than_ran_is_removed_with_the_rows_that_ran(stores, tmp_path):
+    store = _store(stores, stores.plan, tmp_path)
+    key, plan, listed = _plan_root(store)
+    assert len(listed) == 2
+    record = _apply(store, [stores.plan_attempts[0]])
+    assert key in record.plan.import_roots
+    assert not store.object_path(plan).exists()
+    assert not any(root.root_id == key for root in retirement._read_index(store).roots)
+    _check(store)
+
+
+def test_a_plan_stays_while_an_unrun_request_has_a_job_or_a_result(stores, tmp_path):
+    store = _store(stores, stores.plan, tmp_path)
+    key, plan, listed = _plan_root(store)
+    ran = _index(store).attempts[stores.plan_attempts[0]]
+    (unrun,) = listed - {json.loads(store.get_object(ran))["request"]["id"]}
+    queued = _retire(store, [stores.plan_attempts[0]], live_jobs=[("queued-job", unrun)])
+    assert not queued.refusals and key not in queued.plan.import_roots and plan not in queued.plan.objects
+    both = ImmutableArtifactBlobProvider(_copy(stores.plan_both, tmp_path / "both"))
+    remaining = _retire(both, [stores.plan_attempts[0]])
+    assert not remaining.refusals and key not in remaining.plan.import_roots and plan not in remaining.plan.objects
