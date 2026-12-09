@@ -77,6 +77,7 @@ it('enables Run with Changes on one run of a Train, Promote while its run exists
   expect(commands(undefined, { run: null }).runWithChanges?.enabled).toBe(false);
   expect(commands(undefined, { applies: false }).runWithChanges?.enabled).toBe(false);
   expect(commands(undefined, { target: { ...step, kind: 'analyze' } }).runWithChanges).toBeUndefined();
+  expect(commands(undefined, { target: { ...step, kind: 'evaluate' } }).runWithChanges).toBeUndefined();
   expect(commands(undefined).promoteSideRun).toBeUndefined();
 
   expect(commands(ofNoted).promoteSideRun).toMatchObject({ enabled: true });

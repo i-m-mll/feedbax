@@ -105,13 +105,14 @@ def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: Co
     folders = backend.state.project_folders
     try:
         project = backend.open_project(args.project_dir)
+        # A side run is of the default variant's row; the plan may also hold the step's rows in other variants.
         variant = folders.read_plan(project, revision=None, steps=()).plan.variants[0]
         step = args.runs[0].partition("@")[0].partition(":")[0].rpartition("/")[2]
         plan = folders.read_plan(project, revision=None, steps={(variant, step)}).plan
         chosen = select_runs(plan, args.runs, output)
         if isinstance(chosen, int):
             return chosen
-        selected = chosen[0]
+        selected = [key for key in chosen[0] if key.variant == variant]
         if len(selected) != 1:
             output.error(
                 "ambiguous_run", f"{args.runs[0]} selects {len(selected)} runs; --set changes one row.",
