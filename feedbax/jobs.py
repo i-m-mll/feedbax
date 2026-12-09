@@ -84,7 +84,6 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
 from feedbax.contracts.train_guard import NO_ATTEMPT_POLICY, Guard, GuardViolation, TrainAttempt
-from feedbax.training.train_driver import TRAIN_PREFIX_UPDATES
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
@@ -1404,17 +1403,8 @@ class JobService(PlanJobReader):
             until = None
         if until is None:
             return TrainAttempt(guards=tuple(guards))
-        # Each segment of a Train keeps a five-update witness of its start; a shorter one leaves its result
-        # unrecheckable, so neither the segment before ``until`` nor the one after it may be shorter.
-        earliest, latest = start + TRAIN_PREFIX_UPDATES, target - TRAIN_PREFIX_UPDATES
         if until <= start:
             return f"cannot_run /until: already at update {start}."
-        if earliest > latest:
-            return f"cannot_run /until: run to the end, update {target}."
-        if until < earliest:
-            return f"cannot_run /until: run to update {earliest} or later."
-        if until > latest:
-            return f"cannot_run /until: run to update {latest} or earlier, or to the end."
         return TrainAttempt(until=until, guards=tuple(guards))
 
     def choose_automatic_runs(
