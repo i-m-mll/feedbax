@@ -12,8 +12,10 @@ import { authoredSelections, type AuthoredSelection } from './authoredInputs';
 import { documentPayload } from './documentPayload';
 import { dependencyOrder } from '@/features/pipeline/stepOrder';
 import { stepText } from '@/components/pipeline/mapGroups';
+import type { RegionPending } from '@/components/activity/StudioRegion';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import type { ShownMapRow, ShownPlan } from './shownPlan';
+import { stepAddressId } from './planSteps';
 
 export type SavedTrainRow = ShownPlan['rows'][number];
 
@@ -523,6 +525,69 @@ export function projectWindowPlan(
       to: { stepId: to_key.step, runId: savedRunId(to_key) },
       ...settled ? { settled: true as const } : {},
     }));
+  return { steps: dependencyOrder(steps, edges), edges };
+}
+
+/** One revision's drawing: its plan, with the project and the names that plan was compiled from. */
+export interface PlanSource {
+  readonly plan: ShownPlan | undefined;
+  readonly project: Project;
+  readonly names: VariantNames;
+}
+
+/** A step pending in the drawn revision: how it is marked, and the drawing of another plan it is drawn from, if any. */
+export interface PendingStep {
+  readonly mark: RegionPending;
+  readonly source?: PlanSource;
+}
+
+/**
+ * What the window draws: one revision's plan without its pending steps, and each pending step, by `stepAddressId`.
+ * A pending step with no source is drawn from its files by the caller.
+ */
+export interface DrawnPlan extends PlanSource {
+  readonly pending: ReadonlyMap<string, PendingStep>;
+}
+
+/** Each source's view, by variant; a source is immutable, so its view is computed once. */
+const sourceViews = new WeakMap<PlanSource, Map<string | null, PlanView>>();
+
+function sourceView(source: PlanSource, variant: string | null): PlanView {
+  let views = sourceViews.get(source);
+  if (!views) sourceViews.set(source, views = new Map());
+  let view = views.get(variant);
+  if (!view) views.set(variant, view = projectWindowPlan(source.project, source.names, source.plan, variant));
+  return view;
+}
+
+/** The plan `drawn` holds of `step` of `variant`: its source's while the step is pending, else its own. */
+export function drawnStepPlan(drawn: DrawnPlan, variant: string | null, step: string | undefined): ShownPlan | undefined {
+  const source = variant === null || step === undefined ? undefined : drawn.pending.get(stepAddressId(variant, step))?.source;
+  return (source ?? drawn).plan;
+}
+
+/**
+ * The view of `drawn` for `variant`: its own plan's, joined with each pending step's view in the plan it is drawn
+ * from, and the edges into that step there. Such a step keeps its label and group from the drawn revision's files.
+ */
+export function drawnPlanView(drawn: DrawnPlan, variant: string | null): PlanView {
+  const scope = variant ?? planVariants(drawn.plan)[0] ?? null;
+  const own = sourceView(drawn, scope);
+  if (scope === null || !drawn.pending.size) return own;
+  const sources = new Set([...drawn.pending.values()].flatMap(({ source }) => source ? [source] : []));
+  if (!sources.size) return own;
+  const named = variantNames(drawn.names, scope);
+  const steps = [...own.steps];
+  const edges = [...own.edges];
+  for (const source of sources) {
+    const view = sourceView(source, scope);
+    const taken = new Set(view.steps.flatMap(({ id }) =>
+      drawn.pending.get(stepAddressId(scope, id))?.source === source ? [id] : []));
+    for (const step of view.steps) {
+      if (taken.has(step.id)) steps.push({ ...step, label: nameIn(named.steps, step.id), group: drawn.project.steps?.[step.id]?.group });
+    }
+    edges.push(...view.edges.filter(({ to }) => taken.has(to.stepId)));
+  }
   return { steps: dependencyOrder(steps, edges), edges };
 }
 

@@ -7,10 +7,10 @@ import { trialField } from './fixtures/trialFields';
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-// Catches a Use in Trials that leaves the axis's runs on the card or shows no row for the Set in the Task's Sets, a
+// Catches a Move to Trials that leaves the axis's runs on the card or shows no row for the Set in the Task's Sets, a
 // weights list that drops an entry or None, a weight typed at its entry that is not stored at that entry, a chance not
 // worked out from the parts, and a Use Across Runs that does not restore the axis's runs.
-test('Use in Trials moves a Set into the run\'s Sets, its weights are edited in the Inspector, and Use Across Runs moves it back', { tag: '@slow' }, async ({ page, request }) => {
+test('Move to Trials moves a Set into the run\'s Sets, its weights are edited in the Inspector, and Use Across Runs moves it back', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await setFieldLoads());
   const card = page.locator('[data-map-step="train"]');
   const marks = card.locator('.studio-map-run-mark');
@@ -25,7 +25,7 @@ test('Use in Trials moves a Set into the run\'s Sets, its weights are edited in 
   await page.goto(`/?project=${snapshot.project_id}`);
   await expect(marks).toHaveCount(3);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Move to Trials', exact: true }).click();
   await expect(marks).toHaveCount(1);
 
   await mapStep(page, 'train').click();
@@ -76,7 +76,7 @@ test('a Set in the trials takes a condition on Task variables, refuses an unknow
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await sweepLabel(card, 'Loads').click();
-  await page.getByRole('menuitem', { name: 'Use in Trials', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Move to Trials', exact: true }).click();
   await mapStep(page, 'train').click();
   await page.getByRole('tab', { name: 'Task', exact: true }).click();
   await expect(condition).toHaveValue('');
@@ -100,7 +100,8 @@ test('a Set in the trials takes a condition on Task variables, refuses an unknow
 });
 
 // Catches a Use in Trials made with some runs selected that is stored for the whole step, reaches the other runs'
-// trials, or whose exception does not name the Set.
+// trials, or whose exception does not name the Set; a Sets table drawn for runs that use no Set in trials; and a Use in
+// Trials that the card or the palette does not offer.
 test('Use in Trials with one seed\'s runs selected puts the Set in those runs\' trials only, as an exception', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await seedsAndLoads());
   const primary = page.locator('[data-slot="primary"]');
@@ -108,12 +109,14 @@ test('Use in Trials with one seed\'s runs selected puts the Set in those runs\' 
   const seed = page.getByRole('region', { name: 'Seed field', exact: true });
   const task = page.getByRole('tab', { name: 'Task', exact: true });
   const runs = page.getByRole('tab', { name: 'Runs', exact: true });
+  const table = primary.getByRole('table', { name: 'Sets', exact: true });
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
   await seed.getByRole('button', { name: 'Select Seed 1', exact: true }).click();
   await task.click();
-  await primary.getByRole('button', { name: 'Add Set', exact: true }).click();
+  await expect(table).toHaveCount(0);
+  await page.locator('[data-map-step="train"]').getByRole('button', { name: /^Use in Trials\b/ }).click();
   await written(page, projectPath, () => page.getByRole('menuitem', { name: 'Loads', exact: true }).click());
   await expect(used).toHaveCount(1);
   const stored = storedStep(await readSaved(request, projectPath), 'train');
@@ -125,6 +128,10 @@ test('Use in Trials with one seed\'s runs selected puts the Set in those runs\' 
   await expect(exceptions.getByRole('listitem')).toContainText('Loads in trials');
   await seed.getByRole('button', { name: 'Select Seed 0', exact: true }).click();
   await task.click();
-  await expect(primary.getByRole('button', { name: 'Add Set', exact: true })).toBeVisible();
-  await expect(used).toHaveCount(0);
+  await expect(table).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Use in Trials\b/ }).click();
+  await written(page, projectPath, () => page.getByRole('menuitem', { name: 'Loads', exact: true }).click());
+  await expect(table.locator('[data-set-use]')).toHaveCount(1);
 });

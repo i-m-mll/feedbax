@@ -25,7 +25,7 @@ export interface TaskSetUses {
   readonly toSweep?: (axis: string) => StudioCommand;
   /** Stops using a Set in trials: the use `axis` of the Set named `name`. */
   readonly remove?: (axis: string, name: string) => void;
-  /** The items of the table's `[+]`: the Sets the step can use, and New Set. */
+  /** The items of the table's `[+]`, which draws Use in Trials: the Sets the step can use, and New Set. */
   readonly add?: ReactNode;
 }
 
@@ -58,7 +58,7 @@ export function TaskSets({ sets, uses, selected, select }: {
   sets: readonly TaskSet[]; uses: TaskSetUses; selected?: TaskSelection; select(selection: TaskSelection): void;
 }) {
   return <Table aria-label={studioName('sets')} columns={columns} held={1}
-    addRow={uses.add ? { ...studioLabel('addSet'), items: uses.add } : undefined}>
+    addRow={uses.add ? { ...studioLabel('useSetInTrials'), items: uses.add } : undefined}>
     <thead><TableHeaderRow>
       <TableHeaderCell scope="col"><StudioName id="set" /></TableHeaderCell>
       <TableHeaderCell scope="col"><StudioName id="sampling" /></TableHeaderCell>

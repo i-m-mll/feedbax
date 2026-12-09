@@ -194,6 +194,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     ? { ...reference, checkpoint: selections?.find(readsCheckpoint)?.checkpoint ?? 'last' } : reference;
   const choose = (index: number | 'new', choice: ReferenceChoice) => {
     if (!onChange) return;
+    if (index === 'new') setAdding(false);
     if (absent && choice.id === absent.id) return onChange({ kind: 'absent' });
     const follow = follows.find(({ binding: offered }) => followChoiceId(offered) === choice.id);
     if (follow) return onChange({ kind: 'follow', binding: follow.binding });
@@ -201,7 +202,6 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     const chosen = document !== undefined && documentKind(project, document, role.documents);
     if (chosen && listed && (index === 'new' || listed.length > 1)) {
       const subject = documentBinding(chosen, document) as DocumentSubject;
-      setAdding(false);
       return onChange(changedDocuments(index === 'new' ? [...listed, subject]
         : listed.map((held, at) => at === index ? subject : held)));
     }
@@ -210,7 +210,6 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     if (!reference) return;
     const current = selections ?? [];
     if (index === 'new') {
-      setAdding(false);
       return onChange({ kind: 'select', binding: changedSelections(current, { kind: 'add', reference: added(reference) }) });
     }
     if (!selections) return onChange({ kind: 'select', binding: added(reference) });
@@ -303,7 +302,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
       })}
       {adding && <li className="flex min-w-0 items-center gap-1">
         <ReferenceField className="flex-1" label={label} aria-labelledby={labelId} picking={picking}
-          groups={listed ? documentGroups : rows.length ? stepGroups : [...stepGroups, ...followGroup]} value={null}
+          groups={listed ? documentGroups : rows.length ? stepGroups : groups(true)} value={null}
           problem={rows.length ? undefined : refusal}
           onChoose={(choice) => choose('new', choice)} />
         <IconButton size="mark" label={studioAccessibleName('remove', label)} icon={<X aria-hidden="true" />}

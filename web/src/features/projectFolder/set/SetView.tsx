@@ -137,7 +137,7 @@ function setEdits(model: SetViewModel) {
       { kind: 'rename_set_variable', step: step.id, set: shown.set, label, name })),
     variable: (key: string, label: string, value: string) =>
       entry(studioAccessibleName('setValue', label), 'set_entry_variable', key, { label, value }),
-    use: (use: 'across_runs' | 'in_trials') => made(sets.editSet(studioName(use === 'across_runs' ? 'toSweep' : 'toField'),
+    use: (use: 'across_runs' | 'in_trials') => made(sets.editSet(studioName(use === 'across_runs' ? 'toSweep' : 'useSetInTrials'),
       { kind: 'apply_set', step: step.id, set: shown.set, use })),
   };
 }
@@ -183,7 +183,7 @@ function SetHeader({ model }: { model: SetViewModel }) {
     {!uses.length && <>
       <span className="text-shell-muted">{studioFormat('notUsedByStep')}</span>
       <Button disabled={!sets.applies} onClick={() => settle(edits.use('across_runs'))}><StudioName id="toSweep" /></Button>
-      {trials && <Button disabled={!sets.applies} onClick={() => settle(edits.use('in_trials'))}><StudioName id="toField" /></Button>}
+      {trials && <Button disabled={!sets.applies} onClick={() => settle(edits.use('in_trials'))}><StudioName id="useSetInTrials" /></Button>}
     </>}
     {refusal && <FieldProblem reason={refusal} />}
   </span>;

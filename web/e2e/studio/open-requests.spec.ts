@@ -8,9 +8,13 @@ const module = 'web.e2e.studio.fixtures.populated';
 /** How long the page sends nothing, with every reply in, before its opening is over. */
 const quiet = 1_000;
 
-/** What the page at `project` sends the Service as it opens, each as its method and its path within the project. */
+/**
+ * What the page at `project` sends the Service as it opens, each distinct request once, as its method and its path
+ * within the project. A read repeated with the same query is not counted again: whether the page reads again after its
+ * event connection opens depends on timing, not size.
+ */
 async function openingRequests(page: Page, project: string) {
-  const sent: string[] = [];
+  const sent = new Map<string, string>();
   const waiting = new Set<Request>();
   let planned = false;
   let last = performance.now();
@@ -18,7 +22,7 @@ async function openingRequests(page: Page, project: string) {
     const { pathname } = new URL(request.url());
     // The event streams stay open for as long as the window does.
     if (!pathname.startsWith('/api/') || pathname === '/api/events') return;
-    sent.push(`${request.method()} ${pathname.replace(project, ':project')}`);
+    sent.set(`${request.method()} ${request.url()}`, `${request.method()} ${pathname.replace(project, ':project')}`);
     waiting.add(request);
     last = performance.now();
   };
@@ -35,7 +39,7 @@ async function openingRequests(page: Page, project: string) {
   page.off('request', start);
   page.off('requestfinished', end);
   page.off('requestfailed', end);
-  return sent.sort();
+  return [...sent.values()].sort();
 }
 
 const sizes = [5, 40];
@@ -53,6 +57,9 @@ test.beforeAll(async ({ studio }) => {
 
 // Catches a window whose first click waits behind a read for each of the project's steps or results.
 test('opening a project sends the same requests whatever its size', async ({ page }) => {
+  // A cold backend is still compiling when the first window draws, which adds a demand for the selected step and a
+  // second read of the structure; each project is opened once before it is measured, so both are measured warm.
+  for (const steps of sizes) await openingRequests(page, projects.get(steps)!);
   const opened: string[][] = [];
   for (const steps of sizes) {
     opened.push(await openingRequests(page, projects.get(steps)!));

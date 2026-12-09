@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchPlanStep, fetchPlanStructure, fetchSavedTrainRuns } from '@/api/jobs';
 import { useFollowingQuery } from '@/hooks/useFollowingQuery';
-import type { RegionPending } from '@/components/activity/StudioRegion';
 import type {
   Project, StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
@@ -10,8 +9,9 @@ import type { ProjectEditController } from './projectEditController';
 import { useLastSeen } from './lastSeen';
 import type { VariantNames } from './memberLabels';
 import {
-  failedSteps, stepAddressId, withCheckFailed, withCheckedSteps, withPendingShares, withStepChecked, withStepCompiled,
+  failedSteps, stepAddressId, withCheckFailed, withCheckedSteps, withStepChecked, withStepCompiled,
 } from './planSteps';
+import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
 import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { StepCheck } from './runReadiness';
@@ -21,7 +21,7 @@ const structureKey = (project: string, revision: string) => ['saved-plan-structu
 /** How many revisions' compiled steps are kept for a structure reply still to arrive: the shown one and the next. */
 const keptRevisions = 2;
 const noSteps: readonly StudioPlanStepAddress[] = [];
-const nonePending: ReadonlyMap<string, RegionPending> = new Map();
+const nonePending: ReadonlyMap<string, PendingStep> = new Map();
 
 /** A step's check as an event gives it: its share, or the failure of a check of it and others. */
 type PlanCheck = StudioPlanStepChecked | StudioPlanCheckFailed;
@@ -45,10 +45,9 @@ function withCheckProblems(plan: ShownPlan, runs: StudioSavedTrainRuns): ShownPl
   }))] } };
 }
 
-interface Drawing {
-  readonly plan: ShownPlan | undefined;
-  readonly pending: ReadonlyMap<string, RegionPending>;
-}
+/** Whether `plan` holds `id`, a step's `stepAddressId`, compiled. */
+const holds = (plan: ShownPlan | undefined, id: string) =>
+  !!plan?.window_map?.steps.some(({ variant, step_id }) => stepAddressId(variant, step_id) === id);
 
 /** Whether `names` has every variant and step `structure` draws; another version may have expanded the project otherwise. */
 function namesAll(names: VariantNames, { window_map: { variants, steps } }: StudioPlanStructure) {
@@ -60,8 +59,9 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
  *
  * The structure reply holds the steps compiled when it was read and names the others `pending`. Each of those arrives
  * as a `plan_step` event and is merged into the same reply, so a step's runs appear when it compiles. Until then the
- * drawing takes the step from what the window drew before, else from the record below; a step neither holds is drawn
- * from its files by the caller.
+ * drawing draws the step from another revision's drawing: the one it was drawn from while pending before, else the
+ * drawing before, else the record below, each with the project and names it was compiled from; a step none holds is
+ * drawn from its files by the caller.
  *
  * The full reply likewise holds each step checked when it was read, lists those whose latest check failed, and names
  * the others `pending`. Each step's checked share arrives as a `plan_step_checked` event, and a failed check as a
@@ -77,7 +77,7 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
  * results of the last full reply while its requests are the same, and otherwise none.
  *
  * Until the window's first full reply, the map and the runs also draw what a window on this computer last showed:
- * `drawn` is `shown`, or while there is none, the structure recorded for the same revision. While the full reply is
+ * `drawn` holds `shown`, or while there is none, the structure recorded for the same revision. While the full reply is
  * awaited, each of its unread runs that makes the requests recorded for it has its recorded status as `seen`. Nothing
  * but those drawings reads `drawn`.
  *
@@ -87,18 +87,13 @@ function namesAll(names: VariantNames, { window_map: { variants, steps } }: Stud
  */
 export interface SavedPlan {
   readonly shown: ShownPlan | undefined;
-  readonly drawn: ShownPlan | undefined;
+  readonly drawn: DrawnPlan;
   readonly project: Project;
   readonly names: VariantNames;
   /** Whether `shown` is the plan of the shown revision, with or without its results, though some steps may be pending. */
   readonly current: boolean;
   /** Whether `shown` is the plan of the shown revision with every step compiled. */
   readonly whole: boolean;
-  /**
-   * The steps of the shown revision not compiled yet, by `stepAddressId`, each with how the drawing marks it: `earlier`
-   * while it draws the step from an earlier revision, else `first`. Empty until the revision's structure is read.
-   */
-  readonly pendingSteps: ReadonlyMap<string, RegionPending>;
   /** Whether `shown` is the shown revision's full reply, with every step checked. */
   readonly complete: boolean;
   /** Where `step` of `variant` is in the saved revision's check: before that revision's reply is read, pending. */
@@ -243,29 +238,39 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
   const lastSeen = opened.current ? undefined : recorded;
   const { shown } = pair;
   const awaited = !query.error;
-  const before = useRef<Drawing>({ plan: undefined, pending: nonePending });
-  const drawing = useMemo((): Drawing => {
+  const before = useRef<DrawnPlan>(undefined);
+  const drawing = useMemo((): DrawnPlan => {
     const seen = lastSeen?.structure;
     const record = seen && !error && seen.revision === revision && namesAll(names, seen) ? seen : undefined;
     const earlier = before.current;
     const marked = (plan: ShownPlan | undefined) => plan && lastSeen && awaited ? planWithLastSeen(plan, lastSeen) : plan;
     if (!now) {
-      if (!shown) return { plan: marked(record), pending: nonePending };
-      return earlier.pending.size && earlier.plan?.revision === shown.revision ? earlier : { plan: marked(shown), pending: nonePending };
+      if (!shown) return { plan: marked(record), project, names, pending: nonePending };
+      return earlier?.pending.size && earlier.plan?.revision === shown.revision
+        ? earlier : { plan: marked(shown), project: pair.project, names: pair.names, pending: nonePending };
     }
     const failed = failedSteps(checked);
-    const unchecked = (plan: ShownPlan) => failed.size && earlier.plan?.revision === revision
-      ? planWithUnchecked(plan, (variant, step) => failed.has(stepAddressId(variant, step)), earlier.plan, Date.now())
-      : plan;
-    if (!pending.length) return { plan: marked(unchecked(now)), pending: nonePending };
-    const { plan, from } = withPendingShares(now, pending, [earlier.plan, record]);
-    const kind = (id: string): RegionPending =>
-      from.get(id) === 0 && earlier.plan?.revision !== revision ? 'earlier' : 'first';
-    return {
-      plan: marked(unchecked(plan)),
-      pending: new Map(pending.map(({ variant, step_id }) => stepAddressId(variant, step_id)).map((id) => [id, kind(id)])),
+    const plan = failed.size && earlier?.plan?.revision === revision
+      ? planWithUnchecked(now, (variant, step) => failed.has(stepAddressId(variant, step)), earlier.plan, Date.now())
+      : now;
+    if (!pending.length) return { plan: marked(plan), project, names, pending: nonePending };
+    let recorded: PlanSource | undefined;
+    const sourceOf = (id: string): PlanSource | undefined => {
+      const kept = earlier?.pending.get(id)?.source;
+      if (kept) return kept;
+      if (earlier && holds(earlier.plan, id)) return earlier;
+      if (holds(record, id)) return recorded ??= { plan: marked(record), project, names };
+      return undefined;
     };
-  }, [now, shown, pending, lastSeen, error, revision, names, awaited, checked]);
+    const step = (id: string): PendingStep => {
+      const source = sourceOf(id);
+      return { mark: source && source.plan?.revision !== revision ? 'earlier' : 'first', ...source && { source } };
+    };
+    return {
+      plan: marked(plan), project, names,
+      pending: new Map(pending.map(({ variant, step_id }) => stepAddressId(variant, step_id)).map((id) => [id, step(id)])),
+    };
+  }, [now, shown, pair, project, pending, lastSeen, error, revision, names, awaited, checked]);
   before.current = drawing;
   const readCurrent = useCallback(async () => {
     const { project_id: project, revision } = editor.getSnapshot().saved;
@@ -308,7 +313,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: drawing.plan, pendingSteps: drawing.pending, current, whole: current && !pending.length, complete, stepCheck, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
+    ...pair, drawn: drawing, current, whole: current && !pending.length, complete, stepCheck, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
     waiting: !current && !error,
   };
 }
