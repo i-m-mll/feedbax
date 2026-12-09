@@ -12,7 +12,7 @@ from feedbax.contracts.expression_values import LiteralValue, UnresolvedValue
 from feedbax.contracts.member_family import StoredFamilyMember
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
 from feedbax.contracts.project import (
-    BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts,
+    BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts, step_set_fields,
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sources import pointer
@@ -132,7 +132,7 @@ def _composed_shapes(project: Project) -> dict[str, _Shape]:
             continue
         shapes[name] = _units(to_jsonable_python({
             "kind": step.kind, "base": payload, "sweep": template.sweep, "requires": template.requires,
-            "set_fields": step.set_fields, "inputs": dict(template.inputs),
+            "set_fields": step_set_fields(project.steps, name), "inputs": dict(template.inputs),
         }, exclude_none=True))
     return shapes
 

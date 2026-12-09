@@ -816,6 +816,39 @@ def test_a_sampling_change_keeps_each_entrys_chance_and_remove_leaves_a_plain_st
     assert not _rows(folders, "train")["default"].problems
 
 
+def test_set_field_edits_on_a_derived_step_store_its_changes_to_the_base_steps_fields(tmp_path):
+    """Catches an edit of an inherited Set use that is refused, lands on the base step, or restates the base's
+    fields on the derived step."""
+    raw = document_project(authored_documents())
+    raw["documents"]["loads"] = {
+        "label": "Loads",
+        "schema": "feedbax.set_document.v2", "payload": {"entries": {"heavy": {"label": "Heavy"}, "nominal": {"label": "Nominal"}}},
+    }
+    field = {"axis": {"set": "loads"}, "sampling": {"kind": "weighted", "weights": {"heavy": 3}}}
+    raw["steps"]["train"]["set_fields"] = {"load": field}
+    raw["steps"]["derived"] = {"kind": "train", "label": "Derived", "base": {"step": "train"}}
+    folders = ProjectFolderService(tmp_path)
+    _save_project(folders, PROJECT, Project.model_validate(raw))
+    train = _runs(folders, "train")
+    assert _runs(folders, "derived") == train
+
+    def stored(step):
+        return json.loads((tmp_path / PROJECT / "steps" / f"{step}.json").read_bytes()).get("set_fields")
+
+    with TestClient(create_app(projects_dir=tmp_path)) as client:
+        _set_edit(folders, client, {"kind": "set_field_weight", "step": "derived", "axis": "load", "entry": "nominal", "weight": 2})
+        assert stored("derived") == {"load": {
+            "axis": {"set": "loads"}, "sampling": {"kind": "weighted", "weights": {"heavy": 3, "nominal": 2}},
+        }}
+        assert _runs(folders, "derived") != train
+        _set_edit(folders, client, {"kind": "remove_set_field", "step": "derived", "axis": "load"})
+        assert stored("derived") == {"load": None}
+    assert stored("train") == {"load": field}
+    assert _runs(folders, "train") == train
+    (row,) = _rows(folders, "derived").values()
+    assert not row.problems and row.request_id not in train.values()
+
+
 def test_required_set_can_be_emptied_and_repaired(tmp_path):
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["documents"]["draft"] = {

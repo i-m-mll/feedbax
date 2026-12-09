@@ -22,7 +22,7 @@ from feedbax.contracts.project import (
     SetDocumentValue, SetProjectValue, StepBase,
     apply_differences,
     apply_document_edit, based_on, diff,
-    document_edit_value, json_pointer_parts, member_name, same_json,
+    document_edit_value, json_pointer_parts, member_name, same_json, set_field_changes, step_set_fields,
 )
 from feedbax.contracts.project_inputs import ObjectiveDocumentReference, SweepExceptionTerms, TaskDocumentReference
 from feedbax.planner.project_plan import RunKey
@@ -35,7 +35,7 @@ from feedbax.contracts.project_storage import (
     apply_document_differences, difference_parent_paths, document_difference_basis, stored_keyed_collection, stored_project_value,
 )
 from feedbax.contracts.project_sweep import (
-    AxisCondition, NamedAxis, SetAxis, SetValue, RemoveValue, _compose_writes,
+    AxisCondition, NamedAxis, SetAxis, SetValue, RemoveValue, TrialSetField, _compose_writes,
 )
 from feedbax.contracts.run_matrix import MatrixCompositionDelta
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection
@@ -117,6 +117,17 @@ def file_value(address, raw, parts, value):
     return StudioProjectFilePatch(address=address, patches=[
         SetProjectValue(op="replace" if leaf in parent else "add", path=pointer(parts), value=value),
     ])
+
+
+def set_fields_file(project: Project, step: str, fields: Mapping[str, TrialSetField]) -> StudioProjectFilePatch:
+    """Make ``fields`` the Sets ``step`` uses in trials, storing only how they differ from its base step's."""
+    address = AuthoredFileAddress(kind="step", id=step)
+    raw = project.steps[step].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    changes = {
+        axis: None if field is None else field.model_dump(mode="json", exclude_unset=True)
+        for axis, field in set_field_changes(project.steps, step, fields).items()
+    }
+    return file_value(address, raw, ("set_fields",), changes)
 
 
 def source_value_file(project: Project, origin: ValueSource, before, after) -> StudioProjectFilePatch | None:
@@ -1205,7 +1216,7 @@ def selected_value(project: Project, step: str, scope: RunScope) -> SelectedValu
 def set_readers(project: Project, name: str) -> frozenset[str]:
     """The steps whose sweep has an axis reading the Set document ``name``, and the steps based on them."""
     direct = {step for step, authored in project.steps.items() if
-              any(field.axis.set == name for field in authored.set_fields.values())
+              any(field.axis.set == name for field in step_set_fields(project.steps, step).values())
               or authored.sweep is not None and any(
                   isinstance(axis, SetAxis) and axis.set == name for axis in authored.sweep.axes.values()
               )}
@@ -1420,10 +1431,10 @@ def set_document_write(project: Project, name: str, edits: Sequence[DocumentEdit
             for axis, read in (sweep.axes.items() if sweep else ())
             if isinstance(read, SetAxis) and read.set in mapping
         }
+        used = step_set_fields(view.steps, step)
         fields = {
             axis: field.model_copy(update={"axis": field.axis.model_copy(update={"set": mapping[field.axis.set]})})
-            .model_dump(mode="json", exclude_unset=True)
-            for axis, field in authored.set_fields.items() if field.axis.set in mapping
+            for axis, field in used.items() if field.axis.set in mapping
         }
         if not axes and not fields:
             raise ProjectFolderInvalid(f"{member_name(project.steps, step)} no longer reads this Set.")
@@ -1432,5 +1443,5 @@ def set_document_write(project: Project, name: str, edits: Sequence[DocumentEdit
         if axes:
             files.append(file_value(address, raw, ("sweep",), local | {"axes": local.get("axes", {}) | axes}))
         if fields:
-            files.append(file_value(address, raw, ("set_fields",), raw.get("set_fields", {}) | fields))
+            files.append(set_fields_file(view, step, used | fields))
     return StoredEdit(merged_files(files), tuple(stores.created), chosen | set_readers(project, name))

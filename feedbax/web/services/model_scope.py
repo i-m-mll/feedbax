@@ -7,7 +7,7 @@ from pydantic import JsonValue
 
 from feedbax.application.stored_regions import compose_document
 from feedbax.contracts.model_edit import ListedRuns, ModelEditAsked, ModelEditRequest, SetField
-from feedbax.contracts.project import Project, SetDocumentValue
+from feedbax.contracts.project import Project, SetDocumentValue, step_set_fields
 from feedbax.contracts.project_resolution import ProjectDiagnostic, RunKey
 from feedbax.contracts.project_sources import ValueSource, pointer
 from feedbax.contracts.result_address import family_documents
@@ -232,9 +232,9 @@ def _trial_reach(project: Project, plan: ProjectPlan, stored: StoredEdit) -> fro
         return composed if isinstance(composed, ProjectDiagnostic) else composed.payload
 
     changed = {
-        step for step, authored in project.steps.items() if step in candidate.steps
-        for key, field in authored.set_fields.items()
-        if (after := candidate.steps[step].set_fields.get(key)) is None
+        step for step in project.steps if step in candidate.steps
+        for key, field in step_set_fields(project.steps, step).items()
+        if (after := step_set_fields(candidate.steps, step).get(key)) is None
         or content(project, field.axis.set) != content(candidate, after.axis.set)
     }
     steps = frozenset(changed) | base_descendants(project, changed)

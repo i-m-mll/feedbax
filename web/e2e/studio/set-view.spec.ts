@@ -168,7 +168,7 @@ test('a family built by hand in a Set no step uses, then used in trials', { tag:
   await header.getByRole('button', { name: 'Use in Trials', exact: true }).click();
   await expect(setNode(page, 'spare')).toContainText('In trials');
   await saved(page);
-  expect(Object.values(storedStep(await readSaved(request, projectPath), 'swept')?.set_fields ?? {}).map(({ axis }) => axis.set))
+  expect(Object.values(storedStep(await readSaved(request, projectPath), 'swept')?.set_fields ?? {}).map((field) => field?.axis.set))
     .toEqual(['spare']);
 });
 

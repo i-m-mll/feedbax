@@ -18,6 +18,7 @@ from feedbax.contracts.model_address import (
 from feedbax.contracts.model_document import CompositeComponent, InterventionAttachment, ModelDocument
 from feedbax.contracts.project import (
     DifferenceNotApplied, OrderDocumentMembers, Payload, RemoveDocumentValue, diff, json_pointer_parts, member_name,
+    step_set_fields,
 )
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.request_specs import DocumentTrainingConfig
@@ -52,7 +53,7 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
     except ValueError as error:
         raise ProjectFolderInvalid(f"{member_name(project.documents, body.set)} cannot be read as a Set.") from error
     model = step_model(project, body.step)
-    in_trials = any(field.axis.set == body.set for field in project.steps[body.step].set_fields.values())
+    in_trials = any(field.axis.set == body.set for field in step_set_fields(project.steps, body.step).values())
     base = _Model(model[1], components) if model is not None else None
     training = _Training(step_training(project, body.step), folders.training_methods)
     labels: dict[str, None] = {}

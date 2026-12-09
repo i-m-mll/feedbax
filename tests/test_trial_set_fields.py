@@ -1,5 +1,6 @@
 """A Set in trials must switch the authored model without changing off trials."""
 
+from copy import deepcopy
 from dataclasses import replace
 
 import jax
@@ -660,3 +661,56 @@ def test_set_free_twin_keeps_trial_values_and_matches_the_unmodified_train():
     (perturbed_output,) = union_ctx.rollout(union.executable.graph, perturbed, keys).values()
     np.testing.assert_array_equal(twin_output, plain_output)
     assert np.any(np.asarray(perturbed_output) != plain_output)
+
+
+def _derived_train_project(derived_fields):
+    _, raw = _conditioned_project({"kind": "weighted", "none": 1})
+    raw["steps"]["derived"] = {"kind": "train", "label": "Derived", "base": {"step": "train"}} | (
+        {"set_fields": derived_fields} if derived_fields is not None else {}
+    )
+    return raw
+
+
+def _requests(raw):
+    plan = compile_project(Project.model_validate(raw))
+    assert not plan.diagnostics, plan.diagnostics
+    return {run.key.step: run.request_id for run in plan.runs}, plan
+
+
+def test_a_step_based_on_another_uses_its_sets_in_trials_and_changes_them_by_name():
+    inherited, plan = _requests(_derived_train_project(None))
+    sets = {
+        item.set_choices.set
+        for item in decode_request(plan.requests[inherited["derived"]], plan.documents.__getitem__)
+        .spec.trial_documents.task.variables if item.set_choices is not None
+    }
+    assert sets == {"reach-bank", "hold-bank"}
+    assert inherited["derived"] == inherited["train"]
+
+    restating = _derived_train_project(None)
+    restating["steps"]["derived"]["set_fields"] = deepcopy(restating["steps"]["train"]["set_fields"])
+    assert _requests(restating)[0]["derived"] == inherited["derived"]
+
+    removed, _ = _requests(_derived_train_project({"hold": None}))
+    reach_only = _derived_train_project(None)
+    del reach_only["steps"]["train"]["set_fields"]["hold"]
+    assert removed["derived"] == _requests(reach_only)[0]["train"] != inherited["train"]
+
+
+def test_an_evaluate_based_on_another_compiles_its_sets_in_trials_restated_or_not():
+    from tests.support.compile_projects import set_entries
+
+    def requests(derived_fields, base_fields="keep"):
+        raw = set_entries(2, 1).model_dump(mode="json", by_alias=True, exclude_unset=True)
+        if base_fields != "keep":
+            raw["steps"]["baseline"]["set_fields"] = base_fields
+        raw["steps"]["derived"] = {"kind": "evaluate", "label": "Derived", "base": {"step": "baseline"}} | (
+            {"set_fields": derived_fields} if derived_fields is not None else {}
+        )
+        return _requests(raw)[0]
+
+    inherited = requests(None)
+    assert inherited["derived"] == inherited["baseline"]
+    restated = requests({"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}}})
+    assert restated["derived"] == inherited["derived"]
+    assert requests({"bank": None})["derived"] == requests(None, {})["baseline"] != inherited["baseline"]
