@@ -11,6 +11,8 @@ export type Refusal =
   | { kind: 'axis'; step: string; axis: string; reason: string }
   | { kind: 'exception'; step: string; exception: string; reason: string }
   | { kind: 'quote'; reason: string }
+  /** A gesture on the side run `id`. */
+  | { kind: 'sideRun'; id: string; reason: string }
   | { kind: 'projectName'; reason: string }
   /** Keyed by `problemKey`. */
   | { kind: 'problem'; problem: string; reason: string };

@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from feedbax.builtins.figure_templates import VelocitySummary, VelocitySummarySettings
 from feedbax.builtins.summary_operations import SummaryParameters
 from feedbax.application.composition import load_application
-from feedbax.analysis.report_document import figure_height, render as render_report, report_content_security_policy
+from feedbax.analysis.report_document import (
+    FigureView, TableView, figure_height, render as render_report, report_content_security_policy,
+)
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, FieldDescriptor, TrialFigureTime
 from feedbax.contracts.effective_success import BoundMember, success_content_ref
 from feedbax.contracts.figure_document import (
@@ -280,8 +282,7 @@ def test_velocity_report_references_the_saved_band_with_condition_order_and_phys
         ],
     })
     result = render_report(
-        report, {"velocity_summary": PlotlyFigureProduct(content=content)},
-        figure_heights={"velocity_summary": figure_height(figure_bytes)},
+        report, {"velocity_summary": (FigureView(PlotlyFigureProduct(content=content), figure_height(figure_bytes)),)},
         plotly_script_sha256=_plotly_script_digest(),
     )
     ((path, product),) = result.figures.items()
@@ -308,19 +309,18 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
     )
     content = ContentRef(sha256="a" * 64, size=100, media_type="application/json")
     figures = {
-        "velocity": PlotlyFigureProduct(content=content),
-        "comparison": PlotlyFigureProduct(
+        "velocity": (FigureView(PlotlyFigureProduct(content=content), 450),),
+        "comparison": (FigureView(PlotlyFigureProduct(
             content=content,
             omitted_layers=(FigureLayerOmission(layer="baseline", reason="No matched trials."),),
-        ),
+        ), 450),),
     }
     script_digest = _plotly_script_digest()
-    heights = dict.fromkeys(figures, 450)
     with pytest.raises(ValueError, match=r"comparison/baseline: No matched trials\."):
-        render_report(document, figures, figure_heights=heights, plotly_script_sha256=script_digest)
+        render_report(document, figures, plotly_script_sha256=script_digest)
 
     permissive = document.model_copy(update={"completeness": "allow_omissions"})
-    result = render_report(permissive, figures, figure_heights=heights, plotly_script_sha256=script_digest)
+    result = render_report(permissive, figures, plotly_script_sha256=script_digest)
     assert len(result.figures) == 1
     assert result.html.count(next(iter(result.figures))) == 1
     assert result.html.count('data-report-source="0"') == 2
@@ -332,9 +332,7 @@ def test_report_shares_repeated_figure_content_and_checks_omissions_before_rende
     assert "Omitted layer baseline: No matched trials." in result.markdown
     for report in (document, permissive):
         with pytest.raises(ValueError, match="Missing saved report figures: comparison"):
-            render_report(
-                report, {"velocity": figures["velocity"]}, figure_heights=heights, plotly_script_sha256=script_digest,
-            )
+            render_report(report, {"velocity": figures["velocity"]}, plotly_script_sha256=script_digest)
 
     with pytest.raises(ValidationError):
         ReportDocument.model_validate(
@@ -733,3 +731,53 @@ def test_trajectory_scales_preserve_spatial_samples_and_group_values():
     wrong["layers"][0]["encode"]["color"]["field"] = "time"
     with pytest.raises(ValueError, match="one scalar value per plotted group"):
         render(FigureDocument.model_validate(wrong), {"trials": data})
+
+
+def test_report_repeats_a_view_once_per_run_and_keeps_plain_reports():
+    from feedbax.contracts.table_document import TableContent, TableContentColumn
+
+    def figure(letter: str, omitted=()) -> PlotlyFigureProduct:
+        return PlotlyFigureProduct(
+            content=ContentRef(sha256=letter * 64, size=1, media_type="application/json"), omitted_layers=omitted,
+        )
+
+    def table(cell: str) -> TableContent:
+        return TableContent(columns=(TableContentColumn(header="h", numeric=True),), rows=((cell,),))
+
+    plain = ReportDocument.model_validate({"title": "Plain", "completeness": "allow_omissions", "blocks": [
+        {"markdown": "Text."}, {"figure": "a"}, {"figure": "b", "caption": "B"}, {"table": "t", "caption": "T"},
+    ]})
+    omitted = (FigureLayerOmission(layer="x", reason="None."),)
+    result = render_report(
+        plain, {"a": (FigureView(figure("a"), 450),), "b": (FigureView(figure("b", omitted), 300),)},
+        {"t": (TableView(table("1")),)}, plotly_script_sha256="c" * 64,
+    )
+    # Digests of the same document rendered before blocks could repeat.
+    assert sha256(result.html.encode()).hexdigest() == "ab5e4222f5d22177252841b480bc4f712fbecf4f8a4ae5f72cbfd8c2227c9946"
+    assert sha256(result.markdown.encode()).hexdigest() == "8ae2586c55d31f7c6a295317ec7d208397c1750fe1ac1f0043e0189789e03ffe"
+
+    views = (FigureView(figure("d"), 300, "Discrete"), FigureView(figure("e"), 500, "Continuous"))
+    tables = (TableView(table("1"), "Discrete"), TableView(table("2"), "Continuous"))
+    for layout in ("stacked", "side_by_side"):
+        repeated = ReportDocument.model_validate({"title": "Gains", "blocks": [
+            {"figure": "gains", "caption": "Controller gains", "repeat": {"axis": "ensemble", "layout": layout}},
+            {"table": "stats", "repeat": {"axis": "ensemble", "layout": layout}},
+        ]})
+        result = render_report(repeated, {"gains": views}, {"stats": tables}, plotly_script_sha256="c" * 64)
+        assert list(result.figures) == ["figures/" + "d" * 64 + ".json", "figures/" + "e" * 64 + ".json"]
+        html = result.html
+        first, second = html.index('id="report-figure-1-1"'), html.index('id="report-figure-1-2"')
+        assert first < html.index('data-report-source="0" style="min-height:300px"') < html.index(
+            "<figcaption>Discrete</figcaption>") < second
+        assert second < html.index('data-report-source="1" style="min-height:500px"') < html.index(
+            "<figcaption>Continuous</figcaption>") < html.index("<figcaption>Controller gains</figcaption>")
+        assert html.count("<td") == 2 and html.index("<td class=\"numeric\">1</td>") < html.index(
+            "<td class=\"numeric\">2</td>")
+        assert ("grid-template-columns" in html) == (layout == "side_by_side")
+        markdown = result.markdown
+        assert markdown.index("Controller gains") < markdown.index("[Discrete](report.html#report-figure-1-1)") < (
+            markdown.index("[Continuous](report.html#report-figure-1-2)"))
+        assert markdown.count("Discrete") == 2 and markdown.count("Continuous") == 2
+
+    with pytest.raises(ValueError, match="do not repeat"):
+        render_report(plain, {"a": views, "b": views}, {"t": (TableView(table("1")),)}, plotly_script_sha256="c" * 64)

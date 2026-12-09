@@ -9,7 +9,7 @@ from feedbax.contracts.expression_storage import AuthoredExpressionText, Authore
 from feedbax.contracts.expression_values import ValueType, WeightPart
 from feedbax.contracts.member_family import IndexName
 from feedbax.contracts.model_address import ModelAddress
-from feedbax.contracts.jobs import StudioProjectWindowMapProblem
+from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey
 from feedbax.contracts.project_inputs import ProjectName
 from feedbax.contracts.studio_refinements import validate_cross_field_refinements
 from feedbax.contracts.request_refs import Sha256
@@ -325,9 +325,12 @@ class StudioSetsOffered(StrictModel):
 
 
 class StudioSetViewRequest(StrictModel):
+    """Read the Set ``set`` on ``step``; with ``run``, the first of the selected runs, as those runs use it in trials."""
+
     revision: Sha256
     step: ProjectName
     set: ProjectName
+    run: StudioSavedTrainKey | None = None
 
 
 type SetChangeMark = Literal["added", "changed", "removed"]

@@ -6,6 +6,7 @@ from dataclasses import replace
 from pydantic import JsonValue
 
 from feedbax.application.stored_regions import compose_document
+from feedbax.contracts.project_sweep import patched_set_fields
 from feedbax.contracts.model_edit import ListedRuns, ModelEditAsked, ModelEditRequest, SetField
 from feedbax.contracts.project import Project, SetDocumentValue, step_set_fields
 from feedbax.contracts.project_resolution import ProjectDiagnostic, RunKey
@@ -231,11 +232,16 @@ def _trial_reach(project: Project, plan: ProjectPlan, stored: StoredEdit) -> fro
         composed = compose_document(of.documents.get, name)
         return composed if isinstance(composed, ProjectDiagnostic) else composed.payload
 
+    def uses(of: Project, step: str) -> set[tuple[str, str]]:
+        """Each use of a Set in trials on any of ``step``'s runs, and the Set it reads."""
+        return {(name, field.axis.set) for name, field in step_set_fields(of.steps, step).items()} | {
+            (name, field.axis.set) for name, field in patched_set_fields(of.steps[step].sweep)
+        }
+
     changed = {
         step for step in project.steps if step in candidate.steps
-        for key, field in step_set_fields(project.steps, step).items()
-        if (after := step_set_fields(candidate.steps, step).get(key)) is None
-        or content(project, field.axis.set) != content(candidate, after.axis.set)
+        if not uses(project, step) <= uses(candidate, step)
+        or any(content(project, name) != content(candidate, name) for _, name in uses(project, step))
     }
     steps = frozenset(changed) | base_descendants(project, changed)
     return frozenset(row.key for row in plan.rows if row.key.step in steps)

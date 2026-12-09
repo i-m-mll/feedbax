@@ -1,6 +1,6 @@
 import {
-  type InputBinding, type JsonValue, type ProjectValueEdit, type StepReference,
-  type SelectedAxisValue, type SelectedAxisValueProblem, type Step, type StepKind, type StudioProjectWindowMapProblem,
+  type InputBinding, type InputRole, type JsonValue, type ProjectValueEdit, type StepReference,
+  type SelectedAxisValue, type SelectedAxisValueProblem, type Step, type StudioProjectWindowMapProblem,
   type StudioSavedTrainKey, type SubsetTerms, type TextSpan,
 } from '@/generated/studioContracts';
 import { authoredPointer } from './authoredEdits';
@@ -124,6 +124,15 @@ export function selectionProblems(
   return placed;
 }
 
+/** The problem the plan reports on the rule by which `step` keeps runs of its base. */
+export function baseRuleProblem(
+  problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null,
+): RuleProblem | undefined {
+  const problem = problems.find((problem) => problem.step === step && (problem.variant === null || problem.variant === variant)
+    && (dotted(problem.path) === 'base.where' || dotted(problem.path).startsWith('base.where.')));
+  return problem && ruleProblem(problem);
+}
+
 /** The problem the plan reports on the rule of `step`'s sweep exception `id`. */
 export function exceptionRuleProblem(
   problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null, id: string,
@@ -134,47 +143,53 @@ export function exceptionRuleProblem(
   return problem && ruleProblem(problem);
 }
 
+/** What each input of a step is, by the step and the input's name; undefined for an input the step does not declare. */
+export type InputRoleOf = (step: Step, role: string) => InputRole | undefined;
+
+/** Whether a role's members are Models, of which each run reads one, so that several fan the step out by an axis. */
+const readsModels = (role: InputRole) => role.producers.some(({ product }) => product === 'checkpoint' || product === 'model');
+
 /**
  * What a wire from step `source` to step `target` adds: a selection of `source` on the one input of `target` that
- * gathers `source`'s kind. A target that has no such input, or already reads `source` there, takes none.
+ * gathers `source`'s kind, and, for an input of Models, the axis that fans `target` out over its members. A target that
+ * has no such input, or already reads `source` there, takes none.
  */
 export function connection(
-  steps: Readonly<Record<string, Step | null>> | null | undefined, source: string, target: string,
+  steps: Readonly<Record<string, Step | null>> | null | undefined, source: string, target: string, roleOf: InputRoleOf,
 ): { role: string; edits: ProjectValueEdit[]; reads: string[] } | undefined {
   const from = steps?.[source];
   const to = steps?.[target];
-  const producers = to && producerKinds[to.kind] || [];
-  const produces = (step: Step | null | undefined) => !!step && producers.includes(step.kind);
-  if (!from || !to || source === target || !produces(from)) return undefined;
-  const roles = Object.entries(to.inputs ?? {}).filter(([role, binding]) =>
-    (to.kind !== 'evaluate' || role === 'subject') &&
-    stepSelections(binding)?.every(({ step }) => produces(steps[step])));
+  if (!from || !to || source === target) return undefined;
+  const producer = (role: InputRole, step: Step | null | undefined) =>
+    step ? role.producers.find(({ kind }) => kind === step.kind) : undefined;
+  const roles = Object.entries(to.inputs ?? {}).flatMap(([name, binding]) => {
+    const role = roleOf(to, name);
+    return role?.gathers && producer(role, from) &&
+      stepSelections(binding)?.every(({ step }) => producer(role, steps[step])) ? [{ name, role, binding }] : [];
+  });
   if (roles.length !== 1) return undefined;
-  const [[role, binding]] = roles;
+  const [{ name, role, binding }] = roles;
   const selections = stepSelections(binding)!;
   if (selections.some(({ step }) => step === source)) return undefined;
-  const reference = from.kind === 'train'
+  const reference = producer(role, from)!.product === 'checkpoint'
     ? { step: source, checkpoint: selections.find(({ checkpoint }) => checkpoint != null)?.checkpoint ?? 'last' }
     : { step: source };
   const next = changedSelections(selections, { kind: 'add', reference });
   return {
-    role,
-    edits: [bindingEdit(to.inputs, role, next), ...to.kind === 'evaluate' ? subjectAxisEdits(to) : []],
+    role: name,
+    edits: [bindingEdit(to.inputs, name, next), ...readsModels(role) ? inputAxisEdits(to, name) : []],
     reads: [...new Set(stepSelections(next)!.map(({ step }) => step))],
   };
 }
 
-/** The kinds of step whose runs an input of a step of each kind gathers as a list. */
-const producerKinds: Partial<Record<StepKind, readonly StepKind[]>> = { evaluate: ['train', 'synthesize'], analyze: ['evaluate'] };
-
-/** The edits that fan an Evaluate step out over the members of its subject, when no axis does yet. */
-export function subjectAxisEdits(step: Step): ProjectValueEdit[] {
+/** The edits that fan a step out over the members of its input `role`, when no axis does yet. */
+export function inputAxisEdits(step: Step, role: string): ProjectValueEdit[] {
   const axes = step.sweep?.axes;
-  if (Object.values(axes ?? {}).some((axis) => axis && 'input' in axis && axis.input === 'subject')) return [];
-  const axis = { input: 'subject' };
-  if (!step.sweep) return [{ op: 'add', path: '/sweep', value: { axes: { subject: axis } } }];
-  if (!axes) return [{ op: 'add', path: '/sweep/axes', value: { subject: axis } }];
-  return [{ op: 'subject' in axes ? 'replace' : 'add', path: '/sweep/axes/subject', value: axis }];
+  if (Object.values(axes ?? {}).some((axis) => axis && 'input' in axis && axis.input === role)) return [];
+  const axis = { input: role };
+  if (!step.sweep) return [{ op: 'add', path: '/sweep', value: { axes: { [role]: axis } } }];
+  if (!axes) return [{ op: 'add', path: '/sweep/axes', value: { [role]: axis } }];
+  return [{ op: role in axes ? 'replace' : 'add', path: authoredPointer(['sweep', 'axes', role]), value: axis }];
 }
 
 /**

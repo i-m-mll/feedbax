@@ -1,5 +1,8 @@
-import { studioAccessibleName, studioFormat } from '@/components/activity/studioVocabulary';
-import { changedGroup, movedGroup, renamedGroup, type MapGroup } from '@/components/pipeline/mapGroups';
+import { studioAccessibleName, studioFormat, studioName } from '@/components/activity/studioVocabulary';
+import {
+  changedGroup, dissolvedGroup, everyGroup, groupAt, groupDestinations, groupText, movedGroup, movedInto, renamedGroup,
+  samePath, sharedPath, type GroupPath, type MapGroup, type Regrouping,
+} from '@/components/pipeline/mapGroups';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { GroupPresentation } from '@/generated/studioContracts';
@@ -8,76 +11,93 @@ import type { GroupPresentation } from '@/generated/studioContracts';
 export interface GroupEditing {
   /** The plan's steps, in the author's order. */
   readonly steps: readonly PlanStepView[];
+  /** The top-level groups, each holding its child groups. */
   readonly groups: readonly MapGroup[];
   /** Whether the project can be edited. */
   readonly editable: boolean;
-  /**
-   * Puts steps in a group, or none, with the presentation's list of groups when given, as one edit named `name`.
-   */
-  regroup(name: string, steps: ReadonlyMap<string, string | null>, groups?: readonly GroupPresentation[]): void;
-  /** Writes the presentation's list of groups. */
+  /** Changes steps' paths (empty for none), with the presentation's tree when given, as one edit named `name`. */
+  regroup(name: string, change: Pick<Regrouping, 'steps'> & Partial<Pick<Regrouping, 'groups'>>): void;
+  /** Writes the presentation's tree of groups. */
   present(groups: readonly GroupPresentation[]): void;
   /** Starts renaming a group where its heading is drawn. */
-  startRename(group: string): void;
+  startRename(group: GroupPath): void;
 }
 
-/** The first of "Group 1", "Group 2", … that no group has. */
-function newGroupName(groups: readonly MapGroup[]) {
-  const taken = new Set(groups.map(({ name }) => name));
+/** The first of "Group 1", "Group 2", … that no child of the group at `parent` has. */
+function newGroupName(groups: readonly MapGroup[], parent: GroupPath) {
+  const siblings = parent.length ? groupAt(groups, parent)?.groups ?? [] : groups;
+  const taken = new Set(siblings.map(({ name }) => name));
   let count = 1;
   while (taken.has(studioFormat('numberedGroup', { count }))) count += 1;
   return studioFormat('numberedGroup', { count });
 }
 
-/** Group, into a new group or each existing one, and Ungroup, on the selected steps. */
+/** A group as a command names it: its path, joined. */
+const subjectOf = (path: GroupPath) => groupText(path);
+const instanceOf = (path: GroupPath) => JSON.stringify(path);
+
+/**
+ * New Group (a child of the deepest group holding every selected step), Group into each existing group that does not
+ * already hold them all, and Ungroup (each one level out), on the selected steps.
+ */
 export function stepGroupCommands(editing: GroupEditing, selected: readonly PlanStepView[]): StudioCommand[] {
   if (!selected.length) return [];
   const ids = selected.map(({ id }) => id);
-  const into = (group: string | null) => bindStudioCommand('group', () => {
-    const name = group ?? newGroupName(editing.groups);
-    editing.regroup(studioAccessibleName('group', name), new Map(ids.map((id) => [id, name])));
-    if (group === null) editing.startRename(name);
-  }, {
-    ...group === null ? { name: 'newGroup' } : { subject: group },
-    instance: JSON.stringify([group, ids]), enabled: editing.editable,
-  });
-  const grouped = selected.filter(({ group }) => group);
+  const into = (path: GroupPath) => editing.regroup(studioAccessibleName('group', subjectOf(path)), { steps: new Map(ids.map((id) => [id, path])) });
+  const parent = sharedPath(selected);
+  const grouped = selected.filter(({ group }) => group?.length);
   return [
-    into(null),
-    ...editing.groups.filter(({ name }) => !selected.every(({ group }) => group === name)).map(({ name }) => into(name)),
-    ...grouped.length ? [bindStudioCommand('ungroup', () => editing.regroup(
-      studioAccessibleName('ungroup'), new Map(grouped.map(({ id }) => [id, null])),
-    ), { instance: JSON.stringify(ids), enabled: editing.editable })] : [],
+    bindStudioCommand('group', () => {
+      const path = [...parent, newGroupName(editing.groups, parent)];
+      into(path);
+      editing.startRename(path);
+    }, { name: 'newGroup', instance: JSON.stringify([null, ids]), enabled: editing.editable }),
+    ...everyGroup(editing.groups).filter(({ path }) => !selected.every(({ group }) => samePath(group ?? [], path)))
+      .map(({ path }) => bindStudioCommand('group', () => into(path), {
+        subject: subjectOf(path), instance: JSON.stringify([path, ids]), enabled: editing.editable,
+      })),
+    ...grouped.length ? [bindStudioCommand('ungroup', () => editing.regroup(studioAccessibleName('ungroup'), {
+      steps: new Map(grouped.map(({ id, group }) => [id, group!.slice(0, -1)])),
+    }), { instance: JSON.stringify(ids), enabled: editing.editable })] : [],
   ];
 }
 
-/** The commands on a group's heading: Rename, Collapse or Expand, Hide or Show, its order among groups, Ungroup. */
+/**
+ * The commands on a group's heading: Rename, Collapse or Expand, Hide or Show, its order among its siblings, Move Group
+ * to each destination, Ungroup.
+ */
 export function groupCommands(editing: GroupEditing, group: MapGroup): StudioCommand[] {
   const { steps, groups } = editing;
-  const instance = group.name;
-  const move = (by: -1 | 1) => movedGroup(groups, steps, group.name, by);
-  const earlier = move(-1);
-  const later = move(1);
+  const { path } = group;
+  const subject = subjectOf(path);
+  const instance = instanceOf(path);
+  const earlier = movedGroup(groups, steps, path, -1);
+  const later = movedGroup(groups, steps, path, 1);
   return [
-    bindStudioCommand('renameGroup', () => editing.startRename(group.name), { subject: group.name, instance, enabled: editing.editable }),
-    bindStudioCommand('collapseGroup', () => editing.present(changedGroup(groups, steps, group.name, { collapsed: !group.collapsed })), {
-      name: group.collapsed ? 'expandGroup' : 'collapseGroup', subject: group.name, instance, enabled: !group.hidden,
+    bindStudioCommand('renameGroup', () => editing.startRename(path), { subject, instance, enabled: editing.editable }),
+    bindStudioCommand('collapseGroup', () => editing.present(changedGroup(groups, steps, path, { collapsed: !group.collapsed })), {
+      name: group.collapsed ? 'expandGroup' : 'collapseGroup', subject, instance, enabled: !group.hidden,
     }),
-    bindStudioCommand('hideGroup', () => editing.present(changedGroup(groups, steps, group.name, { hidden: !group.hidden })), {
-      name: group.hidden ? 'showGroup' : 'hideGroup', subject: group.name, instance,
+    bindStudioCommand('hideGroup', () => editing.present(changedGroup(groups, steps, path, { hidden: !group.hidden })), {
+      name: group.hidden ? 'showGroup' : 'hideGroup', subject, instance,
     }),
-    bindStudioCommand('moveEarlier', () => earlier && editing.present(earlier), { subject: group.name, instance, enabled: !!earlier }),
-    bindStudioCommand('moveLater', () => later && editing.present(later), { subject: group.name, instance, enabled: !!later }),
-    bindStudioCommand('ungroup', () => editing.regroup(
-      studioAccessibleName('ungroup', group.name), new Map(group.steps.map(({ id }) => [id, null])),
-    ), { subject: group.name, instance: JSON.stringify([group.name]), enabled: editing.editable }),
+    bindStudioCommand('moveEarlier', () => earlier && editing.present(earlier), { subject, instance, enabled: !!earlier }),
+    bindStudioCommand('moveLater', () => later && editing.present(later), { subject, instance, enabled: !!later }),
+    ...groupDestinations(groups, path).map((destination) => bindStudioCommand('moveGroup', () => editing.regroup(
+      studioAccessibleName('moveGroup', subject), movedInto(groups, steps, path, destination),
+    ), {
+      subject: studioFormat('movedGroup', { group: subject, destination: destination.length ? subjectOf(destination) : studioName('topLevel') }),
+      instance: JSON.stringify([path, destination]), enabled: editing.editable,
+    })),
+    bindStudioCommand('ungroup', () => editing.regroup(studioAccessibleName('ungroup', subject), dissolvedGroup(groups, steps, path)), {
+      subject, instance: JSON.stringify([path]), enabled: editing.editable,
+    }),
   ];
 }
 
-/** Renames a group: its steps take the new name, and the presentation keeps its place and state. */
-export function renameGroup(editing: GroupEditing, from: string, to: string) {
+/** Renames a group: every step beneath it takes the new name in its path, and the presentation keeps its place and state. */
+export function renameGroup(editing: GroupEditing, path: GroupPath, to: string) {
   const name = to.trim();
-  if (!name || name === from) return;
-  const members = editing.steps.filter(({ group }) => group === from);
-  editing.regroup(studioAccessibleName('renameGroup', from), new Map(members.map(({ id }) => [id, name])), renamedGroup(editing.groups, editing.steps, from, name));
+  if (!name || name === path[path.length - 1]) return;
+  editing.regroup(studioAccessibleName('renameGroup', subjectOf(path)), renamedGroup(editing.groups, editing.steps, path, name));
 }

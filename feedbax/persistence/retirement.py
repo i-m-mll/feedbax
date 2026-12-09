@@ -385,6 +385,23 @@ def _run_refs(context: _Context, owned: _Owned) -> None:
         owned.refs.append(RefEntry(name=name, before=value, after=after))
 
 
+def _side_run_refs(context: _Context, owned: _Owned) -> None:
+    """A side run whose request keeps no result once the attempt is retired."""
+    from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
+
+    if owned.request is None or any(
+        entry.field == "authored" and entry.key == owned.request and entry.after is not None for entry in owned.index
+    ):
+        return
+    for name, (_, value) in sorted(context.snapshot.refs.items()):
+        if not name.startswith(f"{SIDE_RUN_REFS}/"):
+            continue
+        (root,) = read_store_closure_ref(value).roots
+        assert isinstance(root, ContentObjectRef)
+        if SideRunRecord.model_validate_json(context.snapshot.store.get_object(root)).request_id == owned.request:
+            owned.refs.append(RefEntry(name=name, before=value))
+
+
 def _attempt_refs(context: _Context, owned: _Owned) -> None:
     attempt = owned.attempt
     for name, (_, value) in sorted(context.snapshot.refs.items()):
@@ -490,6 +507,7 @@ def _manifests(context: _Context, owned: _Owned) -> None:
 OWNERSHIP: tuple[tuple[str, _Finder], ...] = (
     ("proof index", _index_entries),
     ("run refs", _run_refs),
+    ("side runs", _side_run_refs),
     ("job, checkpoint and execution refs", _attempt_refs),
     ("earlier Train job entries", _earlier_job_entries),
     ("checkpoint files", _checkpoint_files),

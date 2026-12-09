@@ -14,7 +14,7 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRuns,
 )
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.project import Project
+from feedbax.contracts.project import Project, step_text
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
     read_text_project_snapshot,
@@ -283,7 +283,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -488,3 +488,165 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         frozenset({"fast", "slow", "slow-copy", "noisy"}), frozenset({"fast-states", "slow-states"}),
     }
     assert ("/inputs/model", frozenset({"fast-states", "slow-states"})) in found
+
+
+def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_group(tmp_path, capsys):
+    """Caught: advice names two steps of one label in different groups alike, or a redundant label's group is not
+    returned as its path."""
+    def evaluate(label, group, subject):
+        return {
+            "kind": "evaluate", "label": label, "group": group,
+            "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {"seed": 1}}},
+            "inputs": {"subject": {"kind": "loaded_model", "source": {"document": subject}}},
+        }
+
+    project = Project.model_validate({"steps": {
+        "fast": evaluate("Responses", ["Study", "Fast"], "fast-ensemble"),
+        "slow": evaluate("Responses", ["Study", "Slow"], "slow-ensemble"),
+        "overview": evaluate("Study overview", ["Study"], "other-ensemble"),
+    }})
+    for name, data in dump_text_project(project, ProjectConfiguration(project="study", store="results")).items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+
+    assert main(["check", str(tmp_path), "--json"]) == 0
+    raw = json.loads(capsys.readouterr().out)
+    siblings = [item for item in raw["advice"] if item["code"] == "sibling_steps"]
+    assert any({"fast", "slow"} <= set(item["members"]) for item in siblings)
+    detail = next(item["detail"] for item in siblings if {"fast", "slow"} <= set(item["members"]))
+    assert step_text(["Study", "Fast"], "Responses") in detail and step_text(["Study", "Slow"], "Responses") in detail
+    redundant = [item for item in raw["advice"] if item["code"] == "redundant_label"]
+    assert [(item["rule"], item["group"], item["members"]) for item in redundant] == [
+        ("group_name", ["Study"], ["overview"]),
+    ]
+
+
+def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.host import HostClient
+    from tests.support.host import job_row, wait_until
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    for relative, data in dump_text_project(
+        managed_train_project(batches=15), ProjectConfiguration(project="managed", store="results"),
+    ).items():
+        path = declaration.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+
+    def settled(job_id):
+        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
+
+    def attempt():
+        code, out, _ = call("status", declaration, "--json")
+        (row,) = StudioSavedTrainRuns.model_validate_json(out).rows
+        return row.attempts[-1]
+
+    code, _, problems = call("run", declaration, "train", "--until", "0", "--json")
+    assert code == 2 and problems[0].code == "invalid_arguments"
+
+    code, out, _ = call("run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    first = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert settled(first)["state"] == "stopped"
+    stopped = attempt()
+    assert (stopped.job_id, stopped.status.value, stopped.progress.completed) == (first, "stopped", 5)
+
+    code, _, problems = call("resume", declaration, "train", "--until", "5", "--json")
+    assert code == 1 and [(problem.code, problem.address) for problem in problems] == [("cannot_resume", "train")]
+    code, _, problems = call("resume", declaration, "missing", "--json")
+    assert code == 2 and problems[0].code == "unknown_run"
+
+    code, out, _ = call("resume", declaration, "train", "--until", "10")
+    assert code == 0
+    second = out.split()[-1]
+    assert settled(second)["checkpoint"]["completed_updates"] == 10
+    code, out, _ = call("resume", declaration, "train")
+    assert code == 0
+    assert settled(out.split()[-1])["state"] == "succeeded"
+    assert attempt().status.value == "succeeded"
+    code, _, problems = call("resume", declaration, "train", "--json")
+    assert code == 1 and problems[0].code == "cannot_resume"
+
+
+def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.contracts.side_run import StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRuns
+    from feedbax.host import HostClient
+    from tests.support.host import job_row, wait_until
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    for relative, data in dump_text_project(
+        managed_train_project(batches=10), ProjectConfiguration(project="managed", store="results"),
+    ).items():
+        path = declaration.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+
+    def settled(job_id):
+        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
+
+    code, _, problems = call("run", declaration, "train", "--note", "alone", "--json")
+    assert code == 2 and problems[0].code == "note_without_set"
+    code, _, problems = call("run", declaration, "train", "--set", "training_config.no_such=1", "--json")
+    assert code == 2 and (problems[0].code, problems[0].path) == ("side_run_path", "training_config.no_such")
+
+    code, out, _ = call(
+        "run", declaration, "train", "--set", "training_config.batch_size=2", "--until", "5", "--note", "small",
+        "--json",
+    )
+    assert code == 0, out
+    launched = StudioSideRunLaunched.model_validate_json(out)
+    (item,) = launched.submission.items
+    assert settled(item.job_id)["checkpoint"]["completed_updates"] == 5
+    code, out, _ = call("run", declaration, "train", "--set", "training_config.batch_size=3")
+    *submitted, last = out.splitlines()
+    assert code == 0 and last.startswith("side run ")
+    other = last.split()[-1]
+    settled(next(line.split()[-1] for line in submitted if " admitted " in line))
+
+    code, out, _ = call("side-run", "list", "train", "--project-dir", declaration, "--json")
+    listed = StudioSideRuns.model_validate_json(out).side_runs
+    assert {side.note for side in listed} == {"small", None}
+    code, out, _ = call("side-run", "promote", launched.id[:8], "--project-dir", declaration, "--json")
+    assert code == 0 and not StudioSideRunPromoted.model_validate_json(out).kept
+    code, _, _ = call("side-run", "dismiss", other, "--project-dir", declaration)
+    assert code == 0
+    code, out, _ = call("side-run", "list", "--project-dir", declaration)
+    assert (code, out) == (0, "")
+    code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
+    assert code == 2 and problems[0].code == "unknown_side_run"
+
+
+
+def test_a_side_run_of_a_project_with_variants_is_of_the_default_variants_row(inline_host, tmp_path, backend_at):
+    """Catches `run <step> --set` refused as matching several rows when the step has a row in each variant."""
+    from feedbax.contracts.side_run import StudioSideRunLaunched
+    from feedbax.host import HostClient
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    project = managed_train_project(batches=4).model_copy(update={"sweep": Sweep.model_validate({"rows": {
+        "base": {}, "longer": {"patches": {"steps.train.base.inline.training_config.n_batches": {"value": 6}}},
+    }})})
+    for relative, data in dump_text_project(project, ProjectConfiguration(project="managed", store="results")).items():
+        path = declaration.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+    assert command(state, "status", declaration, "--json")[0] == 0
+    code, out, err = command(state, "run", declaration, "train", "--set", "training_config.batch_size=2", "--json")
+    assert code == 0, err
+    launched = StudioSideRunLaunched.model_validate_json(out)
+    assert launched.record.row == "default"
+    assert [item.disposition for item in launched.submission.items] == ["admitted"]

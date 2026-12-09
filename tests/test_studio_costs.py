@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
+from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
@@ -42,7 +43,7 @@ from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
-from tests.support.compile_projects import analyzed_model, shared_rows
+from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
@@ -301,6 +302,49 @@ def test_an_evaluates_set_entries_and_rows_share_the_model_set_and_trial_names_t
         assert eight[name] - four[name] == 4 * each, (name, two, four, eight)
 
 
+def test_runs_that_put_a_set_in_trials_share_its_lowering_and_the_others_do_no_set_work(first_compile):
+    """Caught: a Set an axis value puts in trials is lowered again for each run that uses it, or a run without it lowers
+    the Model and names its trials apart from the runs that use it."""
+    from feedbax.planner.project_plan import compile_project
+    from tests.support.compile_projects import patched_set_entries
+
+    def work(rows: int) -> dict[str, int]:
+        project = patched_set_entries(2, rows)
+        first_compile()
+        with counting(*_MODEL_WORK) as counts:
+            plan = compile_project(project)
+        assert not plan.diagnostics, plan.diagnostics
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    work(1)  # The first compile in a process resolves components that no later one does.
+    one, four = work(1), work(4)
+    assert one == four, (one, four)
+    assert one["entry"] == 2, one
+
+
+def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_read_them(first_compile):
+    """Caught: an Evaluate over listed Model documents lowers a document again for each run that reads it, or compiles
+    the step more than once."""
+    from feedbax.planner.project_plan import compile_project
+    from tests.support.compile_projects import listed_subjects
+
+    def work(rows: int) -> dict[str, int]:
+        project = listed_subjects(rows)
+        first_compile()
+        with counting(*_MODEL_WORK, _STEP_COMPILES) as counts:
+            plan = compile_project(project)
+        assert not plan.diagnostics, plan.diagnostics
+        assert len(plan.runs) == 2 * rows
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one, four = work(1), work(4)
+    assert one["compile_step"] == four["compile_step"] == 1
+    assert one["_lower_model_document"] == 2, one
+    # Each run still finds its Model's anchored outputs again (`rollout_places`), as every document-subject run does.
+    del one["resolve_component_spec"], four["resolve_component_spec"]
+    assert one == four, (one, four)
+
+
 _EXPRESSION_WORK = (
     "feedbax.contracts.expression_text:_parsed_stored_text",
     "feedbax.contracts.expression_check:check",
@@ -369,10 +413,64 @@ def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_onc
 _STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"])
 
 
+def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_keeps(first_compile):
+    """Caught: a base rule that composes or compiles a step again, or resolves, lowers or encodes the runs it drops,
+    including the base's optional runs the step does not take."""
+    def kept(arguments) -> bool:
+        spec = arguments.get("spec")
+        return getattr(getattr(spec, "training_config", None), "n_batches", None) == 7
+
+    def work(rows: int, copies: int = 0) -> Counter[str]:
+        project = kept_runs(rows, copies)
+        counts = _compile_cold(
+            project, first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
+            Derivation(StepTemplate.resolve, key=lambda arguments: arguments["self"].name),
+            Derivation(lower_analyze), Derivation(encode_request, key=kept),
+        )
+        assert dict(counts["compose_step"].inputs) == dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys(
+            project.steps, 1,
+        )
+        return Counter({
+            "resolve": counts["StepTemplate.resolve"].inputs["kept"], "lower_analyze": counts["lower_analyze"].calls,
+            "encode_request": counts["encode_request"].inputs[True],
+        })
+
+    small, large = work(SMALL), work(LARGE)
+    assert small["resolve"] and small["encode_request"], small
+    assert large == small
+    assert work(SMALL, copies=LARGE) == small
+
+
+def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first_compile):
+    """Caught: a repeated block that selects its role once per run, or makes a Report request per value."""
+    def report(arguments) -> bool:
+        return type(arguments.get("spec")).__name__ == "ReportRequestSpec"
+
+    def work(rows: int) -> Counter[str]:
+        project = repeated_report(rows)
+        counts = _compile_cold(
+            project, first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
+            Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
+        )
+        plan = compile_project(project)
+        (run,) = (run for run in plan.runs if run.kind == "report")
+        assert len(run.repeated["velocity_summary"]) == rows
+        return Counter({
+            "compile_step": counts["_Compiler.compile_step"].inputs["report"],
+            "encode_request": counts["encode_request"].inputs[True],
+            "select_input": counts["_Compiler.select_input"].inputs["report"],
+        })
+
+    small, large = work(SMALL), work(LARGE)
+    assert small == Counter({"compile_step": 1, "encode_request": 1, "select_input": 1}), small
+    assert large == small
+
+
 def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that_could_share_an_anchor():
-    """Caught: the two step advices compose the project's steps again each, or the followable search compares every
+    """Caught: the step advices compose the project's steps again each, or the followable search compares every
     pair of steps of a kind rather than those reading one producer through one input or sweeping one axis."""
     from feedbax.bin.family_advice import _related, step_family_advice
+    from feedbax.bin.label_advice import redundant_label_advice
     from tests.test_followed_bindings import _member, _read_family
 
     raw = _read_family()
@@ -384,6 +482,7 @@ def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that
     by_pair = Derivation(_related, key=lambda arguments: frozenset((arguments["a"], arguments["b"])))
     with counting(by_step, by_pair) as counts:
         step_family_advice(project)
+        redundant_label_advice(project)
     assert dict(counts["compose_step"].inputs) == dict.fromkeys(project.steps, 1)
     assert set(counts["_related"].inputs) == {
         frozenset(("low", "high")), frozenset(("low", "side")), frozenset(("high", "side")),
@@ -433,6 +532,27 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
         plan = folders.read_plan(project, revision=revision).plan
     assert plan.steps["default", "alone"].label == "Alone, renamed"
     assert dict(counts["compose_step"].inputs) == {"alone": 1}
+
+
+def test_moving_a_group_composes_no_step(tmp_path):
+    """Caught: renaming or moving a group composes again every step beneath it, though no derivation reads a group."""
+    from tests.support.compile_projects import branching
+
+    grouped = branching()
+    beneath = ("evaluate", "velocity", "wide")
+    for name in beneath:
+        grouped.steps[name].group = ["Study", "Test bank", "Responses"]
+    _write_project(tmp_path / "branching", grouped)
+    folders, project = ProjectFolder(tmp_path), "branching"
+    folders.read_plan(project, revision=folders.read(project).revision)
+    for name in beneath:
+        grouped.steps[name].group = ["Other study", "Responses"]
+    _write_project(tmp_path / project, grouped)
+    revision = folders.read(project).revision
+    with counting(compose_step) as counts:
+        plan = folders.read_plan(project, revision=revision).plan
+    assert plan.steps["default", "wide"].group == ("Other study", "Responses")
+    assert counts["compose_step"].calls == 0
 
 
 @contextmanager
@@ -964,3 +1084,77 @@ def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path,
     blocks = updates // 16
     assert reports[-1]["completed"] == updates and len(reports) < blocks
     assert len(reports) <= (phases["finalizing"] - phases["running"]) / INTERVAL + 2
+
+
+def test_a_steps_guards_add_one_check_per_compile_and_no_document_work(first_compile):
+    """Caught: guards that compile a row's documents again, or are checked again per row of the step."""
+    from feedbax.training.methods import RegisteredTrainingMethod
+
+    def guarded(rows):
+        project = shared_rows(rows)
+        train = project.steps["train"].model_copy(update={"guards": (Guard(holds="train_loss < 50", through=1),)})
+        return project.model_copy(update={"steps": {**project.steps, "train": train}})
+
+    checks = Derivation(RegisteredTrainingMethod.guard_problems)
+    plain, few, many = (
+        _compile_cold(project, first_compile, *_SHARED_DOCUMENT_WORK, checks)
+        for project in (shared_rows(3), guarded(1), guarded(3))
+    )
+    assert {name: count.calls for name, count in plain.derivations.items() if name in _SHARED_DOCUMENT_WORK} == {
+        name: count.calls for name, count in many.derivations.items() if name in _SHARED_DOCUMENT_WORK
+    }
+    assert few["RegisteredTrainingMethod.guard_problems"].calls == many["RegisteredTrainingMethod.guard_problems"].calls == 1
+
+
+def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_compile_nothing(tmp_path, monkeypatch):
+    """Caught: a side run's launch compiles the whole edited project or grows with it, the listing compiles, or a plan
+    read opens a side run's record."""
+    import hashlib
+
+    from feedbax.contracts.project_sweep import SetValue
+    from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord, side_run_scope
+    from feedbax.contracts.store_closure import StoreClosureRef
+    from feedbax.jobs import JobService
+    from feedbax.planner.project_plan import RunKey
+
+    class Admitted(Exception):
+        pass
+
+    def admit(*_, **__):
+        raise Admitted
+
+    monkeypatch.setattr(JobService, "admit_plan", admit)
+    step = RunKey("default", "evaluate-0", "default")
+    work = []
+    for size in (SMALL, LARGE):
+        with _studio(tmp_path / str(size), size) as (client, store, revision):
+            project = client.get(_URL).json()["project_id"]
+            client.app.state.project_folders.read_plan(project, revision=revision)
+            composed: Counter[str] = Counter()
+            # The first launch also fills caches the process keeps; the second is the one compared.
+            for seed in (6, 5):
+                with _compiled(composed) as compiled, pytest.raises(Admitted):
+                    client.app.state.side_runs.launch(
+                        project, step, {"params.seed": SetValue(value=seed)}, revision=revision, token="launch",
+                    )
+            work.append((dict(compiled), dict(composed)))
+    assert work[0] == work[1] and work[0][1].keys() == {"evaluate-0"}, work
+
+    with _studio(tmp_path / "read", SMALL) as (client, store, revision):
+        project = client.get(_URL).json()["project_id"]
+        blobs = ImmutableArtifactBlobProvider(store)
+        record = SideRunRecord(
+            schema_version=SIDE_RUN_SCHEMA, step="evaluate-0", row="default", patches={"params.seed": SetValue(value=5)},
+            request_id="evaluate:" + "0" * 64, revision=revision,
+        )
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        blobs.compare_and_swap_ref(
+            f"{side_run_scope(settled.project_id)}/{record.id}", expected=None,
+            replacement=StoreClosureRef(roots=(blobs.store_object(record.stored()),)).model_dump(mode="json"),
+        )
+        with _compiled() as compiled:
+            (listed,) = client.get(f"/api/projects/{project}/side-runs", params={"step": "evaluate-0"}).json()["side_runs"]
+        assert listed["id"] == record.id and listed["status"] == "not_run" and not compiled
+        with _opened(store, monkeypatch) as opened:
+            _plan(client, revision)
+        assert opened[hashlib.sha256(record.stored()).hexdigest()] == 0

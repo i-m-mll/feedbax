@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field, TypeAdapter, field_validator
 
 from feedbax.analysis.report_document import (
-    PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, figure_height, render as render_report,
+    PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, FigureView, TableView, figure_height, render as render_report,
 )
 from feedbax.contracts.artifact_custody import (
     ContentObjectRef,
@@ -247,9 +247,13 @@ def validate_light_requirements(request: DecodedRequest, definition: LightDefini
             port = definition.inputs[role]
             if not _typed_operation_input(port, members):
                 raise ValueError(f"Operation input {role!r} differs from its declared {port.kind} port")
-        if len(members) > 1 and (
-            isinstance(spec, ReportRequestSpec) or not all(_dataset_product(member.reference) for member in members)
-        ):
+        if isinstance(spec, ReportRequestSpec):
+            if role in spec.document.repeats:
+                if spec.repeat_names.get(role, {}).keys() != {member.key for member in members}:
+                    raise ValueError(f"Report input {role!r} must name each of its members on its repeat axis.")
+            elif len(members) > 1:
+                raise ValueError(f"Report input {role!r} has several members and its block does not repeat.")
+        elif len(members) > 1 and not all(_dataset_product(member.reference) for member in members):
             raise ValueError(f"Multiple members of {role!r} must supply saved datasets")
         for member in members:
             reference = member.reference
@@ -293,54 +297,60 @@ def report_artifacts(
 
     documents = {}
     script_digest = None
-    figures = {}
-    figure_heights = {}
-    tables = {}
+    figures: dict[str, tuple[FigureView, ...]] = {}
+    tables: dict[str, tuple[TableView, ...]] = {}
     projected = {}
     view = SuccessView(store)
     for role, kind in spec.document.product_roles.items():
-        (member,) = bindings[role]
-        content = member.content
         names = spec.printed_names.get(role, {})
-        request = None
-        if kind == TABLE_ROLE or names:
-            if member.selection is None:
-                raise ValueError("Report display names require an exact producer receipt.")
-            receipt = view.read_receipt(member.selection.receipt)
-            request = read_effective_request(receipt, store.get_object).spec
-            if not isinstance(request, RenderRequestSpec):
-                raise ValueError("Reports require a bound view request.")
+        value_names = spec.repeat_names.get(role, {})
+        figure_views = []
+        table_views = []
+        for member in bindings[role]:
+            content = member.content
+            value_name = value_names.get(member.key)
+            request = None
+            if kind == TABLE_ROLE or names:
+                if member.selection is None:
+                    raise ValueError("Report display names require an exact producer receipt.")
+                receipt = view.read_receipt(member.selection.receipt)
+                request = read_effective_request(receipt, store.get_object).spec
+                if not isinstance(request, RenderRequestSpec):
+                    raise ValueError("Reports require a bound view request.")
+            if kind == TABLE_ROLE:
+                if request is None or not isinstance(request.document, TableDocument):
+                    raise ValueError("Expected a bound Table request.")
+                product = TableProduct(content=content)
+                reference = success_content_ref(product.content)
+                assert isinstance(reference, ContentObjectRef)
+                stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(reference)))
+                table = project_table(stored, request.document, names.get(request.document.dataset, FigureNames()))
+                table_views.append(TableView(table, value_name))
+                continue
+            ref = success_content_ref(content)
+            assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
+            original = store.get_object(ref)
+            height = figure_height(original)
+            if names:
+                if request is None or not isinstance(request.document, FigureDocument):
+                    raise ValueError("Expected a bound Figure request.")
+                labelled = project_figure_task_labels(original, request.document, names, base_names=request.names)
+                if labelled != original:
+                    digest = sha256(labelled).hexdigest()
+                    content = content.model_copy(update={"sha256": digest, "size": len(labelled)})
+                    projected[digest] = labelled
+            figure_views.append(FigureView(PlotlyFigureProduct(content=content), height, value_name))
         if kind == TABLE_ROLE:
-            if request is None or not isinstance(request.document, TableDocument):
-                raise ValueError("Expected a bound Table request.")
-            product = TableProduct(content=content)
-            reference = success_content_ref(product.content)
-            assert isinstance(reference, ContentObjectRef)
-            stored = StoredTableContent.model_validate(strict_json_loads(store.get_object(reference)))
-            tables[role] = project_table(stored, request.document, names.get(request.document.dataset, FigureNames()))
-            continue
-        ref = success_content_ref(content)
-        assert isinstance(ref, ContentObjectRef)  # PlotlyFigureProduct requires a blob.
-        original = store.get_object(ref)
-        figure_heights[role] = figure_height(original)
-        if names:
-            if request is None or not isinstance(request.document, FigureDocument):
-                raise ValueError("Expected a bound Figure request.")
-            labelled = project_figure_task_labels(original, request.document, names, base_names=request.names)
-            if labelled != original:
-                digest = sha256(labelled).hexdigest()
-                content = content.model_copy(update={"sha256": digest, "size": len(labelled)})
-                projected[digest] = labelled
-        figures[role] = PlotlyFigureProduct(content=content)
+            tables[role] = tuple(table_views)
+        else:
+            figures[role] = tuple(figure_views)
     if figures:
         from plotly.offline import get_plotlyjs  # pyright: ignore[reportMissingTypeStubs]
 
         script = get_plotlyjs().encode()
         documents[PLOTLY_SCRIPT_NAME] = script
         script_digest = sha256(script).hexdigest()
-    report = render_report(
-        spec.document, figures, tables, figure_heights=figure_heights, plotly_script_sha256=script_digest,
-    )
+    report = render_report(spec.document, figures, tables, plotly_script_sha256=script_digest)
     documents.update({REPORT_HTML_NAME: report.html.encode(), "report.md": report.markdown.encode()})
     assets = {}
     for path, content in report.figures.items():

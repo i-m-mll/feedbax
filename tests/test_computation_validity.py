@@ -314,6 +314,20 @@ def test_environment_prefix_applies_loss_and_parameter_tolerances_separately():
         == "different"
     )
 
+    for count in range(1, 5):
+        segment = trace.model_copy(update={"completed_steps": count})
+
+        def shorter(**changes):
+            return segment.model_copy(update={"prefix": with_prefix(count=count, **changes).prefix})
+
+        assert isinstance(compare_environment_prefix(shorter(), shorter(), read_blob=objects.read), PrefixConfirmed)
+        result = compare_environment_prefix(shorter(), shorter(value=1.001), read_blob=objects.read)
+        assert isinstance(result, PrefixChanged) and result.reason == "numerical_drift"
+        longer = segment.model_copy(update={"prefix": old.prefix})
+        assert compare_environment_prefix(shorter(), longer, read_blob=objects.read) == PrefixUnavailable(
+            reason="profile"
+        )
+
     changed_args = (jnp.array([2], dtype=jnp.int32),)
     changed_start = _trace(traced, changed_args).model_copy(update={"prefix": old.prefix})
     assert compare_environment_prefix(old, changed_start, read_blob=objects.read) == PrefixChanged(

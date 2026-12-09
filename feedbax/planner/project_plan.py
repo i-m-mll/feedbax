@@ -60,9 +60,9 @@ from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_p
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
-    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields,
+    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields, step_text,
 )
-from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions
+from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
     declared_basis, difference_parent_paths, document_difference_basis, stored_expression_site, stored_keyed_collection,
     stored_project_expression_site, stored_project_keyed_collection, stored_project_value,
@@ -91,6 +91,8 @@ from feedbax.contracts.project_inputs import (
     StepReference,
     SubsetTerms,
     TaskDocumentReference,
+    document_member_keys,
+    document_subject,
     producer_member_key,
     select_step_rows,
 )
@@ -148,6 +150,7 @@ from feedbax.contracts.project_sweep import (
     expand_sweep,
     input_binding_write,
     input_target,
+    set_field_patches,
     model_field_target,
     patched_bindings,
     sweep_patch,
@@ -157,7 +160,10 @@ from feedbax.contracts.project_sources import (
 )
 from feedbax.contracts.report_document import ReportDocument, ReportFigure, ReportTable
 from feedbax.contracts.table_document import TABLE_ROLE, TableDocument, TablePort
-from feedbax.contracts.set_document import SetProblem, document_subject_model, model_slot, resolve_set_axes, trial_model_path
+from feedbax.contracts.set_document import (
+    MODELS_DIFFER, ModelsDiffer, SetProblem, document_subject_model, model_slot, resolve_set_axes, step_model,
+    trial_model_path,
+)
 from feedbax.contracts.request_identity import EncodedRequest, RequestDocumentMemo
 from feedbax.contracts.request_refs import (
     BarrierMember,
@@ -203,6 +209,7 @@ from feedbax.contracts.task_document import (
     TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
+from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.train_settings import (
     normalize_train_method, setting_field_title, settings_error_path, train_sweep_basis,
 )
@@ -228,7 +235,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.tasks.registry import PythonTaskRegistry
     from feedbax.training.evaluation_variant import EvaluationVariant
-    from feedbax.training.methods import TrainingMethodRegistry
+    from feedbax.training.methods import RegisteredTrainingMethod, TrainingMethodRegistry
     from feedbax.component_registry import ComponentRegistry
     from feedbax.compiler.model_document import LoweredModelDocument
     from feedbax.contracts.expression_registry import FunctionRegistry
@@ -312,12 +319,47 @@ class LabelName:
     kind: Literal["step", "row", "run", "document", "element"] = "step"
     card: str | None = None
     """The Analyze card holding an element, which tells apart elements of one key in two cards."""
+    group: tuple[str, ...] = ()
+    """A step's group path, outermost first, which a figure prints only to tell apart two steps of one label."""
 
     @property
     def printed(self) -> str:
+        """The name alone, as a figure prints it when no other value of its label has the same name."""
         return self.label or {
             "step": "Step", "row": "Run", "run": "Recorded run", "document": "Document", "element": "Element",
         }[self.kind]
+
+    @property
+    def outside(self) -> str:
+        """The name as text outside a figure prints it: a step with its group path."""
+        return step_text(self.group, self.printed)
+
+
+def step_label_name(step: Step, key: str) -> LabelName:
+    """What a step-valued label names: the step ``key``, by its label and group path."""
+    return LabelName(key, step.label, group=tuple(step.group))
+
+
+def printed_names[K](names: Mapping[K, LabelName]) -> dict[K, str]:
+    """What a figure, table or Report view prints for each value of one label: its name, and for values that share a
+    name but not a group path, the part of each path after the prefix they share, then the name.
+
+    A group's name is printed, and so enters a render's request, only where it tells two of the render's own values
+    apart.
+    """
+    alike: dict[str, list[K]] = {}
+    for key, name in names.items():
+        alike.setdefault(name.printed, []).append(key)
+    printed: dict[K, str] = {}
+    for text, keys in alike.items():
+        paths = {names[key].group for key in keys}
+        shared = 0
+        if len(paths) > 1:
+            while all(len(path) > shared for path in paths) and len({path[shared] for path in paths}) == 1:
+                shared += 1
+        for key in keys:
+            printed[key] = step_text(names[key].group[shared:], text) if len(paths) > 1 else text
+    return printed
 
 
 type LabelNames = Mapping[str, Mapping[str, LabelName]]
@@ -552,6 +594,9 @@ class PlannedRow:
     followed_values: Mapping[str, JsonValue] = field(default_factory=dict, kw_only=True)
     """Each value this row follows from a producer row, by where it is authored: a sweep patch's target, or
     ``operations.<element>.params.<parameter>``."""
+    set_fields: Mapping[str, TrialSetField] | None = field(default=None, kw_only=True)
+    """The Sets the run uses in trials: its step's, with its sweep patches at ``set_fields.…`` applied; None until
+    its row resolves."""
 
 
 @dataclass(frozen=True)
@@ -591,6 +636,13 @@ class PlannedRun(PlannedRow):
     metric_names: frozenset[str] = frozenset()
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
+    repeated: Mapping[str, tuple[PlannedInput, ...]] = field(default_factory=dict)
+    """A Report's repeated roles, each with its members in run order; ``inputs`` holds the roles of one member."""
+
+    @property
+    def input_groups(self) -> Mapping[str, tuple[PlannedInput, ...]]:
+        """Every role's members."""
+        return {**{role: (binding,) for role, binding in self.inputs.items()}, **self.repeated}
 
     @property
     def admission_problem(self) -> RunProblem | None:
@@ -652,7 +704,7 @@ def planned_input_groups(
 ) -> Mapping[str, tuple[PlannedInput, ...]]:
     if isinstance(node, PlannedElement):
         return node.inputs
-    return {role: (binding,) for role, binding in node.inputs.items()}
+    return node.input_groups
 
 
 @dataclass(frozen=True)
@@ -689,7 +741,8 @@ class PlannedStep:
     """Local inputs, resolved bindings, and the sweep projected for authoring."""
 
     kind: StepKind
-    group: str | None
+    group: tuple[str, ...]
+    """The path of the group the step is shown in, outermost first; empty for none."""
     authored_inputs: Mapping[str, InputBinding | None]
     inputs: Mapping[str, InputBinding] | None = None
     sweep: Sweep | None = field(default=None, compare=False)
@@ -697,8 +750,17 @@ class PlannedStep:
     can_sweep_checkpoint: bool = False
     unexpanded_axis_titles: Mapping[str, str] = field(default_factory=dict)
     exception_field_labels: Mapping[str, str] = field(default_factory=dict)
+    base_runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...] | None = None
+    """When the step has a base rule, the runs it has without that rule, by row id, with the values a rule reads."""
     definition_roles: frozenset[str] = frozenset()
     """The roles its Analysis document declares read only for their definitions."""
+    guards: tuple[Guard, ...] = ()
+    """A Train's guards, which apply to every run of the step."""
+
+    @property
+    def name(self) -> str:
+        """The step named outside its group's frame and outside a figure: its group's path and its label."""
+        return step_text(self.group, self.label)
 
 
 @dataclass(frozen=True)
@@ -993,6 +1055,14 @@ class ProjectPlan:
         """The Sets the step uses in trials in ``variant``, its base step's included."""
         return self.once(("set fields", variant, step), lambda: step_set_fields(self.variant_projects[variant].steps, step))
 
+    def run_set_fields(self, key: RunKey) -> Mapping[str, TrialSetField]:
+        """The Sets run ``key`` uses in trials: its step's with its sweep patches applied, or its step's when its
+        definition does not resolve."""
+        row = self.row(key)
+        if row is not None and row.set_fields is not None:
+            return row.set_fields
+        return self.set_fields(key.variant, key.step)
+
     def closure(self, at: tuple[str, str]) -> tuple[tuple[str, str], ...]:
         """``at`` and the steps it reads, each after the steps it reads: the steps compiling ``at`` compiles."""
         found: dict[tuple[str, str], None] = {}
@@ -1113,7 +1183,9 @@ def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
     """The role an Analyze document's input declares; a Task input reads only a Task document and has none."""
     match declaration:
         case AnalyzeModelInput():
-            return _Role(name, True, "train", "checkpoint", documents=("model", "loaded_model"), checkpoint_sets=True)
+            return _Role(
+                name, True, "train", "checkpoint", gathers=True, documents=("model", "loaded_model"), checkpoint_sets=True,
+            )
         case AnalyzeDatasetInput():
             return _Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
         case AnalyzeDefinitionInput():
@@ -1176,8 +1248,10 @@ def _identified(
     ), ids
 
 
-def _member_label(binding: PlannedInput, group: Mapping[str, SweepCoordinate]) -> str:
-    """What a member no row produces reads as.
+def _member_label(
+    binding: PlannedInput, group: Mapping[str, SweepCoordinate], printed: Mapping[tuple[str, LabelName], str],
+) -> str:
+    """What a member no row produces reads as, with ``printed`` the figure names of its role's named values.
 
     Ranks are distinguished by rank before a producer is chosen. Grouped and listed ranks also name their source.
     """
@@ -1186,9 +1260,18 @@ def _member_label(binding: PlannedInput, group: Mapping[str, SweepCoordinate]) -
         label = f"Rank {rank.rank}"
         if (rank.group or binding.member.key != rank.key) and "source" in binding.named:
             values = (sweep_value_name(group[axis]) for axis in sorted(rank.group))
-            return " · ".join((binding.named["source"].printed, *values, label))
+            return " · ".join((printed["source", binding.named["source"]], *values, label))
         return label
-    return next((name.printed for name in binding.named.values()), "Input")
+    return next((printed[label, name] for label, name in binding.named.items()), "Input")
+
+
+def _role_printed_names(items: Iterable[PlannedInput]) -> dict[tuple[str, LabelName], str]:
+    """The figure names of the values the members of one role name, by label."""
+    values: dict[str, dict[LabelName, LabelName]] = {}
+    for item in items:
+        for label, name in item.named.items():
+            values.setdefault(label, {})[name] = name
+    return {(label, name): text for label, names in values.items() for name, text in printed_names(names).items()}
 
 
 def _labelled(role: _Role, members: _Members) -> bool:
@@ -1250,6 +1333,15 @@ def _update_outside_run(rule: CheckpointRule | None, first: int, total: int) -> 
     return next((update for update in updates if not first <= update <= total), None)
 
 
+def _own_key(binding: PlannedInput) -> PlannedInput:
+    """A Model member keyed as its selection alone keys it, so another selection in its list changes no request."""
+    if binding.producer is None or binding.selection is None or isinstance(binding.member.reference, BestRank):
+        return binding
+    producer = binding.producer
+    key = producer_member_key(producer.variant, producer.row, gathers_variants=binding.selection.variants is not None)
+    return replace(binding, member=binding.member.model_copy(update={"key": key}))
+
+
 def _selection_path(authored: object, role: str, selection: StepReference | None) -> str:
     """Where a member's selection is authored: its role, or its item of a listed role."""
     if isinstance(authored, list) and selection is not None and selection in authored:
@@ -1275,6 +1367,11 @@ def _paired_checkpoint_step(step: Step, reference: InputBinding | None) -> str |
 type _DocumentStamp = tuple[str, str | None]
 
 
+def _composed_digest(step: Step) -> str:
+    """The digest of what a step's composition reads of it: all of it but its group, which no derivation reads."""
+    return content_digest({name: value for name, value in step.__dict__.items() if name != "group"})
+
+
 class _AuthoredInputs:
     def __init__(self, project: Project):
         self.project = project
@@ -1289,7 +1386,7 @@ class _AuthoredInputs:
             if step is None:
                 chain[name] = None
                 break
-            chain[name] = content_digest(step)
+            chain[name] = _composed_digest(step)
             if not isinstance(step.base, StepBase):
                 break
             name = step.base.step
@@ -1421,7 +1518,7 @@ class _Selection:
 def _planned_bindings(row: PlannedRow | None) -> Mapping[str, tuple[PlannedInput, ...]] | None:
     """What a producer row bound at each role, when it is known: it has a request, or waits on one."""
     if isinstance(row, PlannedRun):
-        return {role: (binding,) for role, binding in row.inputs.items()}
+        return row.input_groups
     if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
         return row.inputs
     return None
@@ -1617,6 +1714,11 @@ def _sweep_problem(
     error: SweepExpansionError, *, step: str | None = None, variant: str | None = None,
     document: str | None = None,
 ) -> ProjectDiagnostic:
+    if isinstance(error, ModelsDiffer):
+        return ProjectDiagnostic(
+            ResolutionCode.MODELS_DIFFER, error.path, error.detail, step=step, variant=variant,
+            authored_file=f"steps/{step}.json" if step else None, authored_path=pointer(error.path.split(".")),
+        )
     if isinstance(error, SetProblem):
         path = pointer(error.location)
         return ProjectDiagnostic(
@@ -1765,11 +1867,15 @@ class _LoweredRow:
     retainable: Mapping[str, str] = field(default_factory=dict)
     kept_size: KeptSize | None = None
     metric_names: frozenset[str] = frozenset()
+    guard_scope: tuple[RegisteredTrainingMethod, DocumentTrainingRequestSpec] | None = None
+    """A Train's method and request, which its step's guards are checked against."""
     trial_names: TrialNameParts | None = None
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     document_inputs: Mapping[str, PlannedInput] = field(default_factory=dict)
     input_objects: Mapping[str, bytes] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
+    set_fields: Mapping[str, TrialSetField] | None = None
+    """The Sets the run uses in trials, once its row resolves."""
 
 
 @dataclass(frozen=True)
@@ -2315,6 +2421,8 @@ def _encode_row(
     synthesis_methods: SynthesisMethodRegistry | None = None,
     placed: tuple[ModelDocument, TaskDocument] | None = None,
     printed_names: ReportPrintedNames | None = None,
+    repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
+    repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
 ) -> _LoweredRow:
     if components is not None and kind in ("train", "synthesize") and (
         unregistered := _unregistered_component(payload, components)
@@ -2328,6 +2436,7 @@ def _encode_row(
         ),), lowering_stamp)
     checkpoint_problem = None
     metric_names = frozenset()
+    guard_scope = None
     pairing_problems: tuple[RunProblem, ...] = ()
     preparation: _TrainPreparation | None = None
     unresolved_task: tuple[Problem, ...] = ()
@@ -2396,20 +2505,22 @@ def _encode_row(
             invalid = [
                 (ResolutionCode.INVALID_PAYLOAD, "payload.blocks", "The report has no blocks."),
             ] if not document.blocks else []
+            bound = {**{role: (binding,) for role, binding in inputs.items()}, **repeated}
             invalid += [
                 (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", f"required {expected[role]} input is missing")
-                for role in sorted(expected.keys() - inputs.keys())
+                for role in sorted(expected.keys() - bound.keys())
             ] + [
                 (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report view role")
-                for role in sorted(inputs.keys() - expected.keys())
+                for role in sorted(bound.keys() - expected.keys())
             ] + [
                 (ResolutionCode.BAD_REFERENCE, f"payload.blocks.{index}.{role}", f"Choose a {role} for this block.")
                 for index, block in enumerate(document.blocks)
                 if isinstance(block, (ReportFigure, ReportTable))
                 and (role := "figure" if isinstance(block, ReportFigure) else "table")
-                and (binding := inputs.get(getattr(block, role))) is not None
-                and isinstance(reference := binding.member.reference, ProductRef)
-                and reference.role != role
+                and any(
+                    isinstance(reference := binding.member.reference, ProductRef) and reference.role != role
+                    for binding in bound.get(getattr(block, role), ())
+                )
             ]
             if invalid:
                 return _LoweredRow(
@@ -2419,7 +2530,10 @@ def _encode_row(
                     ) for code, path, detail in invalid),
                     lowering_stamp,
                 )
-            spec = ReportRequestSpec(document=document, printed_names=printed_names or {})
+            spec = ReportRequestSpec(
+                document=document, printed_names=printed_names or {},
+                repeat_names={role: dict(names) for role, names in repeat_names.items()},
+            )
         elif kind == "synthesize":
             assert synthesis_methods is not None
             spec = _synthesis_request(
@@ -2474,6 +2588,7 @@ def _encode_row(
             try:
                 spec, method, settings = normalize_train_method(spec, training_methods)
                 metric_names = method.metric_names
+                guard_scope = method, spec
             except ValidationError as error:
                 model = training_methods.resolve(spec.method).settings_model
                 raise _PayloadProblems(tuple(
@@ -2551,7 +2666,10 @@ def _encode_row(
         else:
             encoded = request_identity.encode_request(
                 spec,
-                {role: (binding.request_member,) for role, binding in inputs.items()},
+                {
+                    **{role: (binding.request_member,) for role, binding in inputs.items()},
+                    **{role: tuple(binding.request_member for binding in members) for role, members in repeated.items()},
+                },
                 document_memo=document_memo,
                 capture_train_task=kind == "train",
                 params_from=params_from,
@@ -2596,6 +2714,7 @@ def _encode_row(
         return _LoweredRow(
             encoded, (), lowering_stamp, problems=refusals,
             model_source=model_source, encoded_spec=encoded_spec, metric_names=metric_names,
+            guard_scope=guard_scope,
         )
     return _LoweredRow(
         None,
@@ -2642,6 +2761,7 @@ class _ExpandedSweep:
     exceptions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     axis_titles: dict[str, str] = field(default_factory=dict)
     exception_field_labels: dict[str, str] = field(default_factory=dict)
+    base_runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...] | None = None
 
 
 @dataclass
@@ -2812,6 +2932,9 @@ class _Compiler:
         """Work that rows of this compile share, with the documents it read."""
         self.documents: dict[str, bytes] = {}
         self.diagnostics: list[ProjectDiagnostic] = []
+        self.guard_problems: set[ProjectDiagnostic] = set()
+        self.guard_checks: dict[tuple, list[tuple[str, str]]] = {}
+        """Each distinct guard check's problems, by its method, guards, target and the identity of its Objective."""
         self.subsets: dict[tuple[str, str, str], PlannedSubset] = {}
         self.exception_matches: dict[tuple[str, str], Mapping[str, tuple[str, ...]]] = {}
         self.model_sources: dict[RunKey, _ModelSource] = {}
@@ -3095,7 +3218,7 @@ class _Compiler:
             kept = self.numbered_rows.get(key)
             if kept is None or kept[0] is not row:
                 kept = row, replace(
-                    row, number=numbered[at], step_name=self.steps[at].label if counts[at] == 1 else None,
+                    row, number=numbered[at], step_name=self.steps[at].name if counts[at] == 1 else None,
                 )
                 self.numbered_rows[key] = kept
             rows[key] = kept[1]
@@ -3233,13 +3356,25 @@ class _Compiler:
             self.definition_templates[at] = template if isinstance(template, ProjectDiagnostic) else template.composition
         return self.definition_templates[at]
 
+    def run_label_name(self, row: PlannedRow) -> LabelName:
+        """A run as a figure names it: its step, by label and group path, when the step has one run, else the run."""
+        if len(self.step_rows(row.key.variant, row.key.step)) == 1:
+            return step_label_name(self.variants[row.key.variant].steps[row.key.step], row.key.step)
+        return LabelName(row.key.row, self.run_name(row), kind="row")
+
     def run_name(self, row: PlannedRow) -> str:
         rows = self.step_rows(row.key.variant, row.key.step)
         step = self.variants[row.key.variant].steps[row.key.step]
         if len(rows) == 1:
-            return replace(row, step_name=step.label).name
+            return replace(row, step_name=step.name).name
         number = next(i for i, candidate in enumerate(rows, 1) if candidate.key == row.key)
         return replace(row, number=number).name
+
+    def report_sweep_problem(self, problem: ProjectDiagnostic) -> None:
+        """Report a refusal to expand a step's runs once, on the step that wrote it: a base rule's refusal is the
+        author's, and the steps based on it read it there."""
+        if problem not in self.diagnostics:
+            self.diagnostics.append(problem)
 
     def expand_rows(
         self,
@@ -3247,7 +3382,10 @@ class _Compiler:
         name: str,
         composition: StepComposition,
         members: Mapping[str, _Members], *, sweep: Sweep | None = None,
+        documents: Mapping[str, tuple[SweepInputMember, ...]] = MappingProxyType({}),
     ) -> tuple[ExpandedRow, ...] | ProjectDiagnostic:
+        """The step's runs, fanning out each input axis over its role's members, or over the members of a listed
+        document role in ``documents``."""
         sweep = sweep if sweep is not None else composition.sweep
         kind = self.variants[variant].steps[name].kind
         checkpoint_axis = kind == "evaluate" and composition.sweep is not None and any(
@@ -3257,16 +3395,24 @@ class _Compiler:
             horizon = producer.train.target_total \
                 if checkpoint_axis and role == "subject" and producer is not None and producer.train is not None else None
             if producer is not None and item.producer is not None:
-                return SweepInputMember(item.member.key, item.coordinates, self.run_name(producer), horizon)
+                return SweepInputMember(item.member.key, item.coordinates, produced[role][producer.key], horizon)
             group = {
                 axis: producer.coordinates[axis] for axis in item.member.reference.group
             } if producer is not None and isinstance(item.member.reference, BestRank) else {}
-            return SweepInputMember(item.member.key, group, _member_label(item, group), horizon)
+            return SweepInputMember(item.member.key, group, _member_label(item, group, printed[role]), horizon)
 
+        printed = {role: _role_printed_names(item for item, _ in bindings) for role, bindings in members.items()}
+        produced = {
+            role: printed_names({
+                producer.key: self.run_label_name(producer)
+                for item, producer in bindings if producer is not None and item.producer is not None
+            })
+            for role, bindings in members.items()
+        }
         fanout = {
             role: tuple(member(role, item, producer) for item, producer in bindings)
             for role, bindings in members.items()
-        }
+        } | dict(documents)
         subjects = tuple(
             self.model_sources.get(key)
             for item, _ in members.get("subject", ())
@@ -3474,20 +3620,18 @@ class _Compiler:
                     if isinstance(resolved, ProjectDiagnostic):
                         return _ExpandedSweep(resolved)
                     read = read_document or self.variants[variant].documents.get
+                    used = next(
+                        f"sweep.axes.{name}.set" for name, axis in composition.sweep.axes.items() if isinstance(axis, SetAxis)
+                    )
                     model = model_slot(resolved.payload, resolved.document_ids, resolved.document_pointers)
                     if model is None and kind == "evaluate":
-                        model = document_subject_model(resolved, read)
+                        model = document_subject_model(resolved, read, used)
                     if model is None and kind == "evaluate":
-                        source_models = {
-                            (source.document, to_json(source.model.model_dump(mode="json"))) for source in subjects
-                            if source is not None and source.document is not None
-                        }
+                        source_models = {source.document for source in subjects if source is not None and source.document is not None}
                         if len(source_models) > 1:
-                            raise SweepExpansionError(
-                                SweepExpansionCode.INVALID_SET, "inputs.subject", "the subject runs read different Models",
-                            )
+                            raise ModelsDiffer(used)
                         if source_models:
-                            (document, _), = source_models
+                            (document,) = source_models
                             # The row patches the composed document. Its stored key
                             # presence selects each strict Add or Replace.
                             composed = compose_document(read, document, regions=self.regions)
@@ -3503,11 +3647,13 @@ class _Compiler:
                             f"{axis_name!r} is the name of a member label",
                         )
                 exception_matches: dict[str, tuple[str, ...]] = {}
+                own_rule = sweep is not None and bool(sweep.base_rules) and sweep.base_rules[-1].author == name
+                unruled: list[ExpandedRow] | None = [] if own_rule else None
                 rows = expand_sweep(
                     sweep, inputs=fanout,
                     integer_site=capture_site if self.source_sweeps is not None else integer_site,
                     checkpoint_subject=kind == "evaluate",
-                    exception_matches=exception_matches, sets=sets,
+                    exception_matches=exception_matches, sets=sets, unruled=unruled,
                 )
                 rows = tuple(with_field_presentation(row) for row in rows)
                 if self.source_sweeps is not None:
@@ -3524,11 +3670,15 @@ class _Compiler:
                     }, sites, sets)
                     if source.inputs or source.integer_sites or source.sets:
                         self.source_sweeps[variant, name] = source
-                return _ExpandedSweep(rows, exception_matches, unexpanded_titles(rows), exception_field_labels())
+                return _ExpandedSweep(
+                    rows, exception_matches, unexpanded_titles(rows), exception_field_labels(),
+                    tuple((row.id, axis_coordinates(row.coordinates, row.input_axes, row.kept_axes)) for row in unruled)
+                    if unruled is not None else None,
+                )
             except SweepExpansionError as error:
                 document = site_documents.get(error.target) if error.target is not None else None
                 return _ExpandedSweep(
-                    _sweep_problem(error, step=name, variant=variant, document=document),
+                    _sweep_problem(error, step=error.author or name, variant=variant, document=document),
                     axis_titles=unexpanded_titles(()),
                 )
 
@@ -3557,10 +3707,10 @@ class _Compiler:
         at = variant, name
         if expanded.exceptions:
             self.exception_matches[at] = MappingProxyType(expanded.exceptions)
-        if expanded.axis_titles or expanded.exception_field_labels:
+        if expanded.axis_titles or expanded.exception_field_labels or expanded.base_runs is not None:
             self.steps[at] = replace(
                 self.steps[at], unexpanded_axis_titles=MappingProxyType(expanded.axis_titles),
-                exception_field_labels=MappingProxyType(expanded.exception_field_labels),
+                exception_field_labels=MappingProxyType(expanded.exception_field_labels), base_runs=expanded.base_runs,
             )
         return expanded.rows
 
@@ -3705,9 +3855,17 @@ class _Compiler:
         inputs: Mapping[str, PlannedInput],
         basis: str | None,
         train_rows: _TrainRows | None = None,
+        repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
+        repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
     ) -> _LoweredRow:
-        fields = self.set_fields(key.variant, key.step)
-        member = to_json(tuple(
+        step_fields = self.set_fields(key.variant, key.step)
+        member = to_json((
+            tuple((role, binding.member.model_dump(mode="json")) for role, binding in sorted(inputs.items())),
+            tuple(
+                (role, tuple(binding.member.model_dump(mode="json") for binding in members))
+                for role, members in sorted(repeated.items())
+            ),
+        ) if repeated else tuple(
             (role, binding.member.model_dump(mode="json")) for role, binding in sorted(inputs.items())
         ))
         subject = inputs.get("subject") if kind == "evaluate" else None
@@ -3746,7 +3904,9 @@ class _Compiler:
         if kind == "report":
             from feedbax.planner.figure_names import report_printed_names
 
-            printed_names = report_printed_names(self.rows.get, inputs)
+            printed_names = report_printed_names(
+                self.rows.get, {**{role: (binding,) for role, binding in inputs.items()}, **repeated},
+            )
 
         def lower(reader=None, previous=None):
             resolved = self.resolve_row(
@@ -3755,6 +3915,10 @@ class _Compiler:
             )
             if isinstance(resolved, ProjectDiagnostic):
                 return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False)
+            return replace(lower_resolved(resolved, reader, previous), set_fields=resolved.set_fields)
+
+        def lower_resolved(resolved: ResolvedStep, reader, previous) -> _LoweredRow:
+            fields = resolved.set_fields
             payload = resolved.payload
             self.followed_payloads.setdefault(key, payload)
             document_ids = MappingProxyType(resolved.document_ids)
@@ -3890,12 +4054,12 @@ class _Compiler:
                     assert subject is not None
                     payload = self.lower_best_evaluate(
                         key, payload, subject, reference, has_differences, document_ids, read, row.task_additions,
-                        objective=objective, set_variable_labels=row.set_variable_labels,
+                        objective=objective, set_variable_labels=row.set_variable_labels, fields=fields,
                     )
                 else:
                     payload = self.lower_evaluate_payload(
                         key, payload, model_source, reference, has_differences, document_ids, read, row.task_additions,
-                        objective=objective, set_variable_labels=row.set_variable_labels,
+                        objective=objective, set_variable_labels=row.set_variable_labels, fields=fields,
                     )
             if isinstance(payload, ProjectDiagnostic):
                 payload = self.locate_sweep_problem(payload, composition, key, row)
@@ -3935,6 +4099,7 @@ class _Compiler:
                 previous=previous,
                 checkpoint_source=checkpoint_source, components=self.components or _builtin_model_registry(),
                 synthesis_methods=self.synthesis_methods, placed=placed, printed_names=printed_names,
+                repeated=repeated, repeat_names=repeat_names,
             )
             if kind == "synthesize" and trial_names is None and isinstance(lowered.encoded_spec, SynthesisRequestSpec):
                 task = lowered.encoded_spec.trial_documents.task
@@ -3964,9 +4129,10 @@ class _Compiler:
             self.work.rows,
             key,
             (kind, basis, to_json(tuple(row.patches.items())), tuple(sorted(inputs.items())), source_stamp,
-             printed_names, to_json(dict(sorted(composition.inputs.items()))),
+             printed_names, tuple(sorted(repeated.items())), tuple(sorted((role, tuple(names.items())) for role, names in repeat_names.items())),
+             to_json(dict(sorted(composition.inputs.items()))),
              to_json(tuple(entry.model_dump(mode="json") for entry in row.task_additions)),
-             to_json({name: value.model_dump(mode="json") for name, value in fields.items()})),
+             to_json({name: value.model_dump(mode="json") for name, value in step_fields.items()})),
             self.authored_inputs[key.variant],
             lower,
         )
@@ -4105,7 +4271,7 @@ class _Compiler:
         reference: object, has_differences: bool,
         document_ids: Mapping[str, str], read: Callable[[str], Document | None],
         task_additions: tuple[TaskAdditions, ...], *, objective: _EvaluationObjective | None,
-        set_variable_labels: Mapping[str, str],
+        set_variable_labels: Mapping[str, str], fields: Mapping[str, TrialSetField],
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         original = payload.get("params")
         slots = self.evaluation_slots(key, payload, model_source, reference, document_ids, read, task_additions)
@@ -4115,7 +4281,7 @@ class _Compiler:
         result = self._lower_evaluate_payload(
             key, lowered, model_source, reference, has_differences, model, read,
             task_origins=task_origins, authored_task=authored_task, objective=objective,
-            task_labels=_task_field_labels(authored_task, set_variable_labels),
+            task_labels=_task_field_labels(authored_task, set_variable_labels), fields=fields,
         )
 
         def move(problem: ProjectDiagnostic) -> ProjectDiagnostic:
@@ -4231,21 +4397,24 @@ class _Compiler:
         reference: object, has_differences: bool, model: _EvaluationModel | None,
         read: Callable[[str], Document | None], *, task_origins: Mapping[tuple[str, ...], str],
         authored_task: StoredTaskDocument | None, objective: _EvaluationObjective | None, task_labels: TaskFieldLabels,
+        fields: Mapping[str, TrialSetField],
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
-        fields = self.set_fields(key.variant, key.step)
         if not has_differences and model is None and not fields:
             return self.lower_evaluate_trials(
                 key, payload, reference, model_source, task_origins=task_origins, authored_task=authored_task, read=read,
-                objective=objective, task_labels=task_labels,
+                objective=objective, task_labels=task_labels, fields=fields,
             )
         original = payload.get("params")
-        lowered = self.lower_evaluate_model(key, payload, model_source, reference, model, read, task_labels=task_labels)
+        lowered = self.lower_evaluate_model(
+            key, payload, model_source, reference, model, read, task_labels=task_labels, fields=fields,
+        )
         if isinstance(lowered, (ProjectDiagnostic, _EvaluatePayload)):
             return lowered
         varied, set_origins, settings = lowered
         result = self.lower_evaluate_trials(
             key, varied, reference, model_source, settings=settings, set_origins=set_origins,
             task_origins=task_origins, authored_task=authored_task, read=read, objective=objective, task_labels=task_labels,
+            fields=fields,
         )
         # Derived Model patches append to an ordered copy. Report a Task
         # refusal at the original named edit without changing request encoding.
@@ -4298,6 +4467,7 @@ class _Compiler:
                         tuple(row.patch_origins.items()),
                         tuple(row.patch_authors.items()),
                         tuple(row.coordinates.items()),
+                        tuple(row.input_keys.items()),
                         tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                         {name: value.model_dump(mode="json")
                          for name, value in self.set_fields(key.variant, key.step).items()},
@@ -4313,6 +4483,16 @@ class _Compiler:
         self, template: StepComposition, key: RunKey, row: ExpandedRow,
         documents: _ReadDocuments, objects: dict[str, bytes],
     ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
+        resolved = self.resolve_row(template, key, row, documents.get)
+        if isinstance(resolved, ProjectDiagnostic):
+            return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False), {}
+        lowered, inputs = self._lower_initial_resolved(template, key, row, resolved, documents, objects)
+        return replace(lowered, set_fields=resolved.set_fields), inputs
+
+    def _lower_initial_resolved(
+        self, template: StepComposition, key: RunKey, row: ExpandedRow, resolved: ResolvedStep,
+        documents: _ReadDocuments, objects: dict[str, bytes],
+    ) -> tuple[_LoweredRow, dict[str, PlannedInput]]:
         from feedbax.compiler.model_document import ModelCompilationProblem, complete_model_fields
         from feedbax.compiler.set_fields import SetFieldProblem
         from feedbax.execution.trial_resolution import evaluation_conditions, model_compilation_problems
@@ -4321,11 +4501,8 @@ class _Compiler:
         from feedbax.tasks.document import DocumentTask
         from feedbax.training.evaluation_variant import resolve_evaluation_variant
 
-        resolved = self.resolve_row(template, key, row, documents.get)
-        if isinstance(resolved, ProjectDiagnostic):
-            return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False), {}
         path = "inputs.subject"
-        fields = self.set_fields(key.variant, key.step)
+        fields = resolved.set_fields
         document_ids = resolved.document_ids
         document_uses = resolved.document_uses | frozenset(field.axis.set for field in fields.values())
         components = self.components or _builtin_model_registry()
@@ -4335,7 +4512,7 @@ class _Compiler:
         try:
             if resolved.payload.get("evaluation_type") != ROLLOUT_TYPE:
                 raise ValueError("An initial Model subject requires a rollout Evaluate")
-            subject_ref = template.inputs["subject"]
+            subject_ref = resolved.inputs["subject"]
             payload, differences = _model_differences(resolved.payload)
             subject_document = resolved.input_documents["subject"]
             if isinstance(subject_ref, LoadedModelReference):
@@ -4439,7 +4616,7 @@ class _Compiler:
             if fields or differences or effective_model != model:
                 payload, settings, attached = self.evaluate_model_variation(
                     key, payload, settings, model, effective_model, differences, task, documents.get,
-                    source_graph=source_graph, task_labels=task_labels,
+                    source_graph=source_graph, task_labels=task_labels, fields=fields,
                 )
                 set_origins = attached.set_origins
                 raw = payload["params"]
@@ -4489,15 +4666,20 @@ class _Compiler:
             )
             problems = (*refusals, *narrowed.problems) if narrowed.request is not None else narrowed.problems
             labels = {}
+            task_document = effective_task if isinstance(effective_task, TaskDocument) else None
+            axis_labels, trial_names, value_names = self.share(
+                ("trial names", key.variant, content_key(authored_task), content_key(task_document),
+                 content_key(fields)),
+                documents.get,
+                lambda read: (
+                    listed_set_axis_labels(task_document, read, fields),
+                    trial_name_parts(authored_task, task_document, read),
+                    trial_value_names(authored_task, task_document, read),
+                ),
+            ) if task_document is not None else ({}, numbered_trial_parts(conditions), {})
             if not isinstance(paired, tuple) and not paired.problems:
                 labels = _task_variable_labels(paired.task.interface.variables, authored_task) | task_labels.variables
-                if isinstance(effective_task, TaskDocument):
-                    labels.update(listed_set_axis_labels(effective_task, documents.get, fields))
-            task_document = effective_task if isinstance(effective_task, TaskDocument) else None
-            trial_names = (
-                trial_name_parts(authored_task, task_document, documents.get)
-                if task_document is not None else numbered_trial_parts(conditions)
-            )
+                labels.update(axis_labels)
             port, retainable, kept_size = _evaluation_field_port(
                 paired, effective_model, settings, None, components=components, functions=functions,
                 objective=objective.lowered if objective is not None else None, inherited=False,
@@ -4505,8 +4687,7 @@ class _Compiler:
                 variable_labels=labels, replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
                 copies=max(len(replica_ids), 1),
                 value_labels=trial_coordinate_value_names(
-                    trial_value_names(authored_task, task_document, documents.get) if task_document is not None else {},
-                    dimension="trial", ids=trials, parts=trial_names,
+                    value_names, dimension="trial", ids=trials, parts=trial_names,
                 ),
             ) if not isinstance(paired, tuple) and not paired.problems and not refusals else (None, {}, None)
             return replace(
@@ -4564,7 +4745,7 @@ class _Compiler:
         self, key: RunKey, payload: Payload, subject: PlannedInput, rank: BestRank, has_differences: bool,
         document_ids: Mapping[str, str], read: Callable[[str], Document | None],
         task_additions: tuple[TaskAdditions, ...], *, objective: _EvaluationObjective | None,
-        set_variable_labels: Mapping[str, str],
+        set_variable_labels: Mapping[str, str], fields: Mapping[str, TrialSetField],
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         def problem(detail: str) -> ProjectDiagnostic:
             return ProjectDiagnostic(
@@ -4593,7 +4774,7 @@ class _Compiler:
                 return refusal
             lowered = self.lower_evaluate_payload(
                 key, payload, model, candidate.reference, has_differences, document_ids, read, task_additions,
-                objective=objective, set_variable_labels=set_variable_labels,
+                objective=objective, set_variable_labels=set_variable_labels, fields=fields,
             )
             if isinstance(lowered, ProjectDiagnostic):
                 return replace(lowered, detail=f"Best candidate {name}: {lowered.detail}")
@@ -4605,8 +4786,8 @@ class _Compiler:
                     trial_names = lowered.trial_names
                 labels = set(lowered.task_variable_labels.items())
                 variable_labels = labels if variable_labels is None else variable_labels & labels
-                fields = set(lowered.retainable.items())
-                retainable = fields if retainable is None else retainable & fields
+                kept = set(lowered.retainable.items())
+                retainable = kept if retainable is None else retainable & kept
                 if lowered.kept_size is not None:
                     kept_size = lowered.kept_size if kept_size is None else kept_size.most(lowered.kept_size)
                 if lowered.problems:
@@ -4659,7 +4840,7 @@ class _Compiler:
         self, key: RunKey, payload: Payload, reference: object, model_source: _ModelSource | None,
         *, settings: RolloutSettings | None = None, set_origins: SetOrigins | None = None,
         task_origins: Mapping[tuple[str, ...], str], authored_task: StoredTaskDocument | None, read: Callable[[str], Document | None],
-        objective: _EvaluationObjective | None, task_labels: TaskFieldLabels,
+        objective: _EvaluationObjective | None, task_labels: TaskFieldLabels, fields: Mapping[str, TrialSetField],
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
         from feedbax.execution.trial_resolution import resolve_python_task
         from feedbax.tasks.document import DocumentTask
@@ -4768,13 +4949,12 @@ class _Compiler:
             labels = _task_variable_labels(variables, authored_task) | task_labels.variables
             task_document = variant.task if isinstance(variant.task, TaskDocument) else None
             if task_document is not None:
-                set_fields = self.set_fields(key.variant, key.step)
                 axis_labels, trial_names, value_names = self.share(
                     ("trial names", key.variant, content_key(authored_task), content_key(task_document),
-                     content_key(set_fields)),
+                     content_key(fields)),
                     read,
                     lambda read: (
-                        listed_set_axis_labels(task_document, read, set_fields),
+                        listed_set_axis_labels(task_document, read, fields),
                         trial_name_parts(authored_task, task_document, read),
                         trial_value_names(authored_task, task_document, read),
                     ),
@@ -4837,6 +5017,7 @@ class _Compiler:
         self, key: RunKey, payload: Payload, settings: RolloutSettings, source: ModelDocument, evaluated: ModelDocument,
         differences: tuple[ModelDifference, ...], task: TaskDocument | PythonTaskSelection,
         read: Callable[[str], Document | None], *, source_graph: GraphSpec | None, task_labels: TaskFieldLabels,
+        fields: Mapping[str, TrialSetField],
     ) -> tuple[Payload, RolloutSettings, LoweredEvaluateAttachments]:
         """Lower an Evaluate's authored Model and Set fields to qualified rollout edits: the payload and its
         ``settings`` with those edits."""
@@ -4849,7 +5030,6 @@ class _Compiler:
         prior = settings.variation
         edits = tuple(prior[name] for name in sorted(prior)) if isinstance(prior, dict) else prior
         chosen_task = resolve_evaluation_task(task, edits)
-        fields = self.set_fields(key.variant, key.step)
         if fields and not isinstance(chosen_task, TaskDocument):
             axis, field = next(iter(fields.items()))
             raise SetFieldProblem(axis, field.axis.set, None, "A Set field needs a Task document.")
@@ -4896,6 +5076,7 @@ class _Compiler:
     def lower_evaluate_model(
         self, key: RunKey, payload: Payload, model_source: _ModelSource | None, reference: object,
         model: _EvaluationModel | None, read: Callable[[str], Document | None], *, task_labels: TaskFieldLabels,
+        fields: Mapping[str, TrialSetField],
     ) -> tuple[Payload, SetOrigins, RolloutSettings] | ProjectDiagnostic | _EvaluatePayload:
         from feedbax.compiler.set_fields import SetFieldProblem
         from feedbax.compiler.model_document import ModelCompilationProblem, model_input_prototypes
@@ -4939,7 +5120,7 @@ class _Compiler:
             try:
                 stripped, settings, attached = self.evaluate_model_variation(
                     key, stripped, params, model_source.model, evaluated, differences, source_task, read,
-                    source_graph=model_source.evaluation_graph, task_labels=task_labels,
+                    source_graph=model_source.evaluation_graph, task_labels=task_labels, fields=fields,
                 )
             except ValueError as error:
                 if model is not None and not isinstance(error, (ModelCompilationProblem, SetFieldProblem)):
@@ -4998,7 +5179,10 @@ class _Compiler:
         project = self.variants[variant]
         authored = project.steps[name]
         kind = authored.kind
-        step = PlannedStep(kind, authored.group, MappingProxyType(dict(authored.inputs)), label=authored.label)
+        step = PlannedStep(
+            kind, tuple(authored.group), MappingProxyType(dict(authored.inputs)), label=authored.label,
+            guards=authored.guards,
+        )
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
         if role is None and kind not in ("analyze", "report", "synthesize"):
@@ -5034,9 +5218,10 @@ class _Compiler:
         if kind == "synthesize":
             return self.compile_synthesize_step(variant, name, template, active)
         assert role is not None
-        initial = "model" in role.documents and isinstance(
-            template.inputs.get(role.name), (InitialModelReference, LoadedModelReference),
-        )
+        if kind == "evaluate" and (refused := self.models_differ(variant, name, sweep)):
+            self.diagnostics.extend(refused)
+            return ()
+        initial = "model" in role.documents and document_subject(template.inputs.get(role.name))
         roles = {"subject", "task", "objective"} if initial else (
             {role.name, "objective"} if kind == "evaluate" else {role.name}
         )
@@ -5144,23 +5329,42 @@ class _Compiler:
                 )
                 sweep = sweep.model_copy(update={"axes": sweep.axes | {axis: InputAxis(input=role.name)}})
                 self.swept_step_axes[variant, name] = tuple(sweep.axes)
-        rows = self.expand_rows(variant, name, template, {role.name: members, **datasets}, sweep=sweep)
+        listed = template.inputs.get(role.name) if initial else None
+        documents: dict[str, tuple[SweepInputMember, ...]] = {}
+        if isinstance(listed, list):
+            if len(listed) > 1 and role.name not in axis_roles:
+                self.diagnostics.append(ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, f"inputs.{role.name}",
+                    f"role requires one row; candidates are {', '.join(document_member_keys(listed))}",
+                    name, variant=variant,
+                ))
+                return ()
+            documents[role.name] = tuple(
+                SweepInputMember(key, label=member_name(project.documents, subject.source.document))
+                for key, subject in zip(document_member_keys(listed), listed, strict=True)
+            )
+        rows = self.expand_rows(
+            variant, name, template, {role.name: members, **datasets}, sweep=sweep, documents=documents,
+        )
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
 
         basis = template.row_basis if self.previous is not None else None
         train_rows = _TrainRows() if kind == "train" and len(rows) > 1 else None
         result = []
         static_members = members
+        refused_patches: set[tuple[str, str | None, str | None]] = set()
         for row in rows:
             run_key = RunKey(variant, name, row.id)
             patched = self.patched_inputs(template, run_key, row, axis_roles, roles)
             if isinstance(patched, ProjectDiagnostic):
-                self.diagnostics.append(patched)
+                if (place := (patched.path, patched.authored_file, patched.authored_path)) not in refused_patches:
+                    refused_patches.add(place)
+                    self.diagnostics.append(patched)
                 continue
             selection, members, row_sets = static, static_members, datasets
-            if patched:
+            if patched and not initial:
                 identity = to_json(sorted((bound, to_jsonable_python(binding)) for bound, binding in patched.items())).decode()
                 if identity not in patched_selections:
                     patched_selections[identity] = select_patched(patched)
@@ -5173,7 +5377,7 @@ class _Compiler:
                 members = selection.members[role.name]
                 row_sets = {dataset_role: selection.members[dataset_role] for dataset_role in dataset_roles}
             by_key = {item.member.key: item for item, _ in members}
-            key = row.input_keys.get(role.name)
+            key = None if initial else row.input_keys.get(role.name)
             chosen = by_key[key] if key is not None else None
             if chosen is None and paired_step is not None:
                 parent_axes = self.swept_step_axes.get((variant, paired_step))
@@ -5397,7 +5601,7 @@ class _Compiler:
             resolved=not isinstance(resolved, ProjectDiagnostic),
             **({} if isinstance(resolved, ProjectDiagnostic) else {
                 "document_ids": MappingProxyType(dict(resolved.document_ids)),
-                "document_uses": resolved.document_uses,
+                "document_uses": resolved.document_uses, "set_fields": resolved.set_fields,
             }),
         )
         return True
@@ -5446,7 +5650,7 @@ class _Compiler:
 
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
-        omissions: Mapping[str, str],
+        omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     ) -> PlannedRun | None:
         row = self.rows[key]
         followed = lowered.followed_documents
@@ -5474,12 +5678,27 @@ class _Compiler:
             replace(problem, document=lowered.document_ids.get("payload"))
             if row.kind == "report" and problem.document is None else problem
             for problem in lowered.diagnostics
+            if problem.step == key.step or problem not in self.diagnostics
         )
         if (definition := self.definition_rows.get(key)) is not None:
             definition.producer_model = lowered.model_source
+        if lowered.guard_scope is not None and (guards := self.variants[key.variant].steps[key.step].guards):
+            method, spec = lowered.guard_scope
+            objective = spec.trial_documents.objective
+            check = (method.key, guards, spec.target_total, id(objective))
+            if (problems := self.guard_checks.get(check)) is None:
+                problems = self.guard_checks[check] = method.guard_problems(
+                    guards, objective, target=spec.target_total,
+                )
+            for path, reason in problems:
+                problem = ProjectDiagnostic(ResolutionCode.INVALID_PAYLOAD, path, reason, key.step, variant=key.variant)
+                if problem not in self.guard_problems:
+                    self.guard_problems.add(problem)
+                    self.diagnostics.append(problem)
         if (encoded := lowered.request) is None:
             self.rows[key] = replace(
                 row, document_ids=lowered.document_ids, document_uses=lowered.document_uses,
+                set_fields=lowered.set_fields,
                 followed_documents=followed, evaluated_model=evaluated, train=lowered.train,
                 resolved=lowered.resolved, problems=lowered.problems,
                 trial_names=lowered.trial_names if lowered.trial_names is not None else (
@@ -5506,6 +5725,7 @@ class _Compiler:
             problems=lowered.problems,
             document_ids=lowered.document_ids,
             document_uses=lowered.document_uses,
+            set_fields=lowered.set_fields,
             followed_documents=followed,
             evaluated_model=evaluated,
             train=lowered.train,
@@ -5517,6 +5737,7 @@ class _Compiler:
             trial_names=lowered.trial_names,
             evaluation_trials=lowered.evaluation_trials,
             followed_values=row.followed_values,
+            repeated=MappingProxyType(dict(repeated)),
         )
         self.rows[key] = run
         return run
@@ -5547,15 +5768,21 @@ class _Compiler:
             self.diagnostics.extend(report)
             return ()
         roles = report.product_roles
-        table_blocks = {block.table: index for index, block in enumerate(report.blocks) if isinstance(block, ReportTable)}
+        repeats = report.repeats
+        blocks: dict[str, str] = {}
+        for index, block in enumerate(report.blocks):
+            if isinstance(block, ReportFigure):
+                blocks.setdefault(block.figure, f"payload.blocks.{index}")
+            elif isinstance(block, ReportTable):
+                blocks.setdefault(block.table, f"payload.blocks.{index}")
         selected = {}
         unknown_roles = sorted(template.inputs.keys() - roles.keys())
         for name_of_role in sorted(template.inputs.keys() & roles.keys()):
             role = _Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
-                if name_of_role in table_blocks:
-                    result = replace(result, path=f"payload.blocks.{table_blocks[name_of_role]}.table", document=document_id)
+                if roles[name_of_role] == "table":
+                    result = replace(result, path=f"{blocks[name_of_role]}.table", document=document_id)
                 self.diagnostics.append(replace(result, variant=variant))
                 return ()
             members, _, subsets = result
@@ -5563,7 +5790,7 @@ class _Compiler:
             self.record_subsets(variant, name, subsets)
         rows = self.expand_rows(variant, name, template, selected)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
         by_role = {
             role: {binding.member.key: binding for binding, _ in members}
@@ -5612,29 +5839,65 @@ class _Compiler:
                 for role in unknown_roles
             )
             inputs = {}
+            repeated: dict[str, tuple[PlannedInput, ...]] = {}
+            repeat_names: dict[str, dict[str, str]] = {}
             for role, candidates in row_roles.items():
                 assert candidates is not None
-                if (member := row.input_keys.get(role)) is not None:
+                member = row.input_keys.get(role)
+                if role in repeats:
+                    members = (candidates[member],) if member is not None else tuple(candidates.values())
+                    names = self.repeat_names(variant, members, repeats[role])
+                    if isinstance(names, str):
+                        self.diagnostics.append(ProjectDiagnostic(
+                            ResolutionCode.BAD_REFERENCE, f"{blocks[role]}.repeat.axis", names,
+                            name, row=row.id, variant=variant, document=document_id,
+                        ))
+                        break
+                    repeated[role] = members
+                    repeat_names[role] = names
+                elif member is not None:
                     inputs[role] = candidates[member]
                 elif len(candidates) == 1:
                     inputs[role] = next(iter(candidates.values()))
                 else:
                     self.diagnostics.append(ProjectDiagnostic(
-                        ResolutionCode.BAD_REFERENCE, f"inputs.{role}",
+                        ResolutionCode.BAD_REFERENCE, f"{blocks[role]}.{roles[role]}",
                         f"{roles[role]} role requires one row; candidates are {', '.join(candidates) or 'none'}",
-                        name, row=row.id, variant=variant,
+                        name, row=row.id, variant=variant, document=document_id,
                     ))
                     break
             else:
-                if self.block_row(key, template, row, {role: (binding,) for role, binding in inputs.items()}):
+                groups = {**{role: (binding,) for role, binding in inputs.items()}, **repeated}
+                if self.block_row(key, template, row, groups):
                     continue
-                self.remember_definition(key, row, {role: (binding,) for role, binding in inputs.items()})
-                lowered = self.lower_row(template, key, row, "report", inputs, basis)
+                self.remember_definition(key, row, groups)
+                lowered = self.lower_row(
+                    template, key, row, "report", inputs, basis, repeated=repeated, repeat_names=repeat_names,
+                )
                 if unknown_roles:
                     lowered = replace(lowered, request=None)
-                if (run := self.record_run(key, lowered, inputs, {})) is not None:
+                if (run := self.record_run(key, lowered, inputs, {}, repeated)) is not None:
                     runs.append(run)
         return tuple(runs)
+
+    def repeat_names(
+        self, variant: str, members: tuple[PlannedInput, ...], axis: str,
+    ) -> dict[str, str] | str:
+        """Each member's name on ``axis``, by member key; or why the members do not repeat over it: a member does not
+        carry the axis, or two share a value."""
+        rows = tuple(
+            self.rows[binding.producer].selection_coordinates if binding.producer is not None else {}
+            for binding in members
+        )
+        values = swept_values(rows).get(axis, [])
+        if len(values) != len(members):
+            producer = next((binding.producer.step for binding in members if binding.producer is not None), "")
+            return not_swept((axis,), member_name(self.variants[variant].steps, producer))
+        names = tuple(map(sweep_value_name, values))
+        counts = Counter(coordinate.value_id for coordinate in values)
+        if shared := next((coordinate for coordinate in values if counts[coordinate.value_id] > 1), None):
+            return f"{counts[shared.value_id]} runs have {axis} {sweep_value_name(shared)}; choose one with the rule."
+        return {binding.member.key: printed for binding, printed in zip(members, names, strict=True)}
 
     def row_datasets(
         self, variant: str, name: str, row: ExpandedRow, datasets: Mapping[str, _Members], selection: _Selection,
@@ -5715,7 +5978,7 @@ class _Compiler:
             return ()
         rows = self.expand_rows(variant, name, template, selected)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
         result = []
         axis_roles = {
@@ -5772,6 +6035,23 @@ class _Compiler:
                 if (run := self.record_run(key, lowered, inputs, {})) is not None:
                     result.append(run)
         return tuple(result)
+
+    def models_differ(self, variant: str, name: str, sweep: Sweep | None) -> list[ProjectDiagnostic]:
+        """One Problem on each use of a Set by an Evaluate whose subject's members read different Models."""
+        uses = [
+            ("sweep", "axes", axis, "set") for axis, value in (sweep.axes.items() if sweep is not None else ())
+            if isinstance(value, SetAxis)
+        ] + [("set_fields", axis) for axis in sorted(self.set_fields(variant, name))] + list(set_field_patches(sweep))
+        if not uses:
+            return []
+        try:
+            step_model(self.variants[variant], name)
+        except ModelsDiffer:
+            return [ProjectDiagnostic(
+                ResolutionCode.MODELS_DIFFER, ".".join(path), MODELS_DIFFER, name, variant=variant,
+                authored_file=f"steps/{name}.json", authored_path=pointer(path),
+            ) for path in uses]
+        return []
 
     def compile_analyze_step(
         self, variant: str, name: str, template: StepComposition, active: tuple[tuple[str, str], ...],
@@ -5858,16 +6138,21 @@ class _Compiler:
                     refuse("A Task role requires a Task document reference.")
                     continue
                 if isinstance(declaration, AnalyzeModelInput):
-                    if not isinstance(reference, StepReference) or (
-                        reference.checkpoint not in (None, "last")
-                        and not isinstance(reference.checkpoint, (BatchCheckpoint, tuple))
+                    selections = reference if isinstance(reference, list) else [reference]
+                    if not all(
+                        isinstance(item, StepReference) and (
+                            item.checkpoint in (None, "last") or isinstance(item.checkpoint, (BatchCheckpoint, tuple))
+                        ) for item in selections
                     ):
                         refuse("Select an initial Model document or a Train row's terminal checkpoint or updates.")
                         continue
-                    if isinstance(reference.checkpoint, BatchCheckpoint) and not (
-                        0 <= reference.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
-                    ):
-                        refuse("Select a completed Train update.", f"{path}.checkpoint")
+                    if (early := next((
+                        index for index, item in enumerate(selections) if isinstance(item, StepReference)
+                        and isinstance(item.checkpoint, BatchCheckpoint)
+                        and not 0 <= item.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
+                    ), None)) is not None:
+                        at = f"{path}.{early}" if isinstance(reference, list) else path
+                        refuse("Select a completed Train update.", f"{at}.checkpoint")
                         continue
                 role = _analyze_role(name_of_role, declaration)
                 assert role is not None
@@ -5879,11 +6164,11 @@ class _Compiler:
                     continue
                 members, _, chosen_subsets = resolved
                 if isinstance(declaration, AnalyzeModelInput):
-                    assert isinstance(reference, StepReference)
-                    if reference.checkpoint is None:
-                        members = tuple((replace(binding, member=binding.member.model_copy(update={
-                            "reference": binding.member.reference.model_copy(update={"select": LastMember()}),
-                        })) if _train_checkpoint(binding.member) else binding, run) for binding, run in members)
+                    members = tuple((replace(binding, member=binding.member.model_copy(update={
+                        "reference": binding.member.reference.model_copy(update={"select": LastMember()}),
+                    })) if _train_checkpoint(binding.member) and (
+                        binding.selection if isinstance(reference, list) else reference
+                    ).checkpoint is None else binding, run) for binding, run in members)
                     if not self.model_members(members):
                         refuse("Select an initial Model document, a Synthesize step, or a Train row's checkpoint or updates.")
                         continue
@@ -5908,7 +6193,7 @@ class _Compiler:
         static_problems = {(problem.path, problem.detail) for problem in static.problems}
         rows = self.expand_rows(variant, name, template, static.members)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
         axis_roles = {
             axis.input for axis in (template.sweep.axes.values() if template.sweep is not None else ())
@@ -5958,10 +6243,12 @@ class _Compiler:
                     or isinstance(declaration, AnalyzeDatasetInput) and declaration.cardinality == "many"
                     or len(members) == 1
                 ):
-                    inputs[role] = members
+                    inputs[role] = tuple(map(_own_key, members)) if isinstance(declaration, AnalyzeModelInput) else members
                 else:
                     candidates = ", ".join(binding.member.key for binding in members)
                     problem(f"inputs.{role}", f"Select one member from {candidates}.", row.id)
+            if inputs.keys() != selection.members.keys():
+                continue
             followed_row = self.follow_patches(template, key, row, inputs)
             if isinstance(followed_row, ProjectDiagnostic):
                 self.diagnostics.append(followed_row)
@@ -6042,6 +6329,10 @@ class _Compiler:
                 "An input axis binds this input, so a sweep cannot set it." if role in axis_roles or role in row.input_keys
                 else None if role in roles else "The step has no such input."
             )
+            if detail is None and role == "subject" and document_subject(binding) != document_subject(
+                template.inputs.get(role),
+            ):
+                detail = "A sweep cannot change a subject between a step and a document."
             if detail is not None:
                 problem = ProjectDiagnostic(
                     ResolutionCode.INVALID_SWEEP, path, detail, key.step, row=key.row, variant=key.variant,
@@ -6095,12 +6386,14 @@ class _Compiler:
             )}
         else:
             ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
-        step_label = member_name(self.variants[row.key.variant].steps, row.key.step)
-        printed = row.label
+        step = self.variants[row.key.variant].steps[row.key.step]
+        name = LabelName(row.key.row, row.label, kind="row")
         if isinstance(spec, DocumentTrainingRequestSpec):
-            printed = step_label if row.key.row == DEFAULT_SWEEP_ROW else f"{step_label} · {row.label or 'Run'}"
+            printed = step.label if row.key.row == DEFAULT_SWEEP_ROW else f"{step.label} · {row.label or 'Run'}"
+            name = LabelName(row.key.row, printed, kind="row", group=tuple(step.group))
         source = self.analyze_sources[producer] = DatasetStepSource(
-            spec, LabelName(row.key.row, printed, kind="row"), ports, step_label,
+            spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
+            step_label_name(step, row.key.step),
         )
         return source
 
@@ -6364,7 +6657,7 @@ class _Compiler:
         best = subset.best
         assert best is not None
         written = subset.terms.rule[best.span.start:best.span.end]
-        source = LabelName(reference.step, self.variants[members[0][1].key.variant].steps[reference.step].label) \
+        source = step_label_name(self.variants[members[0][1].key.variant].steps[reference.step], reference.step) \
             if members else None
 
         def refusal(detail: str, field: str = path) -> ProjectDiagnostic:
@@ -6474,7 +6767,7 @@ class _Compiler:
         )
         if subject is not None and subject.producer is not None:
             producer = subject.producer
-            return producer, LabelName(producer.step, self.variants[producer.variant].steps[producer.step].label)
+            return producer, step_label_name(self.variants[producer.variant].steps[producer.step], producer.step)
         if subject is not None and "source" in subject.named:
             return None, subject.named["source"]
         if subject is not None and isinstance(trained := subject.member.reference, ProductRef):
@@ -6490,8 +6783,11 @@ class _Compiler:
         return None
 
     def member_coordinates(self, run: PlannedRow) -> dict[str, SweepCoordinate]:
-        """What a gathered row is about: its coordinates, and for an Evaluate row the ``model`` it evaluates."""
+        """What a gathered row is about: its coordinates, and for an Evaluate row the ``model`` it evaluates and the
+        document its input axis gives it."""
         coordinates = dict(run.coordinates)
+        if run.kind == "evaluate" and document_subject(self.steps[run.key.variant, run.key.step].inputs.get("subject")):
+            coordinates.update(run.input_axes)
         if (model := self.subject_model(run)) is None:
             return coordinates
         producer, name = model
@@ -6501,7 +6797,7 @@ class _Compiler:
             if prior.value_id != coordinate.value_id:
                 project = self.variants[run.key.variant]
                 step_name = member_name(project.steps, run.key.step)
-                subject_name = member_name(project.documents, name.key) if name.kind == "document" else name.printed
+                subject_name = member_name(project.documents, name.key) if name.kind == "document" else name.outside
                 raise ValueError(
                     f"{step_name}/{run.key.row} and its subject {subject_name!r} "
                     f"give label {label!r} different values"
@@ -6512,7 +6808,7 @@ class _Compiler:
         self, run: PlannedRow, coordinates: Mapping[str, SweepCoordinate], *, gathers_variants: bool,
     ) -> tuple[dict[str, MemberLabel], dict[str, LabelName]]:
         """The labels a stacked dataset carries: the content labels, and the step-valued ones by what they name."""
-        named = {"source": LabelName(run.key.step, self.variants[run.key.variant].steps[run.key.step].label)}
+        named = {"source": step_label_name(self.variants[run.key.variant].steps[run.key.step], run.key.step)}
         if (model := self.subject_model(run)) is not None:
             named["model"] = model[1]
         labels = {"variant": MemberLabel(value_id=run.key.variant)} if gathers_variants else {}
@@ -7246,13 +7542,18 @@ def compile_project(
     synthesis_methods: SynthesisMethodRegistry | None = None,
     capture_sources: bool = False,
     retain_definitions: bool = False,
+    steps: Collection[tuple[str, str]] | None = None,
 ) -> ProjectPlan:
-    """Plan static requests and value sources with the supplied declaration registries."""
+    """Plan static requests and value sources with the supplied declaration registries.
+
+    With ``steps``, the plan holds only those steps and the steps they read, and the compile publishes nothing to
+    ``memo``: its work covers only part of the project.
+    """
     registries = CompilerRegistries.of(
         project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
     )
-    if capture_sources or memo is None or readers.run is not None or readers.row is not None:
+    if capture_sources or memo is None or readers.run is not None:
         return _Compiler(
             project, replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()}),
             source_runs, operations=registries.operations, components=components,
@@ -7265,6 +7566,14 @@ def compile_project(
     compiler = open_compiler(
         project, readers, registries, previous, source_runs=source_runs, retain_definitions=retain_definitions,
     )
+    if steps is not None:
+        with collect_less_often():
+            compiler.prepare()
+            for at in steps:
+                compiler.step(*at, ())
+            plan = compiler.snapshot()
+        compiler.previous = None
+        return plan if retain_definitions else plan.with_definitions(compiler.wanted_sources)
     plan = compiler.plan()
     if authority == registries.authority(readers.stored_regions):
         memo._publish(ticket, authority, compiler.work)

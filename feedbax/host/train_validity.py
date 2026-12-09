@@ -25,7 +25,7 @@ from feedbax.contracts.computation_validity import (
 from feedbax.contracts.effective_success import RequestObject
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
 from feedbax.contracts.request_refs import ReferenceValue
-from feedbax.training.train_driver import TRAIN_DRIVER_REVISION, TrainBlock, TrainSchedule, drive_train
+from feedbax.training.train_driver import TRAIN_DRIVER_REVISION, TRAIN_PREFIX_UPDATES, TrainBlock, TrainSchedule, drive_train
 from feedbax.validity.computation import (
     UnrecordableArguments, argument_signature, capture_arguments, capture_program, capture_train_prefix,
     compare_computation, compare_environment_prefix, pytree_operands,
@@ -115,7 +115,7 @@ class TrainOutputPrefix:
         taken = min(losses.shape[0], self.end - block.completed)
         if taken:
             self.losses.append(losses[:taken, 0])
-            self.model = result.state.model if result.completed < self.end else result.sampled_model
+            self.model = result.state.model if result.completed <= self.end else result.sampled_model
             self.saved = None
 
     def retain(self, store_blob: Callable[[bytes], ContentObjectRef]) -> TrainPrefix | None:
@@ -323,10 +323,14 @@ def _check_environment(
 
     if present.starts[0].arguments != previous.starts[0].arguments:
         return CheckOutcome(outcome="different", change="arguments")
-    if not isinstance(previous.prefix, TrainPrefix) or len(previous.prefix.losses) != 5:
-        return CheckOutcome(outcome="unavailable", detail="The qualified five-update Train witness is unavailable")
+    updates = min(TRAIN_PREFIX_UPDATES, previous.completed_steps)
+    if not isinstance(previous.prefix, TrainPrefix) or len(previous.prefix.losses) != updates:
+        return CheckOutcome(outcome="unavailable", detail="The Train segment's witness of its first updates is incomplete")
 
-    witness = TrainOutputPrefix(prepared.schedule.prefix_end)
+    end = prepared.schedule.start + updates
+    if end > prepared.schedule.target:
+        return CheckOutcome(outcome="different", detail="The recorded updates no longer fit the prepared Train clock")
+    witness = TrainOutputPrefix(end)
     outputs: dict[str, bytes] = {}
 
     def keep(raw: bytes) -> ContentObjectRef:
@@ -341,7 +345,7 @@ def _check_environment(
             state, completed=block.completed, count=block.count, limit=block.limit,
         ),
         record=witness.record, checkpoint=lambda _: None, should_stop=lambda: False,
-        end=prepared.schedule.prefix_end,
+        end=end,
     )
     if evaluated.rejected:
         return CheckOutcome(outcome="different", change="rejected_update")

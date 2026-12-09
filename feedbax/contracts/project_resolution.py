@@ -51,7 +51,8 @@ from feedbax.contracts.project import (
     member_name,
 )
 from feedbax.contracts.project_inputs import (
-    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValueProblem, TaskDocumentReference,
+    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValueProblem,
+    TaskDocumentReference, document_member_keys, document_subject,
 )
 from feedbax.contracts.project_sources import (
     ExpressionSources,
@@ -67,7 +68,10 @@ from feedbax.contracts.project_sources import (
     source_shape,
 )
 from feedbax.contracts.project_sweep import (
+    BaseRule,
     CHECKPOINT_RULE_TARGET,
+    NamedAxis,
+    SetAxis,
     checkpoint_rule_write,
     ExpandedRow,
     ListedAxis,
@@ -81,6 +85,11 @@ from feedbax.contracts.project_sweep import (
     input_binding_write,
     input_target,
     merge_named,
+    PatchValue,
+    SetFieldTarget,
+    TrialSetField,
+    set_field_target,
+    set_field_write,
     model_field_target,
     sweep_patch,
     sweep_value_identity_bytes,
@@ -116,6 +125,8 @@ class ResolutionCode(StrEnum):
     UNKNOWN_SCHEMA = "unknown_schema"
     INVALID_DOCUMENT = "invalid_document"
     UNSUPPORTED_PLAN = "unsupported_plan"
+    MODELS_DIFFER = "models_differ"
+    """An Evaluate uses a Set while the members of its subject read different Models."""
     BLOCKED_INPUT = "blocked_input"
     MISSING_PACKAGE = "missing_package"
     """A row names a declaration of a package this process does not have; ``PACKAGE_UNAVAILABLE`` says why."""
@@ -172,12 +183,8 @@ class ResolvedStep:
     document_pointers: dict[str, str] = field(default_factory=dict)
     document_problems: tuple[ProjectDiagnostic, ...] = ()
     input_documents: dict[str, RootDocument] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class SelectedRow:
-    payload: Payload
-    inputs: dict[str, InputBinding]
+    set_fields: Mapping[str, TrialSetField] = field(default_factory=dict)
+    """The Sets the run uses in trials: the step's, with the run's ``set_fields.…`` patches applied."""
 
 
 @dataclass(frozen=True)
@@ -273,9 +280,6 @@ _NOT_AN_INPUT = {"input": False}
 class BaseReaders:
     """Read exact historical payloads and external bytes from caller-owned sources.
 
-    Explicit authored rows resolve within this module. A sweep implementation can
-    supply `row` to resolve a generated row from the parent step and its exact id.
-    It returns the selected payload and inputs, including any fan-out bindings.
     Missing values return None. OSError from a reader becomes a diagnostic.
     External bytes are checked against the authored pin before parsing.
     Step bases and named Analyze figures use separate read-only authorities.
@@ -283,7 +287,6 @@ class BaseReaders:
 
     run: Callable[[str], Payload | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     external: Callable[[str], bytes | None] | None = None
-    row: Callable[[ResolvedStep, str], SelectedRow | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     figure_external: Callable[[str], bytes | None] | None = None
     terminal_train: Callable[[str], TerminalTrainSource | None] | None = None
     imported_model: Callable[[LoadedModelRead], ResolvedImportedModel] | None = None
@@ -291,7 +294,7 @@ class BaseReaders:
 
     def inputs(self) -> dict[str, Callable[[Any], Any]]:
         """The readers of what a compile reads from outside the project, by field: every reader but those marked
-        as selecting rows (``run``, ``row``) or declaring regions (``stored_regions``, part of a compile's authority)."""
+        as selecting rows (``run``) or declaring regions (``stored_regions``, part of a compile's authority)."""
         return {
             item.name: reader for item in fields(self)
             if item.metadata.get("input", True) and (reader := getattr(self, item.name)) is not None
@@ -322,10 +325,11 @@ class _Problem(Exception):
         document_path: str | None = None,
         model_address: ModelAddress | None = None,
         missing_subject: str | None = None,
+        span: TextSpan | None = None,
     ):
         self.diagnostic = ProjectDiagnostic(
             code, path, detail, step, layer, document, document_path=document_path, model_address=model_address,
-            missing_subject=missing_subject,
+            missing_subject=missing_subject, span=span,
         )
         super().__init__(detail)
 
@@ -1003,6 +1007,25 @@ class _StepState:
     root_document: str | None = None
     row_document_patches: Mapping[str, tuple[_DocumentRowPatch, ...]] = field(default_factory=dict)
     root_pointer: tuple[str, ...] = ()
+    set_fields: Mapping[str, TrialSetField] = field(default_factory=dict)
+
+
+def _base_entry(name: str, base: StepBase, own: Sweep | None, parent: Sweep | None) -> BaseRule | None:
+    """What step ``name`` does to the runs it inherits from its base, or None when it takes them all.
+
+    It does not take the optional axes of its base unless its base says ``optional``; an optional axis it authors,
+    even one that redefines the base's by name, is its own.
+    """
+    untaken = frozenset() if base.optional or parent is None else frozenset(
+        axis for axis, value in parent.axes.items()
+        if isinstance(value, NamedAxis | SetAxis) and value.optional and (own is None or axis not in own.axes)
+        and axis not in parent.untaken_axes
+    )
+    where = base.where
+    if not untaken and where is None:
+        return None
+    inherited = frozenset(row for row, value in parent.rows.items() if value) if where and parent else frozenset()
+    return BaseRule(name, where.rule if where else "", inherited, untaken)
 
 
 class _Resolver:
@@ -1169,6 +1192,10 @@ class _Resolver:
             raise _Problem(
                 ResolutionCode.INVALID_SWEEP, f"sweep.rows.{error.row}.from", str(error), step=name
             ) from error
+        if isinstance(step.base, StepBase) and step.base.row is None and (
+            entry := _base_entry(name, step.base, step.sweep, parent.sweep)
+        ):
+            sweep = (sweep or Sweep()).with_base_rule(entry)
         return _StepState(
             payload,
             sweep,
@@ -1179,6 +1206,7 @@ class _Resolver:
             parent.document_uses,
             parent.root_document,
             root_pointer=parent.root_pointer,
+            set_fields=merge_named(parent.set_fields, step.set_fields),
         )
 
     def read_base(self, step: str, base: InlineBase | RunBase | ExternalBase) -> JsonValue:
@@ -1198,36 +1226,15 @@ class _Resolver:
 
     def select_row(self, child: str, base: StepBase, parent: _StepState) -> _StepState:
         assert base.row is not None
-        if parent.sweep is not None and parent.sweep.rows.get(base.row) is not None:
-            try:
-                row = authored_row(parent.sweep, base.row)
-            except SweepExpansionError as error:
-                raise _Problem(
-                    ResolutionCode.INVALID_SWEEP, error.path, error.detail, step=base.step
-                ) from error
-            if row is None:
-                raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
-            state = self.apply_row(base.step, parent, row)
-        elif self.readers.row is not None:
-            parent_step = self.finish(base.step, parent, check_requires=False)
-            try:
-                generated = self.readers.row(parent_step, base.row)
-            except OSError as error:
-                raise _Problem(
-                    ResolutionCode.MISSING_AUTHORITY, "base.row", str(error), step=child
-                ) from error
-            if generated is None:
-                raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
-            state = _StepState(
-                generated.payload,
-                inputs=generated.inputs,
-                requires=parent.requires,
-                document_uses=parent_step.document_uses,
-                root_document=parent.root_document,
-                root_pointer=parent.root_pointer,
-            )
-        else:
+        try:
+            row = authored_row(parent.sweep, base.row)
+        except SweepExpansionError as error:
+            raise _Problem(
+                ResolutionCode.INVALID_SWEEP, error.path, error.detail, step=error.author or base.step, span=error.span,
+            ) from error
+        if row is None:
             raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
+        state = self.apply_row(base.step, parent, row)
         documents = self.row_documents(base.step, state)
         selected = self.finish(base.step, state, documents=documents)
         origins = (
@@ -1243,6 +1250,7 @@ class _Resolver:
             selected.payload, inputs=selected.inputs, origins=origins, document_uses=selected.document_uses,
             root_document=state.root_document,
             root_pointer=state.root_pointer,
+            set_fields=parent.set_fields,
         )
 
     def row_source(self, author: str, row: ExpandedRow, path: str) -> tuple[ValueSource, Any]:
@@ -1310,6 +1318,7 @@ class _Resolver:
         model_document = None
         fields = []
         document_uses = state.document_uses
+        set_fields = state.set_fields
         expression_site, keyed_collection = self.patch_sites(state, self.project.steps[name].kind)
         try:
             for path, write in row.patches.items():
@@ -1322,6 +1331,9 @@ class _Resolver:
                     continue
                 if (role := input_target(path)) is not None:
                     inputs = {**inputs, role: input_binding_write(role, write)}
+                    continue
+                if (use := set_field_target(path)) is not None:
+                    set_fields = self.write_set_field(name, state, set_fields, use, write)
                     continue
                 patch = sweep_patch(path, write)
                 if isinstance(patch, SetField):
@@ -1426,8 +1438,10 @@ class _Resolver:
                     ), SourceList(None, iter(sources), records))
                 payload = payload | {MODEL_ATTACHMENTS: batches | {batch: records}}
         except ValueError as error:
+            # A refused use of a Set in trials is its author's: the steps based on it read it there.
+            author = row.patch_authors.get(path, name) if set_field_target(path) is not None else name
             problem = _Problem(
-                ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=name, layer=row.id,
+                ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=author, layer=row.id,
                 document=model_document, model_address=address,
             )
             if path in row.patch_origins:
@@ -1435,11 +1449,32 @@ class _Resolver:
                 problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
             raise problem from error
         return _StepState(
-            payload, inputs=inputs, requires=state.requires, origins=origins, document_uses=document_uses,
+            payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
             root_document=state.root_document, root_pointer=state.root_pointer, row_document_patches={
                 document: tuple(patches) for document, patches in documents.items()
-            },
+            }, set_fields=set_fields,
         )
+
+    def write_set_field(
+        self, name: str, state: _StepState, fields: Mapping[str, TrialSetField], target: SetFieldTarget,
+        write: PatchValue,
+    ) -> Mapping[str, TrialSetField]:
+        """The run's Sets in trials after a sweep patch at ``set_fields.<name>…``."""
+        from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+
+        match self.project.steps[name].kind:
+            case "analyze":
+                raise ValueError("An Analyze step cannot use a Set in trials.")
+            case "report":
+                raise ValueError("A Report step cannot use a Set in trials.")
+        if state.sweep is not None and state.sweep.axes.get(target.name) is not None:
+            raise ValueError("The step has an axis of this name.")
+        fields = set_field_write(fields, target, write)
+        if (use := fields.get(target.name)) is not None and not target.within:
+            document = (self.read_document or self.project.documents.get)(use.axis.set)
+            if document is None or document.schema_id != SET_DOCUMENT_SCHEMA_ID:
+                raise ValueError("Choose a Set document.")
+        return fields
 
     def declared_basis(self, state: _StepState, name: str, payload: Payload, path: tuple[str, ...]) -> Payload:
         """The payload with the declared default a sweep replaces at ``path`` exposed, where the payload omits it."""
@@ -1554,7 +1589,23 @@ class _Resolver:
             document_pointers,
             (*documents.figure_problems.values(), *input_problems),
             input_documents,
+            state.set_fields,
         )
+
+
+def _row_bindings(inputs: dict[str, InputBinding], row: ExpandedRow) -> dict[str, InputBinding]:
+    """The bindings a run reads: a listed document role binds the document its input axis gives the run, or its one
+    document."""
+    bound = inputs
+    for role, binding in inputs.items():
+        if not isinstance(binding, list) or not document_subject(binding):
+            continue
+        members = dict(zip(document_member_keys(binding), binding, strict=True))
+        key = row.input_keys.get(role)
+        member = members.get(key) if key is not None else binding[0] if len(binding) == 1 else None
+        if member is not None:
+            bound = {**bound, role: member}
+    return bound
 
 
 @dataclass(frozen=True, eq=False)

@@ -1,11 +1,22 @@
-import { StepReferenceSchema, type InputBinding, type Project, type StepReference } from '@/generated/studioContracts';
+import {
+  StepReferenceSchema, type DocumentSubject, type InputBinding, type Project, type StepReference,
+} from '@/generated/studioContracts';
 import { baseStep } from './baseDescendants';
+
+const isDocumentSubject = (item: unknown): item is DocumentSubject => typeof item === 'object' && item !== null &&
+  'kind' in item && (item.kind === 'initial_model' || item.kind === 'loaded_model');
 
 /** The step selections an input binds: one reference is a list of one; a binding of anything else has none. */
 export function stepSelections(binding: InputBinding | null | undefined): StepReference[] | undefined {
-  if (Array.isArray(binding)) return binding;
+  if (Array.isArray(binding)) return binding.every((item) => !isDocumentSubject(item)) ? binding as StepReference[] : undefined;
   const reference = StepReferenceSchema.safeParse(binding);
   return reference.success ? [reference.data] : undefined;
+}
+
+/** The Model or Loaded Model documents an input reads: one document is a list of one; a binding of steps has none. */
+export function documentSubjects(binding: InputBinding | null | undefined): DocumentSubject[] | undefined {
+  if (Array.isArray(binding)) return binding.length && binding.every(isDocumentSubject) ? binding as DocumentSubject[] : undefined;
+  return isDocumentSubject(binding) ? [binding] : undefined;
 }
 
 /** What each input of step `id` binds. One the step leaves out is its base step's, and one it sets to null has none. */

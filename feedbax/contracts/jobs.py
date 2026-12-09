@@ -19,6 +19,7 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.train_guard import GuardViolation
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
@@ -70,6 +71,8 @@ class JobError(StrictModel):
     message: str
     phase: str | None = None
     path: str | None = None
+    guard: GuardViolation | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The guard a ``guard_violated`` Train did not meet."""
 
 
 class JobProgress(StrictModel):
@@ -103,6 +106,8 @@ class StudioSavedTrainAttempt(StrictModel):
     successful_receipt: JobReceipt | None
     continues: str | None
     checkpoint_source: StudioTrainCheckpointSource | None
+    guard: GuardViolation | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The guard a failed attempt did not meet; its reason states it."""
 
 
 class StudioSavedTrainKey(ModelProductKey):
@@ -479,10 +484,24 @@ class StudioProjectWindowMapAxis(StrictModel):
     kind: Literal["sweep", "set", "copies"] | None = None
     """What the step's runs vary along on an axis the step authors: a sweep, a Set used across runs, or copies of a
     run. None for an axis it does not author, such as an input's members."""
+    optional: bool = Field(default=False, exclude_if=lambda optional: not optional)
+    """Whether the axis adds runs beside the step's own runs, which a step based on it takes only when it asks."""
 
 
 StudioStepEditor = Literal["trials", "subject_runs", "objective"]
 """An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
+
+
+class StudioSetUse(StrictModel):
+    """How a step uses the Set ``set``: across runs, as the axis ``axis`` of its runs, or in trials, as the use
+    ``axis`` with its sampling. ``some_runs`` marks a use in trials that a sweep value, row or exception gives some of
+    the step's runs."""
+
+    set: ProjectName
+    axis: ProjectName
+    use: Literal["across_runs", "in_trials"]
+    sampling: Literal["listed", "weighted", "cooccurring"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    some_runs: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class StudioPlanStep(StrictModel):
@@ -490,7 +509,8 @@ class StudioPlanStep(StrictModel):
     step_id: str
     label: str
     kind: StepKind
-    group: str | None
+    group: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The path of the group the step is shown in, outermost first; empty for none."""
     inputs: list[StudioPlanInput]
     followed: list[StudioPlanFollowedInput] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The roles bound by following another role, with no source step of their own."""
@@ -501,6 +521,9 @@ class StudioPlanStep(StrictModel):
     """Axes gathered from runs, followed by authored axes with no gathered values."""
     editors: list[StudioStepEditor] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The editors of the step's own definition that apply to it as authored."""
+    set_uses: list[StudioSetUse] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The Sets the step uses, those across runs first, then in trials: the step's own uses, then those some of its
+    runs have."""
 
 
 class StudioProjectWindowMapStep(StudioPlanStep):
@@ -815,6 +838,8 @@ class StudioSavedMachineQuoteRequest(StrictModel):
     target: TargetId = LOCAL_TARGET_ID
     continues: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """A Resume: the attempt of the one Train row in ``run_keys`` that the machine continues."""
+    until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    """The update each Train attempt stops at; none runs it to the end."""
 
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
@@ -1239,6 +1264,8 @@ class StudioJobStopItem(StrictModel):
 
 class StudioJobResumeRequest(StrictModel):
     token: Token
+    until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    """The update the resumed attempt stops at; none runs it to the end."""
 
 
 class StudioJobEvent(StrictModel):

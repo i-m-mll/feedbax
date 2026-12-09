@@ -43,14 +43,16 @@ def _wait(path: Path) -> None:
 
 
 def _gated(run_block):
-    def wrapped(self, state, *, completed, count):
+    def wrapped(self, state, *, completed, count, limit=None):
         delivery = current_delivery()
         root = Path(os.environ["FINITE_PROOF_ROOT"])
         resumed = json.loads(delivery.input.read_bytes()).get("resume") is not None
         stop_at = int(os.environ["FINITE_STOP_AT"])
+        limit = count if limit is None else limit
         if not resumed and completed < stop_at:
             count = min(count, stop_at - completed)
-        result = run_block(self, state, completed=completed, count=count)
+            limit = min(limit, count)
+        result = run_block(self, state, completed=completed, count=count, limit=limit)
         factor_file = root / "resume-model-factor"
         if resumed and factor_file.is_file():
             import equinox as eqx

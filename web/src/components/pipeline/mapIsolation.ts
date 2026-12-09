@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { stepName } from './mapGroups';
 import type { PlanView } from '@/features/pipeline/planView';
 import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import { mapStepLineage, type MapLayout } from './pipelineMapLayout';
@@ -42,7 +43,7 @@ export function useMapIsolation(select: (stepId: string) => void) {
           select(step.id);
           setView({ stepId: step.id, reach });
         }, {
-          subject: step.label, instance: step.id,
+          subject: stepName(step), instance: step.id,
         })),
   };
 }

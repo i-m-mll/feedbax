@@ -1,6 +1,6 @@
 import { Autocomplete } from '@base-ui/react/autocomplete';
 import clsx from 'clsx';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { FieldRow } from '@/components/ui/FieldRow';
@@ -51,6 +51,8 @@ export interface RuleFieldCommand {
 
 export interface RuleFieldProps {
   label: string;
+  /** Controls at the label's far edge, such as a pointer to what the rule reads. */
+  actions?: ReactNode;
   /** The saved rule. */
   value: string;
   vocabulary: RuleVocabulary;
@@ -76,12 +78,12 @@ export interface RuleFieldProps {
 
 /**
  * A run rule on one line: completion offers axes, their operators and values, and where the rule reads results, the
- * declared metrics with their operators, and lowest and highest with the metrics after them, once the rule is written
- * in or ArrowDown is pressed. Enter or leaving the
+ * declared metrics with their operators, lowest and highest with the metrics after them, and without with the axes
+ * some runs have no value on, once the rule is written in or ArrowDown is pressed. Enter or leaving the
  * field saves; Escape restores the saved rule.
  */
 export function RuleField({
-  label, value, vocabulary, count, pinned, clauses, problem, disabled, commands, picked, onPickEnd, onDraft, onCommit,
+  label, actions, value, vocabulary, count, pinned, clauses, problem, disabled, commands, picked, onPickEnd, onDraft, onCommit,
 }: RuleFieldProps) {
   const id = useId();
   const [draft, setDraft] = useDraft(value);
@@ -186,7 +188,7 @@ export function RuleField({
         disabled={disabled} onClick={clause.remove} />}
     </li>)}
   </ul>;
-  return <FieldRow label={label} htmlFor={id} below={lines || undefined}>
+  return <FieldRow label={label} htmlFor={id} actions={actions} below={lines || undefined}>
     <Autocomplete.Root items={completions} filter={null} value={draft} mode="list"
       itemToStringValue={(item: RuleCompletion) => item.text}
       open={focused && !dismissed && completions.length > 0}

@@ -51,9 +51,11 @@ rule: [term (["and"] term)*]
 term: NAME "=" unary ("," unary)* -> member_term
     | NAME "=" unary ".." unary -> span_term
     | (LOWEST | HIGHEST) NUMBER (NAME | ESCAPED_STRING) ["per" NAME ("," NAME)*] -> best_term
+    | WITHOUT NAME ("," NAME)* -> without_term
     | disjunction -> condition_term
 LOWEST: "lowest"
 HIGHEST: "highest"
+WITHOUT: "without"
 ?expr: disjunction
 ?disjunction: disjunction "or" conjunction -> or_
             | conjunction
@@ -534,7 +536,15 @@ class RuleBest:
     span: TextSpan
 
 
-type RuleTerm = RuleChoice | RuleInterval | RuleCondition | RuleBest
+@dataclass(frozen=True)
+class RuleWithout:
+    """``without dose, cell``: the runs that have no value on any of ``names``."""
+
+    names: tuple[str, ...]
+    span: TextSpan
+
+
+type RuleTerm = RuleChoice | RuleInterval | RuleCondition | RuleBest | RuleWithout
 
 
 def _rule_value(reader: _Reader, node: Tree) -> LiteralValue | NameValue:
@@ -564,6 +574,9 @@ def _rule_terms(reader: _Reader, node: Tree) -> list[RuleTerm]:
                 "min" if order.type == "LOWEST" else "max", int(count),
                 strict_json_loads(metric) if metric.type == "ESCAPED_STRING" else str(metric), tuple(map(str, per)), span,
             )]
+        case "without_term":
+            _, *names = node.children
+            return [RuleWithout(tuple(map(str, names)), span)]
         case "condition_term":
             (expression,) = node.children
             conjuncts = []

@@ -25,6 +25,7 @@ from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored_documents, document_project
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 from tests.support.finite_train import install_inline_finite_gate
+from tests.support.host import no_guards
 
 
 @pytest.fixture
@@ -348,7 +349,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     }
     restart(host)
     assert saved_evaluation().checkpoint_attempt.model_dump(mode="json") == attempt
-    resumed = jobs.resume(producer.job_id, token("resume"))
+    resumed = jobs.resume(producer.job_id, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "resumed-interior").exists())
         pending = saved_evaluation().checkpoint_attempt.pending

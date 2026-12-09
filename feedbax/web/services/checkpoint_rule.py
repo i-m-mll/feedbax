@@ -11,7 +11,7 @@ from feedbax.contracts.jobs import StudioProjectWindowMapProblem
 from feedbax.contracts.model_edit import AxisValueRuns, ListedRuns
 from feedbax.contracts.project import Project, RemoveProjectValue, StepBase
 from feedbax.contracts.project_io import project_declaration_name
-from feedbax.contracts.project_inputs import InputBinding, StepReference, stored_checkpoint_rule
+from feedbax.contracts.project_inputs import InputBinding, StepReference, document_subject, stored_checkpoint_rule
 from feedbax.planner.project_plan import BlockedRow, PlannedRun, PlanSourceIndex, ProjectPlan, RunKey
 from feedbax.contracts.project_sweep import (
     CHECKPOINT_RULE_TARGET, CheckpointRuleAxis, NamedAxis, authored_row, checkpoint_sweep_refusal,
@@ -87,6 +87,8 @@ def _step_source(
     project: Project, variant_project: Project, plan: ProjectPlan, key: RunKey, subject: InputBinding | None,
 ) -> _CheckpointSource | None:
     parts = ("inputs", "subject")
+    if document_subject(subject):
+        return None
     if isinstance(subject, list):
         index = _subject_index(plan, key, subject)
         if index is None:

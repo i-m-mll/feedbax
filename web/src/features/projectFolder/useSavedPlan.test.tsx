@@ -62,7 +62,7 @@ function structureOf(revision: string, requests: Readonly<Record<string, string>
   const rows = Object.keys(requests).map((row) => ({ key: runKey(row), name: row, label: null, coordinates: {} }));
   return { revision, rows: [], window_map: {
     variants: [{ id: 'base', label: 'Base' }], rows, edges: [], problems: [],
-    steps: [{ variant: 'base', step_id: 'train', label: 'Train', kind: 'train', group: null, inputs: [], document_ids: {} }],
+    steps: [{ variant: 'base', step_id: 'train', label: 'Train', kind: 'train', inputs: [], document_ids: {} }],
     requests: Object.entries(requests).map(([row, request_id]) => ({ key: runKey(row), request_id })),
   } };
 }
@@ -217,7 +217,7 @@ function shareOf(revision: string, step: string, request: string): StudioPlanStr
   const key = { variant: 'base', step, row: 'r' };
   return { revision, rows: [], window_map: {
     variants: [], edges: [], problems: [],
-    steps: [{ variant: 'base', step_id: step, label: step, kind: 'train', group: null, inputs: [], document_ids: {} }],
+    steps: [{ variant: 'base', step_id: step, label: step, kind: 'train', inputs: [], document_ids: {} }],
     rows: [{ key, name: `${step}-r`, label: null, coordinates: {} }],
     requests: [{ key, request_id: request }],
   } };

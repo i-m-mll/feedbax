@@ -39,7 +39,7 @@ test('a duplicated Train step reads its source\'s results until it differs, and 
   await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
   const before = await saved();
 
-  await command('Duplicate Step Train');
+  await command('Duplicate Step fitting / Train');
   await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train', 'train-2']);
   const duplicated = await saved();
   expect(storedStep(duplicated, 'train-2')).toEqual({ ...storedStep(before, 'train'), label: 'Train 2' });
@@ -58,7 +58,7 @@ test('a duplicated Train step reads its source\'s results until it differs, and 
   expect(restored.presentation).toEqual(before.presentation);
 
   await mapStep(page, 'train').click();
-  await command('Duplicate Step Train');
+  await command('Duplicate Step fitting / Train');
   await expect.poll(async () => stepKeys(await saved()).sort()).toEqual(['baseline', 'train', 'train-2']);
   const edited = await request.patch(projectPath, { data: {
     revision: (await saved()).revision, address: { kind: 'step', id: 'train-2' },

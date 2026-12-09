@@ -199,7 +199,7 @@ def _canonical_binding_conflicts(
     recorded = json.loads(stored_launch)
     payload, stored = launch["payload"], recorded["payload"]
     if shared_store and payload.get("project_id") != stored.get("project_id"):
-        location = {"project_id", "manifest_root"}
+        location = {"project_id", "manifest_root", *_ATTEMPT_POLICY}
         if launch["warm_entrypoint"] == TRAINING_ENTRYPOINT:
             location.add("resume")
         return (
@@ -211,10 +211,17 @@ def _canonical_binding_conflicts(
         return dump(launch, sort_keys=True) != dump(recorded, sort_keys=True)
     if payload.get("canonical_request") is None and stored.get("canonical_request") is None:
         return False
-    if live:
-        payload = {key: value for key, value in payload.items() if key != "resume"}
-        stored.pop("resume", None)
-    return dump(payload, sort_keys=True) != dump(stored, sort_keys=True)
+    ignored = {*_ATTEMPT_POLICY, "resume"} if live else _ATTEMPT_POLICY
+    return dump(bound_input(payload, ignored), sort_keys=True) != dump(bound_input(stored, ignored), sort_keys=True)
+
+
+_ATTEMPT_POLICY = frozenset({"attempt"})
+"""The payload members that say how an attempt runs, which no comparison of bound inputs reads."""
+
+
+def bound_input(payload: dict, ignored: frozenset[str] | set[str] = _ATTEMPT_POLICY) -> dict:
+    """``payload`` without its members that are not inputs the attempt is bound to."""
+    return {key: value for key, value in payload.items() if key not in ignored}
 
 
 def require_text(value, field: str) -> str:
@@ -691,6 +698,8 @@ class Store:
             if error is not None:
                 outcome["error"] = {"code": require_text(error.get("code"), "error code"),
                                     "message": require_text(error.get("message"), "error message")}
+                if isinstance(guard := error.get("guard"), dict):
+                    outcome["error"]["guard"] = guard
             checkpoint = {"completed_updates": entry.recovery.pointer.completed_updates}
         self._mirror_collected_terminal(
             job, state, outcome, progress, checkpoint, delivery, submitted_at_ms, ended_at_ms,
@@ -2559,7 +2568,7 @@ class Store:
         completed_series = None
         for attempt in attempts:
             attempt_id = attempt["id"]
-            payload = json.loads(attempt["launch"])["payload"]
+            payload = bound_input(json.loads(attempt["launch"])["payload"])
             resume = payload.pop("resume", None)
             if attempt_id == anchor:
                 expected_request = (attempt["project"], attempt["request"])

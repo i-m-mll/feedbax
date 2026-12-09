@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
+from pydantic import AfterValidator, AwareDatetime, Field, FiniteFloat, JsonValue, model_validator
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
@@ -41,26 +41,30 @@ class StepPresentation(StrictModel):
     model_positions: dict[ProjectName, dict[str, PresentationPosition]] = Field(default_factory=dict)
 
 
+def _one_entry_per_group(groups: list[GroupPresentation]) -> list[GroupPresentation]:
+    names = [group.name for group in groups]
+    if len(set(names)) != len(names):
+        raise ValueError("a group is listed once among its siblings")
+    return groups
+
+
 class GroupPresentation(StrictModel):
-    """How the map shows one group of steps, named by its label."""
+    """How the map shows one group of steps, named by its label among its siblings, and its child groups."""
 
     name: NonemptyText
     collapsed: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     hidden: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    groups: Annotated[list[GroupPresentation], AfterValidator(_one_entry_per_group)] = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
+    """The author's order of its child groups, and their state."""
 
 
 class PresentationDocument(StrictModel):
     documents: dict[ProjectName, DocumentPresentation] = Field(default_factory=dict)
     steps: dict[ProjectName, StepPresentation] = Field(default_factory=dict)
-    groups: list[GroupPresentation] = Field(default_factory=list)
-    """The author's order of the groups, and which are collapsed or hidden."""
-
-    @model_validator(mode="after")
-    def _one_entry_per_group(self) -> PresentationDocument:
-        names = [group.name for group in self.groups]
-        if len(set(names)) != len(names):
-            raise ValueError("a group is listed once")
-        return self
+    groups: Annotated[list[GroupPresentation], AfterValidator(_one_entry_per_group)] = Field(default_factory=list)
+    """The author's order of the top-level groups, and their state and child groups."""
 
 
 class StudioProjectRevision(StrictModel):

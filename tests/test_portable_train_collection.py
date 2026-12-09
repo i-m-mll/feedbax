@@ -40,6 +40,7 @@ from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider, evidenc
 from tests.support.store_damage import writable_store_object
 from tests.support.store_transport import loopback_store
 from tests.test_canonical_train_admission import _saved_chain
+from tests.support.host import no_guards
 
 host = host_fixture
 ISSUER_KEY = b"fixture issuing key for portable Train collection"
@@ -286,7 +287,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         assert owner.state().machines[0].reachable is False
         assert not host.jobs(job_id=cut)
         with pytest.raises(JobNotFound):
-            remote.resume(local_jobs, cut, "early-resume")
+            remote.resume(local_jobs, cut, "early-resume", guards=no_guards)
 
         # The provider removes the machine without Stop or Close: the run is interrupted here at its held entry.
         provider.remove(state.venue)
@@ -299,7 +300,7 @@ def test_collect_train_and_resume_a_lost_successor_after_venue_removal(host, tmp
         assert host.jobs(job_id=cut) == [lost] and host.jobs_snapshot()["cursor"] == cursor
 
         restart(host)
-        resumed = remote.resume(local_jobs, cut, "local-resume")
+        resumed = remote.resume(local_jobs, cut, "local-resume", guards=no_guards)
         assert resumed.continues == cut
         (row,) = wait_until(lambda: (rows := host.jobs(job_id=resumed.job_id)) and rows[0]["outcome"] and rows)
         assert row["state"] == "succeeded", row["outcome"]

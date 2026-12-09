@@ -12,12 +12,12 @@ import { mapGroupId, type MapGroup } from './mapGroups';
 import { compactMapCardWidth, mapAnchor, mapCardWidth } from './pipelineMapLayout';
 import { mapFrameTitle, type MapBox } from './pipelineMapPlacement';
 
-/** A group's steps taken together: their runs and their summed status counts, unread while any step's are. */
+/** Every step beneath a group taken together: their runs and their summed status counts, unread while any step's are. */
 export function groupStep(group: MapGroup): Pick<PlanStepView, 'statusCounts' | 'runs' | 'refusal'> {
-  const runs = group.steps.flatMap((step) => step.runs);
-  if (group.steps.some(({ statusCounts }) => !statusCounts)) return { runs };
+  const runs = group.allSteps.flatMap((step) => step.runs);
+  if (group.allSteps.some(({ statusCounts }) => !statusCounts)) return { runs };
   const statusCounts: Partial<Record<StudioResultState, number>> = {};
-  for (const { statusCounts: counts } of group.steps) {
+  for (const { statusCounts: counts } of group.allSteps) {
     for (const [status, count] of Object.entries(counts!) as [StudioResultState, number][]) {
       statusCounts[status] = (statusCounts[status] ?? 0) + count;
     }
@@ -25,20 +25,24 @@ export function groupStep(group: MapGroup): Pick<PlanStepView, 'statusCounts' | 
   return { runs, statusCounts };
 }
 
-/** The scale that draws a group's title at its natural size on screen, whatever the map's zoom. */
-function useTitleScale() {
-  return useStore((state) => 1 / state.transform[2]);
+/**
+ * The scale of a group's title: a top-level group's is drawn at its natural size on screen, whatever the map's zoom; a
+ * nested group's at the map's scale, so that zoomed out the titles do not overlap and the map reads as its top-level
+ * groups.
+ */
+function useTitleScale(nested: boolean) {
+  return useStore((state) => nested ? 1 : 1 / state.transform[2]);
 }
 
-/** An expanded group: a titled frame around its cards, the title at constant screen size. */
+/** An expanded group: a titled frame around its cards and its child groups' frames. */
 export function MapGroupFrame({ group, box, commands }: {
   group: MapGroup;
   box: MapBox;
   commands?: () => readonly StudioCommand[];
 }) {
-  const scale = useTitleScale();
+  const scale = useTitleScale(group.path.length > 1);
   return (
-    <div data-map-frame={group.name} className="pointer-events-none absolute left-0 top-0 rounded-lg border border-shell-divider bg-shell-foreground/[0.03]"
+    <div data-map-frame={JSON.stringify(group.path)} className="pointer-events-none absolute left-0 top-0 rounded-lg border border-shell-divider bg-shell-foreground/[0.03]"
       style={{ transform: `translate(${box.x}px, ${box.y}px)`, width: box.width, height: box.height }}>
       <div className="absolute left-2 origin-bottom-left" style={{ bottom: `calc(100% - ${mapFrameTitle}px)`, transform: `scale(${scale})` }}>
         <CommandContextMenu commands={commands} trigger={
@@ -64,9 +68,9 @@ export function CollapsedGroupCard({ group, compact, status, selected, select, e
   expand: () => void;
   commands?: () => readonly StudioCommand[];
 }) {
-  const id = mapGroupId(group.name);
+  const id = mapGroupId(group.path);
   return (
-    <Card data-map-card data-canvas-item data-map-step={id} data-map-group={group.name} data-map-density={compact ? 'compact' : 'full'}
+    <Card data-map-card data-canvas-item data-map-step={id} data-map-group={JSON.stringify(group.path)} data-map-density={compact ? 'compact' : 'full'}
       selected={selected} role="article" aria-label={studioAccessibleName('group', group.name)}
       className="studio-map-card nopan pointer-events-auto text-sm"
       style={{ width: compact ? compactMapCardWidth : mapCardWidth }}>
@@ -79,7 +83,7 @@ export function CollapsedGroupCard({ group, compact, status, selected, select, e
             aria-label={studioAccessibleName('select', group.name)} aria-pressed={selected}
             onClick={(event) => select(event.shiftKey || event.metaKey)} onDoubleClick={expand}>
             <span className={clsx(primaryText, 'font-medium')}>{group.name}</span>
-            <span className="text-xs text-shell-muted">{studioFormat('stepCount', { count: group.steps.length })}</span>
+            <span className="text-xs text-shell-muted">{studioFormat('stepCount', { count: group.allSteps.length })}</span>
           </Button>
         } />
       </CardHead>

@@ -38,7 +38,8 @@ from feedbax.orchestration.repo_snapshot import RepoSnapshotError
 from feedbax.planner.project_plan import PlannedRun, RunKey
 from feedbax.host import HostError
 from feedbax.host.protocol import LIVE_STATES, JsonObject
-from feedbax.jobs import JobConflict, JobNotFound, JobService, can_resume_job
+from feedbax.contracts.train_guard import Guard
+from feedbax.jobs import JobConflict, JobNotFound, JobService, StepGuards, can_resume_job
 from feedbax.orchestration.session import (
     ProviderMachineObservation, ProviderUnreachable, SessionAuthorization, SessionDriver, SessionError, SessionRecord, SessionRequest,
 )
@@ -150,8 +151,11 @@ class RemoteRunsOwner(Protocol):
         """Stop the jobs it owns on open machines; the others are not in the reply."""
         ...
 
-    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob | None:
-        """Resume on the machine, or None when the job is not on a reachable machine.
+    def resume(
+        self, local: JobService, job_id: str, token: str, *, until: int | None, guards: tuple[Guard, ...],
+    ) -> StudioActivityJob | None:
+        """Resume on the machine to update ``until`` under ``guards``, or None when the job is not on a reachable
+        machine.
 
         Refuses an attempt that an approved Resume continues on another machine.
         """
@@ -1118,13 +1122,17 @@ class StudioRemoteRuns:
             queue_session_stops(self._venues[target].driver, session_id, jobs, mode)
         return results
 
-    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob | None:
+    def resume(
+        self, local: JobService, job_id: str, token: str, *, until: int | None, guards: tuple[Guard, ...],
+    ) -> StudioActivityJob | None:
         if self._continuing(job_id):
             raise JobConflict("This run is already resuming on a machine.")
         found = self._find_job(job_id)
         if found is None or not found[0].reachable:
             return None
-        return JobService(self._session(found[0]).host, local.registries).resume(job_id, token)
+        return JobService(self._session(found[0]).host, local.registries).resume(
+            job_id, token, until=until, guards=lambda _project, _step: guards,
+        )
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob | None:
         if (found := self._find_job(job_id)) is None:
@@ -1207,6 +1215,7 @@ class _QuotedRun:
     keys: tuple[RunKey, ...]
     expires_at_ms: int
     continues: tuple[JsonObject, ...] = ()
+    until: int | None = None
     lock: Lock = field(default_factory=Lock)
 
 
@@ -1301,7 +1310,7 @@ class ProjectRemoteRuns:
         now = time_ns() // 1_000_000
         with self._lock:
             self._quotes = {key: item for key, item in self._quotes.items() if item.expires_at_ms > now}
-            self._quotes[quote.id] = _QuotedRun(reviewed, keys, quote.expires_at_ms, continues)
+            self._quotes[quote.id] = _QuotedRun(reviewed, keys, quote.expires_at_ms, continues, body.until)
         return quote
 
     def _resumable(
@@ -1336,7 +1345,7 @@ class ProjectRemoteRuns:
                 delegated = freeze_saved_delegation(
                     folders, quoted.reviewed, quoted.keys,
                     environment=Path(self._environment) if self._environment is not None else None,
-                    continues=quoted.continues,
+                    continues=quoted.continues, until=quoted.until,
                 )
                 self.owner.stage(quote_id, delegated)
             except BaseException:
@@ -1388,11 +1397,18 @@ class ProjectRemoteRuns:
             results.update((item.job_id, item) for item in local.stop(local_ids, mode))
         return [results[job] for job in ids]
 
-    def resume(self, local: JobService, job_id: str, token: str) -> StudioActivityJob:
-        if job_id in remote_continued(self._read()):
+    def resume(
+        self, local: JobService, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+    ) -> StudioActivityJob:
+        state = self._read()
+        if job_id in remote_continued(state):
             raise JobConflict("This run is already resuming on a machine.")
-        resumed = self.owner.resume(local, job_id, token)
-        return resumed if resumed is not None else local.resume(job_id, token)
+        held = next((job for machine in state.machines for job in machine.jobs if job.job_id == job_id), None)
+        resumed = self.owner.resume(
+            local, job_id, token, until=until,
+            guards=tuple(guards(held.project_id, held.stage_id)) if held is not None else (),
+        ) if held is not None else None
+        return resumed if resumed is not None else local.resume(job_id, token, until=until, guards=guards)
 
     def acknowledge(self, local: JobService, job_id: str) -> StudioActivityJob:
         seen = self.owner.acknowledge(local, job_id)
