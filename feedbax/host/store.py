@@ -5,6 +5,7 @@ import json
 import re
 import sqlite3
 import time
+import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -222,6 +223,14 @@ _ATTEMPT_POLICY = frozenset({"attempt"})
 def bound_input(payload: dict, ignored: frozenset[str] | set[str] = _ATTEMPT_POLICY) -> dict:
     """``payload`` without its members that are not inputs the attempt is bound to."""
     return {key: value for key, value in payload.items() if key not in ignored}
+
+
+def _admission_failure(item: dict | None) -> str:
+    """What a client is told when admitting ``item`` met a defect in the Host; its traceback is in the Host's log."""
+    job = item.get("job") if isinstance(item, dict) else None
+    label = job.get("data", {}).get("label") if isinstance(job, dict) else None
+    name = f"{label!r}" if isinstance(label, str) else "a run"
+    return f"The Host failed to admit {name}; host.log has the cause."
 
 
 def require_text(value, field: str) -> str:
@@ -1097,363 +1106,371 @@ class Store:
             projects = set(record.get("projects", ()))
             if record.get("project"):
                 projects.add(record["project"])
-            for item in items:
-                job = item["job"]
-                run_key = require_text(item["run_key"], "run key")
-                if job is None:
-                    disposition = item["disposition"]
-                    if disposition == "reused":
-                        if item.get("terminal_reuse") is not None and not allow_completion:
-                            raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
-                        self._recheck_reuse(item, record)
-                    if disposition not in ("reused", "rejected"):
-                        raise HostError(
-                            "invalid_request", "Admission item needs a job or disposition."
+            item = None
+            try:
+                for item in items:
+                    job = item["job"]
+                    run_key = require_text(item["run_key"], "run key")
+                    if job is None:
+                        disposition = item["disposition"]
+                        if disposition == "reused":
+                            if item.get("terminal_reuse") is not None and not allow_completion:
+                                raise HostError("invalid_request", "Terminal Evaluate reuse requires authenticated admission.")
+                            self._recheck_reuse(item, record)
+                        if disposition not in ("reused", "rejected"):
+                            raise HostError(
+                                "invalid_request", "Admission item needs a job or disposition."
+                            )
+                        results.append(
+                            {
+                                "run_key": run_key,
+                                "job_id": None,
+                                "disposition": disposition,
+                                "reason": item["reason"],
+                            }
                         )
+                        continue
+                    self._validate_job(job)
+                    try:
+                        store_id = _managed_store_id(job["launch"], initialize=True)
+                        if store_id is None and _uses_managed_store(job["launch"]):
+                            raise ValueError("The bound Store has no identity.")
+                    except (OSError, ValueError) as error:
+                        raise HostError("invalid_request", str(error)) from error
+                    job["store_id"] = store_id
+                    deferred_reuse = item.get("deferred_reuse")
+                    force_execution = item.get("force_execution", False)
+                    if type(force_execution) is not bool or (force_execution and deferred_reuse is not None):
+                        raise HostError("invalid_request", "Invalid deferred admission policy.")
+                    if job["data"].get("target") != submitted_target:
+                        raise HostError("invalid_request", "Job execution target differs from its submission.")
+                    job["data"].pop("placement", None)
+                    job["data"].pop("placement_detail", None)
+                    payload = job["launch"]["payload"]
+                    canonical_request = payload.get("canonical_request")
+                    light = job["launch"]["warm_entrypoint"] == LIGHT_ENTRYPOINT
+                    refused_parents = [
+                        edge["job_id"] for edge in job["edges"]
+                        if edge["job_id"] in considered and edge["job_id"] not in aliases
+                    ]
+                    considered.add(job["id"])
+                    if light and refused_parents:
+                        results.append({
+                            "run_key": run_key, "job_id": None, "disposition": "rejected",
+                            "reason": f"The exact upstream attempt {refused_parents[0]} was rejected.",
+                        })
+                        continue
+                    evaluate = job["request"].startswith("evaluate:") and canonical_request is not None
+                    input_path = "/inputs/subject" if evaluate else "/inputs/checkpoint"
+                    if canonical_request is not None and not isinstance(canonical_request, dict):
+                        raise HostError("invalid_request", "Invalid canonical request binding.")
+                    if canonical_request is not None and (
+                        payload.get("project_id"), payload.get("request_id")
+                    ) != (job["project"], job["request"]):
+                        raise HostError("invalid_request", "Canonical launch identity differs from its job.")
+                    for edge in job["edges"]:
+                        completion = edge.get("authenticated_completion", False)
+                        if type(completion) is not bool or (
+                            completion and (edge["publication"] is not None or not allow_completion)
+                        ):
+                            raise HostError("invalid_request", "Invalid authenticated completion edge.")
+                    try:
+                        selected = requested_checkpoint_selection(job["request"], job["launch"])
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        raise HostError("invalid_request", str(exc)) from exc
+                    checkpoint = canonical_request.get("checkpoint") if canonical_request is not None else None
+                    if light:
+                        if selected is not None and selected.producer_request is not None:
+                            checkpoint = {"request_id": selected.producer_request}
+                            input_path = f"/inputs/{selected.role}"
+                        elif any(edge.get("authenticated_completion") for edge in job["edges"]):
+                            raise HostError("invalid_request", "Managed operations require an authored exact checkpoint edge.")
+                    checkpoint_parents = None
+                    best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
+                    start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
+                    terminal = canonical_request.get("terminal") if evaluate else None
+                    held = canonical_request.get("held") if evaluate else payload.get("held") if light else None
+                    initial = canonical_request.get("initial_model") if evaluate else None
+                    synthesized = canonical_request.get("model") if evaluate else None
+                    if synthesized is not None:
+                        from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, decode_rollout_request
+
+                        try:
+                            launch = BoundEvaluationJobInput.model_validate(payload)
+                            subject = ProductRef.model_validate(synthesized)
+                            if (
+                                job["continues"] is not None or len(job["edges"]) != 1
+                                or job["edges"][0].get("authenticated_completion") or job["edges"][0]["publication"] is not None
+                                or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
+                                or not is_synthesized_model_product(subject)
+                            ):
+                                raise ValueError("Evaluate requires one exact Synthesize model edge.")
+                            root = str(launch.manifest_root)
+                            view = self._success_view(root)
+                            _, _, decoded = decode_rollout_request(
+                                launch.request_id, view.store.get_object(launch.canonical_request.request),
+                            )
+                            if decoded != subject:
+                                raise ValueError("Synthesize subject differs from the canonical Evaluate request.")
+                            parent = job["edges"][0]["job_id"]
+                            self._light_parents(job["project"], root, frozenset({subject.request_id}), (aliases.get(parent, parent),))
+                        except (OSError, TypeError, ValueError, KeyError) as error:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: {error}",
+                            })
+                            continue
+                    elif initial is not None:
+                        from feedbax.contracts.model_input import read_document_input
+                        from feedbax.persistence.canonical_evaluate import (
+                            BoundEvaluationJobInput, decode_rollout_request, initial_evaluation_references,
+                            verified_imported_subject,
+                        )
+
+                        try:
+                            launch = BoundEvaluationJobInput.model_validate(payload)
+                            if (
+                                job["continues"] is not None or job["edges"]
+                                or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
+                            ):
+                                raise ValueError("Initial Evaluate requires a standalone rollout launch.")
+                            view = self._success_view(str(launch.manifest_root))
+                            request = RequestObject(id=launch.request_id, object=launch.canonical_request.request, documents=())
+                            _, _, subject = decode_rollout_request(launch.request_id, view.store.get_object(request.object))
+                            if subject != launch.canonical_request.subject:
+                                raise ValueError("Initial Evaluate differs from its canonical request.")
+                            for content in initial_evaluation_references(view.read_request(request)).values():
+                                read_document_input(content, view.store)
+                            verified_imported_subject(view.store, launch.canonical_request.initial_model, verify_bytes=True)
+                        except (OSError, TypeError, ValueError, KeyError) as error:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: {error}",
+                            })
+                            continue
+                    elif terminal is not None:
+                        from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+                        from feedbax.persistence.evaluation_subject import read_terminal_train_subject
+
+                        try:
+                            subject = ProductRef.model_validate(checkpoint)
+                            if (
+                                not allow_completion or job["continues"] is not None or job["edges"]
+                                or subject.role != "checkpoint" or not isinstance(subject.select, LastMember)
+                                or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
+                            ):
+                                raise ValueError("Store terminal subject requires one pinned last checkpoint.")
+                            pin = TerminalTrainSubject.model_validate(terminal)
+                            read_terminal_train_subject(
+                                ImmutableArtifactBlobProvider(Path(payload["manifest_root"])), pin, subject.request_id,
+                            )
+                        except (OSError, TypeError, ValueError, KeyError) as error:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: {error}",
+                            })
+                            continue
+                    elif held is not None:
+                        from feedbax.contracts.effective_success import HeldTrainSubject
+                        from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
+
+                        try:
+                            pin = HeldTrainSubject.model_validate(held)
+                            if (
+                                not allow_completion or job["continues"] is not None
+                                or any(edge.get("authenticated_completion") for edge in job["edges"])
+                                or (evaluate and job["edges"])
+                                or selected is None or pin.producer.id != checkpoint.get("request_id")
+                                or tuple(publication.pointer.completed_updates for publication in pin.checkpoints)
+                                != selected.coordinates
+                            ):
+                                raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
+                            store = self._success_view(payload["manifest_root"]).store
+                            for publication in pin.checkpoints:
+                                read_retained_checkpoint(store, publication, pin.producer)
+                        except (OSError, TypeError, ValueError, KeyError) as error:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: {error}",
+                            })
+                            continue
+                    elif start is not None:
+                        from feedbax.persistence.canonical_train import StoreTrainStart
+                        from feedbax.persistence.train_start import verify_train_start
+
+                        try:
+                            if light or any(edge.get("authenticated_completion") for edge in job["edges"]):
+                                raise ValueError("A Store start has no checkpoint edge.")
+                            verify_train_start(
+                                self._success_view(payload["manifest_root"]).store,
+                                StoreTrainStart.model_validate(start), ProductRef.model_validate(checkpoint),
+                            )
+                        except (OSError, TypeError, ValueError, KeyError) as error:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: {error}",
+                            })
+                            continue
+                    elif best:
+                        if not evaluate or job["continues"] is not None:
+                            raise HostError("invalid_request", f"{input_path}: Best requires an Evaluate subject.")
+                        checkpoint_parents = self._best_parents(job, checkpoint, aliases)
+                        if checkpoint_parents is None:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: a Best candidate was not admitted",
+                            })
+                            continue
+                    elif evaluate and (
+                        checkpoint is None or job["continues"] is not None or len(job["edges"]) != 1
+                    ):
+                        raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
+                    source = None
+                    if (
+                        terminal is None and held is None and start is None and not best and checkpoint is not None
+                        and job["continues"] is None
+                    ):
+                        edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
+                        if len(edges) != 1 or not isinstance(checkpoint, dict):
+                            raise HostError("invalid_request", f"{input_path}: requires one authenticated checkpoint edge.")
+                        parent_id = edges[0]["job_id"]
+                        checkpoint_parent = aliases.get(parent_id, parent_id)
+                        checkpoint_parents = frozenset({checkpoint_parent})
+                        source = self.get(checkpoint_parent)
+                        if source is None:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: the selected predecessor was not admitted",
+                            })
+                            continue
+                        source_payload = json.loads(source["launch"])["payload"]
+                        if (
+                            not self._shares_scope(source, job["project"], store_id)
+                            or source["request"] != checkpoint.get("request_id")
+                            or (store_id is None and source_payload.get("manifest_root") != payload.get("manifest_root"))
+                            or source_payload.get("canonical_request") is None
+                        ):
+                            raise HostError("invalid_request", f"{input_path}: checkpoint edge differs from its canonical input.")
+                        if (
+                            selected is not None and selected.requires_catalog
+                            and not set(selected.coordinates) <= set(source_payload.get("checkpoint_catalog", ()))
+                        ):
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}/checkpoint: admitted Train catalogue omits requested batches",
+                            })
+                            continue
+                    if evaluate and checkpoint_parents:
+                        try:
+                            root = Path(payload["manifest_root"])
+                            for parent in sorted(checkpoint_parents):
+                                self._require_evaluate_binding(parent, root)
+                        except CompletionFileError as error:
+                            results.append({
+                                "run_key": run_key, "job_id": None, "disposition": "rejected",
+                                "reason": f"{input_path}: {error}",
+                            })
+                            continue
+                    projects.add(job["project"])
+                    by_id = self.get(job["id"])
+                    continues = job["continues"]
+                    if (
+                        continues is not None
+                        and "run_key" in job["data"]
+                        and continues == record.get("continues")
+                    ):
+                        continued = self.db.execute(
+                            f"SELECT 1 FROM jobs WHERE id=? AND {_STUDIO_CONTINUATION}",
+                            (continues,),
+                        ).fetchone()
+                        if continued:
+                            raise HostError("invalid_resume", "This run already has a continuation.")
+                    live = self._live_job(job["project"], job["request"], store_id)
+                    matching = by_id if by_id is not None else live
+                    different_target = matching is not None and (
+                        attempt_target(json.loads(matching["data"]).get("target")) != target
+                    )
+                    light_parents = tuple(sorted(
+                        aliases.get(edge["job_id"], edge["job_id"]) for edge in job["edges"]
+                    )) if light else ()
+                    different_light_parents = (
+                        light and matching is not None
+                        and self._parents(matching["id"], pending_parents) != light_parents
+                    )
+                    if by_id is not None:
+                        if (
+                            (by_id["project"], by_id["request"]) != (job["project"], job["request"])
+                            or not self._shares_scope(by_id, job["project"], store_id)
+                        ):
+                            raise HostError(
+                                "job_id_conflict", "Job id already names a different request."
+                            )
+                        if different_target or different_light_parents or _canonical_binding_conflicts(job["launch"], by_id["launch"], evaluate=evaluate) or (
+                            checkpoint_parents is not None
+                            and frozenset(self._parents(by_id["id"], pending_parents, completion=True)) != checkpoint_parents
+                        ):
+                            raise HostError(
+                                "job_id_conflict", "Job id already names a different canonical binding."
+                            )
+                        job_id, disposition = by_id["id"], "admitted"
+                    elif live is not None:
+                        if different_target or different_light_parents or _canonical_binding_conflicts(
+                            job["launch"], live["launch"], evaluate=evaluate, live=True, shared_store=store_id is not None,
+                        ) or (
+                            checkpoint_parents is not None
+                            and frozenset(self._parents(live["id"], pending_parents, completion=True)) != checkpoint_parents
+                        ):
+                            results.append({
+                                "run_key": run_key,
+                                "job_id": None,
+                                "disposition": "rejected",
+                                "reason": (
+                                    "The live light request has different exact inputs."
+                                    if light else
+                                    f"{input_path}: the live Evaluate has a different execution binding."
+                                    if evaluate else
+                                    "The live Train request has a different store or execution binding."
+                                ),
+                            })
+                            continue
+                        if job["continues"] is not None and live["continues"] != job["continues"]:
+                            raise HostError(
+                                "invalid_resume", "Another attempt of this request is already running."
+                            )
+                        job_id, disposition = live["id"], "attached"
+                        if force_execution:
+                            self.deferred.execute(self.get(job_id), occupied=live_drivers)
+                    else:
+                        self._require_admission_current(job, item["checked_through"])
+                        placement = None
+                        if deferred_reuse is None and source is not None and evaluate and selected is not None and selected.allows_gaps:
+                            placement = self._place_evaluation(job, source, selected, live_drivers)
+                            job["data"].update(placement=placement["location"], placement_detail=placement)
+                        job_id, disposition = job["id"], "admitted"
+                        row = self.insert_queued(job)
+                        if deferred_reuse is not None:
+                            self.deferred.reserve(row, job, deferred_reuse, deferred_projection)
+                        inserted.append(job)
+                        pending_parents[job_id] = tuple(
+                            (aliases.get(edge["job_id"], edge["job_id"]), edge.get("authenticated_completion", False))
+                            for edge in job["edges"]
+                        )
+                        if placement is not None:
+                            self.append(row, live_evaluate.PLACEMENT_EVENT, placement)
+                    aliases[job["id"]] = job_id
                     results.append(
                         {
                             "run_key": run_key,
-                            "job_id": None,
+                            "job_id": job_id,
                             "disposition": disposition,
-                            "reason": item["reason"],
+                            "reason": None,
                         }
                     )
-                    continue
-                self._validate_job(job)
-                try:
-                    store_id = _managed_store_id(job["launch"], initialize=True)
-                    if store_id is None and _uses_managed_store(job["launch"]):
-                        raise ValueError("The bound Store has no identity.")
-                except (OSError, ValueError) as error:
-                    raise HostError("invalid_request", str(error)) from error
-                job["store_id"] = store_id
-                deferred_reuse = item.get("deferred_reuse")
-                force_execution = item.get("force_execution", False)
-                if type(force_execution) is not bool or (force_execution and deferred_reuse is not None):
-                    raise HostError("invalid_request", "Invalid deferred admission policy.")
-                if job["data"].get("target") != submitted_target:
-                    raise HostError("invalid_request", "Job execution target differs from its submission.")
-                job["data"].pop("placement", None)
-                job["data"].pop("placement_detail", None)
-                payload = job["launch"]["payload"]
-                canonical_request = payload.get("canonical_request")
-                light = job["launch"]["warm_entrypoint"] == LIGHT_ENTRYPOINT
-                refused_parents = [
-                    edge["job_id"] for edge in job["edges"]
-                    if edge["job_id"] in considered and edge["job_id"] not in aliases
-                ]
-                considered.add(job["id"])
-                if light and refused_parents:
-                    results.append({
-                        "run_key": run_key, "job_id": None, "disposition": "rejected",
-                        "reason": f"The exact upstream attempt {refused_parents[0]} was rejected.",
-                    })
-                    continue
-                evaluate = job["request"].startswith("evaluate:") and canonical_request is not None
-                input_path = "/inputs/subject" if evaluate else "/inputs/checkpoint"
-                if canonical_request is not None and not isinstance(canonical_request, dict):
-                    raise HostError("invalid_request", "Invalid canonical request binding.")
-                if canonical_request is not None and (
-                    payload.get("project_id"), payload.get("request_id")
-                ) != (job["project"], job["request"]):
-                    raise HostError("invalid_request", "Canonical launch identity differs from its job.")
-                for edge in job["edges"]:
-                    completion = edge.get("authenticated_completion", False)
-                    if type(completion) is not bool or (
-                        completion and (edge["publication"] is not None or not allow_completion)
-                    ):
-                        raise HostError("invalid_request", "Invalid authenticated completion edge.")
-                try:
-                    selected = requested_checkpoint_selection(job["request"], job["launch"])
-                except (OSError, ValueError, KeyError, TypeError) as exc:
-                    raise HostError("invalid_request", str(exc)) from exc
-                checkpoint = canonical_request.get("checkpoint") if canonical_request is not None else None
-                if light:
-                    if selected is not None and selected.producer_request is not None:
-                        checkpoint = {"request_id": selected.producer_request}
-                        input_path = f"/inputs/{selected.role}"
-                    elif any(edge.get("authenticated_completion") for edge in job["edges"]):
-                        raise HostError("invalid_request", "Managed operations require an authored exact checkpoint edge.")
-                checkpoint_parents = None
-                best = isinstance(checkpoint, dict) and checkpoint.get("kind") == "best_rank"
-                start = canonical_request.get("start") if canonical_request is not None and not evaluate else None
-                terminal = canonical_request.get("terminal") if evaluate else None
-                held = canonical_request.get("held") if evaluate else payload.get("held") if light else None
-                initial = canonical_request.get("initial_model") if evaluate else None
-                synthesized = canonical_request.get("model") if evaluate else None
-                if synthesized is not None:
-                    from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, decode_rollout_request
-
-                    try:
-                        launch = BoundEvaluationJobInput.model_validate(payload)
-                        subject = ProductRef.model_validate(synthesized)
-                        if (
-                            job["continues"] is not None or len(job["edges"]) != 1
-                            or job["edges"][0].get("authenticated_completion") or job["edges"][0]["publication"] is not None
-                            or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
-                            or not is_synthesized_model_product(subject)
-                        ):
-                            raise ValueError("Evaluate requires one exact Synthesize model edge.")
-                        root = str(launch.manifest_root)
-                        view = self._success_view(root)
-                        _, _, decoded = decode_rollout_request(
-                            launch.request_id, view.store.get_object(launch.canonical_request.request),
-                        )
-                        if decoded != subject:
-                            raise ValueError("Synthesize subject differs from the canonical Evaluate request.")
-                        parent = job["edges"][0]["job_id"]
-                        self._light_parents(job["project"], root, frozenset({subject.request_id}), (aliases.get(parent, parent),))
-                    except (OSError, TypeError, ValueError, KeyError) as error:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: {error}",
-                        })
-                        continue
-                elif initial is not None:
-                    from feedbax.contracts.model_input import read_document_input
-                    from feedbax.persistence.canonical_evaluate import (
-                        BoundEvaluationJobInput, decode_rollout_request, initial_evaluation_references,
-                        verified_imported_subject,
-                    )
-
-                    try:
-                        launch = BoundEvaluationJobInput.model_validate(payload)
-                        if (
-                            job["continues"] is not None or job["edges"]
-                            or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
-                        ):
-                            raise ValueError("Initial Evaluate requires a standalone rollout launch.")
-                        view = self._success_view(str(launch.manifest_root))
-                        request = RequestObject(id=launch.request_id, object=launch.canonical_request.request, documents=())
-                        _, _, subject = decode_rollout_request(launch.request_id, view.store.get_object(request.object))
-                        if subject != launch.canonical_request.subject:
-                            raise ValueError("Initial Evaluate differs from its canonical request.")
-                        for content in initial_evaluation_references(view.read_request(request)).values():
-                            read_document_input(content, view.store)
-                        verified_imported_subject(view.store, launch.canonical_request.initial_model, verify_bytes=True)
-                    except (OSError, TypeError, ValueError, KeyError) as error:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: {error}",
-                        })
-                        continue
-                elif terminal is not None:
-                    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-                    from feedbax.persistence.evaluation_subject import read_terminal_train_subject
-
-                    try:
-                        subject = ProductRef.model_validate(checkpoint)
-                        if (
-                            not allow_completion or job["continues"] is not None or job["edges"]
-                            or subject.role != "checkpoint" or not isinstance(subject.select, LastMember)
-                            or job["launch"]["warm_entrypoint"] != EVALUATE_ENTRYPOINT
-                        ):
-                            raise ValueError("Store terminal subject requires one pinned last checkpoint.")
-                        pin = TerminalTrainSubject.model_validate(terminal)
-                        read_terminal_train_subject(
-                            ImmutableArtifactBlobProvider(Path(payload["manifest_root"])), pin, subject.request_id,
-                        )
-                    except (OSError, TypeError, ValueError, KeyError) as error:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: {error}",
-                        })
-                        continue
-                elif held is not None:
-                    from feedbax.contracts.effective_success import HeldTrainSubject
-                    from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
-
-                    try:
-                        pin = HeldTrainSubject.model_validate(held)
-                        if (
-                            not allow_completion or job["continues"] is not None
-                            or any(edge.get("authenticated_completion") for edge in job["edges"])
-                            or (evaluate and job["edges"])
-                            or selected is None or pin.producer.id != checkpoint.get("request_id")
-                            or tuple(source.pointer.completed_updates for source in pin.checkpoints)
-                            != selected.coordinates
-                        ):
-                            raise ValueError("Held Train checkpoints are pinned without a checkpoint edge.")
-                        store = self._success_view(payload["manifest_root"]).store
-                        for source in pin.checkpoints:
-                            read_retained_checkpoint(store, source, pin.producer)
-                    except (OSError, TypeError, ValueError, KeyError) as error:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: {error}",
-                        })
-                        continue
-                elif start is not None:
-                    from feedbax.persistence.canonical_train import StoreTrainStart
-                    from feedbax.persistence.train_start import verify_train_start
-
-                    try:
-                        if light or any(edge.get("authenticated_completion") for edge in job["edges"]):
-                            raise ValueError("A Store start has no checkpoint edge.")
-                        verify_train_start(
-                            self._success_view(payload["manifest_root"]).store,
-                            StoreTrainStart.model_validate(start), ProductRef.model_validate(checkpoint),
-                        )
-                    except (OSError, TypeError, ValueError, KeyError) as error:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: {error}",
-                        })
-                        continue
-                elif best:
-                    if not evaluate or job["continues"] is not None:
-                        raise HostError("invalid_request", f"{input_path}: Best requires an Evaluate subject.")
-                    checkpoint_parents = self._best_parents(job, checkpoint, aliases)
-                    if checkpoint_parents is None:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: a Best candidate was not admitted",
-                        })
-                        continue
-                elif evaluate and (
-                    checkpoint is None or job["continues"] is not None or len(job["edges"]) != 1
-                ):
-                    raise HostError("invalid_request", f"{input_path}: Evaluate requires a Train subject.")
-                if (
-                    terminal is None and held is None and start is None and not best and checkpoint is not None
-                    and job["continues"] is None
-                ):
-                    edges = [edge for edge in job["edges"] if edge.get("authenticated_completion")]
-                    if len(edges) != 1 or not isinstance(checkpoint, dict):
-                        raise HostError("invalid_request", f"{input_path}: requires one authenticated checkpoint edge.")
-                    parent_id = edges[0]["job_id"]
-                    checkpoint_parent = aliases.get(parent_id, parent_id)
-                    checkpoint_parents = frozenset({checkpoint_parent})
-                    source = self.get(checkpoint_parent)
-                    if source is None:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: the selected predecessor was not admitted",
-                        })
-                        continue
-                    source_payload = json.loads(source["launch"])["payload"]
-                    if (
-                        not self._shares_scope(source, job["project"], store_id)
-                        or source["request"] != checkpoint.get("request_id")
-                        or (store_id is None and source_payload.get("manifest_root") != payload.get("manifest_root"))
-                        or source_payload.get("canonical_request") is None
-                    ):
-                        raise HostError("invalid_request", f"{input_path}: checkpoint edge differs from its canonical input.")
-                    if (
-                        selected is not None and selected.requires_catalog
-                        and not set(selected.coordinates) <= set(source_payload.get("checkpoint_catalog", ()))
-                    ):
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}/checkpoint: admitted Train catalogue omits requested batches",
-                        })
-                        continue
-                if evaluate and checkpoint_parents:
-                    try:
-                        root = Path(payload["manifest_root"])
-                        for parent in sorted(checkpoint_parents):
-                            self._require_evaluate_binding(parent, root)
-                    except CompletionFileError as error:
-                        results.append({
-                            "run_key": run_key, "job_id": None, "disposition": "rejected",
-                            "reason": f"{input_path}: {error}",
-                        })
-                        continue
-                projects.add(job["project"])
-                by_id = self.get(job["id"])
-                continues = job["continues"]
-                if (
-                    continues is not None
-                    and "run_key" in job["data"]
-                    and continues == record.get("continues")
-                ):
-                    continued = self.db.execute(
-                        f"SELECT 1 FROM jobs WHERE id=? AND {_STUDIO_CONTINUATION}",
-                        (continues,),
-                    ).fetchone()
-                    if continued:
-                        raise HostError("invalid_resume", "This run already has a continuation.")
-                live = self._live_job(job["project"], job["request"], store_id)
-                matching = by_id if by_id is not None else live
-                different_target = matching is not None and (
-                    attempt_target(json.loads(matching["data"]).get("target")) != target
-                )
-                light_parents = tuple(sorted(
-                    aliases.get(edge["job_id"], edge["job_id"]) for edge in job["edges"]
-                )) if light else ()
-                different_light_parents = (
-                    light and matching is not None
-                    and self._parents(matching["id"], pending_parents) != light_parents
-                )
-                if by_id is not None:
-                    if (
-                        (by_id["project"], by_id["request"]) != (job["project"], job["request"])
-                        or not self._shares_scope(by_id, job["project"], store_id)
-                    ):
-                        raise HostError(
-                            "job_id_conflict", "Job id already names a different request."
-                        )
-                    if different_target or different_light_parents or _canonical_binding_conflicts(job["launch"], by_id["launch"], evaluate=evaluate) or (
-                        checkpoint_parents is not None
-                        and frozenset(self._parents(by_id["id"], pending_parents, completion=True)) != checkpoint_parents
-                    ):
-                        raise HostError(
-                            "job_id_conflict", "Job id already names a different canonical binding."
-                        )
-                    job_id, disposition = by_id["id"], "admitted"
-                elif live is not None:
-                    if different_target or different_light_parents or _canonical_binding_conflicts(
-                        job["launch"], live["launch"], evaluate=evaluate, live=True, shared_store=store_id is not None,
-                    ) or (
-                        checkpoint_parents is not None
-                        and frozenset(self._parents(live["id"], pending_parents, completion=True)) != checkpoint_parents
-                    ):
-                        results.append({
-                            "run_key": run_key,
-                            "job_id": None,
-                            "disposition": "rejected",
-                            "reason": (
-                                "The live light request has different exact inputs."
-                                if light else
-                                f"{input_path}: the live Evaluate has a different execution binding."
-                                if evaluate else
-                                "The live Train request has a different store or execution binding."
-                            ),
-                        })
-                        continue
-                    if job["continues"] is not None and live["continues"] != job["continues"]:
-                        raise HostError(
-                            "invalid_resume", "Another attempt of this request is already running."
-                        )
-                    job_id, disposition = live["id"], "attached"
-                    if force_execution:
-                        self.deferred.execute(self.get(job_id), occupied=live_drivers)
-                else:
-                    self._require_admission_current(job, item["checked_through"])
-                    placement = None
-                    if deferred_reuse is None and evaluate and selected is not None and selected.allows_gaps:
-                        placement = self._place_evaluation(job, source, selected, live_drivers)
-                        job["data"].update(placement=placement["location"], placement_detail=placement)
-                    job_id, disposition = job["id"], "admitted"
-                    row = self.insert_queued(job)
-                    if deferred_reuse is not None:
-                        self.deferred.reserve(row, job, deferred_reuse, deferred_projection)
-                    inserted.append(job)
-                    pending_parents[job_id] = tuple(
-                        (aliases.get(edge["job_id"], edge["job_id"]), edge.get("authenticated_completion", False))
-                        for edge in job["edges"]
-                    )
-                    if placement is not None:
-                        self.append(row, live_evaluate.PLACEMENT_EVENT, placement)
-                aliases[job["id"]] = job_id
-                results.append(
-                    {
-                        "run_key": run_key,
-                        "job_id": job_id,
-                        "disposition": disposition,
-                        "reason": None,
-                    }
-                )
+            except HostError:
+                raise
+            except Exception as error:
+                traceback.print_exc()
+                raise HostError("admission_failed", _admission_failure(item)) from error
             for job in inserted:
                 self._bind_edges(job, aliases)
             self._advance_authored_train_plan(record, results)
