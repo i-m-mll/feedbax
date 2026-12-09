@@ -90,6 +90,40 @@ def _saved(store, components, job, index):
     return manifest, slot, [slot.read_replica(k).tensors for k in range(len(slot.replicas))]
 
 
+def _run(bundle, raw, host, tmp_path, monkeypatch):
+    """Train `fee` and `cont` of `raw`; the Store, the reviewed plan and each step's job."""
+    from feedbax.jobs import JobService
+    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.host import job_row, token, wait_until
+    from tests.test_canonical_evaluate_admission import _save_project
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    host.policy(compute=1)
+    folders = ProjectFolderService(
+        tmp_path / "projects", components=bundle.components, functions=bundle.expression_functions,
+        python_tasks=bundle.python_tasks, training_methods=bundle.training_methods,
+    )
+    _save_project(folders, "modulated", Project.model_validate(raw))
+    reviewed = folders.read_plan("modulated", revision=None)
+    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
+    runs = {run.key.step: run for run in reviewed.plan.runs}
+    assert runs["cont"].admission_problem is None
+    items = JobService(host, bundle).admit_plan(
+        folders, reviewed, run_keys=(runs["fee"].key, runs["cont"].key), token=token("modulated"),
+    ).items
+    rows = {
+        item.job_id: wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] else None)
+        for item in items
+    }
+    assert all(row["state"] == "succeeded" for row in rows.values()), [row["outcome"] for row in rows.values()]
+    fee_job, cont_job = (
+        next(job for job, row in rows.items() if row["request"] == runs[step].request_id) for step in ("fee", "cont")
+    )
+    return ImmutableArtifactBlobProvider(reviewed.store_path), fee_job, cont_job
+
+
 # Catches values matched by name alone, added values drawn from a key other than a fresh build's, a replicate bound to
 # another replicate's source, an initialisation the Train does not record, and a restore that leaves any missing value
 # fresh without being told which (an Evaluate tells it none).
@@ -97,42 +131,14 @@ def test_a_modulated_train_starts_from_a_plain_trains_values(modulated_gru_bundl
     from feedbax.contracts.effective_success import read_effective_request
     from feedbax.contracts.model_input import CheckpointModelSource, InitialModelSource
     from feedbax.host.model_input import reconstruct_model
-    from feedbax.jobs import JobService
-    from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.canonical_train import _resolve_trial
     from feedbax.persistence.effective_success import SuccessView
     from feedbax.runtime._graph_key_schedule import model_initialization_key
-    from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.host import job_row, token, wait_until
-    from tests.test_canonical_evaluate_admission import _save_project
 
-    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
-    monkeypatch.setenv("JAX_ENABLE_X64", "0")
     bundle = modulated_gru_bundle
-    inline_host.policy(compute=1)
-    folders = ProjectFolderService(
-        tmp_path / "projects", components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, training_methods=bundle.training_methods,
-    )
     raw = _project()
     raw["steps"]["cont"]["base"]["inline"]["training_config"]["checkpoints"] = [{"at": 0}]
-    _save_project(folders, "modulated", Project.model_validate(raw))
-    reviewed = folders.read_plan("modulated", revision=None)
-    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
-    runs = {run.key.step: run for run in reviewed.plan.runs}
-    assert runs["cont"].admission_problem is None
-    jobs = JobService(inline_host, bundle)
-    items = jobs.admit_plan(folders, reviewed, run_keys=(runs["fee"].key, runs["cont"].key), token=token("modulated")).items
-    rows = {
-        item.job_id: wait_until(lambda: row if (row := job_row(inline_host, item.job_id))["outcome"] else None)
-        for item in items
-    }
-    assert all(row["state"] == "succeeded" for row in rows.values()), [row["outcome"] for row in rows.values()]
-    fee_job, cont_job = (
-        next(job for job, row in rows.items() if row["request"] == runs[step].request_id) for step in ("fee", "cont")
-    )
-
-    store = ImmutableArtifactBlobProvider(reviewed.store_path)
+    store, fee_job, cont_job = _run(bundle, raw, inline_host, tmp_path, monkeypatch)
     _, source_slot, sources = _saved(store, bundle.components, fee_job, -1)
     manifest, _, started = _saved(store, bundle.components, cont_job, 0)
     added = next(address for address in started[0] if address.endswith("/modulation"))
@@ -162,3 +168,29 @@ def test_a_modulated_train_starts_from_a_plain_trains_values(modulated_gru_bundl
         variant=trial.graph, variant_seed=spec.seed, slot=source_slot,
     )
     assert isinstance(unnamed, tuple) and "missing authoritative tensor" in unnamed[0].reason
+
+
+# Catches a frozen loaded value that moves under weight decay and an added value the Train cannot train: rlrmp3 run 9c.
+def test_a_train_that_learns_only_the_added_value_keeps_every_loaded_value(
+    modulated_gru_bundle, inline_host, tmp_path, monkeypatch,
+):
+    raw = _project()
+    cont = raw["steps"]["cont"]["base"]["inline"]
+    cont["training_config"]["n_batches"] = 3
+    cont["settings"]["optimizer"] = {
+        "type": "adamw", "weight_decay": {"type": "constant_schedule", "value": 0.5},
+        "learning_rate": {"type": "constant_schedule", "value": 0.01},
+    }
+    components = raw["documents"]["model-2"]["payload"]["interior"]["components"]
+    components["cell"]["fields"]["trainable"] = ["modulation"]
+    components["readout"]["fields"]["trainable"] = False
+    store, fee_job, cont_job = _run(modulated_gru_bundle, raw, inline_host, tmp_path, monkeypatch)
+    _, _, sources = _saved(store, modulated_gru_bundle.components, fee_job, -1)
+    _, _, started = _saved(store, modulated_gru_bundle.components, cont_job, 0)
+    manifest, _, trained = _saved(store, modulated_gru_bundle.components, cont_job, -1)
+    added = next(address for address in trained[0] if address.endswith("/modulation"))
+    for source, start, end in zip(sources, started, trained, strict=True):
+        assert all(np.asarray(end[address]).tobytes() == np.asarray(value).tobytes() for address, value in source.items())
+        assert not np.array_equal(start[added], end[added])
+    assert manifest.provenance.metadata["trained"] == ["cell.modulation"]
+    assert manifest.provenance.metadata["initialized_fresh"] == [added]
