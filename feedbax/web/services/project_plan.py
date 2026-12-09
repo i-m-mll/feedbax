@@ -137,7 +137,8 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
     Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target,
-    SweepCoordinate, patched_bindings, sweep_value_name,
+    PatchValue, Sweep, SweepCoordinate, patched_bindings, patched_set_fields, set_field_target, set_field_use,
+    sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -826,6 +827,19 @@ def plan_map(
                     ) if isinstance(reference.where, SubsetTerms) else None,
                 )
 
+    def trial_set_label(
+        variant: str, step_id: str, sweep: Sweep, name: str, patch: PatchValue,
+    ) -> str | None:
+        """The label of the Set a sweep patch at ``set_fields.<name>…`` uses in trials."""
+        if (project := plan.variant_projects.get(variant)) is None:
+            return None
+        try:
+            use = set_field_use(patch)
+        except ValueError:
+            use = plan.set_fields(variant, step_id).get(name) or dict(patched_set_fields(sweep)).get(name)
+        document = project.documents.get(use.axis.set) if use is not None else None
+        return document.label if document is not None else None
+
     def exceptions(variant: str, step_id: str) -> Iterator[StudioProjectWindowMapException]:
         at = variant, step_id
         step = plan.steps[at]
@@ -841,7 +855,10 @@ def plan_map(
                 for path, patch in rule.patches.items():
                     if patch is None:
                         continue
-                    if label := step.exception_field_labels.get(path):
+                    if (use := set_field_target(path)) is not None:
+                        if (label := trial_set_label(variant, step_id, sweep, use.name, patch)) is not None:
+                            field_labels[path] = label
+                    elif label := step.exception_field_labels.get(path):
                         field_labels[path] = label
                     elif (target := model_field_target(path)) is not None and isinstance(
                         target.address.element, FieldElement,

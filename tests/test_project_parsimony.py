@@ -553,6 +553,31 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     assert list(observe(project)["derived"]) == ["kept", "replaced"]
 
 
+def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
+    use = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}, "condition": "1 == 1"}
+    project = Project.model_validate({
+        "documents": {"perturbations": {
+            "schema": "feedbax.set_document.v2", "label": "Perturbations",
+            "payload": _DOCUMENT_FIXTURES["feedbax.set_document.v2"],
+        }},
+        "steps": {"train": {
+            "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+            "set_fields": {"kept": use},
+            "sweep": {
+                "axes": {"bank": {"optional": True, "values": {"on": {
+                    "patches": {"set_fields.added": {"value": use}},
+                }}}},
+                "exceptions": {"plain": {
+                    "where": {"rule": "bank=on"}, "patches": {"set_fields.kept": {"op": "remove"}},
+                }},
+            },
+        }},
+    })
+    files = _verify_parsimony(tmp_path, project)
+    sweep = json.loads(files["steps/train.json"])["sweep"]
+    assert sweep["axes"]["bank"]["values"]["on"]["patches"]["set_fields.added"] == {"value": use}
+
+
 def test_a_step_based_on_some_runs_of_another_stores_its_rule_as_written(tmp_path):
     project = Project.model_validate({"steps": {
         "train": {

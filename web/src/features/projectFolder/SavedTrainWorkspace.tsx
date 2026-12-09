@@ -169,6 +169,13 @@ function valueText(value: JsonValue, stepName: (id: string) => string) {
 function exceptionFieldLabel(path: string, labels: Readonly<Record<string, string>>, trainLabels: ReadonlyMap<string, string>) {
   return labels[path] ?? trainLabels.get(path) ?? (path.startsWith('{') ? path : humanizeLabel(path.split('.').at(-1)!));
 }
+/** A patch to a Set the runs use in trials (`set_fields.<name>…`), by the Set's label: the use, its removal, or a value. */
+function trialSetPatchText(path: string, patch: PatchValue, set: string, stepName: (id: string) => string) {
+  const whole = path.split('.').length === 2;
+  if (!('value' in patch)) return studioFormat(whole ? 'setOutOfTrials' : 'setInTrials', { set }) + (whole ? '' : ` ${studioName('remove')}`);
+  return whole ? studioFormat('setInTrials', { set }) : `${studioFormat('setInTrials', { set })} ${valueText(patch.value, stepName)}`;
+}
+
 /**
  * What an exception's patches change, one text each. A class chosen for the runs reads by the field and the class's
  * label (`Optimizer AdamW`); the parameters choosing it wrote are the class's and are not listed.
@@ -191,6 +198,7 @@ function exceptionPatchTexts(
     const pick = chosen.find((entry) => path === entry.tag);
     if (pick) return [pick.text];
     if (!patch || chosen.some((entry) => path.startsWith(entry.path + '.'))) return [];
+    if (path.startsWith('set_fields.')) return [trialSetPatchText(path, patch, labels[path] ?? studioName('set'), stepName)];
     return [`${exceptionFieldLabel(path, labels, trainLabels)} ${'value' in patch ? valueText(patch.value, stepName) : studioName('remove')}`];
   });
 }

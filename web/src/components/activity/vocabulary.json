@@ -1359,6 +1359,8 @@
     "memberCount": "× {count}",
     "setUseRuns": "{use} · {count} runs",
     "setUseSampling": "{use} · {sampling}",
+    "setInTrials": "{set} in trials",
+    "setOutOfTrials": "{set} removed from trials",
     "notUsedByStep": "Not used by this step",
     "placedEntries": "In trials: {count} of {total} entries",
     "moreItems": "+{count}",

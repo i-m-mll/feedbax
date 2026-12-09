@@ -301,6 +301,25 @@ def test_an_evaluates_set_entries_and_rows_share_the_model_set_and_trial_names_t
         assert eight[name] - four[name] == 4 * each, (name, two, four, eight)
 
 
+def test_runs_that_put_a_set_in_trials_share_its_lowering_and_the_others_do_no_set_work(first_compile):
+    """Caught: a Set an axis value puts in trials is lowered again for each run that uses it, or a run without it lowers
+    the Model and names its trials apart from the runs that use it."""
+    from feedbax.planner.project_plan import compile_project
+    from tests.support.compile_projects import patched_set_entries
+
+    def work(rows: int) -> dict[str, int]:
+        project = patched_set_entries(2, rows)
+        first_compile()
+        with counting(*_MODEL_WORK) as counts:
+            plan = compile_project(project)
+        assert not plan.diagnostics, plan.diagnostics
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one, four = work(1), work(4)
+    assert one == four, (one, four)
+    assert one["entry"] == 2, one
+
+
 def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_read_them(first_compile):
     """Caught: an Evaluate over listed Model documents lowers a document again for each run that reads it, or compiles
     the step more than once."""
