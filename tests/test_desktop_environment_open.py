@@ -387,9 +387,9 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
         except (OSError, TimeoutError):
             return None
 
-    with service_at(addressed_home(studio_root)) as control:
+    with service_at(addressed_home(studio_root)) as service:
         try:
-            ticket = call_ticket(control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
+            ticket = call_ticket(service.control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
             origin = ticket["origin"]
             assert origin != health()["origin"]
             token = ticket["ticket"]

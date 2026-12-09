@@ -19,7 +19,7 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     import httpx
 
     from feedbax.desktop.connection import SessionRefused, open_window
-    from feedbax.desktop.control import TicketRefused, call_control
+    from feedbax.desktop.control import TicketRefused
     from feedbax.desktop.release import SERVICE_PROTOCOL, addressed_home
     from feedbax.desktop.service import ServiceFailed, StudioNotRunning, service_at
 
@@ -40,15 +40,15 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
             print(f"feedbax {name}: Studio is busy; waiting.", file=sys.stderr)
 
     try:
-        with service_at(addressed_home(home), on_busy=busy) as control:
-            protocol = call_control(control, "health")["protocol"]
+        with service_at(addressed_home(home), on_busy=busy) as service:
+            protocol = service.health["protocol"]
             if protocol != SERVICE_PROTOCOL:
                 return refuse(
                     "protocol_differs",
                     f"the Studio Service speaks protocol {protocol}; this command speaks {SERVICE_PROTOCOL}.",
                 )
             with open_window(
-                control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS, on_state=relay,
+                service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS, on_state=relay,
             ) as window:
                 response = window.client.post(
                     COMMAND_ROUTE, json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
