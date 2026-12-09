@@ -13,7 +13,7 @@ from feedbax.contracts.operation import DatasetPort, OperationDefinition
 from feedbax.contracts.expression_values import ValueType
 from feedbax.contracts.project import RootDocument, Sha256, StepKind
 from feedbax.contracts.task_document import StoredTaskDocument
-from feedbax.contracts.project_inputs import LoadedModelReference, NonemptyText, ProjectName, StepReference
+from feedbax.contracts.project_inputs import InputBinding, LoadedModelReference, NonemptyText, ProjectName, StepReference
 from feedbax.contracts.request_refs import Name
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem, StudioSavedTrainKey, StudioStepEditor
 from feedbax.contracts.studio_project import CreateNamedDocument, StudioProjectFilePatch
@@ -282,6 +282,20 @@ class StudioTrainAuthoringRequest(StudioRunSelection):
     class_sweep: StudioClassSweepChange | None = None
     reset: str | None = None
     """A pointer in the Train definition to give the value of the base of the document it is read from."""
+
+
+class StudioInputBindingRequest(StudioRunSelection):
+    """Binds the step's input ``role`` to ``binding`` for the selected runs: on their sweep value, or on the sweep's
+    exception for them, as a field edit for those runs is stored."""
+
+    revision: Sha256
+    role: ProjectName
+    binding: InputBinding
+
+
+class StudioInputBindingEdit(StrictModel):
+    revision: Sha256
+    files: list[StudioProjectFilePatch]
 
 
 class StudioTrainStartRequest(StrictModel):

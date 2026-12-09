@@ -121,7 +121,7 @@ def _catalog_analysis(project: Project, document: str) -> AnalysisDocument | Non
         return None
 
 
-_KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task"}
+_KIND_NAMES = {"dataset": "Dataset", "model": "Model", "task": "Task", "definition": "Definition"}
 
 
 def _input_names(

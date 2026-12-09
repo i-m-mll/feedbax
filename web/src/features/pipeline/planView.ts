@@ -2,7 +2,7 @@ import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/compo
 import type { RegionPending } from "@/components/activity/StudioRegion";
 import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
-  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange,
+  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange,
 } from "@/generated/studioContracts";
 
 export interface RunAddress {
@@ -92,6 +92,8 @@ export interface PlanInputView {
   readonly sourceStepId?: string;
   /** The name of the step it reads. */
   readonly sourceLabel?: string;
+  /** It reads the source step's runs only for what they state: its edge is not a product edge, and is never waited on. */
+  readonly definition?: boolean;
   readonly subset?: {
     readonly terms: readonly string[];
     /** How many of the producer's runs it chooses; absent until the plan, or the results that decide it, are read. */
@@ -117,6 +119,8 @@ export interface PlanStepView {
   readonly sweeps: readonly PlanSweepView[];
   readonly runs: readonly PlanRunView[];
   readonly inputs: readonly PlanInputView[];
+  /** The roles bound by following another role, which read no source step of their own. */
+  readonly followed?: readonly StudioPlanFollowedInput[];
   readonly documentIds?: Readonly<Record<string, string>>;
   readonly documentUses?: readonly string[];
   /** How many of the runs that count are in each state; absent while any run's results are unread. */

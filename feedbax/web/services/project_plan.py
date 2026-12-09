@@ -1653,16 +1653,22 @@ class ProjectPlanService:
         )
 
     def run_followed(self, project_id: str, *, revision: str, variant: str, step: str, row: str) -> StudioRunFollowed:
-        """What the run follows. Compiles the step and the steps it reads, and reads no result."""
+        """What the run follows, and what its roles that a sweep patch binds read. Compiles the step and the steps it
+        reads, and reads no result."""
         key = RunKey(variant, step, row)
         plan = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)}).plan
         planned = next((item for item in plan.rows if item.key == key), None)
         if planned is None:
             raise LookupError(f"The plan of revision {revision} has no run {row} of {step} in variant {variant}.")
+        project = plan.variant_projects.get(variant)
+        authored = project.steps.get(step) if project is not None else None
+        patched = {role for role, _ in patched_bindings(authored.sweep if authored is not None else None)}
         roles: dict[str, list[StudioRunFollowedMember]] = {}
         for role, bound in getattr(planned, "inputs", {}).items():
             members = bound if isinstance(bound, tuple) else (bound,)
-            if not any(member.followed is not None or isinstance(member.member, DefinitionMember) for member in members):
+            if role not in patched and not any(
+                member.followed is not None or isinstance(member.member, DefinitionMember) for member in members
+            ):
                 continue
             roles[role] = [
                 StudioRunFollowedMember(

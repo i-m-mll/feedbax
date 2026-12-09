@@ -489,6 +489,8 @@ from feedbax.contracts.studio_field import (
 from feedbax.contracts.studio_authoring import (
     StudioAuthoringCatalog,
     StudioAuthoringSurface,
+    StudioInputBindingEdit,
+    StudioInputBindingRequest,
     StudioTrainAuthoring,
     StudioTrainAuthoringRequest,
     StudioTrainStartEdit,
@@ -727,6 +729,8 @@ AUTHORED_CONTRACT_MODELS = (
     StudioAnalyzeRequest,
     StudioAuthoringCatalog,
     StudioAuthoringSurface,
+    StudioInputBindingEdit,
+    StudioInputBindingRequest,
     StudioTrainAuthoring,
     StudioTrainAuthoringRequest,
     StudioTrainStartEdit,

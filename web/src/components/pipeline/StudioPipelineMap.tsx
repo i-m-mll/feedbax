@@ -598,7 +598,7 @@ function MapEdges({
       {edges.map((edge) => {
         const d = mapEdgePath(edge, cards, frames);
         if (!d) return null;
-        const { id, from, to, inputId, count } = edge;
+        const { id, from, to, inputId, count, definition } = edge;
         if (inputId === null && (count > 1 || isMapGroupId(from) || isMapGroupId(to))) {
           const { a, b } = mapEdgeEnds(edge, cards, frames)!;
           return <g key={id} data-map-edge={id} data-map-edge-count={count}>
@@ -610,8 +610,9 @@ function MapEdges({
         const shown: MapWire = { source: from, reader: to, inputId };
         const selected = !!selectedWire && sameWire(selectedWire, shown);
         return <g key={id}>
-          <path d={d} stroke="currentColor" fill="none"
-            data-map-edge={id} data-map-emphasis={selected || strongEdges.has(id) ? 'strong' : 'light'}
+          <path d={d} stroke="currentColor" fill="none" strokeDasharray={definition ? '4 3' : undefined}
+            data-map-edge={id} data-map-edge-kind={definition ? 'definition' : 'product'}
+            data-map-emphasis={selected || strongEdges.has(id) ? 'strong' : 'light'}
             data-map-selected={selected || undefined}
             className={`studio-map-edge ${selected ? 'text-shell-foreground' : strongEdges.has(id) ? 'text-shell-muted' : 'text-shell-divider'}`}
             strokeWidth={selected ? 2.5 : strongEdges.has(id) ? 2 : 1.5} />

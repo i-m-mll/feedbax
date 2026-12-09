@@ -1,0 +1,2 @@
+[feedbax.plugins]
+budget_input = budget_input

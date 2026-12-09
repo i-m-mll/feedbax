@@ -460,6 +460,7 @@ export function projectWindowPlan(
     const { step_id: id, kind, group } = projected;
     const inputs = projected.inputs.map((input): PlanStepView['inputs'][number] => ({
       id: input.id, sourceStepId: input.source_step_id, sourceLabel: stepName(input.source_step_id),
+      ...input.definition && { definition: true },
       subset: input.subset ? {
         ...input.subset,
         count: input.subset.count == null ? undefined : { chosen: input.subset.count, total: input.subset.total },
@@ -489,6 +490,7 @@ export function projectWindowPlan(
       documentIds: projected.document_ids,
       documentUses: projected.document_uses,
       inputs,
+      ...projected.followed?.length && { followed: projected.followed },
       sweeps: drawnAxes([
         ...modelAxis ? [[gatheredModelAxis, { label: studioName('model'), values: new Map([...modelAxis].map(([model, name]) =>
           [model, { id: model, label: name, valueLabel: name }])) }] as const] : [],

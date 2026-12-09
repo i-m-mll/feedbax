@@ -11,6 +11,7 @@ import {
   type StudioCheckpointRuleRequest,
   type StudioDocumentChoice,
   type StudioDocumentChoiceRequest,
+  type StudioInputBindingRequest,
   type StudioRemovedRunsRequest,
   type StudioRunRuleRequest,
   type StudioSetEditRequest,
@@ -57,6 +58,23 @@ export async function prepareTrainStart(
     });
     const edit = parseContract('StudioTrainStartEdit', response);
     if (edit.revision !== body.revision) throw new Error('The start edit revision changed');
+    return edit;
+  } catch (error) {
+    throw asApiRequestError(error, path);
+  }
+}
+
+/** The step file that binds an input for the selected runs: on their sweep value, or the sweep's exception for them. */
+export async function prepareInputBinding(
+  projectId: string, stepId: string, body: StudioInputBindingRequest, signal?: AbortSignal,
+) {
+  const path = `/api/projects/${encodeURIComponent(projectId)}/authoring/steps/${encodeURIComponent(stepId)}/input`;
+  try {
+    const response = await requestJson(path, {
+      method: 'POST', body: sentBody('StudioInputBindingRequest', body, path), cache: 'no-store', signal,
+    });
+    const edit = parseContract('StudioInputBindingEdit', response);
+    if (edit.revision !== body.revision) throw new Error('The input edit revision changed');
     return edit;
   } catch (error) {
     throw asApiRequestError(error, path);

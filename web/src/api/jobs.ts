@@ -55,6 +55,12 @@ export function fetchPlanStep(project: string, revision: string, variant: string
   return readContract(`/api/projects/${encodeURIComponent(project)}/plan-step?${query}`, 'StudioPlanStepCompiled', { signal });
 }
 
+/** What run `row` of `step` follows: each followed or patched role's producer runs, and each followed value. */
+export function fetchRunFollowed(project: string, revision: string, variant: string, step: string, row: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ revision, variant, step, row });
+  return readContract(`/api/projects/${encodeURIComponent(project)}/run-followed?${query}`, 'StudioRunFollowed', { signal });
+}
+
 /** A revision's statuses: each step checked so far, and the others pending, which arrive as `plan_step_checked` events. */
 export function fetchSavedTrainRuns(project: string, revision: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ revision });

@@ -709,8 +709,8 @@ class StudioRunFollowedMember(StrictModel):
 
 
 class StudioRunFollowed(StrictModel):
-    """What one run follows: the members of each role bound by following another role, or read only for its
-    definition, by the run each came from; and each value it follows, by where the value is authored (a sweep patch's
+    """What one run follows: the members of each role bound by following another role, read only for its
+    definition, or bound by a sweep patch, by the run each came from; and each value it follows, by where the value is authored (a sweep patch's
     target, or ``operations.<element>.params.<parameter>``)."""
 
     project_id: ProjectName

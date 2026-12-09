@@ -5882,6 +5882,21 @@ export type StudioFigureRole = {
 
 export type StudioFigureSelectionCoordinate = StudioFigureCoordinateName | StudioFigureCoordinateProblem;
 
+export type StudioInputBindingEdit = {
+  "revision": Sha256;
+  "files": Array<StudioProjectFilePatch>;
+};
+
+export type StudioInputBindingRequest = {
+  "run"?: StudioSavedTrainKey | null;
+  "rows"?: Array<string>;
+  "axes"?: Record<string, Array<string>>;
+  "chosen_steps"?: Array<string>;
+  "revision": Sha256;
+  "role": string;
+  "binding": InputBinding;
+};
+
 export type StudioInputPlace = {
   "part": "input";
   "role": string;
@@ -17018,6 +17033,25 @@ export const StudioFigureSelectionCoordinateSchema: z.ZodType<StudioFigureSelect
   z.union([StudioFigureCoordinateNameSchema, StudioFigureCoordinateProblemSchema])
 ) as unknown as z.ZodType<StudioFigureSelectionCoordinate>;
 
+export const StudioInputBindingEditSchema: z.ZodType<StudioInputBindingEdit> = z.lazy(() =>
+  z.object({
+    "revision": Sha256Schema,
+    "files": z.array(StudioProjectFilePatchSchema),
+  }).strict()
+) as unknown as z.ZodType<StudioInputBindingEdit>;
+
+export const StudioInputBindingRequestSchema: z.ZodType<StudioInputBindingRequest> = z.lazy(() =>
+  z.object({
+    "run": z.union([StudioSavedTrainKeySchema, z.null()]).optional(),
+    "rows": z.array(z.string()).optional(),
+    "axes": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.array(z.string().min(1)).min(1)).optional(),
+    "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    "revision": Sha256Schema,
+    "role": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "binding": InputBindingSchema,
+  }).strict()
+) as unknown as z.ZodType<StudioInputBindingRequest>;
+
 export const StudioInputPlaceSchema: z.ZodType<StudioInputPlace> = z.lazy(() =>
   z.object({
     "part": z.literal("input"),
@@ -19152,6 +19186,8 @@ export const contractSchemas = {
   StudioAnalyzeRequest: StudioAnalyzeRequestSchema,
   StudioAuthoringCatalog: StudioAuthoringCatalogSchema,
   StudioAuthoringSurface: StudioAuthoringSurfaceSchema,
+  StudioInputBindingEdit: StudioInputBindingEditSchema,
+  StudioInputBindingRequest: StudioInputBindingRequestSchema,
   StudioTrainAuthoring: StudioTrainAuthoringSchema,
   StudioTrainAuthoringRequest: StudioTrainAuthoringRequestSchema,
   StudioTrainStartEdit: StudioTrainStartEditSchema,
@@ -19419,6 +19455,8 @@ export interface ContractTypeMap {
   StudioAnalyzeRequest: StudioAnalyzeRequest;
   StudioAuthoringCatalog: StudioAuthoringCatalog;
   StudioAuthoringSurface: StudioAuthoringSurface;
+  StudioInputBindingEdit: StudioInputBindingEdit;
+  StudioInputBindingRequest: StudioInputBindingRequest;
   StudioTrainAuthoring: StudioTrainAuthoring;
   StudioTrainAuthoringRequest: StudioTrainAuthoringRequest;
   StudioTrainStartEdit: StudioTrainStartEdit;

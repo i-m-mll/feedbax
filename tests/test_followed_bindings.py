@@ -344,3 +344,31 @@ def test_a_run_reports_the_runs_and_values_it_followed(budget_bundle, tmp_path):
         assert budget.run.step == f"calibration-{_ARMS[arm]}"
         assert "model" not in followed.roles
         assert followed.values == {"operations.replay.params.scale": _CLIPS[arm]}
+
+
+def test_an_input_bound_for_selected_runs_binds_only_those_runs(budget_bundle, tmp_path):
+    from feedbax.contracts.studio_authoring import StudioInputBindingRequest
+    from feedbax.contracts.studio_project import StudioProjectPatchBatch
+    from feedbax.web.services.input_binding import input_binding_edit
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    folders = ProjectFolderService(tmp_path, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    _save_project(folders, "budgets", Project.model_validate(_following(_campaign())))
+    review = folders.read_plan("budgets", revision=None)
+    high = _by_arm(review.plan)["a-high"].key
+    edit = input_binding_edit(folders, "budgets", "replay", StudioInputBindingRequest.model_validate({
+        "revision": review.revision, "run": {"variant": high.variant, "step": "replay", "row": high.row},
+        "rows": [high.row], "role": "budget",
+        "binding": {"step": "calibration-low", "element": "crossing", "product": "budget"},
+    }))
+    snapshot = folders.patch("budgets", StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
+    assert snapshot.project.steps["replay"].inputs["budget"].model_dump(exclude_none=True) == {"of": "adversary", "input": "budget"}
+    plan = folders.read_plan("budgets", revision=snapshot.revision).plan
+    assert not _problems(plan), _problems(plan)
+    assert {arm: _budget_step(plan, _request(plan, run)[1]) for arm, run in _by_arm(plan).items()} == {
+        "a-low": "calibration-low", "a-high": "calibration-low",
+    }
+    service = ProjectPlanService(folders, None)
+    low = _by_arm(plan)["a-low"].key
+    followed = service.run_followed("budgets", revision=snapshot.revision, variant=low.variant, step="replay", row=low.row)
+    assert [member.run.step for member in followed.roles["budget"]] == ["calibration-low"]
