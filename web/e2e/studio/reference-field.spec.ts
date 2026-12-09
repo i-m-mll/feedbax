@@ -80,7 +80,8 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await canvas.getByRole('group', { name: `Select ${policyName}`, exact: true }).click();
   if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
-  const policy = inspector.getByRole('combobox', { name: 'Policy', exact: true });
+  await inspector.getByRole('button', { name: 'Add Policy', exact: true }).click();
+  const policy = inspector.getByRole('list', { name: 'Policy', exact: true }).getByRole('combobox', { name: 'Policy', exact: true });
   await policy.click();
   const listbox = page.getByRole('listbox');
   await expect(listbox.getByRole('option')).toHaveText([...models.map(({ name }) => name), 'Train']);
