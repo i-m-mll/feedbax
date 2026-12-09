@@ -139,7 +139,7 @@ import type { AxisMenu } from '@/components/pipeline/PipelineRunMarks';
 import { UseSetItems, setAuthoring } from './setAuthoring';
 import { setEntries, setSelection, shownSet, useSetShown } from './set/setShown';
 import { setViewRegion } from './set/SetView';
-import { entryValues, stepSetUses } from './set/setUses';
+import { entryValues, stepSetUses } from './set/setReads';
 import { taskSetUses } from './task/taskSetUses';
 import { atRest, useSceneGeometry } from '@/components/scene/useSceneGeometry';
 import type { SceneTrial } from '@/components/scene/trialScene';
@@ -176,6 +176,13 @@ function valueText(value: JsonValue, stepName?: (id: string) => string) {
 function exceptionFieldLabel(path: string, labels: Readonly<Record<string, string>>, trainLabels: ReadonlyMap<string, string>) {
   return labels[path] ?? trainLabels.get(path) ?? (path.startsWith('{') ? path : humanizeLabel(path.split('.').at(-1)!));
 }
+/** A patch to a Set the runs use in trials (`set_fields.<name>…`), by the Set's label: the use, its removal, or a value. */
+function trialSetPatchText(path: string, patch: PatchValue, set: string, stepName: (id: string) => string) {
+  const whole = path.split('.').length === 2;
+  if (!('value' in patch)) return studioFormat(whole ? 'setOutOfTrials' : 'setInTrials', { set }) + (whole ? '' : ` ${studioName('remove')}`);
+  return whole ? studioFormat('setInTrials', { set }) : `${studioFormat('setInTrials', { set })} ${valueText(patch.value, stepName)}`;
+}
+
 /**
  * What an exception's patches change, one text each. A class chosen for the runs reads by the field and the class's
  * label (`Optimizer AdamW`); the parameters choosing it wrote are the class's and are not listed.
@@ -198,6 +205,7 @@ function exceptionPatchTexts(
     const pick = chosen.find((entry) => path === entry.tag);
     if (pick) return [pick.text];
     if (!patch || chosen.some((entry) => path.startsWith(entry.path + '.'))) return [];
+    if (path.startsWith('set_fields.')) return [trialSetPatchText(path, patch, labels[path] ?? studioName('set'), stepName)];
     return [`${exceptionFieldLabel(path, labels, trainLabels)} ${'value' in patch ? valueText(patch.value, bindsInput(path) ? stepName : undefined) : studioName('remove')}`];
   });
 }
@@ -414,7 +422,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const sets = setAuthoring({
     editor, project: saved.project, applies: !outside && reachable && variantApplies,
     perform, state: () => latestState.current, select: (next) => selection.select(next), confirmRemoval: runRemoval.confirm,
-    ask: (anchor, choices) => askStore(anchor, choices),
+    ask: (anchor, choices) => askStore(anchor, choices), planStep: (id) => plan.steps.find((planned) => planned.id === id),
   });
   const axisMenu: AxisMenu = (stepId, axis) => {
     const planned = plan.steps.find(({ id }) => id === stepId);
@@ -566,10 +574,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     results: !!plans.error || shownResult.unread || operationsUnread || !!shownResult.row || !!shownResult.evaluation?.checkpoint_series ||
       !!shownResult.evaluation?.result?.origin || operationProducts,
     report: !!stepReport(snapshot, step?.id).report,
-    sets: stepSetUses(saved.project, step.id).length > 0,
+    sets: stepSetUses(step).length > 0,
   });
   /** The Set the Set view shows on the step, and the rows and entry in scope the selection gives it. */
-  const setOnStep = step && shownSet(saved.project, step.id, setShown.shown);
+  const setOnStep = step && shownSet(saved.project, step, setShown.shown);
   const setMarks = setSelection({ project: saved.project, composed: saved.composed, step, selection: state.selection, shown: setOnStep });
   /**
    * The entry in scope as every Model view of the step reads it; `[×]` in their headers leaves it. Where the step uses
@@ -2527,7 +2535,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           if (view === 'set') {
             if (!step || !setOnStep) return { body: null };
             return setViewRegion({
-              editor, project: saved.project, step, shown: setOnStep, marks: setMarks, sets,
+              editor, project: saved.project, step, steps: plan.steps, shown: setOnStep, marks: setMarks, sets,
               choose: (entry, member) => chooseSetEntry(setOnStep.set, entry, member),
               show: setShown.choose,
               goToUse: (use) => setWindowState((current) => showProjectWindowView(current, use.use === 'across_runs' ? 'runs' : 'task', slot)),
@@ -2588,7 +2596,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const unfed = unfedTasks(value);
               const entries = { of: sets.entryTask, selected: step && sets.selectedEntry(step) };
               const setUses = taskSetUses({
-                sets, editor, step, someRuns: !wholeTrialStep, open: (set) => setShown.open({ set }, slot),
+                sets, editor, step, open: (set) => setShown.open({ set }, slot),
                 setName: (key) => nameIn(variantNames(plans.names, value.run.variant).documents, key),
               });
               return {

@@ -31,6 +31,7 @@ from feedbax.contracts.studio_sets import (
     StudioSetVariable, StudioSetView, StudioSetViewEntry, StudioSetViewRequest,
 )
 
+from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 
 IN_TRIALS_PROBLEM = "This step uses the Set in trials, and this change applies only between runs."
@@ -42,7 +43,8 @@ _CONTAINERS = {"components", "wires", "connections", "attachments", "sources", "
 
 
 def set_view(folders, project_id: str, body: StudioSetViewRequest, components: ComponentRegistry) -> StudioSetView:
-    """Read the Set ``body.set`` alone, and the step's Model; compile nothing."""
+    """Read the Set ``body.set`` alone, and the step's Model; compile only the step, and only for a selection of its
+    runs, whose uses of the Set in trials are read from its plan."""
     from feedbax.web.services.set_authoring import trial_set_fields
 
     project = folders.read(project_id, revision=body.revision).project
@@ -53,7 +55,15 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
     except ValueError as error:
         raise ProjectFolderInvalid(f"{member_name(project.documents, body.set)} cannot be read as a Set.") from error
     model = readable_step_model(project, body.step)
-    in_trials = any(field.axis.set == body.set for field in step_set_fields(project.steps, body.step).values())
+    if body.run is None:
+        uses = step_set_fields(project.steps, body.step)
+    else:
+        key = RunKey(body.run.variant, body.run.step, body.run.row)
+        if key.step != body.step:
+            raise ProjectFolderInvalid("The selected runs changed.")
+        plan = folders.read_plan(project_id, revision=body.revision, steps={(key.variant, key.step)}).plan
+        uses = plan.run_set_fields(key)
+    in_trials = any(field.axis.set == body.set for field in uses.values())
     base = _Model(model[1], components) if model is not None else None
     training = _Training(step_training(project, body.step), folders.training_methods)
     labels: dict[str, None] = {}
@@ -63,7 +73,7 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
         entries.append(_entry(key, entry, base, training, in_trials))
     return StudioSetView(
         set=body.set, label=project.documents[body.set].label, variable_labels=list(labels), entries=entries,
-        placements=trial_set_fields(project, body.step, body.set),
+        placements=trial_set_fields(project, uses, body.set),
     )
 
 

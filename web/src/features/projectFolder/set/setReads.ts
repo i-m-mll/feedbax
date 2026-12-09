@@ -1,47 +1,25 @@
-import { setDocumentSchemaId, type Project, type SetTrialSampling, type TrialSetField } from '@/generated/studioContracts';
+import { setDocumentSchemaId, type Project, type StudioSetUse } from '@/generated/studioContracts';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import { unvalued } from '../projectWindowPlan';
 
-/** How a step uses a Set: across runs, as the axis `axis` of its runs, or in trials, as the placement `axis`. */
-export type SetUse =
-  | { readonly set: string; readonly axis: string; readonly use: 'across_runs' }
-  | { readonly set: string; readonly axis: string; readonly use: 'in_trials'; readonly sampling: SetTrialSampling['kind'] };
+/** How a step uses a Set, as the Service reads it from the step and its sweep. */
+export type SetUse = StudioSetUse;
 
-/** The Sets `step` uses, those across runs first, each in its authored order. */
-export function stepSetUses(project: Project, step: string): SetUse[] {
-  const authored = project.steps?.[step];
-  if (!authored) return [];
-  const across = Object.entries(authored.sweep?.axes ?? {}).flatMap(([axis, read]): SetUse[] =>
-    read && 'set' in read ? [{ set: read.set, axis, use: 'across_runs' }] : []);
-  const trials = Object.entries(stepSetFields(project, step)).map(([axis, field]): SetUse =>
-    ({ set: field.axis.set, axis, use: 'in_trials', sampling: field.sampling.kind }));
-  return [...across, ...trials];
+/** The Sets `step` uses: across runs first, then in trials, those only some of its runs have last. */
+export function stepSetUses(step: PlanStepView | undefined): readonly SetUse[] {
+  return step?.setUses ?? [];
 }
 
-/** The Sets `step` uses in trials: its base step's, with its own replacing or removing them by name. */
-function stepSetFields(project: Project, step: string, seen: ReadonlySet<string> = new Set()): Record<string, TrialSetField> {
-  const authored = project.steps?.[step];
-  if (!authored || seen.has(step)) return {};
-  const base = 'step' in authored.base && !authored.base.unresolved
-    ? stepSetFields(project, authored.base.step, new Set([...seen, step])) : {};
-  const fields = { ...base };
-  for (const [axis, field] of Object.entries(authored.set_fields ?? {})) {
-    if (field) fields[axis] = field;
-    else delete fields[axis];
-  }
-  return fields;
-}
-
-/** The steps that use `set`, in either way. */
-export function setSteps(project: Project, set: string): string[] {
-  return Object.keys(project.steps ?? {}).filter((step) => stepSetUses(project, step).some((use) => use.set === set));
+/** The steps that use `set`, in either way, on some of their runs or all. */
+export function setSteps(steps: readonly PlanStepView[], set: string): PlanStepView[] {
+  return steps.filter((step) => stepSetUses(step).some((use) => use.set === set));
 }
 
 /** The project's Sets: the ones `step` uses, in the order it uses them, then the others by name. */
-export function projectSets(project: Project, step: string | undefined) {
+export function projectSets(project: Project, step: PlanStepView | undefined) {
   const documents = project.documents ?? {};
-  const used = [...new Set((step ? stepSetUses(project, step) : []).map(({ set }) => set))].filter((set) => set in documents);
+  const used = [...new Set(stepSetUses(step).map(({ set }) => set))].filter((set) => set in documents);
   const others = Object.keys(documents).filter((id) => documents[id].schema === setDocumentSchemaId && !used.includes(id))
     .sort((left, right) => documents[left].label.localeCompare(documents[right].label, undefined, { numeric: true }));
   return { used, others };

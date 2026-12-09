@@ -139,6 +139,18 @@ def set_entries(entries: int, rows: int) -> Project:
     return Project.model_validate(raw)
 
 
+def patched_set_entries(entries: int, rows: int) -> Project:
+    """``set_entries``, with the Evaluate's Set used in trials only on the runs of an optional axis value, crossed with
+    ``rows`` seeds: half its runs use the Set and half use none."""
+    raw = set_entries(entries, rows).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    evaluate = raw["steps"]["baseline"]
+    use = evaluate.pop("set_fields")["bank"]
+    evaluate["sweep"]["axes"]["banked"] = {"optional": True, "values": {"on": {"patches": {
+        "set_fields.bank": {"value": use},
+    }}}}
+    return Project.model_validate(raw)
+
+
 def kept_runs(rows: int, copies: int = 0) -> Project:
     """A Train `train` swept over `rows` seeds, with `copies` copies of its runs on an optional axis, and a Train `kept`
     based on it that keeps its seed-0 run by rule and does not take the copies.

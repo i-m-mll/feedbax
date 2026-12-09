@@ -419,6 +419,105 @@ def patched_bindings(sweep: Sweep | None) -> Iterator[tuple[str, InputBinding]]:
             continue
 
 
+_TRIAL_SET_FIELD: TypeAdapter[TrialSetField] = TypeAdapter(TrialSetField)
+
+
+@dataclass(frozen=True)
+class SetFieldTarget:
+    """The use of a Set in trials a sweep patch writes (``set_fields.<name>``), and the path within it."""
+
+    name: str
+    within: tuple[str, ...] = ()
+
+
+def set_field_target(path: str) -> SetFieldTarget | None:
+    """What a sweep patch at ``path`` writes of the step's Sets in trials, when it writes them."""
+    head, dot, rest = path.partition(".")
+    if head != "set_fields" or not dot:
+        return None
+    name, *within = rest.split(".")
+    return SetFieldTarget(name, tuple(within))
+
+
+def set_field_use(write: PatchValue) -> TrialSetField:
+    """The whole use of a Set in trials a sweep patch writes."""
+    if isinstance(write, SetValue) and not isinstance(write.value, FollowedValue):
+        try:
+            return _TRIAL_SET_FIELD.validate_python(write.value)
+        except ValidationError:
+            pass
+    raise ValueError("The value is not a use of a Set in trials.")
+
+
+def set_field_write(
+    fields: Mapping[str, TrialSetField], target: SetFieldTarget, write: PatchValue,
+) -> dict[str, TrialSetField]:
+    """``fields`` with a sweep patch to ``target`` applied: a whole use set or removed, or one member of a use changed,
+    with the use's defaults present, then validated again."""
+    current = fields.get(target.name)
+    if not target.within:
+        if isinstance(write, RemoveValue):
+            if current is None:
+                raise ValueError("The run does not use this Set in trials.")
+            return {name: field for name, field in fields.items() if name != target.name}
+        return {**fields, target.name: set_field_use(write)}
+    if current is None:
+        raise ValueError("The run does not use this Set in trials.")
+    use = current.model_dump(mode="json")
+    parent = use
+    for part in target.within[:-1]:
+        child = parent.get(part) if isinstance(parent, dict) else None
+        if not isinstance(child, dict):
+            raise ValueError("The use of this Set in trials has no such member.")
+        parent = child
+    leaf = target.within[-1]
+    if isinstance(write, RemoveValue):
+        if leaf not in parent:
+            raise ValueError("The use of this Set in trials has no such member.")
+        del parent[leaf]
+    elif isinstance(write.value, FollowedValue):
+        raise ValueError("The value is not a use of a Set in trials.")
+    else:
+        parent[leaf] = write.value
+    try:
+        return {**fields, target.name: _TRIAL_SET_FIELD.validate_python(use)}
+    except ValidationError as error:
+        raise ValueError("The value is not a use of a Set in trials.") from error
+
+
+def patched_set_fields(sweep: Sweep | None) -> Iterator[tuple[str, TrialSetField]]:
+    """Each whole use of a Set in trials the sweep's values, rows and exceptions write, with its name; an invalid one is
+    left to Plan."""
+    if sweep is None:
+        return
+    for patches in _patch_sets(sweep):
+        for path, write in patches.patches.items():
+            if write is None or (target := set_field_target(path)) is None or target.within:
+                continue
+            try:
+                yield target.name, set_field_use(write)
+            except ValueError:
+                continue
+
+
+def set_field_patches(sweep: Sweep | None) -> Iterator[tuple[str, ...]]:
+    """Where in the sweep each patch that puts a whole use of a Set in trials on some runs is authored."""
+    if sweep is None:
+        return
+    places: list[tuple[tuple[str, ...], PatchSet]] = []
+    for name, axis in sweep.axes.items():
+        if isinstance(axis, NamedAxis):
+            places.extend((("sweep", "axes", name, "values", value), patches)
+                          for value, patches in axis.values.items() if patches is not None)
+    places.extend((("sweep", "rows", name), row) for name, row in sweep.rows.items() if row is not None)
+    places.extend((("sweep", "exceptions", name), exception)
+                  for name, exception in sweep.exceptions.items() if exception is not None)
+    for place, patches in places:
+        for path, write in patches.patches.items():
+            if isinstance(write, SetValue) and (target := set_field_target(path)) is not None and not target.within:
+                yield (*place, "patches", path)
+
+
 def sweep_refines_parent(sweep: Sweep) -> bool:
     """Whether the authored Sweep changes any part of an inherited sweep."""
     return bool(sweep.axes or sweep.rows or sweep.exceptions or not sweep.inherit_rows or "combination" in sweep.model_fields_set)

@@ -492,6 +492,18 @@ StudioStepEditor = Literal["trials", "subject_runs", "objective"]
 """An editor Studio draws for a step: its Trials rule, or each subject selection's runs."""
 
 
+class StudioSetUse(StrictModel):
+    """How a step uses the Set ``set``: across runs, as the axis ``axis`` of its runs, or in trials, as the use
+    ``axis`` with its sampling. ``some_runs`` marks a use in trials that a sweep value, row or exception gives some of
+    the step's runs."""
+
+    set: ProjectName
+    axis: ProjectName
+    use: Literal["across_runs", "in_trials"]
+    sampling: Literal["listed", "weighted", "cooccurring"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    some_runs: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class StudioPlanStep(StrictModel):
     variant: str
     step_id: str
@@ -509,6 +521,9 @@ class StudioPlanStep(StrictModel):
     """Axes gathered from runs, followed by authored axes with no gathered values."""
     editors: list[StudioStepEditor] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The editors of the step's own definition that apply to it as authored."""
+    set_uses: list[StudioSetUse] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The Sets the step uses, those across runs first, then in trials: the step's own uses, then those some of its
+    runs have."""
 
 
 class StudioProjectWindowMapStep(StudioPlanStep):

@@ -2,7 +2,7 @@ import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/compo
 import type { RegionPending } from "@/components/activity/StudioRegion";
 import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
-  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange,
+  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange, StudioSetUse,
 } from "@/generated/studioContracts";
 
 export interface RunAddress {
@@ -124,6 +124,8 @@ export interface PlanStepView {
   readonly followed?: readonly StudioPlanFollowedInput[];
   readonly documentIds?: Readonly<Record<string, string>>;
   readonly documentUses?: readonly string[];
+  /** The Sets the step uses, as the Service reads them: across runs first, then in trials, those of some runs last. */
+  readonly setUses?: readonly StudioSetUse[];
   /** How many of the runs that count are in each state; absent while any run's results are unread. */
   readonly statusCounts?: Readonly<Partial<Record<StudioResultState, number>>>;
   /** How a run rule reading the step writes each of its axes' values, by axis and value id. */

@@ -494,6 +494,7 @@ export function projectWindowPlan(
       id, label: stepLabel(id), kind, group,
       documentIds: projected.document_ids,
       documentUses: projected.document_uses,
+      ...projected.set_uses?.length && { setUses: projected.set_uses },
       inputs,
       ...projected.followed?.length && { followed: projected.followed },
       sweeps: drawnAxes([

@@ -85,6 +85,11 @@ from feedbax.contracts.project_sweep import (
     input_binding_write,
     input_target,
     merge_named,
+    PatchValue,
+    SetFieldTarget,
+    TrialSetField,
+    set_field_target,
+    set_field_write,
     model_field_target,
     sweep_patch,
     sweep_value_identity_bytes,
@@ -178,6 +183,8 @@ class ResolvedStep:
     document_pointers: dict[str, str] = field(default_factory=dict)
     document_problems: tuple[ProjectDiagnostic, ...] = ()
     input_documents: dict[str, RootDocument] = field(default_factory=dict)
+    set_fields: Mapping[str, TrialSetField] = field(default_factory=dict)
+    """The Sets the run uses in trials: the step's, with the run's ``set_fields.…`` patches applied."""
 
 
 @dataclass(frozen=True)
@@ -1000,6 +1007,7 @@ class _StepState:
     root_document: str | None = None
     row_document_patches: Mapping[str, tuple[_DocumentRowPatch, ...]] = field(default_factory=dict)
     root_pointer: tuple[str, ...] = ()
+    set_fields: Mapping[str, TrialSetField] = field(default_factory=dict)
 
 
 def _base_entry(name: str, base: StepBase, own: Sweep | None, parent: Sweep | None) -> BaseRule | None:
@@ -1198,6 +1206,7 @@ class _Resolver:
             parent.document_uses,
             parent.root_document,
             root_pointer=parent.root_pointer,
+            set_fields=merge_named(parent.set_fields, step.set_fields),
         )
 
     def read_base(self, step: str, base: InlineBase | RunBase | ExternalBase) -> JsonValue:
@@ -1241,6 +1250,7 @@ class _Resolver:
             selected.payload, inputs=selected.inputs, origins=origins, document_uses=selected.document_uses,
             root_document=state.root_document,
             root_pointer=state.root_pointer,
+            set_fields=parent.set_fields,
         )
 
     def row_source(self, author: str, row: ExpandedRow, path: str) -> tuple[ValueSource, Any]:
@@ -1308,6 +1318,7 @@ class _Resolver:
         model_document = None
         fields = []
         document_uses = state.document_uses
+        set_fields = state.set_fields
         expression_site, keyed_collection = self.patch_sites(state, self.project.steps[name].kind)
         try:
             for path, write in row.patches.items():
@@ -1320,6 +1331,9 @@ class _Resolver:
                     continue
                 if (role := input_target(path)) is not None:
                     inputs = {**inputs, role: input_binding_write(role, write)}
+                    continue
+                if (use := set_field_target(path)) is not None:
+                    set_fields = self.write_set_field(name, state, set_fields, use, write)
                     continue
                 patch = sweep_patch(path, write)
                 if isinstance(patch, SetField):
@@ -1424,8 +1438,10 @@ class _Resolver:
                     ), SourceList(None, iter(sources), records))
                 payload = payload | {MODEL_ATTACHMENTS: batches | {batch: records}}
         except ValueError as error:
+            # A refused use of a Set in trials is its author's: the steps based on it read it there.
+            author = row.patch_authors.get(path, name) if set_field_target(path) is not None else name
             problem = _Problem(
-                ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=name, layer=row.id,
+                ResolutionCode.INVALID_SWEEP, path, diagnostic_detail(error), step=author, layer=row.id,
                 document=model_document, model_address=address,
             )
             if path in row.patch_origins:
@@ -1436,8 +1452,29 @@ class _Resolver:
             payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
             root_document=state.root_document, root_pointer=state.root_pointer, row_document_patches={
                 document: tuple(patches) for document, patches in documents.items()
-            },
+            }, set_fields=set_fields,
         )
+
+    def write_set_field(
+        self, name: str, state: _StepState, fields: Mapping[str, TrialSetField], target: SetFieldTarget,
+        write: PatchValue,
+    ) -> Mapping[str, TrialSetField]:
+        """The run's Sets in trials after a sweep patch at ``set_fields.<name>…``."""
+        from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+
+        match self.project.steps[name].kind:
+            case "analyze":
+                raise ValueError("An Analyze step cannot use a Set in trials.")
+            case "report":
+                raise ValueError("A Report step cannot use a Set in trials.")
+        if state.sweep is not None and state.sweep.axes.get(target.name) is not None:
+            raise ValueError("The step has an axis of this name.")
+        fields = set_field_write(fields, target, write)
+        if (use := fields.get(target.name)) is not None and not target.within:
+            document = (self.read_document or self.project.documents.get)(use.axis.set)
+            if document is None or document.schema_id != SET_DOCUMENT_SCHEMA_ID:
+                raise ValueError("Choose a Set document.")
+        return fields
 
     def declared_basis(self, state: _StepState, name: str, payload: Payload, path: tuple[str, ...]) -> Payload:
         """The payload with the declared default a sweep replaces at ``path`` exposed, where the payload omits it."""
@@ -1552,6 +1589,7 @@ class _Resolver:
             document_pointers,
             (*documents.figure_problems.values(), *input_problems),
             input_documents,
+            state.set_fields,
         )
 
 
