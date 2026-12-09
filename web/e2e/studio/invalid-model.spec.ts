@@ -81,17 +81,23 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
   expect(await subjects(at)).toEqual([
     { source_step_id: 'train', checkpoint: { at: 5000 } }, { source_step_id: 'train_b', checkpoint: { at: 5000 } },
   ]);
-  // A checkpoint outside the range every subject run has saves, with its reason on the field.
-  for (const [value, reason] of [[9000, 'Train b · 1 to 8000'], [0, 'Train · 1 to 8000']] as const) {
-    const outside = await edit(async () => {
+  // A checkpoint outside the range every subject run has saves, with its reason on the field; a fresh Train's range
+  // starts at its starting state, update 0.
+  for (const [value, reason] of [[9000, 'Train b · 0 to 8000'], [0, undefined]] as const) {
+    const saved = await edit(async () => {
       await update.fill(String(value));
       await update.press('Enter');
     });
-    expect(await subjects(outside)).toEqual([
+    expect(await subjects(saved)).toEqual([
       { source_step_id: 'train', checkpoint: { at: value } }, { source_step_id: 'train_b', checkpoint: { at: value } },
     ]);
-    await expect(update).toHaveAccessibleDescription(new RegExp(reason));
-    await expect(update.locator('..').getByRole('img', { name: 'Problem', exact: true })).toBeVisible();
+    const problem = update.locator('..').getByRole('img', { name: 'Problem', exact: true });
+    if (reason) {
+      await expect(update).toHaveAccessibleDescription(new RegExp(reason));
+      await expect(problem).toBeVisible();
+    } else {
+      await expect(problem).toHaveCount(0);
+    }
   }
 
   const inputNames = analyzeInputNames(page);
