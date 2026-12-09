@@ -264,8 +264,8 @@ test('authors, checkpoint-resumes and evaluates a subset from one fresh managed 
     contentType: 'application/json',
   });
   const sceneTab = page.getByRole('tab', { name: 'Scene', exact: true });
-  await expect(sceneTab).toHaveAttribute('aria-keyshortcuts', 'Meta+6');
-  await page.keyboard.press('Meta+6');
+  await expect(sceneTab).toHaveAttribute('aria-keyshortcuts', 'Meta+7');
+  await page.keyboard.press('Meta+7');
   const replayed = await replaying;
   await expect(sceneTab).toHaveAttribute('aria-selected', 'true');
   expect(replayed.ok(), await replayed.text()).toBe(true);
@@ -627,7 +627,7 @@ test('the keyboard authors, runs and stops a strict checkpoint continuation and 
   await expect(table.getByText('Stopped', { exact: true })).toBeVisible({ timeout: jobTimeout });
   await expect(table.getByRole('row').filter({ hasText: 'Stopped' }).getByText(/^[\d,]+ \/ [\d,]+$/)).toBeVisible();
   await expect(table.getByText('Not run', { exact: true })).toBeVisible();
-  await page.keyboard.press('Meta+7');
+  await page.keyboard.press('Meta+8');
   await expect(results).toBeFocused();
   await expect(metricPlot(results, 'train_loss').getByRole('img')).toBeVisible();
   await page.keyboard.press('Escape');

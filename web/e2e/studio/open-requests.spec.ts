@@ -53,6 +53,9 @@ test.beforeAll(async ({ studio }) => {
 
 // Catches a window whose first click waits behind a read for each of the project's steps or results.
 test('opening a project sends the same requests whatever its size', async ({ page }) => {
+  // A cold backend is still compiling when the first window draws, which adds a demand for the selected step and a
+  // second read of the structure; each project is opened once before it is measured, so both are measured warm.
+  for (const steps of sizes) await openingRequests(page, projects.get(steps)!);
   const opened: string[][] = [];
   for (const steps of sizes) {
     opened.push(await openingRequests(page, projects.get(steps)!));

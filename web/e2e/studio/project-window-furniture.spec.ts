@@ -6,7 +6,7 @@ import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canon
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
-const views = ['Runs', 'Model', 'Task', 'Objective', 'Training', 'Scene', 'Results', 'Analysis', 'Figures', 'Document'];
+const views = ['Runs', 'Model', 'Task', 'Objective', 'Set', 'Training', 'Scene', 'Results', 'Analysis', 'Figures', 'Document'];
 const rail = (page: Page) => page.getByRole('navigation', { name: 'Details', exact: true });
 const mapToolbar = (page: Page) => page.getByRole('toolbar', { name: 'Pipeline Map', exact: true });
 const drawer = (page: Page) => page.getByRole('complementary', { name: 'Map Drawer', exact: true });
@@ -159,8 +159,8 @@ test('the rail separator follows the divider and every view keeps its place', as
   const pitch = trainOffsets.get('Model')! - trainOffsets.get('Runs')!;
   expect(pitch).toBeGreaterThan(0);
   expectFixedPlaces(trainOffsets, pitch);
-  for (const [kind, step, absent] of [['evaluate', 'Baseline', ['Training', 'Results', 'Analysis', 'Figures', 'Document']],
-    ['analyze', 'Analyze', ['Model', 'Task', 'Objective', 'Training', 'Scene', 'Results', 'Document']]] as const) {
+  for (const [kind, step, absent] of [['evaluate', 'Baseline', ['Set', 'Training', 'Results', 'Analysis', 'Figures', 'Document']],
+    ['analyze', 'Analyze', ['Model', 'Task', 'Objective', 'Set', 'Training', 'Scene', 'Results', 'Document']]] as const) {
     // The zoomed canvas can carry a card under the window bar, so the step is chosen from the drawer.
     await page.getByRole('tree', { name: 'Steps', exact: true }).getByRole('treeitem', { name: new RegExp(`^${step}\\b`) }).click();
     for (const name of views) {
