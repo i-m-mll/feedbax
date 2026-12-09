@@ -137,8 +137,8 @@ def test_a_cold_backend_gives_its_window_a_ticket_within_budget(tmp_path):
         try:
             # The first open makes the environment and starts the Host, which the second finds as they are.
             for _ in range(2):
-                with service_at(addressed_home(root)) as control:
-                    elapsed, ready = _ticket(control, folder)
+                with service_at(addressed_home(root)) as service:
+                    elapsed, ready = _ticket(service.control, folder)
                     assert "ticket" in ready, (ready, log.read_text())
         finally:
             HostClient(AppPaths.resolve(instance_root=root).host, interpreter=None).shutdown()

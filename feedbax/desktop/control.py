@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import secrets
+import select
 import socket
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -17,6 +18,8 @@ from feedbax._private_json import read_private_json, write_private_json
 from feedbax.desktop.release import AppPaths
 
 CONTROL_ROUTE = "/_desktop"
+WAIT_NOTICE_SECONDS = 1.0
+"""How long a caller that waits for the service waits before it is told the service is busy."""
 _PORT = "port.json"
 
 
@@ -73,7 +76,12 @@ def call(paths: AppPaths, action: str, *, body: dict | None = None, timeout: flo
     return call_control(paths.service_socket, action, body=body, timeout=timeout)
 
 
-def call_control(path: Path, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
+def call_control(
+    path: Path, action: str, *, body: dict | None = None, timeout: float | None = 5,
+    on_wait: Callable[[], None] | None = None,
+) -> dict:
+    """The service's answer to ``action``. ``on_wait`` runs once when the service has accepted the request and not
+    answered it within `WAIT_NOTICE_SECONDS`."""
     connection = _LocalConnection(path, timeout=timeout)
     try:
         connection.request(
@@ -82,6 +90,8 @@ def call_control(path: Path, action: str, *, body: dict | None = None, timeout: 
             body=json.dumps(body) if body is not None else None,
             headers={"Content-Type": "application/json"},
         )
+        if on_wait is not None and not select.select([connection.sock], [], [], WAIT_NOTICE_SECONDS)[0]:
+            on_wait()
         response = connection.getresponse()
         data = json.load(response)
         if response.status >= 400:

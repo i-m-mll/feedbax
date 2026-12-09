@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from feedbax.desktop.control import call_control
@@ -27,27 +28,37 @@ class ServiceFailed(RuntimeError):
         super().__init__(f"The Studio Service at {home} exited before it was ready; see {log}")
 
 
-def _answers(control: Path) -> bool:
+@dataclass(frozen=True)
+class ReachedService:
+    """A Service that answered: its control socket and its answer to ``health``."""
+
+    control: Path
+    health: dict
+
+
+def _health(control: Path, on_busy: Callable[[], None]) -> dict | None:
+    """The answer of the Service at ``control`` to ``health``, however long a busy one takes, or None if no Service
+    listens there."""
     try:
-        call_control(control, "health", timeout=5)
-    except (OSError, TimeoutError):
-        return False
-    return True
+        return call_control(control, "health", timeout=None, on_wait=on_busy)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return None
 
 
 @contextmanager
-def service_at(home: AddressedHome) -> Iterator[Path]:
-    """The control socket of the Service at ``home``.
+def service_at(home: AddressedHome, *, on_busy: Callable[[], None] = lambda: None) -> Iterator[ReachedService]:
+    """The Service at ``home``, once it has answered ``health``.
 
-    A Service that answers is used and left running. At a home other than the installed one, a Service is otherwise
-    started with this interpreter, owned by this process, and ended when the context exits; the Host it starts is not
-    ended with it, and finishes its jobs. At the installed home only launchd starts the Service, so a silent one raises
-    `StudioNotRunning`.
+    A Service that answers is used and left running; one that accepts the connection is waited for, and ``on_busy``
+    runs once it has been slow to answer. At a home other than the installed one, a Service is otherwise started
+    with this interpreter, owned by this process, and ended when the context exits; the Host it starts is not ended
+    with it, and finishes its jobs. At the installed home only launchd starts the Service, so a missing socket or a
+    refused connection raises `StudioNotRunning`.
     """
     paths = home.paths
     control = paths.service_socket
-    if _answers(control):
-        yield control
+    if (health := _health(control, on_busy)) is not None:
+        yield ReachedService(control, health)
         return
     if home.installed:
         raise StudioNotRunning(paths.state)
@@ -79,7 +90,7 @@ def service_at(home: AddressedHome) -> Iterator[Path]:
         if not started:
             process.wait(timeout=_STOP_SECONDS)
             raise ServiceFailed(root, log)
-        yield control
+        yield ReachedService(control, call_control(control, "health", timeout=None, on_wait=on_busy))
     finally:
         if process.poll() is None:
             process.terminate()

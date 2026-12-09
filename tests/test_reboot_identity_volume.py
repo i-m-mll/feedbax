@@ -51,15 +51,15 @@ def test_a_window_on_a_remounted_volume_restores_with_its_id(tmp_path):
         with _mounted(image, mountpoint):
             device = mountpoint.stat().st_dev
             _write_train(mountpoint / "project")
-            with service_at(home) as control:
+            with service_at(home) as service:
                 opened = call_ticket(
-                    control, {"project_folder": str(mountpoint.resolve() / "project")}, timeout=HANG_SECONDS,
+                    service.control, {"project_folder": str(mountpoint.resolve() / "project")}, timeout=HANG_SECONDS,
                 )
         # The occupant takes the freed device number, so the kernel gives the volume another, as a boot can.
         with _mounted(occupant, tmp_path / "occupant"), _mounted(image, mountpoint):
             assert mountpoint.stat().st_dev != device
-            with service_at(home) as control:
-                restored = call_ticket(control, {
+            with service_at(home) as service:
+                restored = call_ticket(service.control, {
                     "project_folder": opened["folder"]["path"], "folder_inode": opened["folder"]["inode"],
                 }, timeout=HANG_SECONDS)
     assert restored["project"] == opened["project"] and restored["folder"] == opened["folder"]
