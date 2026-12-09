@@ -90,13 +90,13 @@ pub struct ProjectDocuments {
 }
 
 impl ProjectDocuments {
-    pub fn start(app: &AppHandle, control: PathBuf) -> tauri::Result<()> {
+    pub fn start(app: &AppHandle, service_socket: PathBuf) -> tauri::Result<()> {
         if app.try_state::<Self>().is_some() {
             return Ok(());
         }
         let (wake, requests) = mpsc::sync_channel(1);
         let client = Client::builder()
-            .unix_socket(control.join("service.sock"))
+            .unix_socket(service_socket)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(INTERVAL)
             .build()

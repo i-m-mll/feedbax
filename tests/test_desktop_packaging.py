@@ -62,14 +62,6 @@ def test_background_app_owns_no_documents_and_keeps_the_registered_agent(desktop
         seal._verify_background_layout(contents, manifest)
 
 
-def test_build_time_socket_limit_measures_the_fixture_control_socket(desktop_package, tmp_path):
-    from feedbax.desktop.release import AppPaths
-
-    seal = importlib.import_module("seal")
-    root = tmp_path / "fixture"
-    assert AppPaths.resolve(instance_root=root).control / "service.sock" == root / seal.CONTROL_SOCKET
-
-
 def test_compiled_library_is_not_recompiled_after_it_moves_and_its_times_change(desktop_package, tmp_path):
     built = tmp_path / "built"
     built.mkdir()
@@ -142,7 +134,7 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundled Python")
-def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path, short_root):
+def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
     bundle = os.environ.get("FEEDBAX_TEST_STUDIO_APP")
     if not bundle:
         pytest.skip("Open a private Studio archive and set FEEDBAX_TEST_STUDIO_APP to its app path")
@@ -181,7 +173,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path, s
             destination = project / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        home = short_root / "home"
+        home = root / "home"
         host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
         host.prohibit_start()
         assert not host.root.exists()

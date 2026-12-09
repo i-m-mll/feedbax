@@ -192,8 +192,8 @@ class Backends:
         with ExitStack() as scope:
             listener = scope.enter_context(bind_studio(self._paths, environment=environment.root))
             endpoint = Endpoint.create(listener.getsockname()[1])
-            control = self._paths.control / f"b{endpoint.port}.sock"
-            record_path = control.with_suffix(".json")
+            control = self._paths.backend_socket(endpoint.port)
+            record_path = self._paths.control / f"b{endpoint.port}.json"
             control.unlink(missing_ok=True)
             scope.callback(control.unlink, missing_ok=True)
             scope.callback(record_path.unlink, missing_ok=True)

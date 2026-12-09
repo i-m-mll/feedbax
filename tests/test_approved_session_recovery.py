@@ -426,8 +426,8 @@ def runpod_surfaces(installed_runpod, monkeypatch):
 
     folders, _, release, _, _ = installed_runpod
     keychain = MemoryCredentials()
-    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as short:
-        paths = AppPaths.resolve(instance_root=Path(short))
+    with TemporaryDirectory() as home:
+        paths = AppPaths.resolve(instance_root=Path(home).resolve())
         paths.control.mkdir(mode=0o700, parents=True)
         _install_runpod_machine(paths)
         owner = installed_remote.load_remote_runs(paths, release, credentials=keychain)
@@ -437,11 +437,11 @@ def runpod_surfaces(installed_runpod, monkeypatch):
         def cli(*args: str, key: str = "") -> tuple[int, str]:
             monkeypatch.setattr("sys.stdin", io.StringIO(key))
             with redirect_stdout(io.StringIO()) as out:
-                code = feedbax_main(["runpod", *args, "--home", short])
+                code = feedbax_main(["runpod", *args, "--home", home])
             return code, out.getvalue()
 
-        with desktop_service(service, paths.control / "service.sock"), TestClient(create_app(
-            projects_dir=folders.root, remote_runs=RemoteRunsClient(paths.control / "service.sock"),
+        with desktop_service(service, paths.service_socket), TestClient(create_app(
+            projects_dir=folders.root, remote_runs=RemoteRunsClient(paths.service_socket),
         )) as page:
 
             def shown(state: str):

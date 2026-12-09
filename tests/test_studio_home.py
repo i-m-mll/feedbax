@@ -100,8 +100,8 @@ def test_a_host_a_backend_starts_ends_when_the_backend_is_killed(tmp_path):
 
 
 @pytest.mark.real_process("`feedbax run` must start a real Host in a named home that keeps running after it exits.")
-def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path, short_root):
-    home = short_root / "home"
+def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path):
+    home = tmp_path / "home"
     declaration = _write_project(tmp_path / "project")
     env = {key: value for key, value in os.environ.items() if key != HOME_VARIABLE}
     result = subprocess.run(
@@ -113,7 +113,7 @@ def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path, short_root
     try:
         assert result.returncode == 0, result.stderr
         with pytest.raises(OSError):
-            call_control(paths.control / "service.sock", "health", timeout=HANG_SECONDS)
+            call_control(paths.service_socket, "health", timeout=HANG_SECONDS)
         host = HostClient(root, interpreter=None)
         assert host.jobs(), "the Host that outlived the command holds its jobs"
     finally:

@@ -218,7 +218,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from feedbax.orchestration.session import SessionError
 
     paths = addressed_home(args.home).paths
-    client = RemoteRunsClient(paths.control / "service.sock")
+    client = RemoteRunsClient(paths.service_socket)
     try:
         if args.command == "status":
             account = client.runpod_account()

@@ -571,4 +571,4 @@ def commit_argument(value: str) -> str:
 def installed_control() -> Path:
     from feedbax.desktop.release import AppPaths
 
-    return AppPaths.resolve().control / "service.sock"
+    return AppPaths.resolve().service_socket

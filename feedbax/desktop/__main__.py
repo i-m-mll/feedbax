@@ -242,7 +242,7 @@ async def _serve(
 
     backends = Backends(
         paths, service, report_exit,
-        remote_runs=paths.control / "service.sock" if remote_runs is not None else None,
+        remote_runs=paths.service_socket if remote_runs is not None else None,
     )
     windows = ScriptedWindows()
     transport.register_ticket_route(
@@ -263,7 +263,7 @@ async def _serve(
 
     if service.frontend is not None:
         app.mount("/", StaticFiles(directory=service.frontend, html=True), name="studio")
-    control_socket_path = paths.control / "service.sock"
+    control_socket_path = paths.service_socket
     control_socket_path.unlink(missing_ok=True)
     stop_requested = asyncio.Event()
     signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
@@ -351,6 +351,7 @@ def main() -> None:
             "logs": str(paths.logs),
             "settings": str(paths.settings),
             "control": str(paths.control),
+            "service_socket": str(paths.service_socket),
             "projects": str(paths.web / "projects"),
             "storage_id": list(storage_id),
             "release": release.digest,

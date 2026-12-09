@@ -70,7 +70,7 @@ class _LocalConnection(http.client.HTTPConnection):
 
 
 def call(paths: AppPaths, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
-    return call_control(paths.control / "service.sock", action, body=body, timeout=timeout)
+    return call_control(paths.service_socket, action, body=body, timeout=timeout)
 
 
 def call_control(path: Path, action: str, *, body: dict | None = None, timeout: float = 5) -> dict:
