@@ -10,8 +10,12 @@ from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration, ProjectReadError, parse_text_project_files
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.examples import load_shipped_projects
+from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.planner.project_plan import RunKey, compile_project
+from tests.support.compile_projects import (
+    analyzed_model, branching, kept_runs, listed_subjects, repeated_report, set_entries, shared_rows,
+)
 
 
 def _identities(project):
@@ -105,6 +109,41 @@ def test_a_figure_tells_apart_two_steps_of_one_label_by_their_paths_after_the_pr
     assert _source_names(plan) == {"Fast / Kick check", "Slow / Kick check"}
     assert _identities(grouped("Study, renamed"))[1] == before
     assert _identities(grouped("Study", ["Training"]))[1] == before
+
+
+def _subjects_from_two_trains():
+    """`branching`, with its Evaluate swept over two single-run Trains and its figures drawn per member."""
+    raw = branching().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    evaluate = raw["steps"]["evaluate"]
+    evaluate["inputs"]["subject"] = [evaluate["inputs"]["subject"], {"step": "train-b", "checkpoint": "last"}]
+    evaluate["sweep"] = {"axes": {"model": {"input": "subject"}}}
+    raw["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]["group"] = ["condition", "member"]
+    return Project.model_validate(raw)
+
+
+_REGROUPED = {
+    **load_shipped_projects(),
+    "shared rows": shared_rows(2), "analyzed model": analyzed_model(2), "branching": branching(),
+    "set entries": set_entries(2, 2), "repeated report": repeated_report(2), "listed subjects": listed_subjects(2),
+    "kept runs": kept_runs(2, 1), "subjects from two trains": _subjects_from_two_trains(),
+}
+
+
+@pytest.mark.parametrize("name", list(_REGROUPED))
+def test_putting_every_step_in_one_group_and_renaming_it_changes_no_request(name):
+    """Caught: any group path in any request, by whatever route a step's name reaches it.
+
+    Every step is put in one group, so no figure has two inputs of one label that a group tells apart."""
+    project = _REGROUPED[name]
+
+    def grouped(path):
+        return project.model_copy(update={"steps": {
+            key: step.model_copy(update={"group": list(path)}) for key, step in project.steps.items()
+        }})
+
+    _, before = _identities(project)
+    assert _identities(grouped(["Outer", "Inner"]))[1] == before
+    assert _identities(grouped(["Renamed"]))[1] == before
 
 
 def test_a_group_written_as_one_name_is_refused_on_its_step_file():

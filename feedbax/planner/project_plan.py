@@ -3356,6 +3356,12 @@ class _Compiler:
             self.definition_templates[at] = template if isinstance(template, ProjectDiagnostic) else template.composition
         return self.definition_templates[at]
 
+    def run_label_name(self, row: PlannedRow) -> LabelName:
+        """A run as a figure names it: its step, by label and group path, when the step has one run, else the run."""
+        if len(self.step_rows(row.key.variant, row.key.step)) == 1:
+            return step_label_name(self.variants[row.key.variant].steps[row.key.step], row.key.step)
+        return LabelName(row.key.row, self.run_name(row), kind="row")
+
     def run_name(self, row: PlannedRow) -> str:
         rows = self.step_rows(row.key.variant, row.key.step)
         step = self.variants[row.key.variant].steps[row.key.step]
@@ -3389,13 +3395,20 @@ class _Compiler:
             horizon = producer.train.target_total \
                 if checkpoint_axis and role == "subject" and producer is not None and producer.train is not None else None
             if producer is not None and item.producer is not None:
-                return SweepInputMember(item.member.key, item.coordinates, self.run_name(producer), horizon)
+                return SweepInputMember(item.member.key, item.coordinates, produced[role][producer.key], horizon)
             group = {
                 axis: producer.coordinates[axis] for axis in item.member.reference.group
             } if producer is not None and isinstance(item.member.reference, BestRank) else {}
             return SweepInputMember(item.member.key, group, _member_label(item, group, printed[role]), horizon)
 
         printed = {role: _role_printed_names(item for item, _ in bindings) for role, bindings in members.items()}
+        produced = {
+            role: printed_names({
+                producer.key: self.run_label_name(producer)
+                for item, producer in bindings if producer is not None and item.producer is not None
+            })
+            for role, bindings in members.items()
+        }
         fanout = {
             role: tuple(member(role, item, producer) for item, producer in bindings)
             for role, bindings in members.items()
@@ -6373,12 +6386,14 @@ class _Compiler:
             )}
         else:
             ports = {"states": row.dataset_port} if row.dataset_port is not None else {}
-        step_label = member_name(self.variants[row.key.variant].steps, row.key.step)
-        printed = row.label
+        step = self.variants[row.key.variant].steps[row.key.step]
+        name = LabelName(row.key.row, row.label, kind="row")
         if isinstance(spec, DocumentTrainingRequestSpec):
-            printed = step_label if row.key.row == DEFAULT_SWEEP_ROW else f"{step_label} · {row.label or 'Run'}"
+            printed = step.label if row.key.row == DEFAULT_SWEEP_ROW else f"{step.label} · {row.label or 'Run'}"
+            name = LabelName(row.key.row, printed, kind="row", group=tuple(step.group))
         source = self.analyze_sources[producer] = DatasetStepSource(
-            spec, LabelName(row.key.row, printed, kind="row"), ports, step_label,
+            spec, name, ports, member_name(self.variants[row.key.variant].steps, row.key.step),
+            step_label_name(step, row.key.step),
         )
         return source
 

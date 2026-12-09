@@ -235,6 +235,9 @@ class DatasetStepSource:
     name: LabelName
     ports: Mapping[str, DatasetPort]
     step_label: str
+    """The producing step named outside a figure."""
+    step: LabelName
+    """The producing step as a figure names it."""
 
 
 class _Lowerer:
@@ -540,7 +543,7 @@ class _Lowerer:
                 if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE:
                     params = RolloutParameters.model_validate(spec.params)
                     if name.label is None:
-                        name = replace(name, label=evaluation.step_label)
+                        name = replace(evaluation.step, key=name.key, kind=name.kind)
                     names.setdefault("condition", {}).setdefault(params.condition_id(), name)
                 names.setdefault(MEMBER, {}).setdefault(binding.member.key, name)
         return names
