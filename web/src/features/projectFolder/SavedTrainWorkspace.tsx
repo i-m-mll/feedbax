@@ -152,15 +152,18 @@ const slots = ['primary', 'secondary'] as const;
 /** The anchor of an Evaluate's sampled number of trials, which the Trials editor draws. */
 const trialCount = '/params/trial_set/count';
 
+/** Whether a patch or sweep at `path` binds a step input (`inputs.<role>`), so that its value is an InputBinding. */
+const bindsInput = (path: string) => /^inputs\.[^.]+$/.test(path);
+
 /**
- * A patch's value as an exception shows it: a value read from another role's run by that run, a binding by what it
- * reads (`stepName` names a step), any other value as written.
+ * A patch's value as an exception shows it: a value read from another role's run by that run, an input binding by
+ * what it reads (`stepName`, given for a value at an input binding, names a step), any other value as written.
  */
-function valueText(value: JsonValue, stepName: (id: string) => string) {
+function valueText(value: JsonValue, stepName?: (id: string) => string) {
   const follow = followedValue(value) ?? followedReference(value);
   if (follow) return 'value' in follow ? studioFormat('followedSetting', { role: humanizeLabel(follow.of), setting: follow.value })
     : studioFormat('followedFrom', { role: humanizeLabel(follow.of) });
-  const selections = stepSelections(value as InputBinding);
+  const selections = stepName && stepSelections(value as InputBinding);
   if (selections) return selections.map(({ step }) => stepName(step)).join(', ');
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
@@ -194,7 +197,7 @@ function exceptionPatchTexts(
     const pick = chosen.find((entry) => path === entry.tag);
     if (pick) return [pick.text];
     if (!patch || chosen.some((entry) => path.startsWith(entry.path + '.'))) return [];
-    return [`${exceptionFieldLabel(path, labels, trainLabels)} ${'value' in patch ? valueText(patch.value, stepName) : studioName('remove')}`];
+    return [`${exceptionFieldLabel(path, labels, trainLabels)} ${'value' in patch ? valueText(patch.value, bindsInput(path) ? stepName : undefined) : studioName('remove')}`];
   });
 }
 
@@ -1722,7 +1725,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }).map(([axis, values]) => {
       const sweep = target.sweeps.find(({ id }) => id === axis);
       if (!sweep) throw new Error(`The plan has no axis ${axis} of step ${target.id}.`);
-      const names = [...values].map((value) => sweep.values.find(({ id }) => id === value)?.valueLabel ?? axisValueText(axis, value));
+      const names = [...values].map((value) => sweep.values.find(({ id }) => id === value)?.valueLabel ?? axisValueText(target.id, axis, value));
       return `${sweep.label} ${names.join(', ')}`;
     })];
   }
@@ -1753,10 +1756,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
 
   /** A sweep value as the value it sets, never its id. */
-  function axisValueText(axis: string, valueId: string) {
+  function axisValueText(stepId: string, axis: string, valueId: string) {
     const coordinate = shown?.window_map?.rows.map(({ coordinates }) => coordinates[axis])
       .find((item) => item?.axis_value === valueId);
-    return coordinate ? valueText(coordinate.value, (id) => labelOf(saved.project.steps, id)) : valueId;
+    const swept = saved.project.steps?.[stepId]?.sweep?.axes?.[axis];
+    const binding = !!swept && 'path' in swept && swept.path !== undefined && bindsInput(swept.path);
+    return coordinate ? valueText(coordinate.value, binding ? (id) => labelOf(saved.project.steps, id) : undefined) : valueId;
   }
 
   function removeSweepException(id: string) {

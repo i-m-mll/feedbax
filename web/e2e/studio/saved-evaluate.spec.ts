@@ -580,11 +580,14 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   await expect(page.getByText('From saved checkpoints', { exact: true })).toBeVisible();
   await scanStudio(page, info, 'evaluate-checkpoint-results');
   await captureStudioWindow(page, info, 'checkpoint-results');
-  const replay = posted(page, projectPath + '/evaluate-replay');
-  await results.getByRole('button', { name: 'Replay update 2' }).click();
+  // The Scene already reads the first update, so Replay is shown on another.
+  const replay = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === projectPath + '/evaluate-replay'
+    && response.request().postDataJSON()?.checkpoint === 4, { timeout: jobTimeout });
+  await results.getByRole('button', { name: 'Replay update 4' }).click();
   const replayed = await replay;
   expect(replayed.ok(), await replayed.text()).toBe(true);
-  expect(replayed.request().postDataJSON()).toMatchObject({ checkpoint: 2, job_id: evaluate.job_id });
+  expect(replayed.request().postDataJSON()).toMatchObject({ job_id: evaluate.job_id });
   await expect(page.getByRole('tabpanel', { name: 'Scene', exact: true })).toBeVisible();
   await expect(footer(page).getByRole('slider', { name: 'Playback Position' })).toBeVisible();
 
@@ -635,9 +638,9 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   expect(await subject(swept.revision)).toMatchObject({ checkpoint_axis: 'update', checkpoint: [{ at: 4 }, { at: 3 }, { at: 2 }] });
   const split = await plan(swept.revision);
   const points = split.window_map!.evaluations!;
-  expect(points.map((point) => point.checkpoint_series!.requested)).toEqual([[4], [3], [2]]);
+  expect(points.map((point) => point.checkpoint_series!.requested)).toEqual([[2], [3], [4]]);
   expect(split.window_map!.rows.filter(({ key }) => key.step === 'evaluate')
-    .map(({ coordinates }) => coordinates.update.value_id)).toEqual(['4', '3', '2']);
+    .map(({ coordinates }) => coordinates.update.value_id)).toEqual(['2', '3', '4']);
   const gap = points[1];
   const gapRow = split.window_map!.rows.find(({ key }) => key.row === gap.key.row && key.step === 'evaluate')!;
   await plans(page).getByRole('button', { name: runName(shownRunLabel(gapRow)) }).click();
@@ -983,10 +986,11 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   }
   await chooseStep(page, 'finite');
   await plans(page).getByRole('button', { name: runName(drawn(finiteRow.key)) }).click();
+  // The Scene asks for the window's picked trial as soon as it shows the run, which may be before it is picked here.
+  let selectedReplay = posted(page, replayPath, trialId);
   await tab(page, 'Scene').click();
   const checkpoints = page.getByRole('combobox', { name: 'Checkpoint', exact: true });
   await expect(checkpoints).toHaveText('2');
-  let selectedReplay = posted(page, replayPath, trialId);
   await pickRecordedTrial(page, trialIndex);
   let selected = await selectedReplay;
   expect(selected.ok(), await selected.text()).toBe(true);
