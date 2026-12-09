@@ -173,17 +173,17 @@ fn enabled(app: &AppHandle) -> Option<tauri::State<'_, InterfaceNotes>> {
     notes.item.is_checked().unwrap_or(false).then_some(notes)
 }
 
-/// Mounts the toolbar, loading Mandible's script first if the page has not, and reports the outcome to the shell.
+/// Mounts the toolbar and reports the outcome to the shell: once loaded, the script's own mount; afterwards, `mount()`.
 fn mount_script(script: &Url) -> String {
     let src = serde_json::json!(script.as_str());
     format!(
         "(() => {{\
            const report = outcome => window.__FEEDBAX_STUDIO_MENU__.windowAction({{kind: 'interfaceNotes', outcome}});\
            const unreachable = () => report({{kind: 'unreachable'}});\
-           const mount = () => window.mandibleInterfaceNotes.mount().then(report, unreachable);\
-           if (window.mandibleInterfaceNotes) return mount();\
+           const notes = () => window.mandibleInterfaceNotes;\
+           if (notes()) return notes().mount().then(report, unreachable);\
            const script = Object.assign(document.createElement('script'), {{type: 'module', src: {src}}});\
-           script.addEventListener('load', () => window.mandibleInterfaceNotes ? mount() : unreachable(), {{once: true}});\
+           script.addEventListener('load', () => notes() ? notes().loaded.then(report, unreachable) : unreachable(), {{once: true}});\
            script.addEventListener('error', unreachable, {{once: true}});\
            document.head.appendChild(script);\
          }})();"
