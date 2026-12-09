@@ -444,7 +444,7 @@ def _transactions(context: _Context, attempt: str) -> set[str]:
 
 
 def _retention_records(context: _Context, owned: _Owned) -> None:
-    from feedbax.host.light_jobs import light_staging_id
+    from feedbax.persistence.content_retention import light_staging_id
     from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 
     keys = {light_staging_id(owned.attempt), evaluation_manifest_id(owned.attempt)}

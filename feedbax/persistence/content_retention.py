@@ -1252,3 +1252,8 @@ def _main() -> None:
 
 if __name__ == "__main__":
     _main()
+
+
+def light_staging_id(job_id: str) -> str:
+    """The retention root that holds a light job's staged outputs."""
+    return f"light-staging:{job_id}"

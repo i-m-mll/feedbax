@@ -57,12 +57,12 @@ from feedbax.host.light_jobs import (
     LightCompletionBindings,
     LightDelivery,
     dataset_member,
-    light_staging_id,
     light_staging_target,
     report_artifacts,
     validate_light_request,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.content_retention import light_staging_id
 from feedbax.persistence.dataset import open_stored_dataset, publish_dataset
 from feedbax.persistence.train_metric_dataset import open_metric_dataset
 from feedbax.persistence.effective_success import SuccessView
