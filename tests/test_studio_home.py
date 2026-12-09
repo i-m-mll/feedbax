@@ -12,6 +12,7 @@ import pytest
 from feedbax.application.project_writer import dump_text_project
 from feedbax.cli import main
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.home import HOME_VARIABLE
@@ -68,6 +69,7 @@ def test_a_silent_installed_service_is_reported_and_nothing_is_started(tmp_path,
 _BACKEND = """
 import sys
 from fastapi.testclient import TestClient
+from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
 from feedbax.web.app import create_app
@@ -98,17 +100,20 @@ def test_a_host_a_backend_starts_ends_when_the_backend_is_killed(tmp_path):
 
 
 @pytest.mark.real_process("`feedbax run` must start a real Host in a named home that keeps running after it exits.")
-def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path):
-    home = tmp_path / "home"
+def test_run_starts_a_host_in_a_named_home_that_outlives_it(tmp_path, short_root):
+    home = short_root / "home"
     declaration = _write_project(tmp_path / "project")
     env = {key: value for key, value in os.environ.items() if key != HOME_VARIABLE}
     result = subprocess.run(
         [sys.executable, "-m", "feedbax.cli", "run", str(declaration), "train", "--home", str(home)],
         env=env, capture_output=True, text=True, timeout=HANG_SECONDS,
     )
-    root = AppPaths.resolve(instance_root=home).host
+    paths = AppPaths.resolve(instance_root=home)
+    root = paths.host
     try:
         assert result.returncode == 0, result.stderr
+        with pytest.raises(OSError):
+            call_control(paths.control / "service.sock", "health", timeout=HANG_SECONDS)
         host = HostClient(root, interpreter=None)
         assert host.jobs(), "the Host that outlived the command holds its jobs"
     finally:

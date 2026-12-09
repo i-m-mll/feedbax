@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
 from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
 from feedbax.host import HostClient, HostError
-from feedbax.host.io import OWNER_ENV
 from feedbax.host.platform import end_with
 
 if TYPE_CHECKING:
@@ -82,15 +81,20 @@ def _register_stop(app, server, windows: ScriptedWindows) -> None:
 
 async def _serve_until_stopped(
     server, app, sockets, stop_requested: asyncio.Event,
-    backend_exit: asyncio.Future[int | Exception] | None = None, *, windows: ScriptedWindows,
+    backend_exit: asyncio.Future[int | Exception] | None = None, *, windows: ScriptedWindows, retire: bool = True,
 ) -> None:
+    """Serve until ``stop_requested``; then, when ``retire``, interrupt the jobs of this Service's runtime first.
+
+    Only an installed release retires its runtime, which an update replaces. A Service at another home leaves its
+    Host's jobs running: a Host is not ended by the Service or the command that started it."""
     async def interrupt() -> None:
         await stop_requested.wait()
         while not server.started:
             await asyncio.sleep(0.05)
-        result = await app.state.desktop_jobs.stop("interrupt", timeout_seconds=10)
-        if result["status"] != "ready_to_stop":
-            raise RuntimeError(f"Studio could not release its background runtime: {result}")
+        if retire:
+            result = await app.state.desktop_jobs.stop("interrupt", timeout_seconds=10)
+            if result["status"] != "ready_to_stop":
+                raise RuntimeError(f"Studio could not release its background runtime: {result}")
         server.should_exit = True
         windows.end()
 
@@ -185,7 +189,10 @@ async def _serve(
     )
     endpoint = Endpoint.create(studio_socket.getsockname()[1])
     remote_runs = load_remote_runs(paths, release) if release is not None else None
-    app = create_studio_app(desktop_release=service.root, remote_runs=remote_runs, rules=rules)
+    app = create_studio_app(
+        desktop_release=service.root, remote_runs=remote_runs, rules=rules,
+        host=HostClient(paths.host, interpreter=service.python),
+    )
     if remote_runs is not None:
         register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     transport = DesktopTransport(app, endpoint)
@@ -268,6 +275,7 @@ async def _serve(
             control_socket_path.chmod(0o600)
             await _serve_until_stopped(
                 server, app, [control_socket, studio_socket], stop_requested, backend_exit, windows=windows,
+                retire=service.release is not None,
             )
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")
@@ -310,6 +318,7 @@ def main() -> None:
     parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
+    parser.add_argument("--owner-pid", type=int, help="with --home, end when this process exits")
     parser.add_argument("--ready-fd", type=int, help="write one line to this inherited descriptor once ready")
     parser.add_argument("--wait", type=float)
     args = parser.parse_args()
@@ -321,12 +330,14 @@ def main() -> None:
         parser.error("--home serves without a release: it takes no other action and no launchd lock")
     if args.frontend is not None and args.home is None:
         parser.error("--frontend is for --home; an installed release serves its own")
+    if args.owner_pid is not None and args.home is None:
+        parser.error("--owner-pid is for --home; launchd owns an installed release")
     os.umask(0o077)
     if args.home is not None:
         paths = AppPaths.resolve(instance_root=args.home.expanduser().resolve())
         service = ServiceRuntime.checkout(args.frontend.resolve() if args.frontend is not None else None)
-        if (owner := os.environ.get(OWNER_ENV)) is not None:
-            end_with(int(owner))
+        if args.owner_pid is not None:
+            end_with(args.owner_pid)
     else:
         release = Release.load(args.contents)
         if Path(sys.executable).resolve(strict=True) != release.resource("python"):

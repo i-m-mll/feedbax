@@ -37,6 +37,16 @@ def backend_at() -> Iterator[Callable[..., State]]:
         yield lambda projects, **options: stack.enter_context(backend(projects, **options))
 
 
+@pytest.fixture
+def short_root() -> Iterator[Path]:
+    """A directory for a Studio home whose Service a command starts: short enough for the home's control sockets,
+    which the AF_UNIX path limit bounds."""
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="fbx-", dir="/tmp") as workspace:
+        yield Path(workspace).resolve()
+
+
 def command(state: State, *argv: str | Path, cwd: Path | None = None) -> tuple[int, str, str]:
     """The exit code, stdout and stderr of ``feedbax <argv>`` run in the backend ``state`` from ``cwd``."""
     from feedbax.bin.project_commands import client_environment, run_project_command

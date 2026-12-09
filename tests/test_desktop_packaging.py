@@ -142,7 +142,7 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundled Python")
-def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
+def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path, short_root):
     bundle = os.environ.get("FEEDBAX_TEST_STUDIO_APP")
     if not bundle:
         pytest.skip("Open a private Studio archive and set FEEDBAX_TEST_STUDIO_APP to its app path")
@@ -181,7 +181,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
             destination = project / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        home = root / "home"
+        home = short_root / "home"
         host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
         host.prohibit_start()
         assert not host.root.exists()

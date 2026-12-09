@@ -11,7 +11,6 @@ from pathlib import Path
 
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AddressedHome
-from feedbax.host.io import OWNER_ENV
 from feedbax.host.python import python_argv
 
 _STOP_SECONDS = 30
@@ -41,8 +40,9 @@ def service_at(home: AddressedHome) -> Iterator[Path]:
     """The control socket of the Service at ``home``.
 
     A Service that answers is used and left running. At a home other than the installed one, a Service is otherwise
-    started with this interpreter, owned by this process, and ended when the context exits. At the installed home
-    only launchd starts the Service, so a silent one raises `StudioNotRunning`.
+    started with this interpreter, owned by this process, and ended when the context exits; the Host it starts is not
+    ended with it, and finishes its jobs. At the installed home only launchd starts the Service, so a silent one raises
+    `StudioNotRunning`.
     """
     paths = home.paths
     control = paths.control / "service.sock"
@@ -61,8 +61,9 @@ def service_at(home: AddressedHome) -> Iterator[Path]:
             process = subprocess.Popen(
                 python_argv(
                     sys.executable, "-m", "feedbax.desktop", "--home", str(root), "serve", "--ready-fd", str(signalled),
+                    "--owner-pid", str(os.getpid()),
                 ),
-                env=os.environ | {OWNER_ENV: str(os.getpid())}, stdin=subprocess.DEVNULL, stdout=output,
+                stdin=subprocess.DEVNULL, stdout=output,
                 stderr=output, pass_fds=(signalled,), start_new_session=True,
             )
         os.close(signalled)
