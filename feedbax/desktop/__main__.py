@@ -275,7 +275,7 @@ async def _serve(
             control_socket_path.chmod(0o600)
             await _serve_until_stopped(
                 server, app, [control_socket, studio_socket], stop_requested, backend_exit, windows=windows,
-                retire=service.release is not None,
+                retire=service.owns_runtime,
             )
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")

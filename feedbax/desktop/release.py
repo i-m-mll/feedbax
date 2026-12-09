@@ -74,6 +74,17 @@ class ServiceRuntime:
     root: Path
     release: Release | None
 
+    @property
+    def owns_runtime(self) -> bool:
+        """Whether this is an installed release, which owns its runtime: the Host is bound to it, and it is retired
+        when the release goes. A Service at any other home owns none."""
+        return self.release is not None
+
+    def host_interpreter(self, environment: Path) -> Path:
+        """What starts the home's Host for a project whose environment's interpreter is ``environment``: the release's
+        own when it owns its runtime, else the environment's, which lasts as long as the jobs that need the Host."""
+        return self.python if self.owns_runtime else environment
+
     @classmethod
     def installed(cls, release: Release) -> ServiceRuntime:
         return cls(

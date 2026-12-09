@@ -128,7 +128,7 @@ class Backends:
         self._remote_runs = remote_runs
         self._uv = str(runtime.uv)
         self._frontend = runtime.frontend
-        self._host = HostClient(paths.host, interpreter=runtime.python)
+        self._runtime = runtime
         self._source = host_source()
         self._supervisor = BackendSupervisor[_Backend](on_exit)
 
@@ -163,7 +163,9 @@ class Backends:
                 return None
             starting()
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-host") as checks:
-                matching = checks.submit(require_matching_host, self._host)
+                matching = checks.submit(require_matching_host, HostClient(
+                    self._paths.host, interpreter=self._runtime.host_interpreter(environment.interpreter),
+                ))
                 try:
                     backend = self._supervisor.serve(root, lambda: self._start(environment))
                 except (OSError, ValueError) as error:
