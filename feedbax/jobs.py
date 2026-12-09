@@ -2802,10 +2802,9 @@ def _train_checkpoint_source(
 
 
 def _job_progress(job: dict[str, Any]) -> JobProgress | None:
-    progress = job.get("progress")
-    return JobProgress.model_validate({
-        name: progress[name] for name in JobProgress.model_fields if name in progress
-    }) if progress is not None else None
+    """A job's progress, or None when it reports none of JobProgress's fields, as a record from before JobProgress does."""
+    fields = {name: value for name, value in (job.get("progress") or {}).items() if name in JobProgress.model_fields}
+    return JobProgress.model_validate(fields) if fields else None
 
 
 _RAN_PHASES = frozenset({"running", "finalizing"})
