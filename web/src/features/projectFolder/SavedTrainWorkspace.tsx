@@ -38,7 +38,8 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
-import { everyGroup, mapGroups, type GroupPath, type MapGroup } from '@/components/pipeline/mapGroups';
+import { StepName } from '@/components/pipeline/StepName';
+import { everyGroup, mapGroups, stepName, type GroupPath, type MapGroup } from '@/components/pipeline/mapGroups';
 import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
 import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
@@ -806,7 +807,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const stepLabel = (id: string) => {
     const planned = plan.steps.find((item) => item.id === id);
     if (!planned) throw new Error(`The plan has no step ${id}.`);
-    return planned.label;
+    return stepName(planned);
   };
   /** The rows of its producer that selection `index` of the step's input `role` reads. */
   function selectionRows(role: string, index: number) {
@@ -2113,15 +2114,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
   }) => [
     bindStudioCommand('renameStep', rename.start, {
-      subject: target.label, instance: JSON.stringify([target.id, rename.surface]), enabled: !outside,
+      subject: stepName(target), instance: JSON.stringify([target.id, rename.surface]), enabled: !outside,
     }),
-    bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
+    bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: stepName(target), instance: target.id, enabled: !outside }),
     ...basedOnRuns(target.id) ? [bindStudioCommand('editBaseRuns', () => {
       selection.select(selectStep(latestState.current, target.id));
       setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
       setFieldFocus({ key: crypto.randomUUID(), step: target.id, target: 'baseRuns' });
-    }, { subject: target.label, instance: target.id, enabled: applies && !saved.project.sweep })] : [],
-    ...[baseOptionalCommand(target.id, target.label)].filter((command) => command !== undefined),
+    }, { subject: stepName(target), instance: target.id, enabled: applies && !saved.project.sweep })] : [],
+    ...[baseOptionalCommand(target.id, stepName(target))].filter((command) => command !== undefined),
     ...mergeCommand(target),
     ...stepGroupCommands(groupEditing, groupedWith(target)),
     ...mapIsolation.commands(target),
@@ -2360,7 +2361,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               if (!owner || !found) return [];
               const provenance = trainRuns.get(id)?.result?.provenance ?? trainRuns.get(id)?.previous?.provenance;
               return [{
-                id, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: owner.label, run: found.label }) : owner.label,
+                id, label: owner.runs.length > 1 ? studioFormat('stepRun', { step: stepName(owner), run: found.label }) : stepName(owner),
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
@@ -2519,7 +2520,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               picker: picker && step?.kind === 'evaluate'
                 ? { ...picker, choose: trialEditable ? (next) => chooseObjective(next) : undefined } : picker,
               header: train && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
-                onClick={() => selection.select(selectStep(state, train.id))}>{train.label}</Button>,
+                onClick={() => selection.select(selectStep(state, train.id))}><StepName step={train} /></Button>,
               body: withProblem(<FocusedFields className="contents" request={fieldFocus?.step === step?.id && fieldFocus?.target?.startsWith('objective:') ? fieldFocus : undefined}
                 onFocused={() => setFieldFocus(undefined)}>
                 <TrialObjectiveTable view={value} commit={scoring} addTerm={train ? undefined : trial.addTerm} selected={term} select={choose(objectiveDocument)} runs={runs} scores={scores} />
@@ -2595,7 +2596,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             const baseStep = basedOnRuns(step.id);
             const baseView = baseStep !== undefined ? plan.steps.find(({ id }) => id === baseStep) : undefined;
             const baseRule = authored?.base && 'step' in authored.base ? authored.base.where?.rule ?? '' : '';
-            const baseOptional = baseOptionalCommand(step.id, step.label);
+            const baseOptional = baseOptionalCommand(step.id, stepName(step));
             const baseRuns = baseStep !== undefined && shown && variant && <div data-field="baseRuns" className="contents">
               <SelectionRule scope={{ project: saved.project_id, revision: shown.revision, variant }}
                 source={{ ...step, ruleAxes: { ...step.ruleAxes, ...baseView?.ruleAxes && Object.fromEntries(
@@ -2603,7 +2604,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 terms={{ rule: baseRule }} ranked={false} base label={studioName('baseRuns')}
                 actions={<>
                   {baseView && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
-                    onClick={() => selection.select(selectStep(state, baseView.id))}>{baseView.label}</Button>}
+                    onClick={() => selection.select(selectStep(state, baseView.id))}><StepName step={baseView} /></Button>}
                   {baseOptional && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
                     {...commandAttributes(baseOptional)} disabled={!baseOptional.enabled} onClick={baseOptional.run}>
                     <StudioName id={baseOptional.name} /></Button>}
@@ -2671,9 +2672,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     return <li key={input.id}>
                       <InspectorRow onClick={input.sourceStepId ? () => selection.select(selectStep(state, input.sourceStepId!)) : undefined}>
                         {/* A space holds the row's line until the input's name is read. */
-                        step.kind === 'analyze' ? (member && source ? source.label : analyze.inputName(input.id) || '\u00a0') : <>
+                        step.kind === 'analyze' ? (member && source ? <StepName step={source} /> : analyze.inputName(input.id) || '\u00a0') : <>
                           <span className="text-shell-muted">{input.id}</span>
-                          {source && <>{' · '}{source.label}</>}
+                          {source && <>{' · '}<StepName step={source} /></>}
                         </>}
                       </InspectorRow>
                       {inputDetail(input)}

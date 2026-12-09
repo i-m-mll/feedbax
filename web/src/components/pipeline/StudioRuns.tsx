@@ -1,4 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { stepName } from "./mapGroups";
+import { StepName } from "./StepName";
 import { LoaderCircle } from "lucide-react";
 import { appTip } from "@window-shell/browser/tooltip";
 import type { RuleChoice } from "@/features/projectWindow/elementSelection";
@@ -70,9 +72,9 @@ function StudioRunLineage({
       if (!members?.size) return null;
       const summary = studioCountOf(members.size, step.runs.length);
       return <li key={`${name}:${step.id}`}>
-        <InspectorRow aria-label={studioAccessibleName("select", `${studioName(name)} ${step.label} ${summary}`)}
+        <InspectorRow aria-label={studioAccessibleName("select", `${studioName(name)} ${stepName(step)} ${summary}`)}
           onClick={() => onChoose(step.id)}>
-          <span className="text-shell-muted"><StudioName id={name} /></span>{" · "}{step.label}{" · "}
+          <span className="text-shell-muted"><StudioName id={name} /></span>{" · "}<StepName step={step} />{" · "}
           <span className="tabular-nums text-shell-muted">{summary}</span>
         </InspectorRow>
         {single && step.runs.length > 1 && <ul className="ps-4 text-shell-muted">
@@ -273,7 +275,7 @@ export function StudioStepInspector({
       }
     }
   }
-  const title = chosen && single && step.runs.length > 1 ? `${step.label} · ${selected[0].label}` : step.label;
+  const title = chosen && single && step.runs.length > 1 ? `${stepName(step)} · ${selected[0].label}` : stepName(step);
   const related = upstream.size > 0 || downstream.size > 0;
   return <div className="studio-step-inspector grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2 text-sm [overflow-wrap:anywhere]">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">

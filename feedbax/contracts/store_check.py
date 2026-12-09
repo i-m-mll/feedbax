@@ -36,7 +36,22 @@ class RestatedDefaultAdvice(StrictModel):
     detail: str
 
 
-type CheckAdvice = Annotated[UnrolledFamilyAdvice | RestatedDefaultAdvice, Field(discriminator="code")]
+class RedundantLabelAdvice(StrictModel):
+    """A label that repeats what its group, its siblings or its own values already say (``rule``), reported on the
+    group ``group``, outermost first, or on one step in it. ``members`` are the steps concerned, by key."""
+
+    code: Literal["redundant_label"]
+    rule: Literal["group_name", "shared_phrase", "own_value", "duplicate", "value_label"]
+    address: str
+    path: str
+    group: tuple[str, ...]
+    members: tuple[str, ...] = Field(min_length=1)
+    detail: str
+
+
+type CheckAdvice = Annotated[
+    UnrolledFamilyAdvice | RestatedDefaultAdvice | RedundantLabelAdvice, Field(discriminator="code"),
+]
 
 
 class ProjectScope(StrictModel):

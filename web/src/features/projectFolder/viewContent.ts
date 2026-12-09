@@ -1,4 +1,5 @@
 import { studioName, studioReason, studioRunReason } from '@/components/activity/studioVocabulary';
+import { stepName } from '@/components/pipeline/mapGroups';
 import type { ShownPlan } from './shownPlan';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import type { ProjectWindowView, ViewOffer } from '@/features/projectWindow/projectWindowState';
@@ -56,9 +57,9 @@ export function viewAbsence(view: ProjectWindowView, subject: ViewSubject): stri
       return subject.model ? undefined : studioReason('definitionUnavailable', studioName('model'));
     case 'objective':
       if (!subject.objective) return studioReason('definitionUnavailable', studioName('objective'));
-      return subject.run === 'none' ? studioReason('noRuns', step.label) : undefined;
+      return subject.run === 'none' ? studioReason('noRuns', stepName(step)) : undefined;
     case 'task':
-      return subject.run === 'none' ? studioReason('noRuns', step.label) : undefined;
+      return subject.run === 'none' ? studioReason('noRuns', stepName(step)) : undefined;
     case 'training':
       return subject.trainingForm ? undefined : studioReason('definitionUnavailable', studioName('training'));
     case 'scene':
@@ -67,7 +68,7 @@ export function viewAbsence(view: ProjectWindowView, subject: ViewSubject): stri
     case 'results':
       return subject.results ? undefined : studioReason('emptySelection', studioName('run'));
     case 'set':
-      return subject.sets ? undefined : studioReason('usesNoSet', step.label);
+      return subject.sets ? undefined : studioReason('usesNoSet', stepName(step));
     case 'document':
       return subject.report ? undefined : studioReason('definitionUnavailable', studioName('document'));
     default:

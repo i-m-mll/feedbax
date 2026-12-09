@@ -73,7 +73,7 @@ test('renaming a Train step labels it, keeps its runs and its Evaluate reader Do
   await expect.poll(async () => (await saved()).project).toEqual(before.project);
 
   await mapStep(page, 'train').click();
-  await command('Rename Step Train');
+  await command('Rename Step fitting / Train');
   const palette = page.locator('[data-map-step="train"]').getByRole('textbox', { name: 'Rename Train', exact: true });
   await expect(palette).toBeFocused();
   await palette.press('Escape');

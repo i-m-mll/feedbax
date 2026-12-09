@@ -48,7 +48,7 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
   });
 
   await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step Train\b/ }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   await saveSent;
   await page.keyboard.press('Meta+Z');
   await page.keyboard.press('Meta+Shift+Z');
@@ -149,7 +149,7 @@ test('New Step chosen in the palette while the plan of an edit loads opens once 
   const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
   const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/members/command`);
   await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step Train\b/ }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   expect((await saved).ok()).toBe(true);
   await newStepFromPalette(page, release);
 });

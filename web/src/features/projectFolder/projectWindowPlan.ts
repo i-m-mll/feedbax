@@ -11,6 +11,7 @@ import type {
 import { authoredSelections, type AuthoredSelection } from './authoredInputs';
 import { documentPayload } from './documentPayload';
 import { dependencyOrder } from '@/features/pipeline/stepOrder';
+import { stepText } from '@/components/pipeline/mapGroups';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
 import type { ShownMapRow, ShownPlan } from './shownPlan';
 
@@ -319,7 +320,9 @@ export function projectWindowPlan(
   }
   const sourceRows = new Map(map?.rows.map((row) => [savedRunId(row.key), row]));
   const named = scope === null ? undefined : variantNames(names, scope);
-  const stepName = (id: string) => named ? nameIn(named.steps, id) : labelOf(project.steps, id);
+  const stepLabel = (id: string) => named ? nameIn(named.steps, id) : labelOf(project.steps, id);
+  /** A step named outside its group's frame: its group's path and its label. */
+  const stepName = (id: string) => stepText(project.steps?.[id]?.group, stepLabel(id));
   const documentName = (id: string) => named ? nameIn(named.documents, id) : labelOf(project.documents, id);
   const rowName = (id: string) => {
     const row = sourceRows.get(id);
@@ -486,7 +489,7 @@ export function projectWindowPlan(
     const carries = carriesByStep.get(id);
     const modelAxis = modelsByStep.get(id);
     return {
-      id, label: stepName(id), kind, group,
+      id, label: stepLabel(id), kind, group,
       documentIds: projected.document_ids,
       documentUses: projected.document_uses,
       inputs,
@@ -538,7 +541,7 @@ function authoredInput(
   const terms = where && 'subset' in where
     ? documentPayload(project.documents, composed, where.subset) as SubsetTerms | undefined : where;
   return {
-    id, sourceStepId: step, sourceLabel: labelOf(project.steps, step), subset: terms ? { terms: subsetTerms(terms) } : undefined,
+    id, sourceStepId: step, sourceLabel: stepText(project.steps?.[step]?.group, labelOf(project.steps, step)), subset: terms ? { terms: subsetTerms(terms) } : undefined,
   };
 }
 

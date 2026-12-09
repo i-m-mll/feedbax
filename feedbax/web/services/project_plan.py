@@ -1934,7 +1934,7 @@ class ProjectPlanService:
         metrics = sorted(common_train_metrics(rows)) if body.ranked else []
         try:
             chosen = choose(
-                body.rule, rows, coordinates=lambda row: coordinates[id(row)], producer=step.label,
+                body.rule, rows, coordinates=lambda row: coordinates[id(row)], producer=step.name,
                 ranked=body.ranked, final_metrics=common_train_metrics if step.kind == "train" else None,
             )
         except RuleRefusal as refusal:
@@ -2344,7 +2344,7 @@ def _dependency_state(
     ):
         if (source := next((key for key, state in inputs.items() if state in states), None)) is not None:
             key = source.run if isinstance(source, ElementKey) else source
-            label = plan.steps[key.variant, key.step].label
+            label = plan.steps[key.variant, key.step].name
             return status, message.format(label)
     return None
 

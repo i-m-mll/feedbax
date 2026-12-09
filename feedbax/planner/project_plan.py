@@ -60,7 +60,7 @@ from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_p
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
-    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields,
+    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields, step_text,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
@@ -709,6 +709,11 @@ class PlannedStep:
     """When the step has a base rule, the runs it has without that rule, by row id, with the values a rule reads."""
     definition_roles: frozenset[str] = frozenset()
     """The roles its Analysis document declares read only for their definitions."""
+
+    @property
+    def name(self) -> str:
+        """The step named outside its group's frame: its group's path and its label."""
+        return step_text(self.group, self.label)
 
 
 @dataclass(frozen=True)
@@ -3121,7 +3126,7 @@ class _Compiler:
             kept = self.numbered_rows.get(key)
             if kept is None or kept[0] is not row:
                 kept = row, replace(
-                    row, number=numbered[at], step_name=self.steps[at].label if counts[at] == 1 else None,
+                    row, number=numbered[at], step_name=self.steps[at].name if counts[at] == 1 else None,
                 )
                 self.numbered_rows[key] = kept
             rows[key] = kept[1]
@@ -3263,7 +3268,7 @@ class _Compiler:
         rows = self.step_rows(row.key.variant, row.key.step)
         step = self.variants[row.key.variant].steps[row.key.step]
         if len(rows) == 1:
-            return replace(row, step_name=step.label).name
+            return replace(row, step_name=step.name).name
         number = next(i for i, candidate in enumerate(rows, 1) if candidate.key == row.key)
         return replace(row, number=number).name
 
@@ -6457,7 +6462,7 @@ class _Compiler:
         best = subset.best
         assert best is not None
         written = subset.terms.rule[best.span.start:best.span.end]
-        source = LabelName(reference.step, self.variants[members[0][1].key.variant].steps[reference.step].label) \
+        source = LabelName(reference.step, self.variants[members[0][1].key.variant].steps[reference.step].name) \
             if members else None
 
         def refusal(detail: str, field: str = path) -> ProjectDiagnostic:
@@ -6567,7 +6572,7 @@ class _Compiler:
         )
         if subject is not None and subject.producer is not None:
             producer = subject.producer
-            return producer, LabelName(producer.step, self.variants[producer.variant].steps[producer.step].label)
+            return producer, LabelName(producer.step, self.variants[producer.variant].steps[producer.step].name)
         if subject is not None and "source" in subject.named:
             return None, subject.named["source"]
         if subject is not None and isinstance(trained := subject.member.reference, ProductRef):
@@ -6605,7 +6610,7 @@ class _Compiler:
         self, run: PlannedRow, coordinates: Mapping[str, SweepCoordinate], *, gathers_variants: bool,
     ) -> tuple[dict[str, MemberLabel], dict[str, LabelName]]:
         """The labels a stacked dataset carries: the content labels, and the step-valued ones by what they name."""
-        named = {"source": LabelName(run.key.step, self.variants[run.key.variant].steps[run.key.step].label)}
+        named = {"source": LabelName(run.key.step, self.variants[run.key.variant].steps[run.key.step].name)}
         if (model := self.subject_model(run)) is not None:
             named["model"] = model[1]
         labels = {"variant": MemberLabel(value_id=run.key.variant)} if gathers_variants else {}

@@ -14,7 +14,7 @@ from feedbax.contracts.jobs import (
     StudioSavedTrainRuns,
 )
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.project import Project
+from feedbax.contracts.project import Project, step_text
 from feedbax.contracts.project_io import (
     ProjectConfiguration,
     read_text_project_snapshot,
@@ -488,3 +488,34 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         frozenset({"fast", "slow", "slow-copy", "noisy"}), frozenset({"fast-states", "slow-states"}),
     }
     assert ("/inputs/model", frozenset({"fast-states", "slow-states"})) in found
+
+
+def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_group(tmp_path, capsys):
+    """Caught: advice names two steps of one label in different groups alike, or a redundant label's group is not
+    returned as its path."""
+    def evaluate(label, group, subject):
+        return {
+            "kind": "evaluate", "label": label, "group": group,
+            "base": {"inline": {"evaluation_type": "feedbax.rollout", "params": {"seed": 1}}},
+            "inputs": {"subject": {"kind": "loaded_model", "source": {"document": subject}}},
+        }
+
+    project = Project.model_validate({"steps": {
+        "fast": evaluate("Responses", ["Study", "Fast"], "fast-ensemble"),
+        "slow": evaluate("Responses", ["Study", "Slow"], "slow-ensemble"),
+        "overview": evaluate("Study overview", ["Study"], "other-ensemble"),
+    }})
+    for name, data in dump_text_project(project, ProjectConfiguration(project="study", store="results")).items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+
+    assert main(["check", str(tmp_path), "--json"]) == 0
+    raw = json.loads(capsys.readouterr().out)
+    siblings = [item for item in raw["advice"] if item["code"] == "sibling_steps"]
+    assert any({"fast", "slow"} <= set(item["members"]) for item in siblings)
+    detail = next(item["detail"] for item in siblings if {"fast", "slow"} <= set(item["members"]))
+    assert step_text(["Study", "Fast"], "Responses") in detail and step_text(["Study", "Slow"], "Responses") in detail
+    redundant = [item for item in raw["advice"] if item["code"] == "redundant_label"]
+    assert [(item["rule"], item["group"], item["members"]) for item in redundant] == [
+        ("group_name", ["Study"], ["overview"]),
+    ]

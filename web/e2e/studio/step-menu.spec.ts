@@ -84,7 +84,7 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
 
   await mapStep(page, 'train').click();
   await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Runs', exact: true }).click();
-  const title = page.getByRole('heading', { name: 'Train', exact: true, level: 3 });
+  const title = page.getByRole('heading', { name: 'fitting / Train', exact: true, level: 3 });
   await title.click({ button: 'right' });
   await expectStepMenu(page);
   await choose('Rename Step');

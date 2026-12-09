@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { stepName } from '@/components/pipeline/mapGroups';
 import { shownError } from '@/api/shownErrors';
 import { prepareSetEdit, readSetsOffered } from '@/api/studioAuthoring';
 import { studioAccessibleName, studioName } from '@/components/activity/studioVocabulary';
@@ -92,7 +93,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     return bindStudioCommand('duplicateRun', () => {
       if (!inSelection && runs.length) select({ selection: { kind: 'rows', stepId: step.id, runIds: runs.map(({ id }) => id) }, focus: null });
       void perform(async () => {
-        const edit = await store(studioAccessibleName('duplicateRun', step.label), {
+        const edit = await store(studioAccessibleName('duplicateRun', stepName(step)), {
           kind: 'duplicate_run', run: runKey(runs[0]),
           rows: whole ? [] : runs.map((run) => runKey(run).row),
           axes: Object.fromEntries(terms.map(({ sweepId, valueIds }) => [sweepId, [...valueIds]])),
@@ -100,7 +101,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
         if (edit?.selected) select(selectSweepValue(state(), step.id, edit.selected.axis, edit.selected.value));
       }, (reason) => ({ kind: 'runs', reasons: Object.fromEntries(runs.map(({ id }) => [id, reason])) }));
     }, {
-      subject: step.label, instance: JSON.stringify([step.id, chosen?.map(({ id }) => id) ?? null]),
+      subject: stepName(step), instance: JSON.stringify([step.id, chosen?.map(({ id }) => id) ?? null]),
       enabled: applies && runs.length > 0 && (step.kind === 'train' || step.kind === 'evaluate'),
     });
   }

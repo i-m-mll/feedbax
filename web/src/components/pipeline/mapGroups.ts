@@ -17,6 +17,11 @@ export function stepText(path: GroupPath | undefined, label: string) {
   return [...path ?? [], label].join(pathSeparator);
 }
 
+/** A step named outside its group's frame, by `stepText`; a step in no group is named by its label. */
+export function stepName(step: { readonly label: string; readonly group?: GroupPath }) {
+  return stepText(step.group, step.label);
+}
+
 export function samePath(a: GroupPath, b: GroupPath) {
   return a.length === b.length && a.every((name, index) => name === b[index]);
 }
