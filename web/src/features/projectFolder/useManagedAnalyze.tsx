@@ -194,6 +194,8 @@ export function useManagedAnalyze({
   const canBind = !!step && (wholeStep || !!rows?.length) && !outside;
   const canEdit = bindApplies && !!analysis && !!document && catalogReady;
   const [inspected, setInspected] = useState<{ scope: string; id: string }>();
+  /** The parameter Follow Run was asked for, by scope, element and name, until a setting is chosen or it is dropped. */
+  const [pendingFollow, setPendingFollow] = useState<string>();
   /** The request of the selected element shown in the inspector, when the element maps over labels. */
   const [chosenRequest, setChosenRequest] = useState<{ scope: string; element: string; member: string }>();
   const opened = dialog?.scope === scope ? dialog : undefined;
@@ -662,10 +664,20 @@ export function useManagedAnalyze({
     roles: Object.entries(declarations).filter(([, declared]) => declared.kind === 'definition' || declared.kind === 'model').map(([name]) => name),
     bindings, project: draft, composed: saved.composed, methods: methodSchemas,
   });
+  const followAt = (name: string) => JSON.stringify([scope, selected, name]);
+  /** Follow Run on parameter `name` of the selected operation: the field then offers the settings to read. */
+  function followCommand(name: string) {
+    return bindStudioCommand('followRun', () => setPendingFollow(followAt(name)), {
+      enabled: canEdit && followable.length > 0, subject: humanizeLabel(name), instance: name,
+    });
+  }
+  /** Follow Run on each parameter of the selected operation, for the palette. */
+  const followCommands = operation && definition ? definition.param_schema.map(({ name }) => followCommand(name)) : [];
   /** Parameter `name` of the selected operation, read from another role's run or offered to be. */
   function followedParameter(name: string, field: FieldModel): FieldModel {
     if (!selected || !operation) return field;
     const follow = followedValue(operation.params?.[name]);
+    const pending = !follow && pendingFollow === followAt(name);
     if (!follow && !followable.length) return field;
     const choiceId = (role: string, path: string) => JSON.stringify([role, path]);
     const groups = followable.map(({ role, settings }) => ({
@@ -675,13 +687,19 @@ export function useManagedAnalyze({
     const setting = follow && followable.find(({ role }) => role === follow.of)?.settings.find(({ path }) => path === follow.value);
     const site = `operations.${selected}.params.${name}`;
     const element = selected;
-    const kinds = field.kinds.length ? field.kinds : [{ kind: 'value' as const, enabled: true }];
+    const offer = { kind: 'follow' as const, enabled: followable.length > 0 };
+    const own = field.kinds.length ? field.kinds : [{ kind: 'value' as const, enabled: true }];
+    /** A field with a kind menu lists From Run in it; a followed one has the menu to return to its own value. */
+    const kinds = follow || pending || field.kinds.length > 1 ? [...own, offer] : field.kinds;
     return {
       ...field,
       ...follow && { kind: 'follow' as const, text: null, value: undefined },
-      kinds: [...kinds, { kind: 'follow', enabled: followable.length > 0 }],
+      kinds,
+      commands: () => [followCommand(name)],
       follow: {
         groups,
+        pending,
+        start: () => setPendingFollow(followAt(name)),
         chosen: follow && {
           id: choiceId(follow.of, follow.value),
           label: studioFormat('followedSetting', { role: humanizeLabel(follow.of), setting: setting?.label ?? follow.value }),
@@ -690,11 +708,15 @@ export function useManagedAnalyze({
           runs={shownRuns} label={field.label} text={(read) => valueText(read.values?.[site])} /> : undefined,
         choose: canEdit ? (id) => {
           const [of, value] = JSON.parse(id) as [string, string];
+          setPendingFollow(undefined);
           writeParameter([name], { of, value });
         } : undefined,
-        release: canEdit ? () => void perform((current) => save(current, field.label, { kind: 'edit', edits: [
-          { op: 'remove', path: authoredPointer(['operations', element, 'params', name]) },
-        ] })) : undefined,
+        release: () => {
+          setPendingFollow(undefined);
+          if (follow && canEdit) void perform((current) => save(current, field.label, { kind: 'edit', edits: [
+            { op: 'remove', path: authoredPointer(['operations', element, 'params', name]) },
+          ] }));
+        },
       },
     };
   }
@@ -863,7 +885,7 @@ export function useManagedAnalyze({
     </>, drawer, inspector: libraryInspector || (viewElement ? inspector : undefined) },
     results: operationResults.length > 0 ? { body: <OperationProducts operations={operationResults} />, drawer,
       inspector: libraryInspector || (operation ? inspector : undefined) } : undefined,
-    commands: document && focusedView === 'analysis' ? [addCommand, removeCommand, ...selectedCommands, ...viewport]
+    commands: document && focusedView === 'analysis' ? [addCommand, removeCommand, ...selectedCommands, ...followCommands, ...viewport]
       : document && focusedView === 'figures' ? [addCommand, addTableCommand, removeCommand, ...selectedCommands] : [],
     overlay: opened && <Dialog ariaLabel={studioName('addOperation')}
       manageFocus panelClassName="grid w-[min(26rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>

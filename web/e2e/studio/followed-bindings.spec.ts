@@ -3,7 +3,7 @@ import { type Page } from '@playwright/test';
 import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapCard, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
-import { activate, activateMenuItem, openView } from './fixtures/studioKeyboard';
+import { activate, activateMenuItem, openView, palette } from './fixtures/studioKeyboard';
 import { analyzeInputNames } from './fixtures/serviceViews';
 import { storedValue } from './fixtures/stored';
 
@@ -54,14 +54,25 @@ test('an Analyze reads its runs\' budgets and settings from the runs they came f
   const budgets = inspector.getByRole('list', { name: 'Budget runs', exact: true }).getByRole('listitem');
   await expect(budgets).toHaveText([/a-low·Calibration low$/, /a-high·Calibration high$/]);
 
-  // The Scale reads each run's grad clip.
+  // The Scale, a number with no kind menu, reads each run's grad clip by Follow Run from the palette.
   await analysis.getByRole('group', { name: 'Select Replay', exact: true }).click();
-  await activate(page, inspector.getByRole('button', { name: 'Scale kind: Value', exact: true }));
-  await activateMenuItem(page, page.getByRole('menuitemradio', { name: 'From Run', exact: true }));
-  const scaled = await edit(() => pick(inspector.getByRole('combobox', { name: 'Scale', exact: true }), 'Grad Clip'));
-  expect(storedValue(scaled, { kind: 'document', id: 'probe-analysis' }, '/payload/operations/replay/params')).toEqual({ scale: { of: 'adversary', value: 'settings.grad_clip' } });
+  const scale = inspector.getByRole('textbox', { name: 'Scale', exact: true });
+  await expect(scale).toBeEditable();
+  await expect(inspector.getByRole('button', { name: 'Scale kind: Value', exact: true })).toHaveCount(0);
+  await palette(page, 'followRun', 'Follow Run');
+  const follow = () => edit(() => pick(inspector.getByRole('combobox', { name: 'Scale', exact: true }), 'Grad Clip'));
+  const params = (snapshot: StudioProjectSnapshot) => storedValue(snapshot, { kind: 'document', id: 'probe-analysis' }, '/payload/operations/replay/params');
+  expect(params(await follow())).toEqual({ scale: { of: 'adversary', value: 'settings.grad_clip' } });
   await expect(inspector.getByRole('list', { name: 'Scale runs', exact: true }).getByRole('listitem'))
     .toHaveText([/a-low·0\.25$/, /a-high·0\.75$/]);
+
+  // Value gives the Scale its own value again; Follow Run from the field's context menu follows again.
+  await activate(page, inspector.getByRole('button', { name: 'Scale kind: From Run', exact: true }));
+  const released = await edit(() => activateMenuItem(page, page.getByRole('menuitemradio', { name: 'Value', exact: true })));
+  expect(params(released) ?? {}).toEqual({});
+  await scale.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Follow Run', exact: true }).click();
+  expect(params(await follow())).toEqual({ scale: { of: 'adversary', value: 'settings.grad_clip' } });
 
   // An input bound with one run selected binds that run alone.
   await open('replay', page);

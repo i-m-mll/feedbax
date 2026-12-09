@@ -23,6 +23,7 @@ import { Section } from '@/components/ui/Section';
 import { popupItem, popupSurface, primaryText, secondaryText } from '@/components/ui/styles';
 import { TextField, type TextTerm } from '@/components/ui/TextField';
 import { ReferenceField } from './ReferenceField';
+import { CommandContextMenu } from '@/components/pipeline/CommandContextMenu';
 import {
   callOf, callText, completions, drawCentre, drawOf, hasMark, kindEdit, kindOffers, shapeFrom, untilParts, untilText, valueKind,
   type ChangeMark as FieldChangeMark, type ChangeSource, type Completion, type FieldEdit, type FieldModel, type FieldOption,
@@ -161,7 +162,8 @@ function problemTerm(model: FieldModel, refusal: Refused | undefined) {
  */
 export function ValueField({ model, form = 'row' }: { model: FieldModel; form?: ValueFieldForm }) {
   const field = <Field model={model} form={form} />;
-  return model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
+  const anchored = model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
+  return model.commands ? <CommandContextMenu commands={model.commands} trigger={<div className="contents">{anchored}</div>} /> : anchored;
 }
 
 function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldForm }) {
@@ -189,20 +191,17 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
   /** The field's marks at its box's trailing end: its problem, then its change. */
   const marks = (problem || change) && <>{problem}{change}</>;
   const below = model.origin && <Origin id={originId} text={model.origin} reveal={model.revealOrigin} />;
-  /** From Run was chosen in the kind menu, and no setting of the run is chosen yet. */
-  const [following, setFollowing] = useState(false);
 
   function chooseKind(kind: ValueKind) {
-    if (kind === 'follow') { setFollowing(true); return; }
-    if (model.kind === 'follow' || following) {
-      setFollowing(false);
-      if (model.kind === 'follow') model.follow?.release?.();
-      return;
+    if (kind === 'follow') { model.follow?.start?.(); return; }
+    if (model.kind === 'follow' || model.follow?.pending) {
+      model.follow?.release?.();
+      if (model.kind === 'follow') return;
     }
     const edit = kindEdit(model, kind);
     if (edit) void submit(edit);
   }
-  if (model.follow && (model.kind === 'follow' || following) && form === 'row') {
+  if (model.follow && (model.kind === 'follow' || model.follow.pending) && form === 'row') {
     return <FollowedField model={model} follow={model.follow} labelId={labelId} readOnly={readOnly} chooseKind={chooseKind} />;
   }
 

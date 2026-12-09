@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { PartDraft } from './partDrafts';
 import type {
   DrawCadence, ExpressionPartSite, FieldKind, FieldKindEdit, FieldNameEdit, FieldTextEdit, FieldValue, StudioFieldFunction, JsonValue, Level, NodePath, StudioFieldName,
@@ -103,9 +104,13 @@ export interface FollowChoice {
 export interface FieldFollow {
   readonly groups: readonly { readonly label: string; readonly choices: readonly FollowChoice[] }[];
   readonly chosen?: FollowChoice;
+  /** Following was asked for and no setting is chosen yet: the field shows the choice of setting. */
+  readonly pending?: boolean;
   readonly rows?: ReactNode;
   choose?(id: string): void;
-  /** Gives the field its own value again. */
+  /** Asks to follow, as the field's command does. */
+  start?(): void;
+  /** Gives the field its own value again, or drops a follow not yet chosen. */
   release?(): void;
 }
 
@@ -152,6 +157,8 @@ export interface FieldModel {
   /** The kinds the site offers. One offer of Value means the field has no mark and no menu. */
   readonly kinds: readonly FieldKindOffer[];
   readonly follow?: FieldFollow;
+  /** The commands that take the field, which its context menu draws. */
+  readonly commands?: () => readonly StudioCommand[];
   readonly members?: FieldMembers;
   /** The member a sweep keeps when Value is chosen from its kind menu. */
   readonly keeps?: string;
