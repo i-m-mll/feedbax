@@ -14,7 +14,7 @@ from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
-from feedbax.contracts.store_check import StoreCheckResult
+from feedbax.contracts.store_check import CheckResult
 from feedbax.cli import main as cli_main
 from feedbax.host import HostError
 from feedbax.jobs import JobService
@@ -210,12 +210,12 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         capsys.readouterr()
         assert cli_main([*check, *args]) == status
         output = capsys.readouterr()
-        report = StoreCheckResult.model_validate_json(output.out)
+        report = CheckResult.model_validate_json(output.out)
         return report, [json.loads(line) for line in output.err.splitlines()]
 
     # Every selection is checked again below, where its exact findings rule out one on intact evidence.
-    report, diagnostics = checked([], 0)
-    assert report.verified_objects and report.verified_bytes
+    report, diagnostics = checked(["--store"], 0)
+    assert report.scope.verified_objects and report.scope.verified_bytes
     assert report.findings == () and diagnostics == []
     producer_request = store.object_path(train_success.receipt.request.object)
     parked_request = producer_request.with_suffix(".held")
@@ -332,7 +332,7 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
                 dataset.data(position, (0, 0, 1))
         with pytest.raises(ArtifactBlobIntegrityError):
             store.verify_object(states_binding.object_ref)
-        for selection in ([], ["--attempt", attempt], ["--attempt", prior["id"]]):
+        for selection in (["--store"], ["--attempt", attempt], ["--attempt", prior["id"]], []):
             report, diagnostics = checked(selection, 1)
             assert [entry.address for entry in report.findings] == [states_binding.object_ref.object_id]
             assert [entry["path"] for entry in diagnostics] == [str(path)]
@@ -378,10 +378,10 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         assert copied.data("checkpoint").tolist() == [4]
 
 
-def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(host, tmp_path, monkeypatch):
+def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(host, tmp_path, monkeypatch, capsys):
     from collections import Counter
 
-    from feedbax.persistence import receipt_closure
+    from feedbax.persistence import array_container, artifact_custody, receipt_closure, store_check
     from feedbax.persistence.store_check import check_store
 
     jobs, folders, plan, runs, _ = _trained(host, tmp_path, monkeypatch)
@@ -399,7 +399,40 @@ def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(hos
             return _derive(*args, **kwargs)
         monkeypatch.setattr(receipt_closure, name, counted)
 
+    hashed = Counter()
+    containers = Counter()
+
+    def counted_open(target, *args, _open=store_check._open_blob_for_read, **kwargs):
+        hashed[target.name] += 1
+        return _open(target, *args, **kwargs)
+
+    def counted_tensors(chunks, *, expected_descriptor_sha256, _verify=store_check.verify_container_chunks):
+        containers[expected_descriptor_sha256] += 1
+        return _verify(chunks, expected_descriptor_sha256=expected_descriptor_sha256)
+
+    def decoded(*args, **kwargs):
+        pytest.fail("A Store check read a tensor through safetensors")
+
+    monkeypatch.setattr(store_check, "_open_blob_for_read", counted_open)
+    monkeypatch.setattr(store_check, "verify_container_chunks", counted_tensors)
+    monkeypatch.setattr(array_container, "safe_open", decoded)
+
     result = check_store(store)
 
     assert result.findings == ()
     assert derived == {"verify_evaluation_success_evidence": 1, "evaluation_subject_objects": 1}
+    stored = {path.name for path in (store.root / "artifacts" / "sha256").glob("??/*") if path.is_file()}
+    assert hashed == Counter(stored) and result.scope.verified_objects == len(stored)
+    assert containers and set(containers.values()) == {1}
+
+    opened = []
+
+    def watched_open(target, *args, _open=artifact_custody._open_blob_for_read, **kwargs):
+        opened.append(target)
+        return _open(target, *args, **kwargs)
+
+    monkeypatch.setattr(artifact_custody, "_open_blob_for_read", watched_open)
+    project_root = folders.root / PROJECT
+    assert cli_main(["check", str(project_root), "--json"]) == 0
+    assert CheckResult.model_validate_json(capsys.readouterr().out).findings == ()
+    assert not [target for target in opened if (store.root / "artifacts") in target.parents]

@@ -585,20 +585,25 @@ def _verify_blob(
         actual_digest, actual_size = _stream_file_descriptor(
             descriptor, target=destination_descriptor
         )
-        if actual_digest == sha256 and actual_size != size_bytes:
-            raise ArtifactBlobReferenceError(
-                f"reference size mismatch for {target}: expected {size_bytes}, found {actual_size}"
-            )
-        if actual_size != size_bytes:
-            raise ObjectVerificationError(
-                f"artifact read size mismatch: expected {size_bytes}, found {actual_size}: {target}",
-                found_size=actual_size, found_sha256=actual_digest,
-            )
-        if actual_digest != sha256:
-            raise ObjectVerificationError(
-                f"artifact SHA-256 mismatch: expected {sha256}, found {actual_digest}: {target}",
-                found_size=actual_size, found_sha256=actual_digest,
-            )
+        _require_identity(target, (sha256, size_bytes), (actual_digest, actual_size))
+
+
+def _require_identity(target: Path, expected: tuple[str, int], actual: tuple[str, int]) -> None:
+    (sha256, size_bytes), (actual_digest, actual_size) = expected, actual
+    if actual_digest == sha256 and actual_size != size_bytes:
+        raise ArtifactBlobReferenceError(
+            f"reference size mismatch for {target}: expected {size_bytes}, found {actual_size}"
+        )
+    if actual_size != size_bytes:
+        raise ObjectVerificationError(
+            f"artifact read size mismatch: expected {size_bytes}, found {actual_size}: {target}",
+            found_size=actual_size, found_sha256=actual_digest,
+        )
+    if actual_digest != sha256:
+        raise ObjectVerificationError(
+            f"artifact SHA-256 mismatch: expected {sha256}, found {actual_digest}: {target}",
+            found_size=actual_size, found_sha256=actual_digest,
+        )
 
 
 @contextmanager

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
+from functools import partial
+import math
 from pathlib import Path
 from types import MappingProxyType
 from typing import BinaryIO, cast
@@ -23,6 +25,7 @@ from feedbax.contracts.strict_json import strict_json_loads
 _DESCRIPTOR_KEY = "feedbax"
 _SCHEMA = "feedbax.array_container.v1"
 _MAX_HEADER_BYTES = 100_000_000  # safetensors format reader limit
+_READ_CHUNK_BYTES = 1024 * 1024
 _DTYPE_CODES = {
     "bool": "BOOL",
     "int8": "I8",
@@ -144,6 +147,13 @@ def _parse_descriptor(
     raw_header = stream.read(size)
     if len(raw_header) != size:
         raise ArrayContainerError("truncated safetensors header")
+    descriptor, descriptor_json, _ = _parse_header(raw_header, expected_sha256)
+    return descriptor, descriptor_json
+
+
+def _parse_header(
+    raw_header: bytes, expected_sha256: str
+) -> tuple[ArrayContainerDescriptor, str, dict[str, tuple[int, int]]]:
     header = _parse_json(raw_header, "safetensors header")
     if not isinstance(header, dict):
         raise ArrayContainerError("safetensors header must be an object")
@@ -184,7 +194,19 @@ def _parse_descriptor(
     }
     return ArrayContainerDescriptor(
         metadata=cast(JsonValue, payload["metadata"]), tensors=MappingProxyType(records)
-    ), descriptor_json
+    ), descriptor_json, {name: _data_offsets(name, header[name]) for name in records}
+
+
+def _data_offsets(name: str, header: dict[str, object]) -> tuple[int, int]:
+    offsets = header.get("data_offsets")
+    if (
+        not isinstance(offsets, list)
+        or len(offsets) != 2
+        or any(type(offset) is not int for offset in offsets)
+        or not 0 <= offsets[0] <= offsets[1]
+    ):
+        raise ArrayContainerError(f"invalid data offsets for tensor {name!r}")
+    return offsets[0], offsets[1]
 
 
 def _tensor_descriptor(name: str, info: object, header: object) -> TensorDescriptor:
@@ -220,6 +242,69 @@ def _authenticate_tensor(name: str, array: np.ndarray, record: TensorDescriptor)
     if actual != record.sha256:
         raise TensorDigestError(name, record.sha256, actual)
     return array
+
+
+def verify_container_chunks(chunks: Iterable[bytes], *, expected_descriptor_sha256: str) -> ArrayContainerDescriptor:
+    """Authenticate the descriptor and every tensor of a container from its bytes, read once in order.
+
+    A tensor's digest is the SHA-256 of its byte range, which safetensors stores in little-endian C order.
+    """
+    source = iter(chunks)
+    pending = bytearray()
+
+    def take(count: int) -> bytes:
+        while len(pending) < count:
+            if (chunk := next(source, None)) is None:
+                raise ArrayContainerError("truncated safetensors header")
+            pending.extend(chunk)
+        taken = bytes(pending[:count])
+        del pending[:count]
+        return taken
+
+    size = int.from_bytes(take(8), "little")
+    if not 0 < size <= _MAX_HEADER_BYTES:
+        raise ArrayContainerError("invalid safetensors header length")
+    descriptor, _, offsets = _parse_header(take(size), expected_descriptor_sha256)
+    spans = sorted(offsets.items(), key=lambda item: item[1])
+    position = 0
+    for name, (begin, end) in spans:
+        record = descriptor.tensors[name]
+        if begin != position or end - begin != math.prod(record.shape) * np.dtype(record.dtype).itemsize:
+            raise ArrayContainerError(f"invalid data offsets for tensor {name!r}")
+        position = end
+
+    position = 0
+    index = 0
+    digest = sha256()
+
+    def settle() -> None:
+        nonlocal index, digest
+        while index < len(spans) and spans[index][1][1] == position:
+            name = spans[index][0]
+            expected, actual = descriptor.tensors[name].sha256, digest.hexdigest()
+            if actual != expected:
+                raise TensorDigestError(name, expected, actual)
+            index += 1
+            digest = sha256()
+
+    def feed(data: memoryview) -> None:
+        nonlocal position
+        while data:
+            settle()
+            if index == len(spans):
+                raise ArrayContainerError("safetensors payload is longer than its header")
+            count = min(spans[index][1][1] - position, len(data))
+            digest.update(data[:count])
+            position += count
+            data = data[count:]
+
+    feed(memoryview(pending))
+    for chunk in source:
+        feed(memoryview(chunk))
+    settle()
+    if index != len(spans):
+        raise ArrayContainerError("safetensors payload is shorter than its header")
+    return descriptor
 
 
 def decode_array_container(
@@ -285,13 +370,14 @@ class ArrayContainerReader:
         return _authenticate_tensor(name, array, record)
 
     def verify_tensors(self) -> None:
-        """Authenticate each tensor in turn without retaining the decoded arrays."""
-        try:
-            self._open_payload()
-        except SafetensorError as exc:
-            raise ArrayContainerError(f"cannot open safetensors payload: {exc}") from exc
-        for name in self.descriptor.tensors:
-            self.read_tensor(name)
+        """Authenticate every tensor in one sequential read of the file, without decoding it."""
+        if self._scope is None:
+            raise ArrayContainerError("array container reader is closed")
+        expected = sha256(self._descriptor_json.encode("utf-8")).hexdigest()
+        with self._path.open("rb", buffering=0) as stream:
+            # Opening /dev/fd on Darwin shares the staging descriptor's offset.
+            stream.seek(0)
+            verify_container_chunks(iter(partial(stream.read, _READ_CHUNK_BYTES), b""), expected_descriptor_sha256=expected)
 
     def read_unverified_slice(
         self, name: str, selection: int | slice | tuple[int | slice, ...]
