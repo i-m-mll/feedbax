@@ -526,6 +526,68 @@ export interface StudioRunRefusal {
   run_keys: StudioSavedTrainKey[];
 }
 
+export interface SideRunRecord {
+  schema_version: "feedbax.side_run.v1";
+  step: string;
+  row: string;
+  patches: Record<string, SetValue | RemoveValue>;
+  note?: string | null;
+  request_id: string;
+  revision: string;
+}
+
+export interface StudioSideRun {
+  id: string;
+  step: string;
+  row: string;
+  patches: Record<string, SetValue | RemoveValue>;
+  note?: string | null;
+  request_id: string;
+  revision: string;
+  run_key: string;
+  status: "not_run" | "not_chosen" | "cannot_run" | "stale" | "queued" | "awaiting_authorization" | "blocked" | "waiting" | "starting" | "running" | "stopping" | "collecting" | "succeeded" | "failed" | "stopped" | "interrupted" | "corrupt";
+  job_id?: string | null;
+  progress?: JobProgress | null;
+}
+
+export interface StudioSideRunLaunch {
+  revision: string;
+  run: StudioSavedTrainKey;
+  patches: Record<string, SetValue | RemoveValue>;
+  note?: string | null;
+  token: string;
+  until?: number | null;
+  start_trains?: StudioSavedTrainKey[];
+}
+
+export interface StudioSideRunLaunched {
+  id: string;
+  record: SideRunRecord;
+  submission: StudioJobSubmission;
+}
+
+export interface StudioSideRunPromoted {
+  revision: string;
+  run: StudioSavedTrainKey;
+  kept: boolean;
+}
+
+export interface StudioSideRunRefusal {
+  code: "unknown_run" | "ambiguous_run" | "side_run_kind" | "side_run_path" | "side_run_is_a_row" | "step_changed" | "side_run_live" | "unknown_side_run";
+  path: string;
+  detail: string;
+}
+
+export interface StudioSideRunRerun {
+  token: string;
+  until?: number | null;
+  start_trains?: StudioSavedTrainKey[];
+}
+
+export interface StudioSideRuns {
+  side_runs: StudioSideRun[];
+}
+
 export interface StudioMachineApproval {
   quote: string;
 }
@@ -8718,6 +8780,100 @@ export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<StudioRunRefusal>;
+
+export const SideRunRecordSchema: z.ZodType<SideRunRecord> = z.lazy(() =>
+  z
+    .object({
+      "schema_version": z.literal("feedbax.side_run.v1"),
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "row": z.string().min(1),
+      "patches": z.record(z.string(), z.union([SetValueSchema, RemoveValueSchema])),
+      "note": z.string().min(1).nullable().optional(),
+      "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+    })
+    .strict()
+) as unknown as z.ZodType<SideRunRecord>;
+
+export const StudioSideRunSchema: z.ZodType<StudioSideRun> = z.lazy(() =>
+  z
+    .object({
+      "id": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "row": z.string(),
+      "patches": z.record(z.string(), z.union([SetValueSchema, RemoveValueSchema])),
+      "note": z.string().nullable().optional(),
+      "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "run_key": z.string(),
+      "status": z.union([z.literal("not_run"), z.literal("not_chosen"), z.literal("cannot_run"), z.literal("stale"), z.literal("queued"), z.literal("awaiting_authorization"), z.literal("blocked"), z.literal("waiting"), z.literal("starting"), z.literal("running"), z.literal("stopping"), z.literal("collecting"), z.literal("succeeded"), z.literal("failed"), z.literal("stopped"), z.literal("interrupted"), z.literal("corrupt")]),
+      "job_id": z.string().nullable().optional(),
+      "progress": JobProgressSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRun>;
+
+export const StudioSideRunLaunchSchema: z.ZodType<StudioSideRunLaunch> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "run": StudioSavedTrainKeySchema,
+      "patches": z.record(z.string(), z.union([SetValueSchema, RemoveValueSchema])),
+      "note": z.string().min(1).nullable().optional(),
+      "token": z.string().min(1).max(128),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
+      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunLaunch>;
+
+export const StudioSideRunLaunchedSchema: z.ZodType<StudioSideRunLaunched> = z.lazy(() =>
+  z
+    .object({
+      "id": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "record": SideRunRecordSchema,
+      "submission": StudioJobSubmissionSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunLaunched>;
+
+export const StudioSideRunPromotedSchema: z.ZodType<StudioSideRunPromoted> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "run": StudioSavedTrainKeySchema,
+      "kept": z.boolean(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunPromoted>;
+
+export const StudioSideRunRefusalSchema: z.ZodType<StudioSideRunRefusal> = z.lazy(() =>
+  z
+    .object({
+      "code": z.union([z.literal("unknown_run"), z.literal("ambiguous_run"), z.literal("side_run_kind"), z.literal("side_run_path"), z.literal("side_run_is_a_row"), z.literal("step_changed"), z.literal("side_run_live"), z.literal("unknown_side_run")]),
+      "path": z.string(),
+      "detail": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunRefusal>;
+
+export const StudioSideRunRerunSchema: z.ZodType<StudioSideRunRerun> = z.lazy(() =>
+  z
+    .object({
+      "token": z.string().min(1).max(128),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
+      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRunRerun>;
+
+export const StudioSideRunsSchema: z.ZodType<StudioSideRuns> = z.lazy(() =>
+  z
+    .object({
+      "side_runs": z.array(StudioSideRunSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSideRuns>;
 
 export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
   z
@@ -19128,6 +19284,14 @@ export const contractSchemas = {
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequestSchema,
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequestSchema,
   StudioRunRefusal: StudioRunRefusalSchema,
+  SideRunRecord: SideRunRecordSchema,
+  StudioSideRun: StudioSideRunSchema,
+  StudioSideRunLaunch: StudioSideRunLaunchSchema,
+  StudioSideRunLaunched: StudioSideRunLaunchedSchema,
+  StudioSideRunPromoted: StudioSideRunPromotedSchema,
+  StudioSideRunRefusal: StudioSideRunRefusalSchema,
+  StudioSideRunRerun: StudioSideRunRerunSchema,
+  StudioSideRuns: StudioSideRunsSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioSpendingBudget: StudioSpendingBudgetSchema,
@@ -19399,6 +19563,14 @@ export interface ContractTypeMap {
   StudioSavedTrainRunRequest: StudioSavedTrainRunRequest;
   StudioSavedMachineQuoteRequest: StudioSavedMachineQuoteRequest;
   StudioRunRefusal: StudioRunRefusal;
+  SideRunRecord: SideRunRecord;
+  StudioSideRun: StudioSideRun;
+  StudioSideRunLaunch: StudioSideRunLaunch;
+  StudioSideRunLaunched: StudioSideRunLaunched;
+  StudioSideRunPromoted: StudioSideRunPromoted;
+  StudioSideRunRefusal: StudioSideRunRefusal;
+  StudioSideRunRerun: StudioSideRunRerun;
+  StudioSideRuns: StudioSideRuns;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioSpendingBudget: StudioSpendingBudget;

@@ -57,6 +57,10 @@ PROJECT_COMMANDS = {
         "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
         configure="configure_resume_parser", execute="resume_saved_project", delegated=True, backend=True,
     ),
+    "side-run": ProjectCommand(
+        "side_run", "List, promote or dismiss the side runs of a project.",
+        configure="configure_side_run_parser", backend=True,
+    ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
     "store": ProjectCommand(
         "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
@@ -84,13 +88,17 @@ class CommandBackend:
 
     def read_project(self, project_dir: Path) -> ProjectPlanRead:
         """The settled plan of the project at or above ``project_dir``, opened in this backend."""
+        return self.state.project_plan.read(self.open_project(project_dir), revision=None)
+
+    def open_project(self, project_dir: Path) -> str:
+        """The id of the project at or above ``project_dir``, opened in this backend."""
         from feedbax.contracts.project_io import locate_text_project
 
         folders = self.state.project_folders
         root, declaration = locate_text_project(self.cwd / project_dir)
         location = folders.select_native_folder(root)
         folders.open_native_selection(location, declaration=declaration)
-        return self.state.project_plan.read(location.project_id, revision=None)
+        return location.project_id
 
 
 class CommandOutput:
@@ -251,9 +259,37 @@ def configure_run_parser(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("runs", nargs="*", metavar="step[@row][:axis=value,...]")
     parser.add_argument("--start-trains", action="store_true", help="Confirm starting upstream Trains.")
+    parser.add_argument(
+        "--set", dest="changes", action="append", default=[], metavar="PATH=VALUE",
+        help="Run the one selected row with this change as a side run, which the project does not record. VALUE is "
+        "JSON, or else text.",
+    )
+    parser.add_argument("--note", help="Note the side run that --set launches.")
     add_until_argument(parser)
     parser.add_argument("--label", help="Label the submission (default: FEEDBAX_ACTOR_LABEL).")
     add_home_argument(parser)
+
+
+def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="side_run_command", required=True)
+
+    def project_argument(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+        )
+        add_home_argument(command)
+
+    listed = commands.add_parser("list", help="List the side runs, of one step when it is named.")
+    listed.add_argument("step", nargs="?")
+    project_argument(listed)
+    for name, summary in (
+        ("promote", "Make the side run a copy of the run it was launched from."),
+        ("dismiss", "Remove the side run from the list; its result stays in the Store."),
+    ):
+        command = commands.add_parser(name, help=summary)
+        command.add_argument("id", help="The side run's id or a prefix of it.")
+        project_argument(command)
 
 
 def configure_resume_parser(parser: argparse.ArgumentParser) -> None:

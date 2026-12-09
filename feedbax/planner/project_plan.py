@@ -7272,8 +7272,13 @@ def compile_project(
     synthesis_methods: SynthesisMethodRegistry | None = None,
     capture_sources: bool = False,
     retain_definitions: bool = False,
+    steps: Collection[tuple[str, str]] | None = None,
 ) -> ProjectPlan:
-    """Plan static requests and value sources with the supplied declaration registries."""
+    """Plan static requests and value sources with the supplied declaration registries.
+
+    With ``steps``, the plan holds only those steps and the steps they read, and the compile publishes nothing to
+    ``memo``: its work covers only part of the project.
+    """
     registries = CompilerRegistries.of(
         project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
@@ -7291,6 +7296,14 @@ def compile_project(
     compiler = open_compiler(
         project, readers, registries, previous, source_runs=source_runs, retain_definitions=retain_definitions,
     )
+    if steps is not None:
+        with collect_less_often():
+            compiler.prepare()
+            for at in steps:
+                compiler.step(*at, ())
+            plan = compiler.snapshot()
+        compiler.previous = None
+        return plan if retain_definitions else plan.with_definitions(compiler.wanted_sources)
     plan = compiler.plan()
     if authority == registries.authority(readers.stored_regions):
         memo._publish(ticket, authority, compiler.work)

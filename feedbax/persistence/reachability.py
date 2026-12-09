@@ -22,6 +22,7 @@ from feedbax.contracts.effective_success import (
     decode_success_index,
 )
 from feedbax.contracts.dataset import DatasetProductRef
+from feedbax.contracts.side_run import SIDE_RUN_REFS, SideRunRecord
 from feedbax.contracts.store_closure import (
     STORE_CLOSURE_REF_SCHEMA,
     ReceiptRoot,
@@ -241,6 +242,21 @@ def ref_root(
     return RootObservation(f"ref:{name}", (target,))
 
 
+def _side_run_root(
+    store: ImmutableArtifactBlobProvider, closures: ReceiptClosure, name: str, value: dict, index: dict | None,
+) -> RootObservation:
+    """A side run keeps its record and the current result of its request."""
+    (record,) = read_store_closure_ref(value).roots
+    if not isinstance(record, ContentObjectRef):
+        raise ContentRetentionError("a side run's ref names its record object")
+    targets = [object_target(record)]
+    request = SideRunRecord.model_validate_json(store.get_object(record)).request_id
+    if index is not None and (receipt := decode_success_index(index).authored.get(request)) is not None:
+        selection = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True)
+        targets.extend(object_target(item) for item in closures.walk(selection))
+    return RootObservation(f"side_run:{name.removeprefix(f'{SIDE_RUN_REFS}/')}", tuple(targets))
+
+
 def manifest_ref_files(store: ImmutableArtifactBlobProvider) -> Iterator[Path]:
     """Every manifest ref of the Store."""
     yield from _files(store.root / "references" / "manifests" / "sha256")
@@ -272,13 +288,24 @@ def _store_refs(
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
     closures = ReceiptClosure(store, visitors=visitors)
+    index = None
+    side_runs: dict[str, dict] = {}
     for name, path in ref_files(store):
         try:
             value = read_ref_file(store, name, path)[1]
             if name == INDEX_REF:
+                index = value
                 yield from _success_roots(closures, value, gaps, include_history=include_history)
                 continue
+            if name.startswith(f"{SIDE_RUN_REFS}/"):
+                side_runs[name] = value
+                continue
             yield ref_root(store, closures, name, value, retention_gaps=retention_gaps, visitors=visitors)
+        except (ValueError, OSError) as error:
+            gaps.append(f"ref {name}: {error}")
+    for name, value in side_runs.items():
+        try:
+            yield _side_run_root(store, closures, name, value, index)
         except (ValueError, OSError) as error:
             gaps.append(f"ref {name}: {error}")
 

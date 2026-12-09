@@ -77,6 +77,11 @@ from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.plan_step_events import PlanStepEvent
 from feedbax.web.services.project_plan import admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
+from feedbax.web.services.side_runs import SideRunRefused, SideRuns
+from feedbax.contracts.side_run import (
+    StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRunRefusal, StudioSideRunRerun,
+    StudioSideRuns,
+)
 
 
 router = APIRouter(prefix="/api", tags=["jobs"])
@@ -225,6 +230,66 @@ def run_saved_train(
     _activity(request).advance()
     background.add_task(_jobs(request).warm)
     return submission
+
+
+def _side_run_response[Result](response: Response, request: Request, operation: Callable[[SideRuns], Result]) -> Result:
+    try:
+        return _project_response(response, lambda: operation(request.app.state.side_runs))
+    except SideRunRefused as exc:
+        refusal = StudioSideRunRefusal(code=exc.code, path=exc.path, detail=exc.detail)
+        raise HTTPException(409, detail=refusal.model_dump(mode="json")) from exc
+    except TrainsUnconfirmed as exc:
+        raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
+    except JobConflict as exc:
+        raise HTTPException(409, detail=str(exc)) from exc
+    except HostError as exc:
+        raise _host_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/side-runs", response_model_exclude_unset=True)
+def side_runs(project_id: ProjectName, request: Request, response: Response, step: str | None = None) -> StudioSideRuns:
+    """The project's side runs, of ``step`` when it is given, with the status of each one's latest attempt."""
+    return _side_run_response(response, request, lambda runs: StudioSideRuns(side_runs=runs.listing(project_id, step)))
+
+
+def _launched(request: Request, record, submission: StudioJobSubmission) -> StudioSideRunLaunched:
+    _activity(request).advance()
+    return StudioSideRunLaunched(id=record.id, record=record, submission=submission)
+
+
+@router.post("/projects/{project_id}/side-runs", status_code=202)
+def launch_side_run(
+    project_id: ProjectName, body: StudioSideRunLaunch, request: Request, response: Response,
+) -> StudioSideRunLaunched:
+    key = RunKey(body.run.variant, body.run.step, body.run.row)
+    record, submission = _side_run_response(response, request, lambda runs: runs.launch(
+        project_id, key, body.patches, note=body.note, revision=body.revision, token=body.token, until=body.until,
+        start_trains={RunKey(item.variant, item.step, item.row) for item in body.start_trains},
+    ))
+    return _launched(request, record, submission)
+
+
+@router.post("/projects/{project_id}/side-runs/{side_run}/rerun", status_code=202)
+def rerun_side_run(
+    project_id: ProjectName, side_run: str, body: StudioSideRunRerun, request: Request, response: Response,
+) -> StudioSideRunLaunched:
+    record, submission = _side_run_response(response, request, lambda runs: runs.rerun(
+        project_id, side_run, token=body.token, until=body.until,
+        start_trains={RunKey(item.variant, item.step, item.row) for item in body.start_trains},
+    ))
+    return _launched(request, record, submission)
+
+
+@router.post("/projects/{project_id}/side-runs/{side_run}/promote")
+def promote_side_run(
+    project_id: ProjectName, side_run: str, request: Request, response: Response,
+) -> StudioSideRunPromoted:
+    return _side_run_response(response, request, lambda runs: runs.promote(project_id, side_run))
+
+
+@router.delete("/projects/{project_id}/side-runs/{side_run}", status_code=204)
+def dismiss_side_run(project_id: ProjectName, side_run: str, request: Request, response: Response) -> None:
+    _side_run_response(response, request, lambda runs: runs.dismiss(project_id, side_run))
 
 
 def _remote_runs(request: Request) -> ProjectRemoteRuns:

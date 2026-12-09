@@ -47,7 +47,110 @@ def select_runs(plan, selectors: Sequence[str], output: CommandOutput) -> tuple[
     return list(selected), refused_steps
 
 
+def stated_change(text: str) -> tuple[str, object]:
+    """``PATH=VALUE`` as a path and its value: the first ``=`` outside a Model address ends the path, and a value that
+    is not JSON is text."""
+    import json
+
+    depth = 0
+    for index, character in enumerate(text):
+        depth += {"{": 1, "}": -1}.get(character, 0)
+        if character == "=" and depth == 0 and index:
+            path, value = text[:index], text[index + 1:]
+            try:
+                return path, json.loads(value)
+            except ValueError:
+                return path, value
+    raise ValueError(f"{text!r} is not PATH=VALUE")
+
+
+def _submitted(submission, output: CommandOutput) -> None:
+    output.write(f"Submission {submission.id}")
+    for item in submission.items:
+        detail = item.job_id or item.reason or ""
+        output.write(f"{item.run_key} {item.disposition} {detail}".rstrip())
+
+
+def _rejections(submission, output: CommandOutput) -> None:
+    for item in submission.items:
+        if item.disposition == "rejected":
+            output.error(
+                "admission_rejected", item.reason or "Admission rejected.", path="/runs", address=item.run_key,
+            )
+
+
+def launch_side_run(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    from pydantic import TypeAdapter, ValidationError
+
+    from feedbax.contracts.jobs import StudioSubmissionActor
+    from feedbax.contracts.project_io import ProjectReadError
+    from feedbax.contracts.side_run import SideRunPatches, StudioSideRunLaunched
+    from feedbax.host import HostError
+    from feedbax.jobs import JobConflict, TrainsUnconfirmed
+    from feedbax.project_folder import ProjectFolderInvalid
+    from feedbax.web.services.side_runs import SideRunRefused
+
+    if len(args.runs) != 1:
+        output.error(
+            "ambiguous_run", "--set changes one row; changes over several rows are a sweep.", path="/runs", address="/runs",
+        )
+        return 2
+    try:
+        patches = TypeAdapter(SideRunPatches).validate_python({
+            path: {"value": value} for path, value in map(stated_change, args.changes)
+        })
+    except (ValueError, ValidationError) as error:
+        output.error("side_run_path", str(error), path="--set", address="--set")
+        return 2
+    folders = backend.state.project_folders
+    try:
+        project = backend.open_project(args.project_dir)
+        variant = folders.read_plan(project, revision=None, steps=()).plan.variants[0]
+        step = args.runs[0].partition("@")[0].partition(":")[0].rpartition("/")[2]
+        plan = folders.read_plan(project, revision=None, steps={(variant, step)}).plan
+        chosen = select_runs(plan, args.runs, output)
+        if isinstance(chosen, int):
+            return chosen
+        selected = chosen[0]
+        if len(selected) != 1:
+            output.error(
+                "ambiguous_run", f"{args.runs[0]} selects {len(selected)} runs; --set changes one row.",
+                path=args.runs[0], address=args.runs[0],
+            )
+            return 2
+        key, = selected
+        confirmed = [row.key for row in plan.runs if row.kind == "train"] if args.start_trains else []
+        record, submission = backend.state.side_runs.launch(
+            project, key, patches, note=args.note, token=uuid4().hex, until=args.until, start_trains=confirmed,
+            actor=StudioSubmissionActor(
+                client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
+            ),
+        )
+    except SideRunRefused as error:
+        output.error(error.code, error.detail, path=error.path, address=error.path)
+        return 2
+    except TrainsUnconfirmed as error:
+        output.error("trains_unconfirmed", f"{error}. Pass --start-trains to start them.", path="/runs", address="/runs")
+        return 2
+    except (HostError, JobConflict, OSError, ProjectFolderInvalid, ProjectReadError) as error:
+        output.failure(error, path=args.project_dir)
+        return 2
+    backend.state.job_activity.advance()
+    if output.json:
+        output.response(StudioSideRunLaunched(id=record.id, record=record, submission=submission))
+        _rejections(submission, output)
+    else:
+        _submitted(submission, output)
+        output.write(f"side run {record.id[:12]}")
+    return int(any(item.disposition == "rejected" for item in submission.items))
+
+
 def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
+    if args.note is not None and not args.changes:
+        output.error("note_without_set", "--note notes a side run, which --set launches.", path="--note", address="--note")
+        return 2
+    if args.changes:
+        return launch_side_run(args, output, backend)
     from feedbax.contracts.jobs import StudioSubmissionActor
     from feedbax.contracts.project_io import ProjectReadError, project_declaration_name
     from feedbax.host import HostError
@@ -88,17 +191,9 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     backend.state.job_activity.advance()
     if output.json:
         output.response(submission)
-        for item in submission.items:
-            if item.disposition == "rejected":
-                output.error(
-                    "admission_rejected", item.reason or "Admission rejected.",
-                    path="/runs", address=item.run_key,
-                )
+        _rejections(submission, output)
     else:
-        output.write(f"Submission {submission.id}")
-        for item in submission.items:
-            detail = item.job_id or item.reason or ""
-            output.write(f"{item.run_key} {item.disposition} {detail}".rstrip())
+        _submitted(submission, output)
     return int(bool(problems) or any(item.disposition == "rejected" for item in submission.items))
 
 
