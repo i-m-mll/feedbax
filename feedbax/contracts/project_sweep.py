@@ -36,7 +36,7 @@ from feedbax.contracts.project_inputs import (
     read_stored_checkpoint_rule,
     select_sweep_exception_rows,
 )
-from feedbax.contracts.run_rule import RuleRefusal, choose, rule_names
+from feedbax.contracts.run_rule import KEPT_VALUE_ID, RuleRefusal, choose, rule_names
 from feedbax.contracts.task_document import StoredTaskAdditions, TaskAdditions
 type PatchPath = Annotated[str, Field(pattern=r"^[^.]+(?:\.[^.]+)*$")]
 type IntegerSite = Callable[[str], bool]
@@ -1191,7 +1191,7 @@ def numbered_run_name(number: int) -> str:
     return f"Run {number}"
 
 
-_KEPT_VALUE = SweepCoordinate("", numbered_run_name(1))
+_KEPT_VALUE = SweepCoordinate(KEPT_VALUE_ID, numbered_run_name(1))
 
 
 def coordinate_text(coordinate: SweepCoordinate) -> str:

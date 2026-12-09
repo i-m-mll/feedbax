@@ -13,8 +13,11 @@ from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import BestRank, ConditionalProduct
-from feedbax.contracts.run_rule import choose, metric_condition_holds
-from feedbax.contracts.expression_text import RuleBest, RuleChoice, RuleCondition, RuleInterval, parse, parse_rule
+from feedbax.contracts.project_sweep import Sweep, expand_sweep
+from feedbax.contracts.run_rule import choose, metric_condition_holds, value_text
+from feedbax.contracts.expression_text import (
+    RuleBest, RuleChoice, RuleCondition, RuleInterval, RuleWithout, parse, parse_rule,
+)
 from tests.test_saved_update_series import definition
 
 
@@ -131,3 +134,59 @@ def test_metric_conditions_plan_one_fixed_row_per_candidate():
         assert metric_condition_holds(member.reference.conditions, lambda _: 0.25) is (
             candidate.coordinates["seed"].value >= 1
         )
+
+
+def test_without_is_a_term_and_a_value_named_without_is_written_quoted() -> None:
+    """``without`` reads as a term, and an axis value so named survives value_text (catches it read as the keyword)."""
+    terms = parse_rule("without dose, cell lowest 1 loss")
+    assert not isinstance(terms, Problem)
+    assert terms[0] == RuleWithout(("dose", "cell"), terms[0].span)
+    written = value_text(_Coordinate("without", "without"))
+    assert parse_rule(f"arm={written}") == (RuleChoice("arm", (NameValue(reference="without"),), parse_rule(f"arm={written}")[0].span),)
+
+
+def _dosed(rule: str) -> dict:
+    raw = _swept(range(2), rule)
+    raw["steps"]["train"]["sweep"]["axes"]["dose"] = {
+        "optional": True, "values": {"double": {"patches": {"training_config.n_batches": {"value": 8}}}},
+    }
+    return raw
+
+
+def _subject_rows(runs: list) -> list[str]:
+    return sorted(run.inputs["subject"].producer.row for run in runs)
+
+
+def test_without_chooses_the_runs_an_optional_axis_keeps_and_none_it_adds() -> None:
+    """``without dose`` chooses the producer's own runs (catches dose runs chosen, or own runs read as having a value)."""
+    own = _subject_rows(_evaluations(_swept(range(2), "")))
+    assert len(own) == 8
+    assert _subject_rows(_evaluations(_dosed("without dose"))) == own
+
+
+def test_without_an_axis_the_producer_does_not_sweep_is_refused_naming_it() -> None:
+    """A renamed or removed axis is refused at the rule, not read as choosing every run."""
+    plan = compile_project(Project.model_validate(_swept(range(2), "without dose")))
+    [problem] = [problem for problem in plan.diagnostics if problem.step == "baseline"]
+    assert problem.path == "inputs.subject.where.rule" and "dose is not swept" in problem.detail
+
+
+def test_without_ranks_among_the_runs_it_keeps() -> None:
+    """``without dose lowest 1 …`` ranks only the producer's own runs (catches the dose runs among the candidates)."""
+    runs = _evaluations(_dosed("without dose lowest 1 train_loss per lr"))
+    ranks = [run.inputs["subject"].member.reference for run in runs]
+    assert len(ranks) == 4
+    assert all(len(rank.candidates) == 2 and not any("dose=" in c.row for c in rank.candidates) for rank in ranks)
+
+
+def test_without_chooses_the_runs_a_conditioned_axis_left_in_an_exception() -> None:
+    """An exception ``without gain`` patches the runs the conditioned ``gain`` axis did not choose."""
+    sweep = Sweep.model_validate({
+        "axes": {
+            "mode": {"values": {"a": {"patches": {"x.mode": {"value": 1}}}, "b": {"patches": {"x.mode": {"value": 2}}}}},
+            "gain": {"values": {"low": {"patches": {"x.gain": {"value": 5}}}}, "where": {"rule": "mode=a"}},
+        },
+        "exceptions": {"fix": {"where": {"rule": "without gain"}, "patches": {"x.other": {"value": 9}}}},
+    })
+    patched = sorted(row.id for row in expand_sweep(sweep) if "x.other" in row.patches)
+    assert patched == ["mode=b"]
