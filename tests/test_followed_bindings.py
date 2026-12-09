@@ -413,7 +413,7 @@ def test_steps_that_no_producer_explains_are_not_followable():
     assert _advice(dynamics)["sibling_steps"] >= {(frozenset({"dynamics-continuous", "dynamics-discrete"}), "/inputs/model")}
 
 
-def _collapsed(form: str) -> dict:
+def _collapsed_form(form: str) -> dict:
     """One step for each family above, written with followed inputs and values and a sweep for the Task."""
     raw = _arms_campaign()
     raw["documents"]["replay-followed"] = {
@@ -445,7 +445,7 @@ def test_a_collapsed_family_is_advised_nothing():
     """Caught: a step written with followed inputs, a followed value or a definition role is taken for a member of a
     family, or its bindings break the advice."""
     for form in ("read", "producers", "definition", "cross"):
-        assert _advice(_collapsed(form)) == {"followable_steps": set(), "sibling_steps": set()}, form
+        assert _advice(_collapsed_form(form)) == {"followable_steps": set(), "sibling_steps": set()}, form
 
 
 def test_rows_that_follow_one_producer_row_share_its_resolution(budget_bundle):
