@@ -2,6 +2,10 @@ import { ApiRequestError, asApiRequestError, requestJson, requestResponse, sentB
 import {
   parseContract,
   StudioRunRefusalSchema,
+  StudioSideRunRefusalSchema,
+  type StudioSideRunLaunch,
+  type StudioSideRunRefusal,
+  type StudioSideRunRerun,
   type ContractName,
   type ContractTypeMap,
   type RunPodMachine,
@@ -98,6 +102,62 @@ async function runAnswer<T>(read: Promise<T>): Promise<RunAnswer<T>> {
 export function runSavedTrain(project: string, input: StudioSavedTrainRunRequest) {
   return runAnswer(readContract(savedTrainRunsPath(project), 'StudioJobSubmission', undefined,
     { contract: 'StudioSavedTrainRunRequest', body: input }));
+}
+
+function sideRunsPath(project: string, sideRun?: string) {
+  const path = `/api/projects/${encodeURIComponent(project)}/side-runs`;
+  return sideRun === undefined ? path : `${path}/${encodeURIComponent(sideRun)}`;
+}
+
+/** A side run the Service refused to launch or change, for the reason it states on its path. */
+export class SideRunRefused extends Error {
+  readonly refusal: StudioSideRunRefusal;
+
+  constructor(refusal: StudioSideRunRefusal) {
+    super(refusal.detail);
+    this.name = 'SideRunRefused';
+    this.refusal = refusal;
+  }
+}
+
+/** `read`'s answer; a side run's refusal is thrown as `SideRunRefused`. */
+async function sideRunAnswer<T>(read: Promise<T>): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    const refusal = error instanceof ApiRequestError && error.status === 409
+      ? StudioSideRunRefusalSchema.safeParse(error.detail) : undefined;
+    if (refusal?.success) throw new SideRunRefused(refusal.data);
+    throw error;
+  }
+}
+
+/** The side runs of `step`, with the status of each one's latest attempt. */
+export function fetchSideRuns(project: string, step: string, signal?: AbortSignal) {
+  return readContract(`${sideRunsPath(project)}?${new URLSearchParams({ step })}`, 'StudioSideRuns', { signal });
+}
+
+/** Launches a side run: one run of a step with changes, recorded beside the step's runs. */
+export function launchSideRun(project: string, body: StudioSideRunLaunch) {
+  return runAnswer(sideRunAnswer(readContract(sideRunsPath(project), 'StudioSideRunLaunched', undefined,
+    { contract: 'StudioSideRunLaunch', body })));
+}
+
+/** Runs a side run's request again. */
+export function rerunSideRun(project: string, sideRun: string, body: StudioSideRunRerun) {
+  return runAnswer(sideRunAnswer(readContract(`${sideRunsPath(project, sideRun)}/rerun`, 'StudioSideRunLaunched', undefined,
+    { contract: 'StudioSideRunRerun', body })));
+}
+
+/** Makes a side run a copy of the run it was launched from, writing the project. */
+export function promoteSideRun(project: string, sideRun: string, signal?: AbortSignal) {
+  return sideRunAnswer(readContract(`${sideRunsPath(project, sideRun)}/promote`, 'StudioSideRunPromoted', { method: 'POST', signal }));
+}
+
+/** Removes a side run from the list; its result stays under its request. */
+export async function dismissSideRun(project: string, sideRun: string) {
+  const path = sideRunsPath(project, sideRun);
+  await sideRunAnswer(requestResponse(path, { method: 'DELETE' }).catch((error: unknown) => { throw asApiRequestError(error, path); }));
 }
 
 export function fetchExecutionTargets(kinds: readonly TargetOption['run_kinds'][number][], signal?: AbortSignal) {

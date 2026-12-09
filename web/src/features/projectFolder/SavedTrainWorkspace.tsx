@@ -125,6 +125,7 @@ import {
 } from './StudioTrialAuthoring';
 import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
 import { trainGuards } from './TrainGuards';
+import { useSideRuns } from './sideRuns';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
@@ -296,8 +297,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const { data: authoringCatalog, error: catalogError } = useAuthoringCatalog();
   const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
-  /** The upstream Trains a Run waits for the user to confirm, by run ID. */
-  const [trainConfirmation, setTrainConfirmation] = useState<{ trains: readonly string[]; until?: number }>();
+  /** The upstream Trains a Run waits for the user to confirm, by run ID, and what starts them once confirmed. */
+  const [trainConfirmation, setTrainConfirmation] = useState<{ trains: readonly string[]; start(confirmed: readonly string[]): void }>();
   const [rename, setRename] = useState<{ name: string; revision: string }>();
   /** The update a Run Until or Resume Until being asked for stops at, while its dialog is open. */
   const [until, setUntil] = useState<{ command: 'runUntil' | 'resumeUntil'; update: number | null }>();
@@ -386,6 +387,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       ...owner?.kind === 'train' && resumeUntilCommand ? [resumeUntilCommand] : [],
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner?.kind === 'train' && runs.length === 1 ? [exportModel(runs[0])] : [],
+      ...owner?.id === step?.id ? sideRuns.runMenu(runs) : [],
     ];
   };
   /** Export: the Model and weights of a Train run's latest successful result, as a model file. */
@@ -1077,6 +1079,22 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const exactRow = row ?? (runRows.length === 1 && state.selection ? runRows[0] : undefined);
   const exactJob = exactRow?.attempts?.at(-1);
   const resumable = exactJob && jobsById.get(exactJob.job_id);
+  const sideRunStep = step && (step.kind === 'train' || step.kind === 'evaluate') ? step : undefined;
+  const selectedOne = step ? selectedRuns(step, state.selection) : [];
+  const sideRuns = useSideRuns({
+    editor, project: saved.project_id, step: sideRunStep, state, jobs: jobs.data?.jobs ?? [], applies, busy, refusal, perform,
+    shown: windowState.mode !== 'map' && slots.some((slot) => (slot === 'primary' ? primaryView : secondaryView) === 'runs' && !held[slot].step),
+    select: (next) => selection.select(next),
+    hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
+    run: selectedOne.length === 1 ? selectedOne[0] : undefined,
+    confirmTrains: (trains, start) => setTrainConfirmation({ trains, start }),
+    stop, resume: (jobId) => actions.resume(jobId), refresh: actions.refresh,
+    describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
+    openResults: () => {
+      setWindowState((current) => showProjectWindowView(current, 'results'));
+      requestSlotFocus((count) => count + 1);
+    },
+  });
 
   /** Runs a gesture; a refusal lands on the object `refuse` names, and only a service failure reaches the bottom bar. */
   /**
@@ -1137,7 +1155,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function run(confirmed?: readonly string[], until?: number) {
     if (!ready || !shown || !runChecked || !readiness || readiness.block || machineQuote || !machineReady) return;
     if (!confirmed && readiness.confirm.length) {
-      setTrainConfirmation({ trains: readiness.confirm.map(({ run }) => run.id), until });
+      setTrainConfirmation({ trains: readiness.confirm.map(({ run }) => run.id), start: (trains) => run(trains, until) });
       return;
     }
     setTrainConfirmation(undefined);
@@ -1165,7 +1183,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       else {
         // The plan changed between the read and the click: the Service names the Trains to confirm now.
         await refetchPlan();
-        setTrainConfirmation({ trains: result.refusal.run_keys.map(savedRunId), until });
+        setTrainConfirmation({ trains: result.refusal.run_keys.map(savedRunId), start: (trains) => run(trains, until) });
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
@@ -2191,6 +2209,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const resumeUntilCommand = canResume
     ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled })
     : undefined;
+  if (sideRuns.runWithChanges) runCommands.splice(1, 0, sideRuns.runWithChanges);
   if (step?.kind === 'train') {
     if (runUntilCommand) runCommands.splice(1, 0, runUntilCommand);
     if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled }), resumeUntilCommand!);
@@ -2230,7 +2249,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, {
       enabled: !outside,
     }),
-    ...runCommands,
+    ...sideRuns.runCommands ?? runCommands,
+    ...sideRuns.commands,
     windowState.mode !== 'map' && focusView === 'results' && stoppedNewStep ? stoppedNewStep : nextStep,
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.
@@ -2330,7 +2350,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
-            onStart={() => run(trainConfirmation.trains, trainConfirmation.until)} onCancel={() => setTrainConfirmation(undefined)} />}
+            onStart={() => trainConfirmation.start(trainConfirmation.trains)} onCancel={() => setTrainConfirmation(undefined)} />}
+          {sideRuns.dialog}
           {until && <Dialog ariaLabel={studioName(until.command)} manageFocus
             onClose={() => { if (!busy) setUntil(undefined); }} panelClassName="w-[min(18rem,90vw)]">
             <form className="grid gap-2" onSubmit={(event) => {
@@ -2583,13 +2604,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
               omitted={trialsEditor?.rule.kind === 'sample' ? [trialCount] : undefined} />;
             return {
-              header: <StudioRunControls commands={runCommands}
+              header: <StudioRunControls commands={sideRuns.runCommands ?? runCommands}
                 machine={studioRunMachineControl({ catalog: machineCatalog.data, value: requestedMachine,
                   disabled: machineCatalog.isPending || !connected,
                   onChange: (value) => setMachines((current) => ({ ...current, [step.id]: value })) })}
                 pivotCommand={pivot} pivotActive={pivotActive} sending={runSending}
                 combination={sets.combination(step.id)} />,
-              inspector: state.wire ? wireInspector(state.wire) : <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
+              inspector: state.wire ? wireInspector(state.wire) : sideRuns.inspector || <StudioStepInspector plan={plan} step={step} state={state} onReveal={revealRunMention} stepMenu={stepCommands}
                 onChooseStep={(stepId) => selection.select(selectStep(state, stepId))}
                 revealed={fieldReveal?.view === 'runs'
                   ? { name: fieldReveal.name, place: fieldReveal.place, detail: fieldReveal.reason, problem: fieldReveal.problem } : undefined}
@@ -2649,14 +2670,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 region={planUnavailable ?? (step.kind === 'train' || step.runs.length > 0
                   ? { kind: 'result', missing: [] } : { kind: 'empty' })}
                 pending={planPending} pivotActive={Boolean(pivot) && pivotActive} runMenu={runMenu} axisMenu={axisMenu}
-                choosing={choosing} />),
+                choosing={choosing} sideRuns={sideRuns.section} />),
             };
           }
           const resultsFailure = planError('results');
           if (view === 'results' && analyze.results) return { ...analyze.results, padded: true, body: withProblem(analyze.results.body) };
           if (view === 'results') return {
             padded: true,
-            body: <SavedResults shown={shown} current={plans.current} failure={resultsFailure} result={shownResult}
+            body: <SavedResults shown={shown} current={plans.current} failure={resultsFailure} result={sideRuns.result ?? shownResult}
               project={saved.project_id}
               stopped={stoppedSubject && stoppedNewStep && <section aria-labelledby={stoppedCheckpointId}
                 className="flex items-center gap-2">

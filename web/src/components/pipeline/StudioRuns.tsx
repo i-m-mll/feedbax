@@ -44,6 +44,8 @@ interface StudioRunsProps extends RunSelectionProps {
   axisMenu?: AxisMenu;
   /** The runs a rule field chooses, and while they are picked, the toggle a press on a row of their step takes. */
   choosing?: RuleChoice | null;
+  /** The step's Side Runs, under its runs. */
+  sideRuns?: ReactNode;
 }
 
 const noRuns: RunSetsByStep = new Map();
@@ -334,9 +336,9 @@ function namedByStep({ place, problem }: RunMention) {
   return !problem?.document_path && (place === null || place.part === "step" && !place.field);
 }
 
-const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot", "runUntil", "resumeUntil"]);
+const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot", "runUntil", "resumeUntil", "runWithChanges"]);
 
-/** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run, Pivot and the Until commands are low. */
+/** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run, Pivot, Run with Changes and the Until commands are low. */
 export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, sending = false }: {
   commands?: readonly StudioCommand[];
   machine?: BarControl;
@@ -372,16 +374,19 @@ export function StudioRunControls({ commands = [], machine, combination, pivotCo
     })} />;
 }
 
-function RunsContent({ plan, step, state, onSelectionChange, pivotActive, runMenu, axisMenu, choosing }: StudioRunsProps) {
+function RunsContent({ plan, step, state, onSelectionChange, pivotActive, runMenu, axisMenu, choosing, sideRuns }: StudioRunsProps) {
   const lineage = useMemo(() => indexPlanLineage(plan.edges), [plan.edges]);
   const related = useMemo(() => lineage.related(lineageRoots(state)), [lineage, state]);
   const selection = { step, state, onSelectionChange };
-  return <ScrollFade axis="both" className="h-full min-h-0">
-    {pivotActive
-      ? <StudioRunPivot {...selection} rows={step.runs} related={related} runMenu={runMenu} />
-      : <StudioRunTable {...selection} rows={step.runs} related={related} runMenu={runMenu} axisMenu={axisMenu} fillSlot
-        picking={choosing?.step === step.id && choosing.toggle ? { runs: choosing.runs, toggle: choosing.toggle } : undefined} />}
-  </ScrollFade>;
+  return <div className="flex h-full min-h-0 flex-col">
+    <ScrollFade axis="both" className="min-h-0 flex-1">
+      {pivotActive
+        ? <StudioRunPivot {...selection} rows={step.runs} related={related} runMenu={runMenu} />
+        : <StudioRunTable {...selection} rows={step.runs} related={related} runMenu={runMenu} axisMenu={axisMenu} fillSlot
+          picking={choosing?.step === step.id && choosing.toggle ? { runs: choosing.runs, toggle: choosing.toggle } : undefined} />}
+    </ScrollFade>
+    {sideRuns && <ScrollFade axis="y" className="max-h-[40%] shrink-0">{sideRuns}</ScrollFade>}
+  </div>;
 }
 
 export function StudioRuns(props: StudioRunsProps) {
