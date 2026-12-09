@@ -54,7 +54,10 @@ def _ports(inputs, outputs):
     return {"inputs": ports(inputs), "outputs": ports(outputs)}
 
 
-def _model():
+_GRU = _leaf("GRU", hidden_size=180, dtype="float32")
+
+
+def _model(cell=_GRU):
     # Matrices from dabbf70 stab10 graph c062f700. Its initial vector and delta are zero.
     matrices = json.loads(Path(__file__).with_name("fixtures").joinpath("stab10_matrices.json").read_bytes())
     width = len(matrices["A"])
@@ -83,7 +86,7 @@ def _model():
         "interior": {
             "components": {
                 "carry": _leaf("Gain", gain=1.0),
-                "cell": _leaf("GRU", hidden_size=180, dtype="float32"),
+                "cell": cell,
                 "input_join": _leaf("Concatenate", n_inputs=2),
                 "readout": _leaf("Linear", output_size=2, activation="identity", use_bias=True, dtype="float32"),
             },
@@ -193,8 +196,12 @@ def _realize(model, task, objective, bundle, seed):
     return result
 
 
-def test_stab10_trains_and_restores_a_semantic_checkpoint(tmp_path):
-    model, task, objective = _model(), _task(), _objective()
+@pytest.mark.parametrize("cell", [
+    _GRU,
+    _leaf("VanillaRNN", hidden_size=180, use_bias=False, tau=2.0, dtype="float32"),
+], ids=["gru", "leaky"])
+def test_stab10_trains_and_restores_a_semantic_checkpoint(tmp_path, cell):
+    model, task, objective = _model(cell), _task(), _objective()
     bundle = load_application().bundle
 
     def realize(seed):
@@ -203,6 +210,7 @@ def test_stab10_trains_and_restores_a_semantic_checkpoint(tmp_path):
     initial = realize(19)
     runtime, graph = initial.executable.graph, initial.executable.resolved.graph
     assert model_owner_problem(graph, "checkpoint", bundle.components) is None
+    assert model_owner_problem(graph, "evaluate", bundle.components) is None
     assert sum(wire.is_recurrent for wire in graph.wires) == 1
     assert sum(wire.is_recurrent for wire in graph.subgraphs["controller"].wires) == 1
     key = jax.random.key(13)
