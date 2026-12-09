@@ -170,3 +170,47 @@ def _train_driver_revision():
 
 def test_train_driver_transcript_guards_revision():
     assert TRAIN_DRIVER_REVISION == _train_driver_revision()
+
+
+def test_a_train_driven_to_an_end_saves_it_and_resumes_into_the_uninterrupted_run():
+    registry = TrainingMethodRegistry()
+    registry.register_declaration(
+        _transcript_step, callable_declaration(_transcript_step), key="witness.transcript",
+        source=DistributionSource("witness", "example-witness", "1.0"),
+    )
+    method = registry.resolve("witness.transcript")
+    settings = _Settings(reject_step=999)
+
+    def drive(clock, state, *, end=None):
+        schedule = TrainSchedule(clock.completed_updates, 12, clock.segment_start, (8, 12))
+        loop = TrainingLoop(
+            method, settings, execution=None, objective=None, batch_size=1, seed=clock.seed,
+            replica_ids=("0",), start_step=clock.schedule_origin,
+        )
+        states, saved = [], []
+
+        def record(block, result):
+            states.extend(result.metrics["state"].ravel().tolist())
+            counts.add(block.count)
+
+        progress = drive_train(
+            schedule, state,
+            step=lambda state, block: loop.run_block(
+                state, completed=block.completed, count=block.count, limit=block.limit,
+            ),
+            record=record, checkpoint=lambda final: saved.append(final), should_stop=lambda: False, end=end,
+        )
+        return progress, states, saved
+
+    counts = set()
+    initial = initialize_method(method, settings, models=(Graph(),), seed=17, replica_ids=("0",))
+    fresh = train_start_clock(17, source=None, resume=False, continuation=None)
+    whole, uninterrupted, _ = drive(fresh, initial)
+    compiled, counts = counts, set()
+    cut, before, saved = drive(fresh, initial, end=5)
+    assert counts <= compiled, "a run to an end compiles a block the uninterrupted run does not"
+    assert (cut.completed, cut.stopped, saved) == (5, True, [True])
+    resumed = train_start_clock(17, source=fresh.model_copy(update={"completed_updates": 5}), resume=True, continuation=None)
+    rest, after, _ = drive(resumed, cut.state, end=12)
+    assert (rest.completed, rest.stopped) == (12, False)
+    assert before + after == uninterrupted

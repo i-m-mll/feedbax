@@ -141,11 +141,27 @@ export interface OpeningObservation {
   venue?: VenueObservation | null;
 }
 
+export interface GuardValue {
+  metric: string;
+  label: string;
+  value: number | "nan" | "inf" | "-inf";
+}
+
+export interface GuardViolation {
+  holds: string;
+  from?: number | null;
+  through?: number | null;
+  update: number;
+  replicate: number;
+  values: GuardValue[];
+}
+
 export interface JobError {
   code: string;
   message: string;
   phase?: string | null;
   path?: string | null;
+  guard?: GuardViolation | null;
 }
 
 export interface JobOutcome {
@@ -268,6 +284,7 @@ export interface StudioTrainMetricHistory {
 
 export interface StudioJobResumeRequest {
   token: string;
+  until?: number | null;
 }
 
 export interface StudioJobSnapshot {
@@ -446,6 +463,7 @@ export interface StudioSavedTrainAttempt {
   successful_receipt: JobReceipt | null;
   continues: string | null;
   checkpoint_source: StudioTrainCheckpointSource | null;
+  guard?: GuardViolation | null;
 }
 
 export interface StudioSavedTrainChange {
@@ -490,6 +508,7 @@ export interface StudioSavedTrainRunRequest {
   run_keys: StudioSavedTrainKey[];
   target?: string;
   continues?: string | null;
+  until?: number | null;
   token: string;
   start_trains?: StudioSavedTrainKey[];
 }
@@ -499,6 +518,7 @@ export interface StudioSavedMachineQuoteRequest {
   run_keys: StudioSavedTrainKey[];
   target?: string;
   continues?: string | null;
+  until?: number | null;
 }
 
 export interface StudioRunRefusal {
@@ -3894,6 +3914,12 @@ export type GroupPresentation = {
   "groups"?: Array<GroupPresentation>;
 };
 
+export type Guard = {
+  "holds": string;
+  "from"?: number | null;
+  "through"?: number | null;
+};
+
 export type ImportedModelProvenance = {
   "kind": "imported";
   "model_revision": string;
@@ -4982,6 +5008,7 @@ export type Step = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StepBase = {
@@ -5471,6 +5498,7 @@ export type StudioAnalyzeStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioAnalyzeTableColumnValues = {
@@ -5752,6 +5780,7 @@ export type StudioEvaluateStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioEvaluationCheckpointAttempt = {
@@ -6488,6 +6517,7 @@ export type StudioReportStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioReportValues = {
@@ -6745,6 +6775,7 @@ export type StudioSynthesizeStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioTaskCatalog = {
@@ -6828,6 +6859,7 @@ export type StudioTrainStep = {
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
   "group"?: Array<string>;
+  "guards"?: Array<Guard>;
 };
 
 export type StudioTrainingPlace = {
@@ -8116,6 +8148,29 @@ export const OpeningObservationSchema: z.ZodType<OpeningObservation> = z.lazy(()
     .strict()
 ) as unknown as z.ZodType<OpeningObservation>;
 
+export const GuardValueSchema: z.ZodType<GuardValue> = z.lazy(() =>
+  z
+    .object({
+      "metric": z.string(),
+      "label": z.string(),
+      "value": z.union([z.number().finite(), z.union([z.literal("nan"), z.literal("inf"), z.literal("-inf")])]),
+    })
+    .strict()
+) as unknown as z.ZodType<GuardValue>;
+
+export const GuardViolationSchema: z.ZodType<GuardViolation> = z.lazy(() =>
+  z
+    .object({
+      "holds": z.string(),
+      "from": z.number().int().safe().nullable().optional(),
+      "through": z.number().int().safe().nullable().optional(),
+      "update": z.number().int().safe().gte(1),
+      "replicate": z.number().int().safe().gte(0),
+      "values": z.array(GuardValueSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<GuardViolation>;
+
 export const JobErrorSchema: z.ZodType<JobError> = z.lazy(() =>
   z
     .object({
@@ -8123,6 +8178,7 @@ export const JobErrorSchema: z.ZodType<JobError> = z.lazy(() =>
       "message": z.string(),
       "phase": z.string().nullable().optional(),
       "path": z.string().nullable().optional(),
+      "guard": GuardViolationSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<JobError>;
@@ -8319,6 +8375,7 @@ export const StudioJobResumeRequestSchema: z.ZodType<StudioJobResumeRequest> = z
   z
     .object({
       "token": z.string().min(1).max(128),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioJobResumeRequest>;
@@ -8585,6 +8642,7 @@ export const StudioSavedTrainAttemptSchema: z.ZodType<StudioSavedTrainAttempt> =
       "successful_receipt": JobReceiptSchema.nullable(),
       "continues": z.string().nullable(),
       "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
+      "guard": GuardViolationSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainAttempt>;
@@ -8649,6 +8707,7 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
       "continues": z.string().nullable().optional(),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
       "token": z.string().min(1).max(128),
       "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
     })
@@ -8662,6 +8721,7 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
       "run_keys": z.array(StudioSavedTrainKeySchema).min(1),
       "target": z.string().min(1).regex(new RegExp("^\\S+$")).optional(),
       "continues": z.string().nullable().optional(),
+      "until": z.number().int().safe().gte(1).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedMachineQuoteRequest>;
@@ -14359,6 +14419,14 @@ export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<GroupPresentation>;
 
+export const GuardSchema: z.ZodType<Guard> = z.lazy(() =>
+  z.object({
+    "holds": z.string().min(1),
+    "from": z.union([z.number().int().safe().min(1), z.null()]).optional(),
+    "through": z.union([z.number().int().safe().min(1), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<Guard>;
+
 export const ImportedModelProvenanceSchema: z.ZodType<ImportedModelProvenance> = z.lazy(() =>
   z.object({
     "kind": z.literal("imported"),
@@ -15824,6 +15892,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict().superRefine((value, ctx) => { if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 ) as unknown as z.ZodType<Step>;
 
@@ -16503,6 +16572,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
@@ -16878,6 +16948,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluateStep>;
 
@@ -17818,6 +17889,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioReportStep>;
 
@@ -18149,6 +18221,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSynthesizeStep>;
 
@@ -18252,6 +18325,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
+    "guards": z.array(GuardSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrainStep>;
 
@@ -19043,6 +19117,8 @@ export const contractSchemas = {
   ExecutionTargets: ExecutionTargetsSchema,
   VenueObservation: VenueObservationSchema,
   OpeningObservation: OpeningObservationSchema,
+  GuardValue: GuardValueSchema,
+  GuardViolation: GuardViolationSchema,
   JobError: JobErrorSchema,
   JobOutcome: JobOutcomeSchema,
   JobProgress: JobProgressSchema,
@@ -19312,6 +19388,8 @@ export interface ContractTypeMap {
   ExecutionTargets: ExecutionTargets;
   VenueObservation: VenueObservation;
   OpeningObservation: OpeningObservation;
+  GuardValue: GuardValue;
+  GuardViolation: GuardViolation;
   JobError: JobError;
   JobOutcome: JobOutcome;
   JobProgress: JobProgress;

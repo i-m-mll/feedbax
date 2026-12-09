@@ -1,5 +1,5 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
-import { type Page } from '@playwright/test';
+import { type Locator, type Page } from '@playwright/test';
 import { authorLearningRateSweep, captureStudioWindow, chooseSweepValue, chooseTrainSuccessor, fixture, mapStep, openResultsSlot, runName, shownRunLabel, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { mapName } from './fixtures/members';
 import { scanStudio } from './fixtures/studioAccessibility';
@@ -612,4 +612,53 @@ test('Mounted field sweep continues exactly two Train rows with state', { tag: '
     project: id, revision: snapshot.revision, selection: selected, rows: successorRows, evidence,
     excluded: unselected.key, explicit: storedStep(snapshot, rowChild)?.inputs,
   }));
+});
+
+// Catches: a Run Until or Resume Until that does not stop at the update asked for, a Resume that loses the step's guards,
+// and a guard failure whose reason the row does not state.
+test('Run Until and Resume Until stop a guarded Train, and its guard fails the last Resume', { tag: '@jobs' }, async ({ page, request }) => {
+  const { snapshot } = await seedManagedProject(request, await fixture('guarded-files', '15', 'train_loss < 0', '15'));
+  const projectPath = `/api/projects/${snapshot.project_id}`;
+  const table = page.getByRole('table', { name: 'Runs' });
+  async function attempt() {
+    return (await trainPlan(request, projectPath, snapshot.revision)).rows.find(({ key }) => key.step === 'train')!.attempts!.at(-1)!;
+  }
+  async function until(id: 'runUntil' | 'resumeUntil', label: string, update: number) {
+    await palette(page, id, label);
+    const dialog = page.getByRole('dialog', { name: label });
+    await dialog.getByRole('textbox', { name: 'Update' }).fill(String(update));
+    await dialog.getByRole('button', { name: label }).click();
+    await expect(dialog).toBeHidden();
+  }
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'train').click();
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  async function guards(command: Locator) {
+    const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' &&
+      new URL(response.url()).pathname === projectPath);
+    await command.click();
+    const response = await saved;
+    expect(response.ok(), await response.text()).toBe(true);
+    return storedStep(await response.json() as StudioProjectSnapshot, 'train')?.guards;
+  }
+  expect(await guards(inspector.locator('[data-command-id="addGuard"]'))).toEqual([
+    { holds: 'train_loss < 0', from: 15 }, { holds: 'finite(train_loss)' },
+  ]);
+  expect(await guards(inspector.locator('[data-command-id="removeGuard"]').last())).toEqual([{ holds: 'train_loss < 0', from: 15 }]);
+  await table.getByRole('button').first().click();
+  await until('runUntil', 'Run Until Update', 5);
+  await expect(table.getByText('Stopped', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  expect(await attempt()).toMatchObject({ status: 'stopped', progress: { completed: 5 } });
+
+  await until('resumeUntil', 'Resume Until Update', 10);
+  await expect.poll(async () => (await attempt()).progress?.completed, { timeout: jobTimeout }).toBe(10);
+  await expect(table.getByText('Stopped', { exact: true })).toBeVisible({ timeout: jobTimeout });
+
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  const failed = table.getByRole('row').filter({ hasText: 'Failed' });
+  await expect(failed).toBeVisible({ timeout: jobTimeout });
+  const { guard } = await attempt();
+  expect(guard).toMatchObject({ update: 15, holds: 'train_loss < 0' });
+  await expect(failed).toContainText('at update 15; guard train_loss < 0');
 });

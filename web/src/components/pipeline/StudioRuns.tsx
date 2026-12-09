@@ -336,9 +336,9 @@ function namedByStep({ place, problem }: RunMention) {
   return !problem?.document_path && (place === null || place.part === "step" && !place.field);
 }
 
-const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot"]);
+const lowRunCommands = new Set<StudioCommandId>(["openRun", "pivot", "runUntil", "resumeUntil"]);
 
-/** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run and Pivot are low. */
+/** The Runs header: Run and Stop are pinned, the Machine picker is normal, Open Run, Pivot and the Until commands are low. */
 export function StudioRunControls({ commands = [], machine, combination, pivotCommand, pivotActive, sending = false }: {
   commands?: readonly StudioCommand[];
   machine?: BarControl;

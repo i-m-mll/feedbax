@@ -53,6 +53,7 @@ from tests.support.store_transport import loopback_store
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_document_train_pair import authored_documents, document_project
 from tests.test_exact_operation_checkpoint import probe  # noqa: F401 -- pytest fixture
+from tests.support.host import no_guards
 
 host = host_fixture
 
@@ -178,7 +179,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_collected_train(host, tmp_path, m
         np.testing.assert_allclose(held_total, control_total, rtol=1e-6)
         assert settled_state(service, project, local, by_step["held"]) == "current"
 
-        resumed = local_jobs.resume(train.job_id, token("local-resume"))
+        resumed = local_jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
         terminal(host, resumed.job_id, "succeeded")
         assert settled_state(service, project, local, by_step["held"]) == "current"
 
@@ -266,7 +267,7 @@ def test_analyze_reads_a_held_checkpoint_of_a_collected_train(probe, tmp_path):
             return history.result.validity.state
 
         assert held_state() == "current"
-        resumed = probe.jobs.resume(train.job_id, token("local-resume"))
+        resumed = probe.jobs.resume(train.job_id, token("local-resume"), guards=no_guards)
         terminal(probe.host, resumed.job_id, "succeeded")
         assert held_state() == "current"
 
@@ -416,7 +417,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
         (lost,) = wait_until(lambda: observe() or host.jobs(job_id=cut.job_id))
         assert lost["state"] == "interrupted"
         assert validity("lost") == "current"
-        resumed = remote.resume(local_jobs, cut.job_id, "local-resume")
+        resumed = remote.resume(local_jobs, cut.job_id, "local-resume", guards=no_guards)
         assert local_terminal(resumed.job_id)["state"] == "succeeded"
         assert validity("lost") == "current"
 

@@ -276,7 +276,7 @@ class TrainingRunManifest(BaseManifest):
     completed_batches: Optional[int] = Field(default=None, ge=0)
     stopped: bool = False
     stop_reason: Optional[str] = None
-    failure_kind: Literal["nan_guard"] | None = None
+    failure_kind: Literal["nan_guard", "guard"] | None = None
     intent_hash: Optional[str] = None
     execution_hash: Optional[str] = None
     resolved_semantics_root_hash: Optional[str] = None

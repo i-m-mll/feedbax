@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
+from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
@@ -1040,3 +1041,23 @@ def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path,
     blocks = updates // 16
     assert reports[-1]["completed"] == updates and len(reports) < blocks
     assert len(reports) <= (phases["finalizing"] - phases["running"]) / INTERVAL + 2
+
+
+def test_a_steps_guards_add_one_check_per_compile_and_no_document_work(first_compile):
+    """Caught: guards that compile a row's documents again, or are checked again per row of the step."""
+    from feedbax.training.methods import RegisteredTrainingMethod
+
+    def guarded(rows):
+        project = shared_rows(rows)
+        train = project.steps["train"].model_copy(update={"guards": (Guard(holds="train_loss < 50", through=1),)})
+        return project.model_copy(update={"steps": {**project.steps, "train": train}})
+
+    checks = Derivation(RegisteredTrainingMethod.guard_problems)
+    plain, few, many = (
+        _compile_cold(project, first_compile, *_SHARED_DOCUMENT_WORK, checks)
+        for project in (shared_rows(3), guarded(1), guarded(3))
+    )
+    assert {name: count.calls for name, count in plain.derivations.items() if name in _SHARED_DOCUMENT_WORK} == {
+        name: count.calls for name, count in many.derivations.items() if name in _SHARED_DOCUMENT_WORK
+    }
+    assert few["RegisteredTrainingMethod.guard_problems"].calls == many["RegisteredTrainingMethod.guard_problems"].calls == 1

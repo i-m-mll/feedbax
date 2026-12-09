@@ -75,7 +75,7 @@ from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.plan_step_events import PlanStepEvent
-from feedbax.web.services.project_plan import admit_run_selection
+from feedbax.web.services.project_plan import admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 
 
@@ -211,6 +211,7 @@ def run_saved_train(
         return admit_run_selection(
             reviewed, [RunKey(key.variant, key.step, key.row) for key in body.run_keys], folders, _jobs(request),
             token=body.token, start_trains={RunKey(key.variant, key.step, key.row) for key in body.start_trains},
+            until=body.until,
         )
 
     try:
@@ -456,9 +457,10 @@ def stop_jobs(body: StudioJobStopRequest, request: Request) -> list[StudioJobSto
 def resume_job(job_id: str, body: StudioJobResumeRequest, request: Request) -> StudioActivityJob:
     try:
         remote = request.app.state.remote_runs
+        guards = saved_step_guards(request.app.state.project_folders)
         resumed = (
-            remote.resume(_jobs(request), job_id, body.token) if remote is not None
-            else _jobs(request).resume(job_id, body.token)
+            remote.resume(_jobs(request), job_id, body.token, until=body.until, guards=guards) if remote is not None
+            else _jobs(request).resume(job_id, body.token, until=body.until, guards=guards)
         )
     except JobNotFound as exc:
         raise HTTPException(404, detail="Unknown job") from exc

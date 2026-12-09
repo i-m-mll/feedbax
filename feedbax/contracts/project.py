@@ -21,6 +21,7 @@ from feedbax.contracts.project_inputs import (
 )
 from feedbax.contracts.project_sweep import PatchPath, Sweep, TrialSetField, merge_named
 from feedbax.contracts.run_matrix import MatrixCompositionDelta
+from feedbax.contracts.train_guard import Guard
 
 type Payload = dict[str, JsonValue]
 type DifferencePointer = Annotated[Pointer, StringConstraints(min_length=1)]
@@ -483,6 +484,8 @@ class Step(StrictModel):
     group: list[NonemptyText] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The path of the group the step is shown in, outermost first; empty for none. It enters no request, run key or
     reference."""
+    guards: tuple[Guard, ...] = Field(default=(), exclude_if=lambda value: not value)
+    """A Train's conditions on its metrics, checked as it runs. They enter no request and are not inherited."""
 
     @field_validator("group", mode="before")
     @classmethod
@@ -498,6 +501,8 @@ class Step(StrictModel):
 
     @model_validator(mode="after")
     def _no_model_difference(self) -> Step:
+        if self.guards and self.kind != "train":
+            raise ValueError("Only a Train step has guards")
         if isinstance(self.base, InlineBase) and isinstance(self.base.inline, dict) and MODEL_ATTACHMENTS in self.base.inline:
             raise ValueError(f"A step holds no {MODEL_ATTACHMENTS}; a Model change is a document based on the Model")
         if any(

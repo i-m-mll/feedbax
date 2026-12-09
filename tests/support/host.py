@@ -48,6 +48,11 @@ from feedbax.home import HOME_VARIABLE
 from feedbax.host.io import OWNER_ENV
 from tests.support.hang import HANG_SECONDS
 
+
+def no_guards(_project: str, _step: str) -> tuple:
+    """A Resume's step guards when its step has none."""
+    return ()
+
 if TYPE_CHECKING:
     from tests.support.inline_host import InlineHost
 

@@ -24,6 +24,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, LastMember, ProductRef, is_synthesized_model_product
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, TrialDocuments
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+from feedbax.contracts.train_guard import NO_ATTEMPT_POLICY, TrainAttempt
 from feedbax.contracts.train_settings import normalize_train_method
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.project_subject import read_imported_model
@@ -113,6 +114,8 @@ class ResolvedTrainBinding(_TrainBinding):
     manifest_root: Path
     resume: PublishedTrainingCheckpoint | None = None
     checkpoint_input: PinnedTrainCheckpoint | None = None
+    attempt: TrainAttempt = Field(default=NO_ATTEMPT_POLICY, exclude_if=lambda value: value == NO_ATTEMPT_POLICY)
+    """How this attempt runs; it is no part of the request, so no comparison of bound inputs reads it."""
 
     @model_validator(mode="after")
     def _one_resume_authority(self) -> ResolvedTrainBinding:

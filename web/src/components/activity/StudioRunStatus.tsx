@@ -7,6 +7,7 @@ import {
   studioLastSeen,
   studioName,
   studioFormat,
+  studioGuardReason,
   studioReason,
   studioRunPhase,
   studioRunStatus,
@@ -37,7 +38,8 @@ export function StudioRunStatus({ status, seen, ...props }: {
 }
 
 export function StudioRunReason({ job }: { job: StudioActivityJob }) {
-  const reason = job.reason ?? (job.status === 'starting' ? studioRunPhase(job.phase) : null);
+  const guard = job.outcome?.error?.guard;
+  const reason = guard ? studioGuardReason(guard) : job.reason ?? (job.status === 'starting' ? studioRunPhase(job.phase) : null);
   return (
     <>
       {reason && <p className="text-xs text-shell-muted">{studioReason('observed', reason)}</p>}

@@ -18,7 +18,7 @@ const groups = {
     'clearFocus', 'collapseAll', 'lock', 'fitView', 'zoomIn', 'zoomOut', 'activity', 'problems', 'retry',
     'themeSystem', 'themeLight', 'themeDark',
   ],
-  Run: ['run', 'stop', 'resume', 'forceStop', 'openRun'],
+  Run: ['run', 'runUntil', 'stop', 'resume', 'resumeUntil', 'forceStop', 'openRun'],
   Plan: ['newStep', 'newSweep', 'useSet', 'pivot'],
 } as const satisfies Record<string, readonly StudioCommandId[]>;
 const sections = Object.entries(groups) as [keyof typeof groups, readonly StudioCommandId[]][];

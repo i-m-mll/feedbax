@@ -60,6 +60,8 @@ class Delegation(SessionModel):
     environment: str | None = None
     upstream: tuple[RequestId, ...] = Field(default=(), exclude_if=lambda value: not value)
     """The requests whose results the delegated runs read and do not themselves make."""
+    until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    """The update each delegated Train attempt stops at; none runs it to the end."""
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
     """For a Resume: the attempt the one delegated Train continues, last, after the attempts it continues in turn.
 
@@ -172,7 +174,7 @@ def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegatio
 
 def freeze_saved_delegation(
     folders: ProjectFolder, reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, environment: Path | None,
-    continues: Sequence[dict[str, JsonValue]] = (),
+    continues: Sequence[dict[str, JsonValue]] = (), until: int | None = None,
 ) -> Delegation:
     """The approved runs of a reviewed Plan with the authored files they were reviewed at.
 
@@ -187,7 +189,7 @@ def freeze_saved_delegation(
         raise SessionError("Machine approval requires distinct runnable saved Train and Evaluate rows.")
     delegated = _saved_delegation(reviewed, run_keys, destination=True, continues=continues)
     return _freeze_delegation(folders, delegated.model_copy(update={
-        "environment": str(environment) if environment is not None else None,
+        "environment": str(environment) if environment is not None else None, "until": until,
     }))
 
 
@@ -531,12 +533,18 @@ def admit_saved_delegation(
     ):
         raise SessionError("The venue's saved Plan differs from the delegated Plan.")
     if (resumed := request.resumed) is None:
-        return jobs.admit_plan(folders, reviewed, run_keys=request.run_keys, token=token, placement=placement)
+        return jobs.admit_plan(
+            folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
+        )
     for attempt in request.continues:
         jobs.mirror_session_attempt(
             attempt, project=reviewed.project_id, store=reviewed.store_path, project_root=reviewed.project_root,
         )
-    return jobs.resume_submission(resumed, token, placement=placement)
+    guards = {step: planned.guards for (_, step), planned in reviewed.plan.steps.items()}
+    return jobs.resume_submission(
+        resumed, token, placement=placement, until=request.until,
+        guards=lambda _project, step: guards.get(step, ()),
+    )
 
 
 class CollectedAttempt(NamedTuple):

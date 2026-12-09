@@ -1,0 +1,197 @@
+"""A Train's guards and its Run Until: how an attempt runs, never what it computes."""
+
+import json
+
+import numpy as np
+import pytest
+
+from feedbax.application.composition import load_application
+from feedbax.contracts.studio_project import StudioProjectCreateFiles
+from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
+from feedbax.contracts.train_guard import Guard
+from feedbax.jobs import JobConflict, JobService
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.method_checkpoint import read_method_checkpoint_manifest
+from feedbax.persistence.train_metrics import metric_segments, read_metric_prefix, train_metrics_ref
+from feedbax.planner.project_plan import RunKey
+from feedbax.web.services.project_folder import ProjectFolderService
+from feedbax.web.services.project_plan import saved_step_guards
+from tests.support.host import job_row, token, wait_until
+from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload
+
+_UPDATES = 12
+_TRAIN = RunKey("default", "train", "default")
+_EVALUATE = RunKey("default", "evaluate", "default")
+
+
+@pytest.fixture
+def host(inline_host):
+    return inline_host
+
+
+def _folders(tmp_path, name):
+    registries = load_application().bundle
+    return ProjectFolderService(
+        tmp_path / name, components=registries.components, functions=registries.expression_functions,
+        python_tasks=registries.python_tasks, training_methods=registries.training_methods,
+    )
+
+
+def _saved(folders, guards=(), *, name="guarded", evaluate=False):
+    snapshot = folders.new(name).snapshot
+    step = {"label": "Train", "kind": "train", "base": {"inline": managed_stored_train_payload(batches=_UPDATES)}}
+    if guards:
+        step["guards"] = list(guards)
+    files = [{"kind": "step", "id": "train", "step": step}]
+    if evaluate:
+        files.append({"kind": "step", "id": "evaluate", "step": managed_evaluation_step("train")})
+    snapshot = folders.create_files(snapshot.project_id, StudioProjectCreateFiles.model_validate({
+        "revision": snapshot.revision, "files": files,
+    })).snapshot
+    return folders.read_plan(snapshot.project_id, revision=snapshot.revision)
+
+
+def _finished(host, job_id):
+    return wait_until(lambda: (row if (row := job_row(host, job_id)) and row["outcome"] is not None else None))
+
+
+def _state(row):
+    checkpoint = PublishedTrainingCheckpoint.model_validate(row["checkpoint"])
+    return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer).state_sha256
+
+
+def _losses(store_root, job_id):
+    store = ImmutableArtifactBlobProvider(store_root)
+    success = SuccessView(store).read_attempt(job_id)
+    history = read_metric_prefix(store, train_metrics_ref(success.receipt), completed=_UPDATES, origin=0)
+    losses = np.concatenate([arrays[("train_loss",)] for arrays in metric_segments(store, history)])
+    return success, losses
+
+
+def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_path, monkeypatch):
+    """Run until 6 under a guard on the last update; the guard is not checked there, fails the Resume at the last
+    update with a checkpoint, and a Resume once it is removed completes the one request as an uninterrupted run does."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    registries = load_application().bundle
+    jobs = JobService(host, registries)
+    folders = _folders(tmp_path, "guarded")
+    guard = {"holds": "train_loss < 0", "from": _UPDATES}
+    reviewed = _saved(folders, [guard], evaluate=True)
+    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
+    guards = saved_step_guards(folders)
+    request_id = reviewed.plan.row(_TRAIN).request_id
+
+    refused = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("too-early"), until=3)
+    assert refused.items[0].disposition == "rejected" and "/until" in refused.items[0].reason
+
+    (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=6).items
+    stopped = _finished(host, first.job_id)
+    assert stopped["state"] == "stopped", stopped["outcome"]
+    assert stopped["checkpoint"]["completed_updates"] == 6
+
+    with pytest.raises(JobConflict, match="already at update 6"):
+        jobs.resume(first.job_id, token("behind"), guards=guards, until=6)
+    second = jobs.resume(first.job_id, token("resume-guarded"), guards=guards)
+    failed = _finished(host, second.job_id)
+    assert failed["state"] == "failed"
+    error = failed["outcome"]["error"]
+    assert error["code"] == "guard_violated" and error["phase"] == "running"
+    violation = error["guard"]
+    assert violation["update"] == _UPDATES and violation["holds"] == guard["holds"] and violation["from"] == _UPDATES
+    assert failed["checkpoint"]["completed_updates"] == _UPDATES
+
+    step = reviewed.project_root / "steps" / "train.json"
+    saved = json.loads(step.read_text())
+    del saved["guards"]
+    step.write_text(json.dumps(saved))
+    third = jobs.resume(second.job_id, token("resume-unguarded"), guards=guards)
+    done = _finished(host, third.job_id)
+    assert done["state"] == "succeeded", done["outcome"]
+    assert done["request"] == request_id
+    _, losses = _losses(reviewed.store_path, third.job_id)
+    (value,) = violation["values"]
+    assert value["metric"] == "train_loss" and value["value"] == pytest.approx(float(losses[-1]), rel=1e-6)
+
+    current = folders.read_plan(reviewed.project_id, revision=None)
+    (evaluate,) = jobs.admit_plan(folders, current, run_keys=(_EVALUATE,), token=token("evaluate")).items
+    assert evaluate.disposition == "admitted", evaluate.reason
+    assert _finished(host, evaluate.job_id)["state"] == "succeeded"
+
+    control_folders = _folders(tmp_path, "control")
+    control = _saved(control_folders)
+    assert control.plan.row(_TRAIN).request_id == request_id
+    (whole,) = jobs.admit_plan(control_folders, control, run_keys=(_TRAIN,), token=token("whole")).items
+    assert _finished(host, whole.job_id)["state"] == "succeeded"
+    _, control_losses = _losses(control.store_path, whole.job_id)
+    np.testing.assert_array_equal(losses, control_losses)
+    assert _state(done) == _state(_finished(host, whole.job_id))
+
+
+def test_guards_enter_no_request_and_a_bad_guard_is_a_problem_on_the_step(host, tmp_path):
+    folders = _folders(tmp_path, "projects")
+    plain = _saved(folders, name="plain")
+    guarded = _saved(folders, name="guarded", guards=[{"holds": "train_loss < 50", "through": 4}, {"holds": "finite(train_loss)"}])
+    assert not guarded.plan.diagnostics, guarded.plan.diagnostics
+    assert guarded.plan.row(_TRAIN).request_id == plain.plan.row(_TRAIN).request_id
+
+    broken = _saved(folders, name="broken", guards=[
+        {"holds": "bank_share > 0"}, {"holds": "train_loss + 1"}, {"holds": "train_loss < 1", "through": _UPDATES + 1},
+        {"holds": "train_loss < 1", "from": 9, "through": 8},
+    ])
+    problems = {(problem.step, problem.path) for problem in broken.plan.diagnostics}
+    assert problems == {
+        ("train", "guards.0.holds"), ("train", "guards.1.holds"), ("train", "guards.2.through"), ("train", "guards.3"),
+    }
+    jobs = JobService(host, load_application().bundle)
+    (item,) = jobs.admit_plan(folders, broken, run_keys=(_TRAIN,), token="refused").items
+    assert item.disposition == "rejected" and item.reason.startswith("cannot_run guards.0.holds")
+
+
+def test_a_guard_holds_at_every_update_of_its_range_for_every_replicate():
+    from feedbax.contracts.train_guard import GuardCheck
+
+    labels = ((("train_loss",), "Loss"), (("term", "effort"), "Term · Effort"))
+    check = GuardCheck.of(
+        (Guard(holds="train_loss < 2", from_=3, through=5), Guard(holds="finite(term.effort)")),
+        labels, target=10,
+    )
+    loss = np.array([[9.0, 9.0], [9.0, 1.0], [1.0, 1.0], [1.0, 2.5], [1.0, 1.0], [9.0, 9.0]])
+    effort = np.ones((6, 2))
+    arrays = {("train_loss",): loss, ("term", "effort"): effort}
+    violation = check.first_violation(0, 6, arrays, replicates=2)
+    assert (violation.update, violation.replicate, violation.values[0].value) == (4, 1, 2.5)
+    assert check.first_violation(4, 5, {path: array[4:5] for path, array in arrays.items()}, replicates=2) is None
+    effort[1, 0] = np.nan
+    violation = check.first_violation(0, 6, arrays, replicates=2)
+    assert (violation.update, violation.holds, violation.values[0].value) == (2, "finite(term.effort)", "nan")
+
+
+def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(host, tmp_path):
+    from tests.support.inline_host import deliveries_held
+
+    jobs = JobService(host, load_application().bundle)
+    folders = _folders(tmp_path, "live")
+    reviewed = _saved(folders, name="live")
+    with deliveries_held():
+        (live,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("first"), until=6).items
+        step = reviewed.project_root / "steps" / "train.json"
+        step.write_text(json.dumps(json.loads(step.read_text()) | {"guards": [{"holds": "finite(train_loss)"}]}))
+        guarded = folders.read_plan(reviewed.project_id, revision=None)
+        assert guarded.plan.steps["default", "train"].guards
+        (again,) = jobs.admit_plan(folders, guarded, run_keys=(_TRAIN,), token=token("second")).items
+        assert (again.disposition, again.job_id) == ("attached", live.job_id)
+        host.stop([live.job_id], "checkpoint")
+
+
+@pytest.mark.real_process("The worker process must really stop at the update and leave a readable checkpoint.")
+def test_a_real_worker_runs_until_an_update_and_leaves_its_checkpoint(private_host, tmp_path, monkeypatch):
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    jobs = JobService(private_host, load_application().bundle)
+    folders = _folders(tmp_path, "real")
+    reviewed = _saved(folders, name="real")
+    (item,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("real"), until=5).items
+    stopped = _finished(private_host, item.job_id)
+    assert stopped["state"] == "stopped", stopped["outcome"]
+    assert stopped["checkpoint"]["completed_updates"] == 5
+    assert _state(stopped)

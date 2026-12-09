@@ -83,6 +83,8 @@ from feedbax.contracts.request_refs import (
     is_synthesized_model_product,
 )
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
+from feedbax.contracts.train_guard import NO_ATTEMPT_POLICY, Guard, GuardViolation, TrainAttempt
+from feedbax.training.train_driver import TRAIN_PREFIX_UPDATES
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
@@ -121,6 +123,8 @@ if TYPE_CHECKING:
 
 
 type AutomaticRun = Literal["all", "no_train", "off"]
+type StepGuards = Callable[[str, str], Sequence[Guard]]
+"""The guards of a project's step as saved now, by project and step; none for a step that is gone."""
 
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
@@ -278,6 +282,8 @@ class PlanJobAttempt:
     model_origin: ModelOrigin | None = None
     replicates: int | None = None
     target: AttemptTarget = LOCAL_TARGET
+    guard: GuardViolation | None = None
+    """The guard a failed Train attempt did not meet."""
 
 
 @dataclass(frozen=True)
@@ -504,6 +510,7 @@ class PlanJobReader:
                 model_origin=result.model_origin if result is not None else None,
                 replicates=account.replicates if account is not None else None,
                 target=attempt_target(job["data"].get("target")),
+                guard=_guard_violation(job),
             )
             attempts.setdefault(request_id, []).append(attempt)
             for address in known:
@@ -664,8 +671,9 @@ class JobService(PlanJobReader):
         placement: AttemptTarget = LOCAL_TARGET,
         automatic: bool = False,
         expanded: PlanRunAdmission | None = None,
+        until: int | None = None,
     ) -> StudioJobSubmission:
-        """Admit selected rows from a server-issued saved Plan."""
+        """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``."""
         selected = {
             plan_run_key(key.variant, key.step, key.row): key
             for key in run_keys
@@ -692,6 +700,8 @@ class JobService(PlanJobReader):
         )
         if reuse_completed:
             command["reuse_completed"] = True
+        if until is not None:
+            command["until"] = until
         if automatic:
             command["automatic"] = True
         if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed_trains):
@@ -836,6 +846,10 @@ class JobService(PlanJobReader):
                 except (ValueError, KeyError) as error:
                     items[name] = _rejected(name, diagnostic_detail(error))
                     continue
+                attempt = self._train_attempt(spec, current.plan.steps[key.variant, key.step].guards, until)
+                if isinstance(attempt, str):
+                    items[name] = _rejected(name, attempt)
+                    continue
                 catalog = checkpoint_catalog
                 requested = current_catalogs.get(run.request_id)
                 if requested != reviewed_catalogs.get(old.request_id):
@@ -875,7 +889,7 @@ class JobService(PlanJobReader):
                 runs[name] = data | {"request_id": run.request_id}
                 items[name] = self._training_item(
                     project, run.request_id, spec, data, current.store_path,
-                    canonical_request=binding, checkpoint_catalog=catalog,
+                    canonical_request=binding, checkpoint_catalog=catalog, attempt=attempt,
                 )
             order = list(heavy_selection)
             if checkpoints:
@@ -1352,6 +1366,7 @@ class JobService(PlanJobReader):
         *,
         canonical_request: CanonicalTrainRequestBinding,
         checkpoint_catalog: tuple[int, ...] = (),
+        attempt: TrainAttempt = NO_ATTEMPT_POLICY,
     ) -> AdmissionItem:
         payload = BoundStudioTrainingJobInput(
             spec=spec,
@@ -1360,6 +1375,7 @@ class JobService(PlanJobReader):
             manifest_root=root,
             canonical_request=canonical_request,
             checkpoint_catalog=checkpoint_catalog,
+            attempt=attempt,
         ).model_dump(mode="json", exclude_none=True)
         launch = replace(self._training_worker, payload=payload)
         return AdmissionItem(
@@ -1372,6 +1388,34 @@ class JobService(PlanJobReader):
                 data=data | {"manifest_root": str(root), "runtime": launch.argv[0]},
             ),
         )
+
+    def _train_attempt(
+        self, spec: DocumentTrainingRequestSpec, guards: Sequence[Guard], until: int | None, *, start: int | None = None,
+    ) -> TrainAttempt | str:
+        """How an attempt of ``spec`` from update ``start`` (by default its first) runs: to ``until`` under ``guards``;
+        or why it cannot."""
+        method = self.registries.training_methods.resolve(spec.method)
+        target = spec.target_total
+        if problems := method.guard_problems(guards, spec.trial_documents.objective, target=target):
+            path, reason = problems[0]
+            return f"cannot_run {path}: {reason}"
+        start = spec.origin if start is None else start
+        if until is not None and until >= target:
+            until = None
+        if until is None:
+            return TrainAttempt(guards=tuple(guards))
+        # Each segment of a Train keeps a five-update witness of its start; a shorter one leaves its result
+        # unrecheckable, so neither the segment before ``until`` nor the one after it may be shorter.
+        earliest, latest = start + TRAIN_PREFIX_UPDATES, target - TRAIN_PREFIX_UPDATES
+        if until <= start:
+            return f"cannot_run /until: already at update {start}."
+        if earliest > latest:
+            return f"cannot_run /until: run to the end, update {target}."
+        if until < earliest:
+            return f"cannot_run /until: run to update {earliest} or later."
+        if until > latest:
+            return f"cannot_run /until: run to update {latest} or earlier, or to the end."
+        return TrainAttempt(until=until, guards=tuple(guards))
 
     def choose_automatic_runs(
         self, plan: SettledProjectPlan, attempts: PlanJobAttempts, reads: StoreReads,
@@ -1944,17 +1988,25 @@ class JobService(PlanJobReader):
         )
         return self._activity_rows(self.host.jobs(job_id=attempt_id))[attempt_id]
 
-    def resume(self, job_id: str, token: str) -> StudioActivityJob:
-        item = self.resume_submission(job_id, token).items[0]
+    def resume(
+        self, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+        actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+    ) -> StudioActivityJob:
+        item = self.resume_submission(job_id, token, guards=guards, until=until, actor=actor).items[0]
         if item.job_id is None:
             raise JobConflict(item.reason or "The run could not resume.")
         return self._activity_rows(self.host.jobs(job_id=item.job_id))[item.job_id]
 
     def resume_submission(
-        self, job_id: str, token: str, *, placement: AttemptTarget | None = None,
+        self, job_id: str, token: str, *, guards: StepGuards, until: int | None = None,
+        placement: AttemptTarget | None = None, actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> StudioJobSubmission:
-        """Admit the continuation of ``job_id`` at ``placement``, by default where the attempt ran when that is this Host."""
-        previous = self._retry(token, continues=job_id, placement=placement)
+        """Admit the continuation of ``job_id`` at ``placement``, by default where the attempt ran when that is this Host.
+
+        It stops at update ``until``, and checks the guards ``guards`` reads for its step: those saved now.
+        """
+        command = {"until": until} if until is not None else None
+        previous = self._retry(token, continues=job_id, command=command, placement=placement)
         if previous is None:
             rows = self.host.jobs(job_id=job_id, include_launch=True)
             if not rows or not _is_studio_job(rows[0]):
@@ -1968,6 +2020,16 @@ class JobService(PlanJobReader):
                 raise JobConflict("This run has no checkpoint to resume.")
             launch_data = row["launch"]
             payload = dict(launch_data["payload"])
+            saved = guards(row["project"], row["data"]["stage_id"])
+            attempt = self._train_attempt(
+                BoundStudioTrainingJobInput.model_validate(payload).spec, saved,
+                until, start=(row.get("checkpoint") or {}).get("completed_updates", 0),
+            ) if saved or until is not None else NO_ATTEMPT_POLICY
+            if isinstance(attempt, str):
+                raise JobConflict(attempt.removeprefix("cannot_run "))
+            payload.pop("attempt", None)
+            if attempt != NO_ATTEMPT_POLICY:
+                payload["attempt"] = attempt.model_dump(mode="json")
             portable = row["data"].get("collected_train") or payload.get("collected_resume") is not None
             if portable:
                 payload.pop("resume", None)
@@ -1995,11 +2057,11 @@ class JobService(PlanJobReader):
                 [AdmissionItem(run_key=key, job=job)],
                 {
                     "project": row["project"], "continues": job_id, "runs": {},
-                    "actor": StudioSubmissionActor(client="studio").model_dump(mode="json"),
+                    "actor": actor.model_dump(mode="json"),
                     "target": placement.model_dump(mode="json"),
-                },
+                } | ({"command": command} if command is not None else {}),
             )
-            previous = self._submission_for_action(result, project=row["project"], continues=job_id)
+            previous = self._submission_for_action(result, project=row["project"], continues=job_id, command=command)
         return previous
 
     def acknowledge(self, job_id: str) -> StudioActivityJob:
@@ -2799,6 +2861,11 @@ def _train_checkpoint_source(
                 completed_updates=completion["checkpoint"]["completed_updates"],
             )
     return None
+
+
+def _guard_violation(job: dict[str, Any]) -> GuardViolation | None:
+    guard = ((job.get("outcome") or {}).get("error") or {}).get("guard")
+    return GuardViolation.model_validate(guard) if guard is not None else None
 
 
 def _job_progress(job: dict[str, Any]) -> JobProgress | None:

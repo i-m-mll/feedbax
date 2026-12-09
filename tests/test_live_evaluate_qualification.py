@@ -24,6 +24,7 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.support.host import job_row, restart, token, wait_until
 from tests.test_saved_update_series import definition
+from tests.support.host import no_guards
 
 
 def managed_jobs(host, monkeypatch):
@@ -132,7 +133,7 @@ def test_live_evaluate_train_stop_and_independent_cancellation(host, tmp_path, m
     restart(host)
     assert events(host, plan.project_id, evaluation, "evaluation_point") == prefix
     assert service.evaluation_objective(project, read) == paused_curve
-    resumed = jobs.resume(producer, token("resume"))
+    resumed = jobs.resume(producer, token("resume"), guards=no_guards)
     try:
         wait_until(lambda: (tmp_path / "cancel.reached").exists())
         continued_curve = service.evaluation_objective(project, read)
