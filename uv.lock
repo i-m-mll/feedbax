@@ -584,7 +584,6 @@ dependencies = [
     { name = "plotly" },
     { name = "pydantic" },
     { name = "pydantic-core" },
-    { name = "rfc8785" },
     { name = "rich" },
     { name = "ruamel-yaml" },
     { name = "safetensors" },
@@ -688,6 +687,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-xdist" },
+    { name = "rfc8785" },
     { name = "ruff" },
 ]
 mjx-warp = [
@@ -764,7 +764,6 @@ requires-dist = [
     { name = "pyperclip", marker = "extra == 'all'", specifier = ">=1.9.0" },
     { name = "pyperclip", marker = "extra == 'analysis'", specifier = ">=1.9.0" },
     { name = "pyperclip", marker = "extra == 'viz'", specifier = ">=1.9.0" },
-    { name = "rfc8785", specifier = ">=0.1.4" },
     { name = "rich", specifier = ">=14.1.0" },
     { name = "ruamel-yaml", specifier = ">=0.18.0" },
     { name = "ruamel-yaml", marker = "extra == 'all'", specifier = ">=0.18.0" },
@@ -796,6 +795,7 @@ dev = [
     { name = "pyright", specifier = ">=1.1.407" },
     { name = "pytest", specifier = ">=9.0.2" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "rfc8785", specifier = ">=0.1.4" },
     { name = "ruff", specifier = ">=0.12.11" },
 ]
 mjx-warp = [

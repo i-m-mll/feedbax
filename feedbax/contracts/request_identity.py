@@ -27,7 +27,6 @@ from feedbax.contracts.base import sha256_bytes
 from feedbax.contracts.identity import Identified, content_digest
 from feedbax.contracts.canonical_json import (
     CanonicalJsonError,
-    _dump_canonical_json_v2,
     canonical_json_v2_bytes,
     validate_canonical_json_v2,
 )
@@ -281,7 +280,7 @@ def _encoded_train_task(projection: dict[str, Any]) -> EncodedTrainTask | None:
     if _may_spell_unsafe_integer(projection):
         return None
     selection = projection["trial_documents"].get("python_task")
-    return EncodedTrainTask(_dump_canonical_json_v2(selection) if selection is not None else None)
+    return EncodedTrainTask(canonical_json_v2_bytes(selection) if selection is not None else None)
 
 
 def _member_placeholder(path: str, digest: str) -> str:
@@ -291,7 +290,7 @@ def _member_placeholder(path: str, digest: str) -> str:
 
 def _splice(data: bytes, members: Mapping[str, bytes]) -> bytes:
     for placeholder, member in members.items():
-        spelled = _dump_canonical_json_v2(placeholder)
+        spelled = canonical_json_v2_bytes(placeholder)
         assert data.count(spelled) == 1
         data = data.replace(spelled, member)
     return data
@@ -306,7 +305,7 @@ def decode_python_task_selection(selection: bytes) -> PythonTaskSelection:
 def canonical_python_task_selection(selection: PythonTaskSelection) -> PythonTaskSelection:
     """The selection as a Train request carries it, after the request codec's round trip."""
     projection = encode(selection, PythonTaskSelection, _pins())
-    return decode_python_task_selection(_dump_canonical_json_v2(projection))
+    return decode_python_task_selection(canonical_json_v2_bytes(projection))
 
 
 def _trial_model_projections(spec: dict[str, Any]) -> Iterator[dict[str, Any]]:
@@ -410,7 +409,7 @@ def encode_request(
     validate_canonical_json_v2(preimage)
     assert not refused, "the request codec accepted a value that content_digest refuses"
     del preimage["spec"]
-    identity_fields = _dump_canonical_json_v2(preimage)
+    identity_fields = canonical_json_v2_bytes(preimage)
     members = {}
     for path, key in keyed.items():
         if (entry := reused_members.get(path)) is None:
@@ -419,12 +418,12 @@ def encode_request(
             for parent in parents:
                 owner = owner[parent]
             value, owner[name] = owner[name], placeholders[path]
-            entry = _EncodedMember(_dump_canonical_json_v2(value), _encoded_train_task({"trial_documents": value})
+            entry = _EncodedMember(canonical_json_v2_bytes(value), _encoded_train_task({"trial_documents": value})
                                    if path == ("trial_documents",) and descriptor is DOCUMENT_TRAIN_REQUEST else None)
             assert document_memo is not None
             document_memo._members[key] = entry
         members[placeholders[path]] = entry.data
-    canonical_spec = _splice(_dump_canonical_json_v2(projection), members)
+    canonical_spec = _splice(canonical_json_v2_bytes(projection), members)
     return EncodedRequest(
         id=kind + ":" + sha256_bytes(_append_spec(identity_fields, canonical_spec)),
         data=_append_spec(canonical_json_v2_bytes(envelope), canonical_spec),

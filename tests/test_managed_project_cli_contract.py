@@ -163,7 +163,13 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
     assert not tuple(store.iterdir())
 
 
-def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, capsys):
+def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, capsys, monkeypatch):
+    from feedbax.application import project_parsimony
+
+    deletions = []
+    monkeypatch.setattr(project_parsimony, "without_authored_key", lambda value, path, _delete=(
+        project_parsimony.without_authored_key
+    ): deletions.append(path) or _delete(value, path))
     schema = STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
     project = Project.model_validate({
         "documents": {
@@ -195,11 +201,14 @@ def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, 
         ("restated_default", "steps/train.json", "/sweep"),
         ("restated_default", "documents/base.json", "/payload/terms/first/enabled"),
     }
+    assert len(deletions) == 4, "only the keys the writer leaves out are read without themselves"
     assert {name: (tmp_path / name).read_bytes() for name in legacy_bytes} == legacy_bytes
     for name, data in files.items():
         (tmp_path / name).write_bytes(data)
+    deletions.clear()
     assert main(["check", str(tmp_path), "--json"]) == 0
     assert not CheckResult.model_validate_json(capsys.readouterr().out).advice
+    assert not deletions
 
 
 @pytest.mark.parametrize("with_variants", [False, True])

@@ -8,13 +8,12 @@ from functools import cache, lru_cache, partial
 from types import MappingProxyType, UnionType
 from typing import Annotated, Any, TYPE_CHECKING, TypeAliasType, Union, get_args, get_origin
 
-import rfc8785
 from pydantic import BaseModel, JsonValue, RootModel, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 from pydantic_core import to_jsonable_python
 
 from feedbax.contracts.authored_arrays import check_authored_array_budget
-from feedbax.contracts.canonical_json import validate_canonical_json_v2
+from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.expression_storage import StoredExpression, StoredTime
 from feedbax.contracts.expression_values import LiteralValue
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureSource
@@ -527,7 +526,7 @@ def stored_project_value(
 
 
 def _scalar(value: JsonValue, *, keep_real: bool = False) -> str:
-    text = rfc8785.dumps(value).decode("utf-8")
+    text = canonical_json_v2_bytes(value).decode()
     if type(value) is float and "e" not in text and "." not in text:
         if abs(value) >= 2**53:
             return repr(value)
