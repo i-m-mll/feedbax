@@ -301,6 +301,29 @@ def test_an_evaluates_set_entries_and_rows_share_the_model_set_and_trial_names_t
         assert eight[name] - four[name] == 4 * each, (name, two, four, eight)
 
 
+def test_listed_model_documents_are_lowered_once_each_whatever_the_runs_that_read_them(first_compile):
+    """Caught: an Evaluate over listed Model documents lowers a document again for each run that reads it, or compiles
+    the step more than once."""
+    from feedbax.planner.project_plan import compile_project
+    from tests.support.compile_projects import listed_subjects
+
+    def work(rows: int) -> dict[str, int]:
+        project = listed_subjects(rows)
+        first_compile()
+        with counting(*_MODEL_WORK, _STEP_COMPILES) as counts:
+            plan = compile_project(project)
+        assert not plan.diagnostics, plan.diagnostics
+        assert len(plan.runs) == 2 * rows
+        return {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+
+    one, four = work(1), work(4)
+    assert one["compile_step"] == four["compile_step"] == 1
+    assert one["_lower_model_document"] == 2, one
+    # Each run still finds its Model's anchored outputs again (`rollout_places`), as every document-subject run does.
+    del one["resolve_component_spec"], four["resolve_component_spec"]
+    assert one == four, (one, four)
+
+
 _EXPRESSION_WORK = (
     "feedbax.contracts.expression_text:_parsed_stored_text",
     "feedbax.contracts.expression_check:check",

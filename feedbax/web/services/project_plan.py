@@ -110,7 +110,7 @@ from feedbax.contracts.project import InlineBase, Step
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.project_inputs import (
     BatchCheckpoint, BoundRank, FollowedReference, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
-    producer_member_key, subset_to_rows,
+    producer_member_key, step_selections, subset_to_rows,
 )
 from feedbax.contracts.studio_analyze import StudioOperationDatasetPage
 from feedbax.contracts.studio_place import (
@@ -1153,7 +1153,7 @@ def step_editors(step: Step | None, *, objective_required: bool = False) -> list
         ):
             editors.append("trials")
     subject = step.inputs.get("subject")
-    selections = [subject] if isinstance(subject, StepReference) else subject if isinstance(subject, list) else []
+    selections = step_selections(subject)
     sweep = step.sweep
     axes = [axis for axis in sweep.axes.values() if axis is not None] if sweep is not None else []
     subject_axis = sweep.axes.get("subject") if sweep is not None else None
@@ -1173,7 +1173,7 @@ def _step_references(
     if isinstance(binding, StepReference):
         yield role, binding
     elif isinstance(binding, list):
-        for index, reference in enumerate(binding):
+        for index, reference in enumerate(step_selections(binding)):
             yield f"{role}.{index}", reference
 
 
