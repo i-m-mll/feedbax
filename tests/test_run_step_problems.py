@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from feedbax.cli import main
 from feedbax.contracts.project import Project
 from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.commands import command_on
 from tests.support.host import wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_light_run import _saved_light_definition
@@ -17,10 +17,9 @@ def host(inline_host):
     return inline_host
 
 
-def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatch, capsys):
+def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatch):
     """Caught: one step's unbound `requires` refused every run of the project, and a step whose runs bind what it
     requires was still refused at admission as having "unresolved capabilities"."""
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=2)
@@ -37,11 +36,11 @@ def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatc
     folders = ProjectFolderService(projects)
     _save_project(folders, "partial", Project.model_validate(definition))
 
-    assert main(["run", str(projects / "partial"), "--json"]) == 1
-    captured = capsys.readouterr()
-    problems = [json.loads(line) for line in captured.err.splitlines()]
+    code, out, err = command_on(host, projects, "run", projects / "partial", "--json")
+    assert code == 1
+    problems = [json.loads(line) for line in err.splitlines()]
     assert {(problem["step"], problem["path"]) for problem in problems} == {("unbound", "seed")}
-    items = json.loads(captured.out)["items"]
+    items = json.loads(out)["items"]
     assert {json.loads(item["run_key"])[1]: item["disposition"] for item in items} == {
         "train": "admitted", "bound": "admitted",
     }, items
@@ -51,5 +50,6 @@ def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatc
     ))
     assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
 
-    assert main(["run", str(projects / "partial"), "unbound", "--json"]) == 2
-    assert [json.loads(line)["step"] for line in capsys.readouterr().err.splitlines()] == ["unbound"]
+    code, _, err = command_on(host, projects, "run", projects / "partial", "unbound", "--json")
+    assert code == 2
+    assert [json.loads(line)["step"] for line in err.splitlines()] == ["unbound"]

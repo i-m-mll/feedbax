@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint, bind_studio
-from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release
+from feedbax.desktop.release import SERVICE_PROTOCOL, AppPaths, Release, ServiceRuntime
 from feedbax.host import HostClient, HostError
+from feedbax.host.platform import end_with
 
 if TYPE_CHECKING:
     from feedbax.desktop.transport import ScriptedWindows
@@ -80,15 +81,20 @@ def _register_stop(app, server, windows: ScriptedWindows) -> None:
 
 async def _serve_until_stopped(
     server, app, sockets, stop_requested: asyncio.Event,
-    backend_exit: asyncio.Future[int | Exception] | None = None, *, windows: ScriptedWindows,
+    backend_exit: asyncio.Future[int | Exception] | None = None, *, windows: ScriptedWindows, retire: bool = True,
 ) -> None:
+    """Serve until ``stop_requested``; then, when ``retire``, interrupt the jobs of this Service's runtime first.
+
+    Only an installed release retires its runtime, which an update replaces. A Service at another home leaves its
+    Host's jobs running: a Host is not ended by the Service or the command that started it."""
     async def interrupt() -> None:
         await stop_requested.wait()
         while not server.started:
             await asyncio.sleep(0.05)
-        result = await app.state.desktop_jobs.stop("interrupt", timeout_seconds=10)
-        if result["status"] != "ready_to_stop":
-            raise RuntimeError(f"Studio could not release its background runtime: {result}")
+        if retire:
+            result = await app.state.desktop_jobs.stop("interrupt", timeout_seconds=10)
+            if result["status"] != "ready_to_stop":
+                raise RuntimeError(f"Studio could not release its background runtime: {result}")
         server.should_exit = True
         windows.end()
 
@@ -115,24 +121,15 @@ async def _serve_until_stopped(
         await asyncio.gather(serving, stopping, return_exceptions=True)
 
 
-async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket, rules: str) -> None:
+def _installed_runtime(release: Release) -> dict[str, object]:
+    """Check the installed release against the running interpreter, and describe what it runs."""
     from hashlib import sha256
     from importlib.metadata import version
 
     import jax
     import jaxlib
-    import uvicorn
-    from starlette.staticfiles import StaticFiles
 
-    from feedbax.desktop.activity import register_activity
-    from feedbax.desktop.backends import Backends
-    from feedbax.desktop.last_seen import register_last_seen
-    from feedbax.desktop.preferences import register_preferences
-    from feedbax.desktop.remote_control import register_remote_runs_control
-    from feedbax.desktop.remote_runs import load_remote_runs
-    from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
     from feedbax.revision import assert_feedbax_revision_exact
-    from feedbax.web.app import create_studio_app
 
     revision = assert_feedbax_revision_exact(release.document["source_commit"])
     backend = jax.default_backend()
@@ -165,14 +162,50 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
             "device": backend,
             "distributions": distributions,
         }
+    return runtime
+
+
+async def _serve(
+    service: ServiceRuntime, paths: AppPaths, studio_socket: socket.socket, rules: str, ready: int | None = None,
+) -> None:
+    """Serve Studio until stopped; a ``ready`` descriptor receives one line once the Service answers, then closes."""
+    import uvicorn
+    from starlette.staticfiles import StaticFiles
+
+    from feedbax.bin.command_route import register_command_route
+    from feedbax.desktop.activity import register_activity
+    from feedbax.desktop.backends import Backends
+    from feedbax.desktop.last_seen import register_last_seen
+    from feedbax.desktop.preferences import register_preferences
+    from feedbax.desktop.remote_control import register_remote_runs_control
+    from feedbax.desktop.remote_runs import load_remote_runs
+    from feedbax.desktop.transport import DesktopTransport, ScriptedWindows
+    from feedbax.web.app import create_studio_app
+
+    release = service.release
+    runtime: dict[str, object] = (
+        _installed_runtime(release) if release is not None
+        else {"python": str(Path(sys.executable)), "python_version": platform.python_version()}
+    )
     endpoint = Endpoint.create(studio_socket.getsockname()[1])
-    remote_runs = load_remote_runs(paths, release)
-    app = create_studio_app(desktop_release=release.contents, remote_runs=remote_runs, rules=rules)
-    register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
+    remote_runs = load_remote_runs(paths, release) if release is not None else None
+    app = create_studio_app(
+        desktop_release=service.root, remote_runs=remote_runs, rules=rules,
+        host=HostClient(paths.host, interpreter=service.python),
+    )
+    if remote_runs is not None:
+        register_remote_runs_control(app, remote_runs, lambda: app.state.job_service)
     transport = DesktopTransport(app, endpoint)
+
     class Server(uvicorn.Server):
         def capture_signals(self):
             return nullcontext()
+
+        async def startup(self, sockets=None):
+            await super().startup(sockets)
+            if ready is not None and self.started:
+                os.write(ready, b"ready\n")
+                os.close(ready)
 
     server = Server(
         uvicorn.Config(
@@ -189,8 +222,8 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         return {
             "status": "ready" if not server.should_exit else "stopping",
             "protocol": SERVICE_PROTOCOL,
-            "release": release.digest,
-            "installed_path": str(release.contents),
+            "release": release.digest if release is not None else None,
+            "installed_path": str(release.contents) if release is not None else None,
             "origin": endpoint.origin,
             "generation": endpoint.generation,
             "pid": os.getpid(),
@@ -208,8 +241,8 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         loop.call_soon_threadsafe(report)
 
     backends = Backends(
-        paths, release, report_exit,
-        remote_runs=paths.control / "service.sock",
+        paths, service, report_exit,
+        remote_runs=paths.control / "service.sock" if remote_runs is not None else None,
     )
     windows = ScriptedWindows()
     transport.register_ticket_route(
@@ -218,7 +251,9 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
         backends=backends, windows=windows,
     )
     register_last_seen(app, paths.last_seen)
-    register_activity(app, release.digest)
+    register_command_route(app)
+    if release is not None:
+        register_activity(app, release.digest)
 
     @app.get("/api/desktop/jobs")
     async def jobs():
@@ -226,7 +261,8 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
 
     _register_stop(app, server, windows)
 
-    app.mount("/", StaticFiles(directory=release.resource("studio"), html=True), name="studio")
+    if service.frontend is not None:
+        app.mount("/", StaticFiles(directory=service.frontend, html=True), name="studio")
     control_socket_path = paths.control / "service.sock"
     control_socket_path.unlink(missing_ok=True)
     stop_requested = asyncio.Event()
@@ -239,6 +275,7 @@ async def _serve(release: Release, paths: AppPaths, studio_socket: socket.socket
             control_socket_path.chmod(0o600)
             await _serve_until_stopped(
                 server, app, [control_socket, studio_socket], stop_requested, backend_exit, windows=windows,
+                retire=service.owns_runtime,
             )
             if not server.started:
                 raise RuntimeError("Studio failed before entering its ready state")
@@ -274,21 +311,39 @@ def _retire_host(release: Release, paths: AppPaths, disposition: str, seconds: f
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--contents", type=Path, required=True)
+    instance = parser.add_mutually_exclusive_group(required=True)
+    instance.add_argument("--contents", type=Path, help="the installed release's Contents")
+    instance.add_argument("--home", type=Path, help="serve this home with this interpreter's own resources")
     parser.add_argument("action", choices=("serve", "paths", "retire-host"))
+    parser.add_argument("--frontend", type=Path, help="with --home, the built Studio to serve")
     parser.add_argument("--disposition", choices=("defer", "checkpoint", "force", "interrupt"), default="defer")
     parser.add_argument("--owner-fd", type=int)
+    parser.add_argument("--owner-pid", type=int, help="with --home, end when this process exits")
+    parser.add_argument("--ready-fd", type=int, help="write one line to this inherited descriptor once ready")
     parser.add_argument("--wait", type=float)
     args = parser.parse_args()
     if args.disposition == "interrupt" and args.action != "retire-host":
         parser.error("the interrupt disposition is reserved for runtime retirement")
     if (args.wait is None) == (args.action == "retire-host"):
         parser.error("--wait is required for retire-host and accepted by nothing else")
+    if args.home is not None and (args.action != "serve" or args.owner_fd is not None):
+        parser.error("--home serves without a release: it takes no other action and no launchd lock")
+    if args.frontend is not None and args.home is None:
+        parser.error("--frontend is for --home; an installed release serves its own")
+    if args.owner_pid is not None and args.home is None:
+        parser.error("--owner-pid is for --home; launchd owns an installed release")
     os.umask(0o077)
-    release = Release.load(args.contents)
-    if Path(sys.executable).resolve(strict=True) != release.resource("python"):
-        raise RuntimeError("Studio must execute its installed Python runtime")
-    paths = AppPaths.resolve(instance_root=release.fixture_root)
+    if args.home is not None:
+        paths = AppPaths.resolve(instance_root=args.home.expanduser().resolve())
+        service = ServiceRuntime.checkout(args.frontend.resolve() if args.frontend is not None else None)
+        if args.owner_pid is not None:
+            end_with(args.owner_pid)
+    else:
+        release = Release.load(args.contents)
+        if Path(sys.executable).resolve(strict=True) != release.resource("python"):
+            raise RuntimeError("Studio must execute its installed Python runtime")
+        paths = AppPaths.resolve(instance_root=release.fixture_root)
+        service = ServiceRuntime.installed(release)
     paths.configure_studio()
     if args.action == "paths":
         storage_id = hashlib.sha256(os.fsencode(paths.settings)).digest()[:16]
@@ -308,14 +363,14 @@ def main() -> None:
         except _OwnerHeld:
             print(json.dumps({"status": "owner_held"}))
         return
-    os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(release.contents)
+    os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(service.root)
     os.chdir(paths.workspace)
     from feedbax.backends import rules_process
 
     with _service_lock(paths.control, args.owner_fd), bind_studio(paths) as studio_socket, rules_process(
         {Endpoint.create(studio_socket.getsockname()[1]).origin},
     ) as rules:
-        asyncio.run(_serve(release, paths, studio_socket, rules))
+        asyncio.run(_serve(service, paths, studio_socket, rules, args.ready_fd))
 
 
 if __name__ == "__main__":

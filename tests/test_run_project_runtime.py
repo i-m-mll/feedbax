@@ -16,16 +16,18 @@ import psutil
 import pytest
 
 from feedbax.application.project_writer import dump_text_project
-from feedbax.cli import main
 from feedbax.contracts.jobs import StudioJobSubmission
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
+from feedbax.host.source import host_source
 from feedbax.host.light_jobs import dataset_member
 from feedbax.host.plan_history import plan_run_key
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.evidence import read_result_evidence
+from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, project_environment
 from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, rollout_project, write_project
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
@@ -85,22 +87,18 @@ def _install_package(repository: Path) -> None:
     (metadata / "direct_url.json").write_text(json.dumps({"url": repository.as_uri(), "dir_info": {"editable": True}}))
 
 
-def test_a_submitter_of_another_feedbax_is_refused_before_a_host_is_started(tmp_path, monkeypatch, capsys):
-    """Caught: the plan compiled by the submitter's Feedbax and computed by the environment's, which differs."""
-    root = tmp_path / "host"
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(root))
+def test_an_environment_holding_another_feedbax_is_refused(tmp_path, monkeypatch):
+    """Caught: a backend prepared in an environment whose Feedbax differs from the Service's, which would plan with
+    one Feedbax and compute with another."""
     folder = _uv_project(tmp_path / "repository")
     other = tmp_path / "other"
     shutil.copytree(REPO / "feedbax", other / "feedbax", ignore=shutil.ignore_patterns("__pycache__"))
     (other / "feedbax" / "jobs.py").write_text((other / "feedbax" / "jobs.py").read_text() + "\n# another Feedbax\n")
-    path = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv", other))
-    monkeypatch.setenv("PATH", f"{path}{os.pathsep}{os.environ['PATH']}")
+    uv = _fake_uv(tmp_path / "bin", _interpreter(folder.parent / ".venv", other)) / "uv"
 
-    assert main(["run", str(folder / "managed.feedbax"), "train", "--json"]) == 2
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert [json.loads(line)["code"] for line in captured.err.splitlines()] == ["environment_feedbax_differs"]
-    assert not root.exists()
+    environment = project_environment(folder, uv=str(uv), feedbax=host_source())
+    assert isinstance(environment, EnvironmentFailure)
+    assert environment.fault is EnvironmentFault.FEEDBAX_DIFFERS
 
 
 @pytest.mark.real_process(
@@ -108,7 +106,7 @@ def test_a_submitter_of_another_feedbax_is_refused_before_a_host_is_started(tmp_
     " it, and each run must compute and record the project's current editable source."
 )
 def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them_and_current_source(
-    private_hosts, tmp_path,
+    short_root, tmp_path,
 ):
     """Caught: the Host or its worker started with the submitter's `uv run --with` interpreter, which uv deletes when
     the submitter exits; or the warm worker computing with stale bytecode or recording another source."""
@@ -143,8 +141,8 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
     uv = _fake_uv(tmp_path / "bin", interpreter)
     store = ImmutableArtifactBlobProvider(folder / "results")
     speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
-    root = private_hosts / "host"
-    host = HostClient(root, interpreter=None)
+    home = short_root / "home"
+    host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
 
     try:
         for current in (1, 2):
@@ -154,7 +152,7 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
             temporary = _interpreter(tmp_path / "temporary")
             run = subprocess.run(
                 [str(temporary), "-B", "-m", "feedbax.cli", "run", str(folder), "analysis-0", "--json"],
-                env=os.environ | {"FEEDBAX_HOST_ROOT": str(root), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
+                env=os.environ | {"FEEDBAX_HOME": str(home), "PATH": f"{uv}{os.pathsep}{os.environ['PATH']}"},
                 cwd=repository, capture_output=True, text=True, timeout=HANG_SECONDS,
             )
             shutil.rmtree(tmp_path / "temporary")

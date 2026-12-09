@@ -408,7 +408,7 @@ def package_method_files():
 
 def run_saved_cli(home: str, folder_name: str, label: str) -> None:
     paths = AppPaths.resolve(instance_root=Path(home))
-    paths.configure_studio(desktop=False)
+    paths.configure_studio()
     project = paths.web / "projects" / folder_name
     os.execv(sys.executable, [sys.executable, "-m", "feedbax.cli", "run", str(project), "train", "--label", label])
 

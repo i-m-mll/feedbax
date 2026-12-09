@@ -18,7 +18,6 @@ from fastapi.testclient import TestClient
 
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.builtins.figure_templates import SpeedByTrial, SpeedByTrialSettings
-from feedbax.cli import main
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
 from feedbax.contracts.figure_document import StoredFigureDocument
@@ -44,6 +43,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.checked_runs import whole_train_runs
+from tests.support.commands import command
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
@@ -351,7 +351,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             name: (item["request_id"], item["result"]["job_id"]) for name, item in before.items()
         }
 
-        assert main(["run", str(tmp_path / "stack"), "plot"]) == 0
+        assert command(client.app.state, "run", tmp_path / "stack", "plot")[0] == 0
         started = {job["id"] for job in host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
         succeeded(started)
         _, _, rerun = current()
@@ -825,9 +825,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         assert expect(client.get(previous["products"]["summary"])) == descriptor
 
 
-def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(
-    host, tmp_path, monkeypatch, capsys,
-):
+def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_store(host, tmp_path, monkeypatch):
     """One Train → Evaluate → Analyze → Report chain, from confirmation through reuse, edits and a moved Store."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -864,14 +862,14 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         return jobs
 
     def cli_json(*arguments, code=0):
-        assert main(["run", folder, *arguments, "--json"]) == code
-        output = capsys.readouterr()
+        exit_code, out, err = command(client.app.state, "run", folder, *arguments, "--json")
+        assert exit_code == code
         if code:
-            assert output.out == ""
-            (line,) = output.err.splitlines()
+            assert out == ""
+            (line,) = err.splitlines()
             return json.loads(line)
-        assert not output.err
-        return json.loads(output.out)["items"]
+        assert not err
+        return json.loads(out)["items"]
 
     with TestClient(create_app(projects_dir=projects, automatic_run="off")) as client:
         def revision():
@@ -1008,8 +1006,8 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         previous_url = stale["profile"]["previous"]["products"]["figure"]
         assert stale["profile"]["previous"]["job_id"] == figure["job_id"]
         assert expect(client.get(previous_url)).content == figure_response.content
-        assert main(["status", folder]) == 0
-        assert "bounds_scale" in capsys.readouterr().out
+        code, out, _ = command(client.app.state, "status", folder)
+        assert code == 0 and "bounds_scale" in out
 
         rerun = expect(client.post(runs, json={**body, "revision": edited, "token": token("report-edited")}), 202)
         rerun = rerun.json()["items"]
@@ -1041,15 +1039,15 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         step_subject = definition["steps"]["baseline"]["inputs"]["subject"]
         definition["steps"]["baseline"]["inputs"]["subject"] = {"run": by_kind["train"]["request"]}
         _save_project(folders, project, Project.model_validate(definition))
-        assert main(["run", folder]) == 0
-        assert capsys.readouterr().out.count(" reused ") == 6
+        code, out, _ = command(client.app.state, "run", folder)
+        assert code == 0 and out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
 
-        assert main(["run", folder, "train"]) == 0
-        assert " admitted " in capsys.readouterr().out
+        code, out, _ = command(client.app.state, "run", folder, "train")
+        assert code == 0 and " admitted " in out
         (new_train,) = [job for job in terminal(13) if job["id"] not in rerun_jobs]
         assert new_train["request"] == by_kind["train"]["request"]
-        assert main(["run", folder, "baseline"]) == 0
+        assert command(client.app.state, "run", folder, "baseline")[0] == 0
         (new_evaluate,) = [
             job for job in terminal(14)
             if job["request"] == by_kind["evaluate"]["request"] and job["id"] not in rerun_jobs

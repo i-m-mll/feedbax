@@ -11,6 +11,7 @@ from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.host import HostClient
 from feedbax.web.app import create_app
+from tests.support.commands import command
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_project_analyze_plan import _operations
 from tests.test_project_report_plan import _report_project
@@ -104,7 +105,7 @@ def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
     _plan(folders)
 
 
-def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, capsys):
+def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, capsys, backend_at):
     root = tmp_path / PROJECT
     project = _report_project()
     from feedbax.application.project_writer import dump_text_project
@@ -117,21 +118,29 @@ def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, caps
     monkeypatch.setattr(
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},
     )
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
+    monkeypatch.setenv("FEEDBAX_HOME", str(tmp_path / "home"))
+    state = backend_at(tmp_path)
+
+    def run(name, *args):
+        if name == "status":
+            code, out, _ = command(state, name, root, *args)
+            return code, out
+        code = main([name, str(root), *args])
+        return code, capsys.readouterr().out
+
     outputs = {}
-    for command in ("status", "plan"):
+    for name in ("status", "plan"):
         for address in ("analyze/profile", "profile", "summary/profile@default"):
-            assert main([command, str(root), address]) == 0, capsys.readouterr()
-            outputs[command, address] = capsys.readouterr().out
-        assert len({outputs[command, address] for address in ("analyze/profile", "profile", "summary/profile@default")}) == 1
+            code, outputs[name, address] = run(name, address)
+            assert code == 0
+        assert len({outputs[name, address] for address in ("analyze/profile", "profile", "summary/profile@default")}) == 1
     (line,) = outputs["status", "profile"].splitlines()[1:]
     assert line.startswith("summary/profile\t")
     (line,) = outputs["plan", "profile"].splitlines()
     assert line.startswith("summary/profile render:")
     assert main(["plan", str(root), line.split()[0]]) == 0
     assert capsys.readouterr().out == outputs["plan", "profile"]
-    assert main(["status", str(root), "summary"]) == 0
-    assert len(capsys.readouterr().out.splitlines()) == 1 + 4
-    assert main(["status", str(root), "nothing"]) == 2
-    capsys.readouterr()
+    code, out = run("status", "summary")
+    assert code == 0 and len(out.splitlines()) == 1 + 4
+    assert run("status", "nothing")[0] == 2
     assert json.loads((root / "steps/report.json").read_bytes())["inputs"]["velocity_summary"]["step"] == "analyze"

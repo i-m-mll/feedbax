@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from feedbax.cli import main
+from tests.support.commands import command_on
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.project import Project
 from feedbax.examples import load_shipped_projects
@@ -40,7 +40,6 @@ def _project() -> dict:
 )
 def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bundle, tmp_path, monkeypatch):
     host = request.getfixturevalue("private_host")
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
@@ -52,7 +51,7 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
     (campaign,) = [run for run in reviewed.plan.runs if run.key.step == "campaign"]
 
-    assert main(["run", str(projects / "budgets")]) == 0
+    assert command_on(host, projects, "run", projects / "budgets")[0] == 0
     local = wait_until(lambda: (
         jobs if (jobs := host.jobs(project=reviewed.project_id)) and all(job["outcome"] for job in jobs) else None
     ))

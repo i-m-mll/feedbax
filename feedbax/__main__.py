@@ -41,7 +41,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         module, _ = _STANDALONE_COMMANDS[args[0]]
         return import_module(module).main(args[1:])
     if args and args[0] in engine_command_names():
-        return project_commands.run_project_command(args[0], args[1:])
+        return project_commands.invoke(args[0], args[1:])
     build_parser().parse_args(args)
     return 2
 

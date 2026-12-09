@@ -5,7 +5,6 @@ from dataclasses import asdict, replace
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.cli import main
 from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.studio_project import StudioProjectPatch
@@ -18,6 +17,7 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.commands import command_on
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 
 
@@ -26,7 +26,7 @@ def host(inline_host):
     return inline_host
 
 
-def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, monkeypatch, capsys):
+def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
     monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
@@ -59,8 +59,9 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
             env.delenv("FEEDBAX_ACTOR_LABEL", raising=False)
             if env_label is not None:
                 env.setenv("FEEDBAX_ACTOR_LABEL", env_label)
-            assert main(["run", str(projects / project), "train", *flags]) == 0
-        return capsys.readouterr().out.splitlines()[0].removeprefix("Submission ")
+            code, out, _ = command_on(host, projects, "run", projects / project, "train", *flags)
+        assert code == 0
+        return out.splitlines()[0].removeprefix("Submission ")
 
     labelled_id = cli("--label", "explicit actor", env_label="environment actor")
     env_id = cli(env_label="environment actor")

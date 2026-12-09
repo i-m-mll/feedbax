@@ -14,6 +14,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 import pytest
+
+from feedbax.desktop.release import AppPaths
 from tests.support.hang import HANG_SECONDS
 
 
@@ -140,7 +142,7 @@ def test_bundle_clears_readonly_payload_attributes_without_following_links(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS bundled Python")
-def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
+def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path, short_root):
     bundle = os.environ.get("FEEDBAX_TEST_STUDIO_APP")
     if not bundle:
         pytest.skip("Open a private Studio archive and set FEEDBAX_TEST_STUDIO_APP to its app path")
@@ -179,11 +181,12 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
             destination = project / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        host = HostClient(root / "host", interpreter=None)
+        home = short_root / "home"
+        host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
         host.prohibit_start()
         assert not host.root.exists()
         env = {
-            "HOME": str(root), "PATH": os.defpath, "FEEDBAX_HOST_ROOT": str(host.root),
+            "HOME": str(root), "PATH": os.defpath, "FEEDBAX_HOME": str(home),
             "JAX_PLATFORMS": "cpu", "JAX_COMPILATION_CACHE_DIR": str(root / "jax"),
         }
         try:

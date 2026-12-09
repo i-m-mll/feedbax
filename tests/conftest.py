@@ -29,7 +29,7 @@ from feedbax import revision as _revision
 
 
 pytest_plugins = [
-    "scripts.pytest_jax_cache", "tests.support.collection", "tests.support.host", "tests.support.jax_caches",
+    "scripts.pytest_jax_cache", "tests.support.collection", "tests.support.commands", "tests.support.host", "tests.support.jax_caches",
     "tests.support.probe_plugin",
     "tests.support.worker_exit",
 ]

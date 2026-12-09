@@ -7,7 +7,7 @@ import json
 import os
 import secrets
 import socket
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -97,17 +97,21 @@ def call_ticket(path: Path, body: dict, *, timeout: float) -> dict:
         return state
 
 
-def held_ticket(path: Path, body: dict, *, client: str, timeout: float) -> AbstractContextManager[dict]:
+def held_ticket(
+    path: Path, body: dict, *, client: str, timeout: float, on_state: Callable[[str], None] | None = None,
+) -> AbstractContextManager[dict]:
     """Open a window as the scripted client ``client``, this process, and hold it until the block exits.
 
     While it is held a deferred stop does not restart the service; the window closes when the connection does,
-    including when this process dies.
+    including when this process dies. ``on_state`` hears each state before ``ready``.
     """
-    return _ticket(path, body | {"client": {"name": client, "pid": os.getpid()}}, timeout=timeout)
+    return _ticket(path, body | {"client": {"name": client, "pid": os.getpid()}}, timeout=timeout, on_state=on_state)
 
 
 @contextmanager
-def _ticket(path: Path, body: dict, *, timeout: float) -> Iterator[dict]:
+def _ticket(
+    path: Path, body: dict, *, timeout: float, on_state: Callable[[str], None] | None = None,
+) -> Iterator[dict]:
     connection = _LocalConnection(path, timeout=timeout)
     try:
         connection.request(
@@ -122,6 +126,8 @@ def _ticket(path: Path, body: dict, *, timeout: float) -> Iterator[dict]:
                     return
                 if state["state"] == "refused":
                     raise TicketRefused(TicketFault(state["fault"]))
+                if on_state is not None:
+                    on_state(state["state"])
         raise TicketRefused(TicketFault.BACKEND_FAILED)
     finally:
         connection.close()

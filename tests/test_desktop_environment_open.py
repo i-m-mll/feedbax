@@ -5,13 +5,11 @@ from http.cookiejar import CookieJar
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
-from types import SimpleNamespace
 from urllib.error import URLError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
@@ -20,15 +18,16 @@ from fastapi.testclient import TestClient
 import psutil
 import pytest
 
-from feedbax.backends import end_group, rules_process
+from feedbax.backends import end_group
 from feedbax.desktop import backends
 from feedbax.desktop.backends import BackendRecord, Backends
 from feedbax.desktop.control import Endpoint, _LocalConnection, call, call_ticket
-from feedbax.desktop.release import AppPaths
+from feedbax.desktop.release import AppPaths, ServiceRuntime, addressed_home
+from feedbax.desktop.service import service_at
 from feedbax.desktop.transport import DesktopTransport
 from feedbax.host import HostClient
-from feedbax.host.io import OWNER_ENV
 from feedbax.host.python import BYTECODE_DIRECTORY, python_argv
+from feedbax.host.source import host_source
 from feedbax.project_environment import EnvironmentFailure, EnvironmentFault, UvProject, environment_root
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.services.project_folder import ProjectFolderService
@@ -52,7 +51,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     paths.control.mkdir(parents=True, mode=0o700)
     studio = tmp_path / "frontend"
     studio.mkdir()
-    release = SimpleNamespace(resource={"studio": studio, "python": Path(sys.executable), "uv": tmp_path / "uv"}.__getitem__)
+    release = ServiceRuntime(Path(sys.executable), tmp_path / "uv", studio, tmp_path, None)
     sources = tmp_path / "sources"
 
     def folder(env, name):
@@ -71,14 +70,22 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         root = environment_root(project)
         if root == stale.parent:
             return EnvironmentFailure(EnvironmentFault.LOCK_STALE, root, reason)
-        return UvProject(root, Path(sys.executable), tmp_path / "feedbax")
+        return UvProject(root, Path(sys.executable), tmp_path / "feedbax", {"package": "", "sha256": "current"})
 
-    started = []
+    started, restarted, loaded = [], [], {}
     expected = {folder.name: ProjectFolderLocation.selected(folder) for folder in (first, second, other)}
 
     class Process:
+        """A backend; the one for ``other`` started from source edited since."""
+
         def __init__(self, _, root):
-            started.append(Path(root))
+            self.root = Path(root)
+            started.append(self.root)
+            loaded[self.root] = "earlier" if self.root == other.parent else "current"
+
+        def restart(self):
+            restarted.append(self.root)
+            loaded[self.root] = "current"
 
         def wait(self):
             return None
@@ -99,6 +106,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         return {
             "state": "ready", "ticket": "issued", "origin": f"http://127.0.0.1:{record.port}",
             "generation": record.generation,
+            "source": {"package": "", "sha256": loaded[environment_root(declaration.parent)]},
         }
 
     monkeypatch.setattr(backends, "project_environment", resolve)
@@ -133,6 +141,10 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
             assert reopened.status_code == 200 and terminal(reopened)["origin"] == aa["origin"]
             opened_file = client.post("/_desktop/ticket", json={"project_file": str(second / "second.feedbax")})
             assert opened_file.status_code == 200 and terminal(opened_file)["origin"] == aa["origin"]
+            (second / "notes").mkdir()
+            located = client.post("/_desktop/ticket", json={"project_path": str(second / "notes")})
+            assert located.status_code == 200 and terminal(located)["origin"] == aa["origin"]
+            assert restarted == [other.parent] and cc["source"]["sha256"] == "current"
             refused = open_folder(stale)
             assert refused.status_code == 200
             assert terminal(refused) == {"state": "refused", "fault": "lock_stale"}
@@ -162,7 +174,7 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     calls = tmp_path / "calls"
     fake_uv = _fake_uv(tmp_path / "bin", interpreter, calls=calls)
     monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
-    release = SimpleNamespace(resource={"studio": tmp_path, "python": Path(sys.executable), "uv": fake_uv / "uv"}.__getitem__)
+    release = ServiceRuntime(Path(sys.executable), fake_uv / "uv", tmp_path, tmp_path, None)
     backend_ready = Event()
     host_ready = Event()
 
@@ -179,9 +191,11 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     def check_host(_host):
         assert host_ready.wait(HANG_SECONDS)
 
+    source = host_source()
+
     def respond(_control, _body, *, timeout):
         assert backend_ready.wait(HANG_SECONDS)
-        return {"state": "ready", "ticket": "issued"}
+        return {"state": "ready", "ticket": "issued", "source": source}
 
     monkeypatch.setattr(backends, "require_matching_host", check_host)
     monkeypatch.setattr(backends, "BackendProcess", Process)
@@ -349,37 +363,6 @@ def test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited
         assert compiled_sources() <= {edited}
 
 
-def _no_authorization(*_):
-    raise AssertionError("The fixture service opens no machine.")
-
-
-def _serve_fixture(root: Path, uv: Path) -> None:
-    import asyncio
-
-    from feedbax import revision
-    from feedbax.desktop import remote_runs
-    from feedbax.desktop.__main__ import _serve
-    from feedbax.desktop.control import bind_studio
-    from feedbax.web.services.remote_runs import StudioRemoteRuns
-
-    contents = Path(sys.executable).resolve().parent.parent
-    release = SimpleNamespace(
-        contents=contents, digest="fixture",
-        resource={
-            "uv": uv, "python": Path(sys.executable), "studio": root / "studio", "dependencies": root / "dependencies",
-        }.__getitem__,
-        document={"source_commit": "fixture", "dependency_manifest_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
-    )
-    revision.assert_feedbax_revision_exact = lambda _: "fixture"
-    remote_runs.load_remote_runs = lambda *_: StudioRemoteRuns((), (), attest=_no_authorization)
-    paths = AppPaths.resolve(instance_root=root)
-    paths.configure_studio()
-    os.environ["FEEDBAX_DESKTOP_RELEASE_ROOT"] = str(contents)
-    os.chdir(paths.workspace)
-    with bind_studio(paths) as listener, rules_process({Endpoint(listener.getsockname()[1], "").origin}) as rules:
-        asyncio.run(_serve(release, paths, listener, rules))
-
-
 @pytest.mark.real_process(
     "a real uv sync supplies an editable package to the desktop service, a real worker computes with it, "
     "and a saved edit restarts the backend while keeping the existing browser session",
@@ -388,15 +371,6 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
     """Caught: a packaged window uses bundled declarations, or an editable package save disconnects the window."""
     folder = environment_project(tmp_path / "repository")
     paths = AppPaths.resolve(instance_root=studio_root)
-    (studio_root / "studio").mkdir()
-    (studio_root / "studio/index.html").write_text("<!doctype html>")
-    (studio_root / "dependencies").write_text("{}")
-    command = (
-        "import sys; from pathlib import Path; "
-        "from tests.test_desktop_environment_open import _serve_fixture; "
-        "_serve_fixture(Path(sys.argv[1]), Path(sys.argv[2]))"
-    )
-    log_path = tmp_path / "service.log"
     client = build_opener(HTTPCookieProcessor(CookieJar()))
     host = HostClient(paths.host, interpreter=None)
 
@@ -406,14 +380,9 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
         except (OSError, TimeoutError):
             return None
 
-    with log_path.open("wb") as log, subprocess.Popen(
-        [sys.executable, "-B", "-c", command, str(studio_root), shutil.which("uv")],
-        env=os.environ | {OWNER_ENV: str(os.getpid())}, stdout=log, stderr=log,
-    ) as service:
+    with service_at(addressed_home(studio_root)) as control:
         try:
-            wait_until(lambda: health() or service.poll() is not None)
-            assert service.poll() is None, log_path.read_text()
-            ticket = call_ticket(paths.control / "service.sock", {"project_folder": str(folder)}, timeout=HANG_SECONDS)
+            ticket = call_ticket(control, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
             origin = ticket["origin"]
             assert origin != health()["origin"]
             token = ticket["ticket"]
@@ -468,7 +437,5 @@ def test_desktop_project_backend_runs_its_package_and_keeps_the_open_window_thro
             wait_until(updated)
             assert host.ping()["pid"] == host_pid
         finally:
-            if service.poll() is None:
-                service.terminate()
-                service.wait(timeout=HANG_SECONDS)
             host.shutdown()
+    assert health() is None, "the Service a caller started ends with its context"
