@@ -303,11 +303,22 @@ def seed_step_rename(home: str, project_id: str):
     """Train, an Evaluate reading it, a Train-scoped project sweep target, a group and an arranged sweep order."""
     raw = _evaluation_project()
     raw["steps"] = {name: raw["steps"][name] for name in ("train", "baseline")}
-    raw["steps"]["train"]["group"] = "fitting"
+    raw["steps"]["train"]["group"] = ["fitting"]
     raw["sweep"] = {"axes": {"batch": {"values": {
         "small": {"value": 4, "patches": {"steps.train.base.inline.training_config.batch_size": {"value": 4}}},
     }}}}
     return _seed(home, project_id, raw, {"steps": {"train": {"sweep_order": ["batch"]}}})
+
+
+def seed_nested_groups(home: str, project_id: str):
+    """Train in `Study`, two Evaluates in `Study / Test bank`, which is collapsed, and one in `Other`."""
+    raw = _evaluation_project()
+    del raw["steps"]["unsupported"]
+    raw["steps"]["train"]["group"] = ["Study"]
+    for name in ("baseline", "conditions"):
+        raw["steps"][name]["group"] = ["Study", "Test bank"]
+    raw["steps"]["finite"]["group"] = ["Other"]
+    return _seed(home, project_id, raw, {"groups": [{"name": "Study", "groups": [{"name": "Test bank", "collapsed": True}]}]})
 
 
 def walkthrough_files(batches: str | None = None):
@@ -541,6 +552,7 @@ ACTIONS = {
     "seed-selected-figure": HomeSeed(seed_selected_figure),
     "seed-member-figure": HomeSeed(seed_member_figure),
     "seed-step-rename": HomeSeed(seed_step_rename),
+    "seed-nested-groups": HomeSeed(seed_nested_groups),
     "observe": NonSeed(observe, "reads evaluated trial results from the Host"),
     "walkthrough-files": FileSeed(walkthrough_files, cases=((), ("2",))),
     "series-files": FileSeed(series_files),

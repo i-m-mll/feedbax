@@ -38,7 +38,7 @@ import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
-import { mapGroups, type GroupPath, type MapGroup } from '@/components/pipeline/mapGroups';
+import { everyGroup, mapGroups, type GroupPath, type MapGroup } from '@/components/pipeline/mapGroups';
 import { groupCommands, renameGroup, stepGroupCommands, type GroupEditing } from './groupCommands';
 import { useMapIsolation } from '@/components/pipeline/mapIsolation';
 import { type PlanRunView, type PlanStepView, type PlanView } from '@/features/pipeline/planView';
@@ -2046,6 +2046,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     },
     startRename: setRenamingGroup,
   };
+  /** The groups whose steps are exactly the selected steps, as choosing a group's heading or card selects them. */
+  const selectedGroups = useMemo(() => {
+    const chosen = new Set(state.selection?.kind === 'steps' ? state.selection.stepIds : state.selection ? [state.selection.stepId] : []);
+    return chosen.size ? everyGroup(groups).filter(({ allSteps }) => allSteps.length === chosen.size && allSteps.every(({ id }) => chosen.has(id))) : [];
+  }, [groups, state.selection]);
   /** The steps a step's Group and Ungroup act on: the selected steps when it is one of them, else itself. */
   const groupedWith = (target: PlanStepView) => state.selection?.kind === 'steps' && state.selection.stepIds.includes(target.id)
     ? plan.steps.filter(({ id }) => (state.selection as { stepIds: readonly string[] }).stepIds.includes(id)) : [target];
@@ -2203,6 +2208,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ...(focusedDetail?.commands ?? []),
     // After the focused view's commands, so its own F2 (a Model component's rename) comes first.
     ...(step ? stepCommands(step) : []),
+    ...selectedGroups.flatMap((group) => groupCommands(groupEditing, group)),
     ...(state.wire ? wireCommands(state.wire) : []),
     step && selectedRuns(step, state.selection).length > 0 && sets.duplicateRun(step),
     ...analyze.commands,
