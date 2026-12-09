@@ -157,6 +157,14 @@ def _sibling_groups(project: Project, shapes: dict[str, _Shape]) -> list[_Siblin
     """Group steps of one kind that differ in one unit. An input reading a step of another such group, chosen by the
     same value, follows that unit and is no second difference; groups are found again until none is new."""
     found: dict[tuple[_Unit, tuple[str, ...]], _SiblingSteps] = {}
+    whole = {name: frozenset(shape.items()) for name, shape in shapes.items()}
+    readers = {
+        name: tuple(
+            (unit, text, read) for unit, text in shape.items()
+            if _binding_unit(unit) and isinstance(read := json.loads(text), dict) and "step" in read
+        )
+        for name, shape in shapes.items()
+    }
     while True:
         varies = {name: group.values[i] for group in found.values() for i, name in enumerate(group.members)}
         new = False
@@ -167,16 +175,13 @@ def _sibling_groups(project: Project, shapes: dict[str, _Shape]) -> list[_Siblin
                 follows: dict[str, set[_Unit]] = {}
                 for name in names:
                     own = shapes[name].get(unit)
-                    rest = []
-                    for other, text in shapes[name].items():
-                        if other == unit:
-                            continue
-                        read = json.loads(text) if _binding_unit(other) else None
-                        if isinstance(read, dict) and own is not None and varies.get(read.get("step")) == own:
-                            text = json.dumps({**read, "step": None}, sort_keys=True)
-                            follows.setdefault(name, set()).add(other)
-                        rest.append((other, text))
-                    groups.setdefault(frozenset(rest), []).append(name)
+                    rest = whole[name] - {(unit, own)}
+                    if own is not None:
+                        for other, text, read in readers[name]:
+                            if other != unit and varies.get(read["step"]) == own:
+                                rest = rest - {(other, text)} | {(other, json.dumps({**read, "step": None}, sort_keys=True))}
+                                follows.setdefault(name, set()).add(other)
+                    groups.setdefault(rest, []).append(name)
                 for group in groups.values():
                     values = tuple(shapes[name].get(unit) for name in group)
                     key = (unit, tuple(group))

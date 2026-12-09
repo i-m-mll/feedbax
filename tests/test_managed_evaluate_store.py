@@ -376,3 +376,30 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
         content=states.content, descriptor_sha256=states.descriptor["descriptor_sha256"],
     )) as copied:
         assert copied.data("checkpoint").tolist() == [4]
+
+
+def test_a_store_check_derives_each_receipt_once_however_many_roots_reach_it(host, tmp_path, monkeypatch):
+    from collections import Counter
+
+    from feedbax.persistence import receipt_closure
+    from feedbax.persistence.store_check import check_store
+
+    jobs, folders, plan, runs, _ = _trained(host, tmp_path, monkeypatch)
+    (evaluate,) = jobs.admit_plan(folders, plan, run_keys=(runs["evaluate"].key,), token=token("evaluate")).items
+    wait_until(lambda: job_row(host, evaluate.job_id, "succeeded"))
+    store = ImmutableArtifactBlobProvider(plan.store_path)
+    receipt = SuccessView(store).read_attempt(evaluate.job_id).ref
+    hold = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),), include_ancestry=True).model_dump(mode="json")
+    for name in ("holds/first", "holds/second"):
+        assert store.compare_and_swap_ref(name, expected=None, replacement=hold)
+    derived = Counter()
+    for name in ("verify_evaluation_success_evidence", "evaluation_subject_objects"):
+        def counted(*args, _derive=getattr(receipt_closure, name), _name=name, **kwargs):
+            derived[_name] += 1
+            return _derive(*args, **kwargs)
+        monkeypatch.setattr(receipt_closure, name, counted)
+
+    result = check_store(store)
+
+    assert result.findings == ()
+    assert derived == {"verify_evaluation_success_evidence": 1, "evaluation_subject_objects": 1}

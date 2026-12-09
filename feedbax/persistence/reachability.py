@@ -102,15 +102,15 @@ def object_target(ref: ContentObjectRef) -> ContentRetentionTarget:
 
 
 def _success_roots(
-    store: ImmutableArtifactBlobProvider,
+    snapshot: ReceiptClosure,
     value: dict,
     gaps: list[str],
     *,
     include_history: bool = False,
-    visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
     index = decode_success_index(value)
-    closure = ReceiptClosure(store, index)
+    closure = snapshot.committed(index)
+    visitors = closure.visitors
     receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
     for attempt in index.attempts:
         try:
@@ -129,7 +129,7 @@ def _success_roots(
 
     def targets(ref: ContentObjectRef) -> tuple[ContentRetentionTarget, ...]:
         selection = StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True)
-        return tuple(object_target(item) for item in closure.walk(selection, visitors=visitors))
+        return tuple(object_target(item) for item in closure.walk(selection))
 
     current: dict[str, ContentObjectRef] = {}
     for key, ref in index.authored.items():
@@ -206,6 +206,7 @@ def _store_refs(
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
     root = store.root / "refs"
+    closures = ReceiptClosure(store, visitors=visitors)
     for path in _files(root):
         name = path.relative_to(root).as_posix()
         try:
@@ -213,12 +214,10 @@ def _store_refs(
                 raise ContentRetentionError("ref changed while being read")
             value = record[1]
             if name == INDEX_REF:
-                yield from _success_roots(
-                    store, value, gaps, include_history=include_history, visitors=visitors,
-                )
+                yield from _success_roots(closures, value, gaps, include_history=include_history)
                 continue
             if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
-                closure = ReceiptClosure(store).walk(read_store_closure_ref(value), visitors=visitors)
+                closure = closures.walk(read_store_closure_ref(value))
                 yield RootObservation(f"ref:{name}", tuple(object_target(item) for item in closure))
                 continue
             if name == "plan" or name.startswith("runs/"):

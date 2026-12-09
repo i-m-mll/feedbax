@@ -87,11 +87,11 @@ class _Check:
         self.verify(ref)
         if not self.objects[ref.sha256][1]:
             return ref
-        closure = ReceiptClosure(self.store, index)
+        closure = ReceiptClosure(self.store, index, visitors=self.visitors)
         try:
             closure.receipt_for_attempt(attempt)
             selection = StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True)
-            closure.walk(selection, visitors=self.visitors)
+            closure.walk(selection)
         except (ValueError, OSError, KeyError) as error:
             self.incomplete(ref.object_id, str(error))
         return ref
