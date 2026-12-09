@@ -511,6 +511,26 @@ def test_followed_bindings_and_input_patches_are_parsimonious(tmp_path):
     assert stored["inputs"]["adversary"] == {"of": "model"}
 
 
+def test_listed_and_patched_document_subjects_are_parsimonious(tmp_path):
+    def subject(document: str, **seed: int) -> dict:
+        return {"kind": "initial_model", "source": {"document": document}} | seed
+
+    def evaluate(binding, axis: dict) -> dict:
+        return {
+            "kind": "evaluate", "label": "Evaluate", "base": {"inline": _STEP_FIXTURES["evaluate"]},
+            "inputs": {"subject": binding}, "sweep": {"axes": {"ensemble": axis}},
+        }
+
+    project = Project.model_validate({"steps": {
+        "listed": evaluate([subject("light"), subject("heavy", seed=3)], {"input": "subject", "label": "Ensemble"}),
+        "patched": evaluate(subject("light"), {"values": {
+            "light": {}, "heavy": {"patches": {"inputs.subject": {"value": subject("heavy")}}},
+        }}),
+    }})
+    files = _verify_parsimony(tmp_path, project)
+    assert json.loads(files["steps/listed.json"])["inputs"]["subject"][0] == subject("light")
+
+
 def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     field = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}}
     project = Project.model_validate({

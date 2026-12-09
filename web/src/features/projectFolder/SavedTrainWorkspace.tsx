@@ -63,17 +63,17 @@ import {
 } from '@/features/projectWindow/projectWindowState';
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
-  StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
+  AnalysisDocumentSchema, StepReferenceSchema, StudioProjectRenameSchema, type PresentationDocument, type PresentationPosition, type ProjectValueEdit,
   type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioProjectWindowMapProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
-  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding,
+  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding, type Step,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
 import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
-import { stepDocument } from './documentPayload';
+import { documentPayload, stepDocument } from './documentPayload';
 import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
 import { reasonOf } from '@/components/values/fieldModel';
 import { useManagedProjectDetails, useRecordedTerms, useStoredModel, type NamedDocumentScope } from './managedProjectDetails';
@@ -105,7 +105,7 @@ import { settledWindowSelection, useProjectWindowSelection } from './projectWind
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
-import { authoredSubset, baseRuleProblem, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
+import { authoredSubset, baseRuleProblem, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, inputAxisEdits, withSubsetTerms } from './selectionEdits';
 import { InputEditor, type InputGesture } from './InputEditor';
 import { SynthesisForm, withMethodLabels } from './SynthesisForm';
 import { documentChoice } from './referenceChoices';
@@ -425,9 +425,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         if (selection.stepId !== stepId) selection.select(selectStep(latestState.current, stepId));
         setShown.open({ set: reads.set }, focusSlot);
       } : undefined,
-      commands: sets.axisCommands(stepId, axis, { model: !!model, empty: !values.some(({ id }) => id !== unvalued) }),
+      commands: sets.axisCommands(stepId, axis, {
+        model: !!model, empty: !values.some(({ id }) => id !== unvalued),
+        refused: problem?.code === 'models_differ' ? studioProblemDetail(problem) : undefined,
+      }),
       removeValue: (value, label) => sets.removeValue(stepId, axis, value, label),
-      refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem?.detail,
+      refusal: refusal?.kind === 'axis' && refusal.step === stepId && refusal.axis === axis ? refusal.reason : problem && studioProblemDetail(problem),
     };
   };
   const step = plan.steps.find(({ id }) => id === selection.stepId);
@@ -1597,6 +1600,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       return editStepInputs(name, evaluateSubjectEdits(evaluateInputs, next),
         [next.document, next.task, next.objective].filter((id): id is string => id !== undefined));
     }
+    if (gesture.kind === 'documents') {
+      const listed = Array.isArray(gesture.binding) ? gesture.binding : [gesture.binding];
+      return editStepInputs(name, [
+        bindingEdit(evaluateInputs.inputs, 'subject', gesture.binding),
+        ...listed.length > 1 ? inputAxisEdits(evaluateInputs, 'subject') : [],
+      ], [...new Set(listed.map(({ source }) => source.document))]);
+    }
     if (gesture.kind !== 'select') return;
     const selections = stepSelections(gesture.binding) ?? [];
     if (current?.kind === 'document') {
@@ -1606,7 +1616,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       }), [first.step]);
     }
     editStepInputs(name, [
-      bindingEdit(evaluateInputs.inputs, 'subject', gesture.binding), ...selections.length > 1 ? subjectAxisEdits(evaluateInputs) : [],
+      bindingEdit(evaluateInputs.inputs, 'subject', gesture.binding), ...selections.length > 1 ? inputAxisEdits(evaluateInputs, 'subject') : [],
     ], [...new Set(selections.map(({ step }) => step))]);
   }
 
@@ -2164,9 +2174,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ...stepGroupCommands(groupEditing, groupedWith(target)),
     ...mapIsolation.commands(target),
   ];
+  /** What input `role` of `reader` is: its kind's, or for an Analyze the role its Analysis document declares. */
+  function inputRoleOf(reader: Step, role: string) {
+    if (reader.kind !== 'analyze') return stepInputs?.[reader.kind]?.[role];
+    const document = stepDocument(reader.base);
+    const analysis = document && AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, document));
+    const declared = analysis && analysis.success ? analysis.data.inputs?.[role] : undefined;
+    return declared ? authoringCatalog?.analyze_inputs[declared.kind] : undefined;
+  }
   /** A wire dragged on the map from `source` to `target` adds a selection of `source` to an input of `target`. */
   function connectSteps(source: string, target: string) {
-    const wire = connection(saved.project.steps, source, target);
+    const wire = connection(saved.project.steps, source, target, inputRoleOf);
     if (!wire || !applies) return;
     const files = [{ address: { kind: 'step' as const, id: target }, patches: wire.edits }];
     void perform(async (current) => {
@@ -2204,7 +2222,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }] } : shownPlan, [placeholder, shownPlan]);
   const mapProps = {
     connect: applies ? {
-      accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target),
+      accepts: (source: string, target: string) => !!connection(saved.project.steps, source, target, inputRoleOf),
       connect: connectSteps,
     } : undefined,
     wireMenu: wireCommands,

@@ -3697,6 +3697,8 @@ export type DocumentReference = {
   "unresolved"?: true | null;
 };
 
+export type DocumentSubject = InitialModelReference_DocumentReference_ | LoadedModelReference;
+
 export type DrawCadence = "run" | "trial";
 
 export type DrawValue = {
@@ -3960,7 +3962,7 @@ export type InputAxis = {
   "input": string;
 };
 
-export type InputBinding = Reference | Array<StepReference>;
+export type InputBinding = Reference | Array<StepReference> | Array<DocumentSubject>;
 
 export type InputDifference = {
   "kind"?: "input";
@@ -14134,6 +14136,10 @@ export const DocumentReferenceSchema: z.ZodType<DocumentReference> = z.lazy(() =
   }).strict()
 ) as unknown as z.ZodType<DocumentReference>;
 
+export const DocumentSubjectSchema: z.ZodType<DocumentSubject> = z.lazy(() =>
+  z.union([InitialModelReference_DocumentReference_Schema, LoadedModelReferenceSchema])
+) as unknown as z.ZodType<DocumentSubject>;
+
 export const DrawCadenceSchema: z.ZodType<DrawCadence> = z.lazy(() =>
   z.union([z.literal("run"), z.literal("trial")])
 ) as unknown as z.ZodType<DrawCadence>;
@@ -14486,7 +14492,7 @@ export const InputAxisSchema: z.ZodType<InputAxis> = z.lazy(() =>
 ) as unknown as z.ZodType<InputAxis>;
 
 export const InputBindingSchema: z.ZodType<InputBinding> = z.lazy(() =>
-  z.union([ReferenceSchema, z.array(StepReferenceSchema)])
+  z.union([ReferenceSchema, z.array(StepReferenceSchema), z.array(DocumentSubjectSchema)])
 ) as unknown as z.ZodType<InputBinding>;
 
 export const InputDifferenceSchema: z.ZodType<InputDifference> = z.lazy(() =>

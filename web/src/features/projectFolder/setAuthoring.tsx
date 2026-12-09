@@ -114,21 +114,24 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
    * entries (`empty`), which Duplicate Run cannot copy one of; and Use in Trials on a Train or Evaluate Set axis, which moves the Set
    * into the run's trials.
    */
-  function axisCommands(step: string, axis: string, { model, empty }: { model: boolean; empty: boolean }): StudioCommand[] {
+  function axisCommands(
+    step: string, axis: string, { model, empty, refused }: { model: boolean; empty: boolean; refused?: string },
+  ): StudioCommand[] {
     const read = authoredAxis(project, step, axis);
     if (!read) return [];
-    const command = (id: 'saveSet' | 'inlineSet' | 'addEntry' | 'toField', edit: SetCommand, enabled = applies) => bindStudioCommand(id, () => {
-      void perform(async () => {
-        const stored = await store(studioAccessibleName(id, axis), edit);
-        if (stored?.selected) select(selectSweepValue(state(), step, stored.selected.axis, stored.selected.value));
-      }, refuseAxis(step, axis));
-    }, { subject: axis, instance: JSON.stringify([step, axis]), enabled });
-    if ('values' in read) return [command('saveSet', { kind: 'save_set', step, axis }, applies && model)];
+    const command = (id: 'saveSet' | 'inlineSet' | 'addEntry' | 'toField', edit: SetCommand, enabled = applies, reason?: string) =>
+      bindStudioCommand(id, () => {
+        void perform(async () => {
+          const stored = await store(studioAccessibleName(id, axis), edit);
+          if (stored?.selected) select(selectSweepValue(state(), step, stored.selected.axis, stored.selected.value));
+        }, refuseAxis(step, axis));
+      }, { subject: axis, instance: JSON.stringify([step, axis]), enabled, reason });
+    if ('values' in read) return [command('saveSet', { kind: 'save_set', step, axis }, applies && model && !refused, refused)];
     if (!('set' in read)) return [];
     const kind = project.steps?.[step]?.kind;
     return [
       ...empty ? [command('addEntry', { kind: 'add_set_entry', step, axis })] : [],
-      command('inlineSet', { kind: 'inline_set', step, axis }, applies && model),
+      command('inlineSet', { kind: 'inline_set', step, axis }, applies && model && !refused, refused),
       ...(kind === 'train' || kind === 'evaluate') ? [command('toField', { kind: 'set_to_field', step, axis })] : [],
     ];
   }

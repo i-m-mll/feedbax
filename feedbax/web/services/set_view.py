@@ -22,7 +22,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.request_specs import DocumentTrainingConfig
-from feedbax.contracts.set_document import SetEntry, read_set, step_model, step_training
+from feedbax.contracts.set_document import SetEntry, read_set, readable_step_model, step_training
 from feedbax.contracts.train_settings import authored_train_settings_model, setting_schema_node
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_KEYS, TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, model_keyed_collection
@@ -52,7 +52,7 @@ def set_view(folders, project_id: str, body: StudioSetViewRequest, components: C
         document = read_set(project.documents.get, body.set)
     except ValueError as error:
         raise ProjectFolderInvalid(f"{member_name(project.documents, body.set)} cannot be read as a Set.") from error
-    model = step_model(project, body.step)
+    model = readable_step_model(project, body.step)
     in_trials = any(field.axis.set == body.set for field in step_set_fields(project.steps, body.step).values())
     base = _Model(model[1], components) if model is not None else None
     training = _Training(step_training(project, body.step), folders.training_methods)
@@ -398,7 +398,7 @@ def _fallback(element) -> str:
 def entries_between_runs(project, step: str, name: str, components: ComponentRegistry) -> list[str]:
     """The labels of the Set's entries with a change that applies only between runs on the step's Model."""
     document = read_set(project.documents.get, name)
-    model = step_model(project, step)
+    model = readable_step_model(project, step)
     if not document.entries or model is None:
         return []
     base = _Model(model[1], components)

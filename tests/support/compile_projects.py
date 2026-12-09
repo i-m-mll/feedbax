@@ -173,3 +173,24 @@ def repeated_report(rows: int) -> Project:
             "step": "velocity", "element": "profile", "product": "figure",
         }}},
     }})
+
+
+def listed_subjects(rows: int) -> Project:
+    """An Evaluate `ensemble` of two Model documents, listed with an input axis, crossed with `rows` seeds.
+
+    The second document is based on the first and changes one field; work on a document that runs once per run grows
+    with `rows`.
+    """
+    documents, train, _ = parts()
+    trial = train["base"]["inline"]["trial_documents"]
+    model = trial["model"]["document"]
+    documents["heavy"] = {
+        "label": "Heavy", "schema": documents[model]["schema"], "base": {"document": model},
+        "differences": {"/interior/components/plant/fields/mass": {"value": 2.0}},
+    }
+    subjects = [{"kind": "initial_model", "source": {"document": name}} for name in (model, "heavy")]
+    return Project.model_validate({"documents": documents, "steps": {
+        "ensemble": evaluate_step("Ensemble", 0, subjects, trial["task"]["document"]) | {"sweep": {"axes": {
+            "model": {"input": "subject"}, "seed": {"path": "params.seed", "values": list(range(rows))},
+        }}},
+    }})

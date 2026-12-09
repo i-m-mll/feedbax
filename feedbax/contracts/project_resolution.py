@@ -51,7 +51,8 @@ from feedbax.contracts.project import (
     member_name,
 )
 from feedbax.contracts.project_inputs import (
-    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValueProblem, TaskDocumentReference,
+    InitialModelReference, InputBinding, LoadedModelReference, ObjectiveDocumentReference, SelectedAxisValueProblem,
+    TaskDocumentReference, document_member_keys, document_subject,
 )
 from feedbax.contracts.project_sources import (
     ExpressionSources,
@@ -119,6 +120,8 @@ class ResolutionCode(StrEnum):
     UNKNOWN_SCHEMA = "unknown_schema"
     INVALID_DOCUMENT = "invalid_document"
     UNSUPPORTED_PLAN = "unsupported_plan"
+    MODELS_DIFFER = "models_differ"
+    """An Evaluate uses a Set while the members of its subject read different Models."""
     BLOCKED_INPUT = "blocked_input"
     MISSING_PACKAGE = "missing_package"
     """A row names a declaration of a package this process does not have; ``PACKAGE_UNAVAILABLE`` says why."""
@@ -1430,7 +1433,7 @@ class _Resolver:
                 problem.diagnostic = _at_sweep_origin(problem.diagnostic, origin)
             raise problem from error
         return _StepState(
-            payload, inputs=inputs, requires=state.requires, origins=origins, document_uses=document_uses,
+            payload, inputs=_row_bindings(inputs, row), requires=state.requires, origins=origins, document_uses=document_uses,
             root_document=state.root_document, root_pointer=state.root_pointer, row_document_patches={
                 document: tuple(patches) for document, patches in documents.items()
             },
@@ -1550,6 +1553,21 @@ class _Resolver:
             (*documents.figure_problems.values(), *input_problems),
             input_documents,
         )
+
+
+def _row_bindings(inputs: dict[str, InputBinding], row: ExpandedRow) -> dict[str, InputBinding]:
+    """The bindings a run reads: a listed document role binds the document its input axis gives the run, or its one
+    document."""
+    bound = inputs
+    for role, binding in inputs.items():
+        if not isinstance(binding, list) or not document_subject(binding):
+            continue
+        members = dict(zip(document_member_keys(binding), binding, strict=True))
+        key = row.input_keys.get(role)
+        member = members.get(key) if key is not None else binding[0] if len(binding) == 1 else None
+        if member is not None:
+            bound = {**bound, role: member}
+    return bound
 
 
 @dataclass(frozen=True, eq=False)

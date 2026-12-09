@@ -1,7 +1,7 @@
 import { expect, test, jobTimeout } from './fixtures/studio';
 import { type APIRequestContext, type Page, type TestInfo } from '@playwright/test';
 import type {
-  StudioEvaluationObjectiveSeries, StudioJobSubmission, StudioProjectDocument, StudioProjectSnapshot, StudioSavedEvaluationRow,
+  StudioEvaluationObjectiveSeries, StudioJobSubmission, StudioLoadedModelImportResult, StudioProjectDocument, StudioProjectSnapshot, StudioSavedEvaluationRow,
   StudioSavedTrainRuns,
   StudioStoppedCheckpoint,
 } from '../../src/generated/studioContracts';
@@ -12,6 +12,7 @@ import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
 import { studioBytes } from '../../src/components/activity/studioVocabulary';
 import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { command, mapName } from './fixtures/members';
+import { appendManagedFiles, fixture as trainFixture } from './fixtures/canonicalTrain';
 import { captureStudioWindow, chooseSweepValue, drawnRunLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, seedManagedProject, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { expectStudioMapContrast, scanStudio } from './fixtures/studioAccessibility';
@@ -560,7 +561,7 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   const revised = await plan(explicit.revision);
   const [series] = revised.window_map!.evaluations!;
   expect(series.request_id).not.toBe(planned.request_id);
-  expect(series.checkpoint_series?.requested).toEqual([4, 3, 2]);
+  expect(series.checkpoint_series?.requested).toEqual([2, 3, 4]);
   expect(revised.rows.find(({ key }) => key.step === 'train')!.request_id).toBe(trainRequest);
   const [evaluate] = await submit(page, runsPath, 'evaluate');
   expect(evaluate.disposition).toBe('admitted');
@@ -568,12 +569,12 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   const [completed] = (await plan(explicit.revision)).window_map!.evaluations!;
   expect(completed.result).toMatchObject({
     job_id: evaluate.job_id, placement: 'ordinary',
-    checkpoint_sources: [4, 2].map((completed_updates) => ({ job_id: train.job_id, completed_updates })),
+    checkpoint_sources: [2, 4].map((completed_updates) => ({ job_id: train.job_id, completed_updates })),
     checkpoint_gaps: [{ update: 3, reason: 'checkpoint_unavailable' }],
   });
   await tab(page, 'Results').click();
   const results = page.getByRole('table', { name: 'Checkpoint Results' });
-  await expect(results.getByRole('rowheader')).toHaveText(['4', '3', '2']);
+  await expect(results.getByRole('rowheader')).toHaveText(['2', '3', '4']);
   await expect(results.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '3', exact: true }) }))
     .toContainText('Checkpoint unavailable');
   await expect(page.getByText('From saved checkpoints', { exact: true })).toBeVisible();
@@ -1027,4 +1028,43 @@ test('saved document Evaluate replays authenticated trials and checkpoints in th
   await expect.poll(() => frame(false)).toEqual(fitted);
   await tab(page, 'Runs').click();
   await expect(clock).toBeVisible();
+});
+
+// Catches a second Loaded Model added to a subject that does not fan the Evaluate out into one run per document, or
+// runs not named by their documents.
+test('a second Loaded Model added to an Evaluate subject gives one run per document', { tag: '@slow' }, async ({ page, request }) => {
+  const { snapshot: seeded, projectPath } = await seedManagedProject(request, await trainFixture('hold-campaign-files'));
+  const archive = Buffer.from(await trainFixture('hold-campaign-archive') as string, 'base64');
+  let snapshot = seeded;
+  for (const [name, label] of [['loaded-controllers', 'Loaded controllers'], ['other-controllers', 'Other controllers']]) {
+    const loaded = await request.post(`${projectPath}/loaded-models/import`, {
+      params: { revision: snapshot.revision, name, model: 'campaign-point-mass', label },
+      headers: { 'content-type': 'application/octet-stream' }, data: archive,
+    });
+    expect(loaded.status(), await loaded.text()).toBe(201);
+    const result = await loaded.json() as StudioLoadedModelImportResult;
+    if (result.status !== 'imported') throw new Error(`The archive did not load: ${JSON.stringify(result)}`);
+    snapshot = result.snapshot;
+  }
+  snapshot = (await appendManagedFiles(request, snapshot, await trainFixture('loaded-check-files'))).snapshot;
+  const planned = async () => {
+    const map = (await trainPlan(request, projectPath)).window_map!;
+    const runs = map.rows.filter(({ key }) => key.step === 'loaded-check');
+    const requests = runs.map(({ key }) => map.evaluations!.find((item) => item.key.row === key.row && item.key.step === key.step)!.request_id);
+    return { names: runs.map(({ name }) => name), requests };
+  };
+  const single = await planned();
+
+  await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
+  await mapStep(page, 'loaded-check').click();
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const subject = inspector.getByRole('list', { name: 'Subject', exact: true });
+  await inspector.getByRole('button', { name: 'Add Subject', exact: true }).click();
+  const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname === projectPath);
+  await pick(subject.getByRole('combobox', { name: 'Subject', exact: true }).last(), 'Other controllers');
+  expect((await saving).ok()).toBe(true);
+  await expect(subject.getByRole('listitem')).toHaveCount(2);
+  await expect.poll(async () => (await planned()).names).toEqual(['Loaded controllers', 'Other controllers']);
+  expect((await planned()).requests[0]).toBe(single.requests[0]);
 });

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from typing import Annotated, Literal
 
@@ -366,4 +367,46 @@ type Reference = (
     StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference
     | FollowedReference
 )
-type InputBinding = Reference | list[StepReference]
+type DocumentSubject = Annotated[
+    InitialModelReference[DocumentReference] | LoadedModelReference, Field(discriminator="kind"),
+]
+"""A Model or Loaded Model document read as a subject in place of a step's runs."""
+
+def _one_kind_of_list(value: object) -> object:
+    if isinstance(value, list) and len({isinstance(item, dict) and "step" in item for item in value}) > 1:
+        raise ValueError("A list selects steps or documents, not both.")
+    return value
+
+
+type InputBinding = Annotated[
+    Reference | list[StepReference] | list[DocumentSubject],
+    BeforeValidator(_one_kind_of_list),
+]
+"""One selection, or a list of selections: all steps, whose runs are stacked by label, or all documents, one run
+each."""
+
+
+def document_member_keys(subjects: Iterable[InitialModelReference | LoadedModelReference]) -> tuple[str, ...]:
+    """Each listed document's member key: its document's key, and for a second selection of one document the next
+    suffix (``ensemble-2``)."""
+    seen: Counter[str] = Counter()
+    keys = []
+    for subject in subjects:
+        document = subject.source.document
+        seen[document] += 1
+        keys.append(document if seen[document] == 1 else f"{document}-{seen[document]}")
+    return tuple(keys)
+
+
+def step_selections(binding: object) -> list[StepReference]:
+    """The step selections ``binding`` makes: one reference is a list of one; a binding of documents makes none."""
+    if isinstance(binding, StepReference):
+        return [binding]
+    return binding if isinstance(binding, list) and not document_subject(binding) else []
+
+
+def document_subject(binding: object) -> bool:
+    """Whether ``binding`` reads Model or Loaded Model documents rather than a step's runs: one, or a list."""
+    if isinstance(binding, list):
+        return bool(binding) and isinstance(binding[0], InitialModelReference | LoadedModelReference)
+    return isinstance(binding, InitialModelReference | LoadedModelReference)

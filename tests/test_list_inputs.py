@@ -136,3 +136,53 @@ def test_two_roles_over_the_same_members_agree_on_label_ids():
     states, again = ([binding.member.labels for binding in run.inputs[role]] for role in ("states", "again"))
     assert states == again
     assert len({labels["source"].value_id for labels in states}) == 2
+
+
+def test_an_evaluate_subject_lists_two_synthesize_steps_with_an_input_axis():
+    """Caught: a list of Synthesize selections is refused, or plans one run for both."""
+    from feedbax.examples import load_shipped_projects
+
+    raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
+    steps = raw["steps"]
+    steps["synthesize-other"] = deepcopy(steps["synthesize-controller"]) | {"label": "Other controller"}
+    objective = raw["documents"]["controller-reaches-objective"]
+    raw["documents"]["costly-effort"] = {
+        "label": "Costly effort", "schema": objective["schema"], "base": {"document": "controller-reaches-objective"},
+        "differences": {"/terms/effort/weight": {"value": 0.01}},
+    }
+    steps["synthesize-other"]["base"]["inline"]["objective"] = {"document": "costly-effort"}
+    steps["both"] = deepcopy(steps["controller-reaches"]) | {
+        "inputs": {"subject": [{"step": "synthesize-controller"}, {"step": "synthesize-other"}]},
+        "sweep": {"axes": {"controller": {"input": "subject"}}},
+    }
+    plan = compile_project(Project.model_validate(raw))
+    assert not [problem for problem in plan.diagnostics if problem.step == "both"], plan.diagnostics
+    both = {run.label: run.request_id for run in plan.runs if run.key.step == "both"}
+    assert set(both) == {"Synthesize controller", "Other controller"} and len(set(both.values())) == 2
+
+
+def test_an_analyze_model_input_lists_two_train_steps():
+    """Caught: an Analyze `model` list is refused, plans one run, plans without an input axis, or a second selection
+    changes the first's run."""
+    from tests.support.compile_projects import analyzed_model
+
+    def plan_of(models, axis=True):
+        raw = analyzed_model(1).model_dump(mode="json", by_alias=True, exclude_unset=True)
+        raw["steps"]["train-b"] = deepcopy(raw["steps"]["train"]) | {"label": "Train B"}
+        raw["steps"]["train-b"]["base"]["inline"]["seed"] = 5
+        gain = raw["steps"]["gain"]
+        gain["inputs"]["model"] = [{"step": step, "checkpoint": "last"} for step in models]
+        gain["sweep"]["axes"] |= {"model": {"input": "model"}} if axis else {}
+        return compile_project(Project.model_validate(raw), operations=_operations())
+
+    one, both = plan_of(["train"]), plan_of(["train", "train-b"])
+    assert not one.diagnostics and not both.diagnostics, (one.diagnostics, both.diagnostics)
+    runs = [run for run in both.rows if isinstance(run, PlannedAnalyzeRun)]
+    assert sorted(run.inputs["model"][0].producer.step for run in runs) == ["train", "train-b"]
+    def requests(plan):
+        return {element.request_id for element in plan.elements.values() if element.key.run.step == "gain"}
+
+    assert requests(one) < requests(both)
+    problems = plan_of(["train", "train-b"], axis=False).diagnostics
+    assert problems and {problem.path for problem in problems} == {"inputs.model"}
+    assert all("train" in problem.detail and "train-b" in problem.detail for problem in problems)
