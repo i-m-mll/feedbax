@@ -55,6 +55,9 @@ from feedbax.contracts.jobs import (
     StudioPlanElement,
     StudioPlanElementRequest,
     StudioPlanEvaluationRow,
+    StudioPlanFollowedInput,
+    StudioRunFollowed,
+    StudioRunFollowedMember,
     StudioPlanInput,
     StudioPlanMap,
     StudioPlanMapRow,
@@ -106,7 +109,7 @@ from feedbax.contracts.jobs import (
 from feedbax.contracts.project import InlineBase, Step
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.project_inputs import (
-    BatchCheckpoint, BoundRank, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
+    BatchCheckpoint, BoundRank, FollowedReference, InputBinding, SelectedAxisValue, StepReference, SubsetTerms,
     producer_member_key, subset_to_rows,
 )
 from feedbax.contracts.studio_analyze import StudioOperationDatasetPage
@@ -120,7 +123,7 @@ from feedbax.contracts.studio_subset import (
 )
 from feedbax.contracts.project_io import project_declaration_name
 from feedbax.planner.project_plan import (
-    BlockedRow, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
+    BlockedRow, DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
     ProjectPlan, RunKey,
     RunProblem,
     authored_request_change, common_train_metrics, planned_input_groups,
@@ -133,7 +136,8 @@ from feedbax.contracts.project_resolution import ProjectDiagnostic
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
-    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target, sweep_value_name,
+    Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target,
+    patched_bindings, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -756,10 +760,32 @@ def plan_map(
     elements = plan.elements.values()
     conditions = _task_conditions(plan, evaluation_tasks)
 
-    def inputs(variant: str, step_id: str) -> Iterator[StudioPlanInput]:
+    def bindings(variant: str, step_id: str) -> Iterator[tuple[str, InputBinding | None, bool]]:
+        """Each role's authored binding, and each binding a sweep patch gives it, numbered per role."""
         step = plan.steps[variant, step_id]
         for role, binding in (step.inputs if step.inputs is not None else step.authored_inputs).items():
-            for input_id, reference in _step_references(role, binding):
+            yield role, binding, False
+        project = plan.variant_projects.get(variant)
+        authored = project.steps.get(step_id) if project is not None else None
+        numbers: Counter[str] = Counter()
+        for role, binding in patched_bindings(authored.sweep if authored is not None else None):
+            numbers[role] += 1
+            yield f"{role}:{numbers[role]}", binding, True
+
+    def followed(variant: str, step_id: str) -> Iterator[StudioPlanFollowedInput]:
+        step = plan.steps[variant, step_id]
+        for input_id, binding, patched in bindings(variant, step_id):
+            if isinstance(binding, FollowedReference):
+                yield StudioPlanFollowedInput(
+                    id=input_id, of=binding.of, input=binding.input,
+                    definition=input_id.partition(":")[0] in step.definition_roles, patched=patched,
+                )
+
+    def inputs(variant: str, step_id: str) -> Iterator[StudioPlanInput]:
+        step = plan.steps[variant, step_id]
+        for bound_id, binding, patched in bindings(variant, step_id):
+            role = bound_id.partition(":")[0]
+            for input_id, reference in _step_references(bound_id, binding):
                 subset = plan.subsets.get((variant, step_id, input_id))
                 axis = next((
                     (name, item) for name, item in step.sweep.axes.items()
@@ -768,6 +794,8 @@ def plan_map(
                 yield StudioPlanInput(
                     id=input_id,
                     source_step_id=reference.step,
+                    definition=role in step.definition_roles,
+                    patched=patched,
                     checkpoint=(
                         axis[1].checkpoint_rule if axis is not None
                         else reference.checkpoint
@@ -904,6 +932,7 @@ def plan_map(
                 variant=variant, step_id=step_id, label=step.label,
                 kind=step.kind, group=step.group,
                 inputs=list(inputs(variant, step_id)),
+                followed=list(followed(variant, step_id)),
                 document_ids=document_ids.get((variant, step_id), {}),
                 document_uses=sorted(document_uses[variant, step_id]),
                 exceptions=list(exceptions(variant, step_id)),
@@ -1621,6 +1650,31 @@ class ProjectPlanService:
         return StudioPlanStepCompiled(
             project_id=self.folders.project_id(project_id), step=StudioPlanStepAddress(variant=variant, step_id=step),
             structure=part,
+        )
+
+    def run_followed(self, project_id: str, *, revision: str, variant: str, step: str, row: str) -> StudioRunFollowed:
+        """What the run follows. Compiles the step and the steps it reads, and reads no result."""
+        key = RunKey(variant, step, row)
+        plan = self.folders.read_plan(project_id, revision=revision, steps={(variant, step)}).plan
+        planned = next((item for item in plan.rows if item.key == key), None)
+        if planned is None:
+            raise LookupError(f"The plan of revision {revision} has no run {row} of {step} in variant {variant}.")
+        roles: dict[str, list[StudioRunFollowedMember]] = {}
+        for role, bound in getattr(planned, "inputs", {}).items():
+            members = bound if isinstance(bound, tuple) else (bound,)
+            if not any(member.followed is not None or isinstance(member.member, DefinitionMember) for member in members):
+                continue
+            roles[role] = [
+                StudioRunFollowedMember(
+                    run=StudioSavedTrainKey.model_validate(member.producer, from_attributes=True),
+                    element=member.producer_element,
+                )
+                for member in members if member.producer is not None
+            ]
+        return StudioRunFollowed(
+            project_id=self.folders.project_id(project_id), revision=revision,
+            key=StudioSavedTrainKey.model_validate(key, from_attributes=True),
+            roles=roles, values=dict(planned.followed_values),
         )
 
     def step_runs(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioSavedTrainRuns:

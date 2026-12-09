@@ -650,6 +650,19 @@ export interface StudioPlanStepCompiled {
   structure: StudioPlanStructure;
 }
 
+export interface StudioRunFollowed {
+  project_id: string;
+  revision: string;
+  key: StudioSavedTrainKey;
+  roles?: Record<string, StudioRunFollowedMember[]>;
+  values?: Record<string, JsonValue>;
+}
+
+export interface StudioRunFollowedMember {
+  run: StudioSavedTrainKey;
+  element?: string | null;
+}
+
 export interface StudioPlanStepCheck {
   variant: string;
   step_id: string;
@@ -3329,11 +3342,15 @@ export type AnalysisDocument = {
   "views"?: Record<string, FigureElement | TableElement>;
 };
 
-export type AnalysisInputs = Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput>;
+export type AnalysisInputs = Record<string, AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput | AnalyzeDefinitionInput>;
 
 export type AnalyzeDatasetInput = {
   "kind": "dataset";
   "cardinality"?: "one" | "many";
+};
+
+export type AnalyzeDefinitionInput = {
+  "kind": "definition";
 };
 
 export type AnalyzeModelInput = {
@@ -3370,6 +3387,8 @@ export type AuthoredFileAddress = {
   "kind": "document" | "step" | "variant" | "presentation" | "declaration";
   "id": string;
 };
+
+export type AuthoredValue = FollowedValue | JsonValue;
 
 export type AuthoringRegistry_StudioAuthoringDeclaration_ = {
   "entries": Array<StudioAuthoringDeclaration>;
@@ -3825,6 +3844,16 @@ export type FileDifference = {
   "status"?: "changed" | "indeterminate";
 };
 
+export type FollowedReference = {
+  "of": string;
+  "input"?: string | null;
+};
+
+export type FollowedValue = {
+  "of": string;
+  "value": PayloadPath;
+};
+
 export type FunctionClass = "math" | "shape" | "draw" | "penalty" | "sweep_rule";
 
 export type FunctionInfo = {
@@ -4212,7 +4241,7 @@ export type OperationElement = {
   "operation": string;
   "label": string;
   "inputs": Record<string, StepInput | OperationDataset>;
-  "params"?: Record<string, JsonValue>;
+  "params"?: Record<string, AuthoredValue>;
 };
 
 export type OrderDocumentMembers = {
@@ -4253,6 +4282,8 @@ export type PatchPath = string;
 export type PatchValue = SetValue | RemoveValue;
 
 export type Payload = Record<string, JsonValue>;
+
+export type PayloadPath = string;
 
 export type Pointer = string;
 
@@ -4355,7 +4386,7 @@ export type ReceiptValidity = {
 
 export type Reduction = "mean" | "sum" | "last" | "max";
 
-export type Reference = StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference;
+export type Reference = StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference | FollowedReference;
 
 export type RegistryBinding = {
   "family": string;
@@ -4810,7 +4841,7 @@ export type SetValidationIndex = {
 };
 
 export type SetValue = {
-  "value": JsonValue;
+  "value": AuthoredValue;
   "op"?: "add" | "replace";
 };
 
@@ -6027,6 +6058,14 @@ export type StudioPlanEvaluationRow = {
   "checkpoint_rule"?: CheckpointRule | null;
 };
 
+export type StudioPlanFollowedInput = {
+  "id": string;
+  "of": string;
+  "input"?: string | null;
+  "definition"?: boolean;
+  "patched"?: boolean;
+};
+
 export type StudioPlanInput = {
   "id": string;
   "source_step_id": string;
@@ -6035,6 +6074,8 @@ export type StudioPlanInput = {
   "checkpoint_axis"?: string | null;
   "can_sweep_checkpoint"?: boolean;
   "metric_names"?: Array<string>;
+  "definition"?: boolean;
+  "patched"?: boolean;
 };
 
 export type StudioPlanMap = {
@@ -6077,6 +6118,7 @@ export type StudioPlanStep = {
   "kind": StepKind;
   "group": string | null;
   "inputs": Array<StudioPlanInput>;
+  "followed"?: Array<StudioPlanFollowedInput>;
   "document_ids": Record<string, string>;
   "document_uses"?: Array<string>;
   "exceptions"?: Array<StudioProjectWindowMapException>;
@@ -6274,6 +6316,8 @@ export type StudioProjectWindowMapInput = {
   "checkpoint_axis"?: string | null;
   "can_sweep_checkpoint"?: boolean;
   "metric_names"?: Array<string>;
+  "definition"?: boolean;
+  "patched"?: boolean;
 };
 
 export type StudioProjectWindowMapInputAxis = {
@@ -6342,6 +6386,7 @@ export type StudioProjectWindowMapStep = {
   "kind": StepKind;
   "group": string | null;
   "inputs": Array<StudioProjectWindowMapInput>;
+  "followed"?: Array<StudioPlanFollowedInput>;
   "document_ids": Record<string, string>;
   "document_uses"?: Array<string>;
   "exceptions"?: Array<StudioProjectWindowMapException>;
@@ -8846,6 +8891,27 @@ export const StudioPlanStepCompiledSchema: z.ZodType<StudioPlanStepCompiled> = z
     })
     .strict()
 ) as unknown as z.ZodType<StudioPlanStepCompiled>;
+
+export const StudioRunFollowedSchema: z.ZodType<StudioRunFollowed> = z.lazy(() =>
+  z
+    .object({
+      "project_id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "key": StudioSavedTrainKeySchema,
+      "roles": z.record(z.string(), z.array(StudioRunFollowedMemberSchema)).optional(),
+      "values": z.record(z.string(), jsonValueSchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioRunFollowed>;
+
+export const StudioRunFollowedMemberSchema: z.ZodType<StudioRunFollowedMember> = z.lazy(() =>
+  z
+    .object({
+      "run": StudioSavedTrainKeySchema,
+      "element": z.string().nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioRunFollowedMember>;
 
 export const StudioPlanStepCheckSchema: z.ZodType<StudioPlanStepCheck> = z.lazy(() =>
   z
@@ -13511,7 +13577,7 @@ export const AnalysisDocumentSchema: z.ZodType<AnalysisDocument> = z.lazy(() =>
 ) as unknown as z.ZodType<AnalysisDocument>;
 
 export const AnalysisInputsSchema: z.ZodType<AnalysisInputs> = z.lazy(() =>
-  z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema]))
+  z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AnalyzeDatasetInputSchema, AnalyzeModelInputSchema, AnalyzeTaskInputSchema, AnalyzeDefinitionInputSchema]))
 ) as unknown as z.ZodType<AnalysisInputs>;
 
 export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput> = z.lazy(() =>
@@ -13520,6 +13586,12 @@ export const AnalyzeDatasetInputSchema: z.ZodType<AnalyzeDatasetInput> = z.lazy(
     "cardinality": z.union([z.literal("one"), z.literal("many")]).optional(),
   }).strict()
 ) as unknown as z.ZodType<AnalyzeDatasetInput>;
+
+export const AnalyzeDefinitionInputSchema: z.ZodType<AnalyzeDefinitionInput> = z.lazy(() =>
+  z.object({
+    "kind": z.literal("definition"),
+  }).strict()
+) as unknown as z.ZodType<AnalyzeDefinitionInput>;
 
 export const AnalyzeModelInputSchema: z.ZodType<AnalyzeModelInput> = z.lazy(() =>
   z.object({
@@ -13571,6 +13643,10 @@ export const AuthoredFileAddressSchema: z.ZodType<AuthoredFileAddress> = z.lazy(
     "id": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 ) as unknown as z.ZodType<AuthoredFileAddress>;
+
+export const AuthoredValueSchema: z.ZodType<AuthoredValue> = z.lazy(() =>
+  z.union([FollowedValueSchema, jsonValueSchema])
+) as unknown as z.ZodType<AuthoredValue>;
 
 export const AuthoringRegistry_StudioAuthoringDeclaration_Schema: z.ZodType<AuthoringRegistry_StudioAuthoringDeclaration_> = z.lazy(() =>
   z.object({
@@ -14186,6 +14262,20 @@ export const FileDifferenceSchema: z.ZodType<FileDifference> = z.lazy(() =>
   }).strict()
 ) as unknown as z.ZodType<FileDifference>;
 
+export const FollowedReferenceSchema: z.ZodType<FollowedReference> = z.lazy(() =>
+  z.object({
+    "of": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "input": z.union([z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.null()]).optional(),
+  }).strict()
+) as unknown as z.ZodType<FollowedReference>;
+
+export const FollowedValueSchema: z.ZodType<FollowedValue> = z.lazy(() =>
+  z.object({
+    "of": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+    "value": PayloadPathSchema,
+  }).strict()
+) as unknown as z.ZodType<FollowedValue>;
+
 export const FunctionClassSchema: z.ZodType<FunctionClass> = z.lazy(() =>
   z.union([z.literal("math"), z.literal("shape"), z.literal("draw"), z.literal("penalty"), z.literal("sweep_rule")])
 ) as unknown as z.ZodType<FunctionClass>;
@@ -14718,7 +14808,7 @@ export const OperationElementSchema: z.ZodType<OperationElement> = z.lazy(() =>
     "operation": z.string().min(1),
     "label": z.string().min(1),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])),
-    "params": z.record(z.string(), jsonValueSchema).optional(),
+    "params": z.record(z.string(), AuthoredValueSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<OperationElement>;
 
@@ -14776,6 +14866,10 @@ export const PatchValueSchema: z.ZodType<PatchValue> = z.lazy(() =>
 export const PayloadSchema: z.ZodType<Payload> = z.lazy(() =>
   z.record(z.string(), jsonValueSchema)
 ) as unknown as z.ZodType<Payload>;
+
+export const PayloadPathSchema: z.ZodType<PayloadPath> = z.lazy(() =>
+  z.string().regex(new RegExp("^[^.]+(?:\\.[^.]+)*$"))
+) as unknown as z.ZodType<PayloadPath>;
 
 export const PointerSchema: z.ZodType<Pointer> = z.lazy(() =>
   z.string().regex(new RegExp("^(?:/(?:[^~/]|~[01])*)*$"))
@@ -14915,7 +15009,7 @@ export const ReductionSchema: z.ZodType<Reduction> = z.lazy(() =>
 ) as unknown as z.ZodType<Reduction>;
 
 export const ReferenceSchema: z.ZodType<Reference> = z.lazy(() =>
-  z.union([StepReferenceSchema, RunReferenceSchema, StoreSubsetSchema, NamedSubsetSchema, OmittedReferenceSchema, DocumentInputReferenceSchema])
+  z.union([StepReferenceSchema, RunReferenceSchema, StoreSubsetSchema, NamedSubsetSchema, OmittedReferenceSchema, DocumentInputReferenceSchema, FollowedReferenceSchema])
 ) as unknown as z.ZodType<Reference>;
 
 export const RegistryBindingSchema: z.ZodType<RegistryBinding> = z.lazy(() =>
@@ -15516,7 +15610,7 @@ export const SetValidationIndexSchema: z.ZodType<SetValidationIndex> = z.lazy(()
 
 export const SetValueSchema: z.ZodType<SetValue> = z.lazy(() =>
   z.object({
-    "value": jsonValueSchema,
+    "value": AuthoredValueSchema,
     "op": z.union([z.literal("add"), z.literal("replace")]).optional(),
   }).strict()
 ) as unknown as z.ZodType<SetValue>;
@@ -17160,6 +17254,16 @@ export const StudioPlanEvaluationRowSchema: z.ZodType<StudioPlanEvaluationRow> =
   }).strict()
 ) as unknown as z.ZodType<StudioPlanEvaluationRow>;
 
+export const StudioPlanFollowedInputSchema: z.ZodType<StudioPlanFollowedInput> = z.lazy(() =>
+  z.object({
+    "id": z.string(),
+    "of": z.string(),
+    "input": z.union([z.string(), z.null()]).optional(),
+    "definition": z.boolean().optional(),
+    "patched": z.boolean().optional(),
+  }).strict()
+) as unknown as z.ZodType<StudioPlanFollowedInput>;
+
 export const StudioPlanInputSchema: z.ZodType<StudioPlanInput> = z.lazy(() =>
   z.object({
     "id": z.string(),
@@ -17169,6 +17273,8 @@ export const StudioPlanInputSchema: z.ZodType<StudioPlanInput> = z.lazy(() =>
     "checkpoint_axis": z.union([z.string(), z.null()]).optional(),
     "can_sweep_checkpoint": z.boolean().optional(),
     "metric_names": z.array(z.string()).optional(),
+    "definition": z.boolean().optional(),
+    "patched": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanInput>;
 
@@ -17219,6 +17325,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "kind": StepKindSchema,
     "group": z.union([z.string(), z.null()]),
     "inputs": z.array(StudioPlanInputSchema),
+    "followed": z.array(StudioPlanFollowedInputSchema).optional(),
     "document_ids": z.record(z.string(), z.string()),
     "document_uses": z.array(z.string()).optional(),
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
@@ -17470,6 +17577,8 @@ export const StudioProjectWindowMapInputSchema: z.ZodType<StudioProjectWindowMap
     "checkpoint_axis": z.union([z.string(), z.null()]).optional(),
     "can_sweep_checkpoint": z.boolean().optional(),
     "metric_names": z.array(z.string()).optional(),
+    "definition": z.boolean().optional(),
+    "patched": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectWindowMapInput>;
 
@@ -17548,6 +17657,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "kind": StepKindSchema,
     "group": z.union([z.string(), z.null()]),
     "inputs": z.array(StudioProjectWindowMapInputSchema),
+    "followed": z.array(StudioPlanFollowedInputSchema).optional(),
     "document_ids": z.record(z.string(), z.string()),
     "document_uses": z.array(z.string()).optional(),
     "exceptions": z.array(StudioProjectWindowMapExceptionSchema).optional(),
@@ -18934,6 +19044,8 @@ export const contractSchemas = {
   StudioPlanStructure: StudioPlanStructureSchema,
   StudioPlanStepAddress: StudioPlanStepAddressSchema,
   StudioPlanStepCompiled: StudioPlanStepCompiledSchema,
+  StudioRunFollowed: StudioRunFollowedSchema,
+  StudioRunFollowedMember: StudioRunFollowedMemberSchema,
   StudioPlanStepCheck: StudioPlanStepCheckSchema,
   StudioPlanStepChecked: StudioPlanStepCheckedSchema,
   StudioPlanCheckFailed: StudioPlanCheckFailedSchema,
@@ -19199,6 +19311,8 @@ export interface ContractTypeMap {
   StudioPlanStructure: StudioPlanStructure;
   StudioPlanStepAddress: StudioPlanStepAddress;
   StudioPlanStepCompiled: StudioPlanStepCompiled;
+  StudioRunFollowed: StudioRunFollowed;
+  StudioRunFollowedMember: StudioRunFollowedMember;
   StudioPlanStepCheck: StudioPlanStepCheck;
   StudioPlanStepChecked: StudioPlanStepChecked;
   StudioPlanCheckFailed: StudioPlanCheckFailed;

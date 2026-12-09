@@ -92,10 +92,13 @@ _TRAIN_SETTINGS = {
     "optimizer": {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.01}, "b1": 0.9},
 }
 _ANALYSIS = {
-    "inputs": {"states": {"kind": "dataset", "cardinality": "many"}},
+    "inputs": {"states": {"kind": "dataset", "cardinality": "many"}, "adversary": {"kind": "definition"}},
     "operations": {"summary": {
         "label": "Velocity", "operation": "feedbax.summarize",
-        "params": {"ddof": 0, "bounds_scale": 1.0, "variable": "parallel_velocity", "over": ["trial"]},
+        "params": {
+            "ddof": 0, "bounds_scale": {"of": "adversary", "value": "settings.grad_clip"},
+            "variable": "parallel_velocity", "over": ["trial"],
+        },
         "inputs": {"dataset": {"input": "states"}},
     }},
     "views": {
@@ -465,6 +468,30 @@ def test_set_fields_deltas_and_variant_refinements_are_parsimonious(tmp_path):
     assert train["base"]["inline"]["seed"] == 0
     assert train["set_fields"]["perturbation"]["condition"] is True
     assert json.loads(files["variants/longer.json"])["patches"]
+
+
+def test_followed_bindings_and_input_patches_are_parsimonious(tmp_path):
+    task = {"kind": "task", "source": {"document": "task"}}
+    project = Project.model_validate({
+        "documents": {"task": {"schema": STORED_TASK_DOCUMENT_SCHEMA_ID, "label": "Task", "payload": _TASK}},
+        "steps": {"analyze": {
+            "kind": "analyze", "label": "Analyze", "base": {"inline": _ANALYSIS},
+            "inputs": {
+                "model": {"step": "train"}, "adversary": {"of": "model"},
+                "states": {"of": "adversary", "input": "states"}, "task": task,
+            },
+            "sweep": {"axes": {"model": {"input": "model"}}, "exceptions": {"full": {
+                "where": {"rule": "model=a"},
+                "patches": {
+                    "inputs.task": {"value": {"kind": "task", "source": {"document": "other"}}},
+                    "operations.summary.params.ddof": {"value": {"of": "adversary", "value": "settings.ddof"}},
+                },
+            }}},
+        }},
+    })
+    files = _verify_parsimony(tmp_path, project)
+    stored = json.loads(files["steps/analyze.json"])
+    assert stored["inputs"]["adversary"] == {"of": "model"}
 
 
 def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):

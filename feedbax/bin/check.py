@@ -33,7 +33,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
 
 def run(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.application.project_parsimony import restated_default_advice
-    from feedbax.bin.family_advice import sibling_step_advice, unrolled_family_advice
+    from feedbax.bin.family_advice import followable_step_advice, sibling_step_advice, unrolled_family_advice
     from feedbax.contracts.project_io import locate_text_project, read_text_project_snapshot
     from feedbax.contracts.store_check import StoreCheckResult
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -68,6 +68,7 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     if args.attempt is None:
         advice = (
             *unrolled_family_advice(project.project), *sibling_step_advice(project.project),
+            *followable_step_advice(project.project),
             *restated_default_advice(project),
         )
         report = report.model_copy(update={"advice": advice})

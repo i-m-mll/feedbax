@@ -16,6 +16,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sources import pointer
+from feedbax.contracts.project_sweep import input_target
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument
 from feedbax.contracts.store_check import UnrolledFamilyAdvice
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
@@ -111,9 +112,16 @@ type _Unit = tuple[str, ...]
 type _Shape = dict[_Unit, str]
 
 
+def _binding_unit(path: _Unit) -> bool:
+    """Whether ``path`` is an input binding: a step's own, or the value of a sweep patch that sets one."""
+    return path[:1] == ("inputs",) and len(path) == 2 or (
+        len(path) >= 2 and path[-1] == "value" and input_target(path[-2]) is not None
+    )
+
+
 def _units(value: object, path: _Unit = ()) -> _Shape:
-    """Split a step into the places it can differ: each input whole, and each leaf of everything else."""
-    if path[:1] == ("inputs",) and len(path) == 2 or not isinstance(value, (dict, list)) or not value:
+    """Split a step into the places it can differ: each input binding whole, and each leaf of everything else."""
+    if _binding_unit(path) or not isinstance(value, (dict, list)) or not value:
         return {path: json.dumps(value, sort_keys=True, ensure_ascii=False)}
     items = value.items() if isinstance(value, dict) else enumerate(value)
     return {unit: text for key, child in items for unit, text in _units(child, (*path, str(key))).items()}
@@ -163,7 +171,7 @@ def _sibling_groups(project: Project, shapes: dict[str, _Shape]) -> list[_Siblin
                     for other, text in shapes[name].items():
                         if other == unit:
                             continue
-                        read = json.loads(text) if other[0] == "inputs" else None
+                        read = json.loads(text) if _binding_unit(other) else None
                         if isinstance(read, dict) and own is not None and varies.get(read.get("step")) == own:
                             text = json.dumps({**read, "step": None}, sort_keys=True)
                             follows.setdefault(name, set()).add(other)
@@ -226,4 +234,74 @@ def sibling_step_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]:
             members=group.members, count=len(group.members),
             detail=f"{len(group.members)} {kind} steps differ only in {where}: {listed}. Consider one step across runs.",
         ))
+    return tuple(advice)
+
+
+def _stated(shape: _Shape) -> tuple[dict[str, set[str]], set[str]]:
+    """What a producer step states: each binding by its role, wherever it is written, and each other value."""
+    bindings: dict[str, set[str]] = {}
+    values: set[str] = set()
+    for unit, text in shape.items():
+        if not _binding_unit(unit):
+            values.add(text)
+            continue
+        role = unit[1] if unit[0] == "inputs" else input_target(unit[-2])
+        read = json.loads(text)
+        for item in read if isinstance(read, list) else (read,):
+            bindings.setdefault(str(role), set()).add(json.dumps(item, sort_keys=True, ensure_ascii=False))
+    return bindings, values
+
+
+def followable_step_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]:
+    """Steps of one kind that read different runs of one step, chosen by the input's Runs rule, and differ otherwise
+    only in inputs and values that step itself states: one step across its runs could follow them."""
+    shapes = _composed_shapes(project)
+    advice = []
+    for kind in dict.fromkeys(project.steps[name].kind for name in shapes):
+        names = [name for name in shapes if project.steps[name].kind == kind]
+        roles = dict.fromkeys(unit[1] for name in names for unit in shapes[name] if unit[:1] == ("inputs",) and len(unit) == 2)
+        for role in roles:
+            unit = ("inputs", role)
+            groups: dict[str, list[str]] = {}
+            for name in names:
+                read = json.loads(shapes[name][unit]) if unit in shapes[name] else None
+                if isinstance(read, dict) and isinstance(read.get("step"), str):
+                    groups.setdefault(json.dumps({**read, "where": None}, sort_keys=True), []).append(name)
+            for group in groups.values():
+                source = json.loads(shapes[group[0]][unit])["step"]
+                if len(group) < 2 or source not in shapes or len({shapes[name][unit] for name in group}) < 2:
+                    continue
+                bindings, values = _stated(shapes[source])
+                differing = [
+                    other for other in dict.fromkeys(u for name in group for u in shapes[name])
+                    if other != unit and len({shapes[name].get(other) for name in group}) > 1
+                ]
+                followed: list[str] = []
+                for other in differing:
+                    texts = [shapes[name].get(other) for name in group]
+                    if _binding_unit(other) and other[0] == "inputs":
+                        stated = bindings.get(other[1], set())
+                        if all(text is not None and json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False)
+                               in stated for text in texts):
+                            followed.append(f"input {other[1]}")
+                            continue
+                    elif all(text is not None and text in values for text in texts) and other[0] == "base":
+                        followed.append(".".join(other[1:]))
+                        continue
+                    break
+                else:
+                    if not followed:
+                        continue
+                    label = project.steps[source].label
+                    listed = ", ".join(project.steps[name].label for name in group)
+                    advice.append(UnrolledFamilyAdvice(
+                        code="followable_steps", address=f"steps/{group[0]}.json",
+                        path=_authored_pointer(project.steps[group[0]], unit) or "",
+                        members=tuple(group), count=len(group),
+                        detail=(
+                            f"{len(group)} {kind} steps read different runs of {label} at input {role} and differ "
+                            f"otherwise only in {' and '.join(followed)}, which {label}'s runs state: {listed}. "
+                            f"Consider one step across {label}'s runs that follows them from input {role}."
+                        ),
+                    ))
     return tuple(advice)

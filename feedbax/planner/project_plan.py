@@ -549,6 +549,9 @@ class PlannedRow:
     """Why the row cannot run, each at its own path: Problems in its documents, and its admission problems."""
     trial_names: TrialNameParts | None = field(default=None, kw_only=True)
     """Presentation data from the current trial rules, kept outside request identity."""
+    followed_values: Mapping[str, JsonValue] = field(default_factory=dict, kw_only=True)
+    """Each value this row follows from a producer row, by where it is authored: a sweep patch's target, or
+    ``operations.<element>.params.<parameter>``."""
 
 
 @dataclass(frozen=True)
@@ -694,6 +697,8 @@ class PlannedStep:
     can_sweep_checkpoint: bool = False
     unexpanded_axis_titles: Mapping[str, str] = field(default_factory=dict)
     exception_field_labels: Mapping[str, str] = field(default_factory=dict)
+    definition_roles: frozenset[str] = frozenset()
+    """The roles its Analysis document declares read only for their definitions."""
 
 
 @dataclass(frozen=True)
@@ -3721,6 +3726,7 @@ class _Compiler:
             if isinstance(resolved, ProjectDiagnostic):
                 return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False)
             payload = resolved.payload
+            self.followed_payloads.setdefault(key, payload)
             document_ids = MappingProxyType(resolved.document_ids)
             document_uses = resolved.document_uses
             document_pointers = resolved.document_pointers
@@ -5357,7 +5363,7 @@ class _Compiler:
         self.rows[key] = BlockedRow(
             planned.key, planned.kind, planned.label, planned.coordinates, MappingProxyType(dict(inputs)), producer,
             axis_keys=planned.axis_keys, input_axes=planned.input_axes, kept_axes=planned.kept_axes,
-            set_entries=planned.set_entries,
+            set_entries=planned.set_entries, followed_values=planned.followed_values,
             resolved=not isinstance(resolved, ProjectDiagnostic),
             **({} if isinstance(resolved, ProjectDiagnostic) else {
                 "document_ids": MappingProxyType(dict(resolved.document_ids)),
@@ -5480,6 +5486,7 @@ class _Compiler:
             task_variable_labels=lowered.task_variable_labels,
             trial_names=lowered.trial_names,
             evaluation_trials=lowered.evaluation_trials,
+            followed_values=row.followed_values,
         )
         self.rows[key] = run
         return run
@@ -5763,6 +5770,9 @@ class _Compiler:
             return ()
         for unknown in sorted(template.inputs.keys() - declarations.keys() - {"objective"}):
             problem(f"inputs.{unknown}", "The Analyze document does not declare this role.")
+        self.steps[variant, name] = replace(self.steps[variant, name], definition_roles=frozenset(
+            role for role, declaration in declarations.items() if isinstance(declaration, AnalyzeDefinitionInput)
+        ))
         objective = template.inputs.get("objective")
         if objective is not None and not isinstance(objective, ObjectiveDocumentReference):
             problem("inputs.objective", "Declare an Objective document input")
@@ -6292,6 +6302,7 @@ class _Compiler:
             kept_axes=original.kept_axes,
             document_ids=MappingProxyType(dict(resolved.document_ids)),
             document_uses=resolved.document_uses,
+            followed_values=original.followed_values,
         )
         return _LoweredAnalyzeRow(run, tuple(encoded), tuple(problems))
 
@@ -6644,7 +6655,12 @@ class _Compiler:
                 ).sweep_source(row, path)
                 return self.locate_authored_problem(problem, origin)
             patches[path] = write.model_copy(update={"value": value})
+            self.record_followed(key, path, value)
         return replace(row, patches=MappingProxyType(patches)) if patches != dict(row.patches) else row
+
+    def record_followed(self, key: RunKey, at: str, value: JsonValue) -> None:
+        row = self.rows[key]
+        self.rows[key] = replace(row, followed_values=MappingProxyType({**row.followed_values, at: value}))
 
     def follow_parameters(
         self, key: RunKey, payload: Payload, inputs: Mapping[str, tuple[PlannedInput, ...]],
@@ -6677,6 +6693,7 @@ class _Compiler:
                     ))
                     continue
                 written[parameter] = read
+                self.record_followed(key, f"operations.{element}.params.{parameter}", read)
                 misfits[f"payload.operations.{element}.params.{parameter}"] = (
                     f"The {value.value} that {value.of!r}'s run has does not fit this parameter."
                 )

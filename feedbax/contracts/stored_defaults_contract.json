@@ -541,6 +541,7 @@
   "feedbax.contracts.analysis_document.AnalyzeDatasetInput": {
     "cardinality": "many"
   },
+  "feedbax.contracts.analysis_document.AnalyzeDefinitionInput": {},
   "feedbax.contracts.analysis_document.AnalyzeModelInput": {},
   "feedbax.contracts.analysis_document.AnalyzeTaskInput": {},
   "feedbax.contracts.analysis_document.FigureElement[Union[StoredFigureDocument, FigureTemplateRef, DocumentReference]]": {},
@@ -1510,6 +1511,10 @@
     "pointer": null,
     "unresolved": null
   },
+  "feedbax.contracts.project_inputs.FollowedReference": {
+    "input": null
+  },
+  "feedbax.contracts.project_inputs.FollowedValue": {},
   "feedbax.contracts.project_inputs.InitialModelReference[DocumentReference]": {
     "seed": 0
   },

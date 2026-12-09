@@ -246,3 +246,101 @@ def test_a_definition_role_is_admitted_and_runs_with_its_producer_not_run(budget
     replays = {element.request_id for element in review.plan.elements.values() if element.key.run.step == "replay"}
     assert replays <= {job["request"] for job in jobs}
     assert not [job for job in jobs if job["request"].startswith("train:")]
+
+
+def test_check_advises_following_where_steps_restate_what_their_producer_runs_state(budget_bundle):
+    from feedbax.bin.family_advice import followable_step_advice, sibling_step_advice
+
+    raw = _campaign()
+    for arm, calibration in _ARMS.items():
+        _replay(raw, {"model": {"kind": "model"}}, {
+            "model": {"step": "campaign", "where": {"rule": f"arm={arm}"}},
+            "budget": {"step": f"calibration-{calibration}", "element": "crossing", "product": "budget"},
+        }, None)
+        raw["steps"][f"replay-{arm}"] = raw["steps"].pop("replay") | {"label": f"Replay {arm}"}
+    project = Project.model_validate(raw)
+    (advice,) = followable_step_advice(project)
+    assert set(advice.members) == {"replay-a-low", "replay-a-high"} and advice.path == "/inputs/model"
+    assert "input budget" in advice.detail
+    assert not [item for item in sibling_step_advice(project) if set(item.members) == set(advice.members)]
+
+    raw["steps"]["replay-a-high"]["inputs"]["budget"]["step"] = "source"
+    assert not followable_step_advice(Project.model_validate(raw))
+
+
+def test_rows_that_follow_one_producer_row_share_its_resolution(budget_bundle):
+    from feedbax.planner.compile_counts import counting
+    from feedbax.planner.project_plan import _Compiler
+
+    clip = {"of": "adversary", "value": "settings.grad_clip"}
+    raw = _following(_campaign(), clip)
+    raw["steps"]["replay-again"] = deepcopy(raw["steps"]["replay"]) | {"label": "Replay again"}
+    with counting(_Compiler.resolve_row, _Compiler.compose_followed) as counts:
+        plan = compile_budget(budget_bundle, raw)
+    assert not _problems(plan) and not _problems(plan, "replay-again")
+    trains = sum(1 for row in plan.rows if row.key.step == "campaign")
+    followers = sum(1 for row in plan.rows if row.key.step.startswith("replay"))
+    calls = {name.rsplit(".", 1)[-1]: count.calls for name, count in counts.derivations.items()}
+    assert calls["compose_followed"] == 0
+    with counting(_Compiler.resolve_row) as single:
+        compile_budget(budget_bundle, _following(_campaign(), clip))
+    (alone,) = (count.calls for count in single.derivations.values())
+    assert trains == 2 and calls["resolve_row"] - alone == followers // 2
+
+
+def test_the_plan_map_shows_followed_definition_and_patched_bindings(budget_bundle, tmp_path):
+    from feedbax.web.services.project_plan import plan_map
+
+    raw = _following(_campaign())
+    raw["steps"]["replay"]["sweep"]["exceptions"] = {"fixed": {"where": {"rule": "model=a-high"}, "patches": {
+        "inputs.budget": {"value": {"step": "calibration-low", "element": "crossing", "product": "budget"}},
+    }}}
+    folders = ProjectFolderService(tmp_path, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    _save_project(folders, "budgets", Project.model_validate(raw))
+    (step,) = (step for step in plan_map(folders.read_plan("budgets", revision=None)).steps if step.step_id == "replay")
+    assert {(item.id, item.of, item.input, item.definition) for item in step.followed} == {
+        ("adversary", "model", None, True), ("budget", "adversary", "budget", False),
+    }
+    assert {(item.id, item.source_step_id, item.patched) for item in step.inputs} == {
+        ("model", "campaign", False), ("budget:1", "calibration-low", True),
+    }
+
+    definition = _definition_only(_campaign())
+    folders = ProjectFolderService(tmp_path / "definition", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    _save_project(folders, "budgets", Project.model_validate(definition))
+    (step,) = (step for step in plan_map(folders.read_plan("budgets", revision=None)).steps if step.step_id == "replay")
+    assert [(item.source_step_id, item.definition) for item in step.inputs] == [("campaign", True)]
+
+
+def test_removing_a_step_leaves_a_patch_that_names_it_unresolved_and_a_followed_role_alone():
+    from feedbax.project_members import preserve_dangling_member
+
+    project = {"steps": {"replay": {
+        "inputs": {"adversary": {"of": "campaign"}},
+        "sweep": {"exceptions": {"fixed": {"patches": {"inputs.budget": {"value": {"step": "campaign"}}}}}},
+    }}}
+    kept = preserve_dangling_member(project, "steps", "campaign")["steps"]["replay"]
+    assert kept["sweep"]["exceptions"]["fixed"]["patches"]["inputs.budget"]["value"] == {
+        "step": "campaign", "unresolved": True,
+    }
+    assert kept["inputs"]["adversary"] == {"of": "campaign"}
+
+
+def test_a_run_reports_the_runs_and_values_it_followed(budget_bundle, tmp_path):
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    raw = _following(_campaign(), {"of": "adversary", "value": "settings.grad_clip"})
+    folders = ProjectFolderService(tmp_path, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    _save_project(folders, "budgets", Project.model_validate(raw))
+    review = folders.read_plan("budgets", revision=None)
+    service = ProjectPlanService(folders, None)
+    for arm, run in _by_arm(review.plan).items():
+        followed = service.run_followed(
+            "budgets", revision=review.revision, variant=run.key.variant, step="replay", row=run.key.row,
+        )
+        (adversary,) = followed.roles["adversary"]
+        (budget,) = followed.roles["budget"]
+        assert adversary.run.step == "campaign" and adversary.element is None
+        assert budget.run.step == f"calibration-{_ARMS[arm]}"
+        assert "model" not in followed.roles
+        assert followed.values == {"operations.replay.params.scale": _CLIPS[arm]}
