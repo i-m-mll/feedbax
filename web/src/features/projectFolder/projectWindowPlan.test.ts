@@ -14,7 +14,7 @@ it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded
     revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {
       variants: [{ id: 'base', label: 'Base' }],
-      steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],
+      steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', document_ids: {}, inputs: [],
         status_counts: { succeeded: 2, not_chosen: 1 } }],
       rows: [row('a', 'succeeded'), row('b', 'not_chosen'), row('c', 'succeeded')],
       edges: [],
@@ -36,7 +36,7 @@ it('records an Evaluate run\'s trials, replicates and attempt times from its res
     revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {
       variants: [{ id: 'base', label: 'Base' }],
-      steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', group: null, document_ids: {}, inputs: [],
+      steps: [{ variant: 'base', step_id: 'evaluate', label: 'Evaluate', kind: 'evaluate', document_ids: {}, inputs: [],
         status_counts: { succeeded: 1 } }],
       rows: [{ key, name: 'default', label: 'default', status: 'succeeded', on_run: 'settled', coordinates: {} }],
       edges: [], problems: [],
@@ -96,7 +96,7 @@ it('gives a reader one row per source step and subset, named by labels, and list
     report: { kind: 'report', label: 'Conditioning', base: { inline: {} } },
   } };
   const step = (step_id: string, kind: 'analyze' | 'report', stepInputs: typeof inputs) =>
-    ({ variant: 'base', step_id, label: step_id, kind, group: null, document_ids: {}, inputs: stepInputs, status_counts: {} });
+    ({ variant: 'base', step_id, label: step_id, kind, document_ids: {}, inputs: stepInputs, status_counts: {} });
   const saved: StudioSavedTrainRuns = {
     revision: '0'.repeat(64), host_answered: true, rows: [],
     window_map: {

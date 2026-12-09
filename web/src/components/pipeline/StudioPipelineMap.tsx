@@ -85,7 +85,7 @@ import {
   type MapPlacementInput,
 } from './pipelineMapPlacement';
 import { placePipelineMap } from './pipelineMapWorker';
-import { isMapGroupId, mapGroupId, mapScene, type MapGroup, type MapScene } from './mapGroups';
+import { everyGroup, isMapGroupId, mapGroupId, mapScene, samePath, type GroupPath, type MapGroup, type MapScene } from './mapGroups';
 import { CollapsedGroupCard, groupStep, MapGroupFrame } from './MapGroupCards';
 import { mapInputRowId, mapInputRows } from './mapInputRows';
 import { distinguishingLabels } from '@/features/pipeline/stepOrder';
@@ -678,7 +678,7 @@ function MapDiagram({
   const visibleSize = useRef({ width: 0, height: 0 });
   if (width && height) visibleSize.current = { width, height };
   const view = useMemo(() => mapScene(layout, groups), [layout, groups]);
-  const fullFrames = useMemo(() => new Map([...view.steps.map(({ id }) => id), ...view.collapsed.map(({ name }) => mapGroupId(name))]
+  const fullFrames = useMemo(() => new Map([...view.steps.map(({ id }) => id), ...view.collapsed.map(({ path }) => mapGroupId(path))]
     .map((id) => [id, { ...unmeasuredFrame, height: fullHeights.get(id) ?? unmeasuredFrame.height }])), [view, fullHeights]);
   const full = useMapPlacement(view, fullFrames).placement;
   const compact = !!full && !fullMapFits(full, visibleSize.current.width, visibleSize.current.height);
@@ -793,8 +793,9 @@ function MapDiagram({
           <div ref={setGrid} {...wireEvents} className="pointer-events-none relative isolate"
             style={{ width: placement?.width ?? 0, height: placement?.height ?? 0 }}>
             {view.frames.map((group) => {
-              const box = placement?.frames.get(mapGroupId(group.name));
-              return box && <MapGroupFrame key={group.name} group={group} box={box} commands={frameCommands && (() => frameCommands(group))} />;
+              const id = mapGroupId(group.path);
+              const box = placement?.frames.get(id);
+              return box && <MapGroupFrame key={id} group={group} box={box} commands={frameCommands && (() => frameCommands(group))} />;
             })}
             <MapEdges handle={edges} edges={view.edges} frames={frames} width={placement?.width ?? 0}
               strongEdges={strongEdges} selectedWire={selectedWire} selectWire={selectWire} wireMenu={wireMenu} wire={wire} />
@@ -808,7 +809,7 @@ function MapDiagram({
               );
             })}
             {view.collapsed.map((group) => {
-              const id = mapGroupId(group.name);
+              const id = mapGroupId(group.path);
               const at = placement?.cards.get(id);
               return (
                 <div key={id} data-map-place={id} className="absolute left-0 top-0" style={at ? undefined : { visibility: 'hidden' }}>
@@ -865,7 +866,7 @@ function stepTrailing(step: PlanStepView, applySelection: ApplyMapSelection) {
 }
 
 /** A group heading's row id in the drawer; no step's key can take it. */
-const groupId = (group: string) => '\u0000' + group;
+const groupId = (path: GroupPath) => '\u0000' + JSON.stringify(path);
 
 /** A group's status counts, and the controls that collapse and hide it on the map. */
 function GroupTrailing({ group, commands }: { group: MapGroup; commands: readonly StudioCommand[] }) {
@@ -891,9 +892,9 @@ function GroupTrailing({ group, commands }: { group: MapGroup; commands: readonl
 export interface MapGroupControls {
   readonly groups: readonly MapGroup[];
   commands(group: MapGroup): readonly StudioCommand[];
-  rename(from: string, to: string): void;
+  rename(from: GroupPath, to: string): void;
   /** A group whose heading's name is put into editing once the heading is drawn. */
-  readonly renaming: string | null;
+  readonly renaming: GroupPath | null;
   renamed(): void;
 }
 
@@ -910,9 +911,9 @@ function MapDrawer({ steps, edges, groups, newStep, framed = false, pending, sel
   const commands = stepMenu && ((step: PlanStepView) =>
     stepMenu(step, { start: () => tree.current?.rename(step.id), surface: 'drawer' }));
   const shownGroups = groups?.groups ?? [];
-  const headings = new Map(shownGroups.map((group) => [groupId(group.name), group]));
+  const headings = new Map(everyGroup(shownGroups).map((group) => [groupId(group.path), group]));
   useCommandSource(commands && (() => steps.forEach((step) => { if (!step.adding) commands(step); })));
-  useCommandSource(groups && (() => shownGroups.forEach((group) => groups.commands(group))));
+  useCommandSource(groups && (() => headings.forEach((group) => groups.commands(group))));
   const renaming = groups?.renaming;
   useEffect(() => {
     if (!renaming || !headings.has(groupId(renaming))) return;
@@ -938,17 +939,21 @@ function MapDrawer({ steps, edges, groups, newStep, framed = false, pending, sel
       trailing: stepTrailing(step, applySelection),
     };
   });
+  const heading = (group: MapGroup, hiddenAbove: boolean): TreeNode => ({
+    id: groupId(group.path), name: group.name, muted: hiddenAbove || group.hidden, renamable: !!groups,
+    children: [
+      ...rows(steps.filter((step) => samePath(step.group ?? [], group.path))),
+      ...group.groups.map((child) => heading(child, hiddenAbove || group.hidden)),
+    ],
+    trailing: groups && <GroupTrailing group={group} commands={groups.commands(group)} />,
+  });
   const nodes: TreeNode[] = [
-    ...rows(steps.filter(({ group }) => !group)),
-    ...shownGroups.map((group): TreeNode => ({
-      id: groupId(group.name), name: group.name, muted: group.hidden, renamable: !!groups,
-      children: rows(steps.filter((step) => step.group === group.name)),
-      trailing: groups && <GroupTrailing group={group} commands={groups.commands(group)} />,
-    })),
+    ...rows(steps.filter(({ group }) => !group?.length)),
+    ...shownGroups.map((group) => heading(group, false)),
   ];
   const selected = steps.filter(({ id }) => stepSelection(selection, id)).map(({ id }) => id);
   const choose = (chosen: string[]) => {
-    const ids = [...new Set(chosen.flatMap((id) => headings.get(id)?.steps.map((step) => step.id) ?? [id]))];
+    const ids = [...new Set(chosen.flatMap((id) => headings.get(id)?.allSteps.map((step) => step.id) ?? [id]))];
     const before = new Set(selected);
     const after = new Set(ids);
     const changed = [...ids.filter((id) => !before.has(id)), ...selected.filter((id) => !after.has(id))];
@@ -975,7 +980,7 @@ function MapDrawer({ steps, edges, groups, newStep, framed = false, pending, sel
         <Tree ref={tree} aria-label={studioName('steps')} nodes={nodes} menu={menu} selected={selected} onSelectedChange={choose}
           onRename={(id, name) => {
             const group = headings.get(id);
-            if (group) return groups?.rename(group.name, name);
+            if (group) return groups?.rename(group.path, name);
             return rename?.commit(id, name);
           }} renameLabel={studioName('rename')}
           onActivate={(id) => { if (!headings.has(id)) enterStep?.(id); }}
@@ -1138,10 +1143,13 @@ export function StudioPipelineMap({
   const layout = useMemo(() => isolatedPlan ? layoutPipelineMap(isolatedPlan) : fullLayout, [isolatedPlan, fullLayout]);
   const scene = isolatedPlan && isolation ? JSON.stringify(isolation.view) : '';
   const isolatedStep = isolatedPlan && isolation?.view.stepId;
-  // The group that holds the isolated step is drawn open, so that the step is.
-  const drawnGroups = useMemo(() => (groups?.groups ?? noGroups).map((group) =>
-    isolatedStep && (group.collapsed || group.hidden) && group.steps.some(({ id }) => id === isolatedStep)
-      ? { ...group, collapsed: false, hidden: false } : group), [groups, isolatedStep]);
+  // Every group on the isolated step's path is drawn open, so that the step is.
+  const drawnGroups = useMemo(() => {
+    const opened = (each: readonly MapGroup[]): MapGroup[] => each.map((group) =>
+      isolatedStep && group.allSteps.some(({ id }) => id === isolatedStep)
+        ? { ...group, collapsed: false, hidden: false, groups: opened(group.groups) } : group);
+    return opened(groups?.groups ?? noGroups);
+  }, [groups, isolatedStep]);
   const root = useRef<HTMLElement>(null);
   useRenameFocus(rename, root);
   const selectedSteps = state.selection?.kind === 'steps' ? state.selection.stepIds
@@ -1178,8 +1186,8 @@ export function StudioPipelineMap({
     () => focus && upstream && downstream ? focusedMapEdgePairs(plan.edges, roots, upstream, downstream) : null,
     [focus, roots, upstream, downstream, plan.edges],
   );
-  const hiddenSteps = useMemo(() => new Set(drawnGroups.filter(({ hidden }) => hidden)
-    .flatMap((group) => group.steps.map(({ id }) => id))), [drawnGroups]);
+  const hiddenSteps = useMemo(() => new Set(everyGroup(drawnGroups).filter(({ hidden }) => hidden)
+    .flatMap((group) => group.allSteps.map(({ id }) => id))), [drawnGroups]);
   const strongEdges = new Set(layout.edges.filter(({ from, to }) =>
     focusPairs ? focusPairs.has(mapEdgePair(from, to)) : !documentScope &&
       (ancestry.upstream.has(from) && ancestry.upstream.has(to) ||
@@ -1230,10 +1238,10 @@ export function StudioPipelineMap({
           <ReactFlowProvider><MapDiagram layout={layout} scene={scene} shownStep={primaryStep} leave={leaveIsolation} groups={drawnGroups} frameCommands={groups?.commands}
             groupCard={(group, compact) => <CollapsedGroupCard group={group} compact={compact}
               status={<StatusCounts step={groupStep(group)} />}
-              selected={group.steps.every(({ id }) => selectedSteps.includes(id))}
+              selected={group.allSteps.every(({ id }) => selectedSteps.includes(id))}
               select={(extend) => applySelection((current) => ({
                 selection: { kind: 'steps', stepIds: [...new Set([...extend && current.selection?.kind === 'steps' ? current.selection.stepIds : [],
-                  ...group.steps.map(({ id }) => id)])] }, focus: null,
+                  ...group.allSteps.map(({ id }) => id)])] }, focus: null,
               }))}
               expand={() => groups?.commands(group).find(({ id }) => id === 'collapseGroup')?.run()}
               commands={groups && (() => groups.commands(group))} />}

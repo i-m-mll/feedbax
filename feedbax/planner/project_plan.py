@@ -696,7 +696,8 @@ class PlannedStep:
     """Local inputs, resolved bindings, and the sweep projected for authoring."""
 
     kind: StepKind
-    group: str | None
+    group: tuple[str, ...]
+    """The path of the group the step is shown in, outermost first; empty for none."""
     authored_inputs: Mapping[str, InputBinding | None]
     inputs: Mapping[str, InputBinding] | None = None
     sweep: Sweep | None = field(default=None, compare=False)
@@ -1284,6 +1285,11 @@ def _paired_checkpoint_step(step: Step, reference: InputBinding | None) -> str |
 type _DocumentStamp = tuple[str, str | None]
 
 
+def _composed_digest(step: Step) -> str:
+    """The digest of what a step's composition reads of it: all of it but its group, which no derivation reads."""
+    return content_digest({name: value for name, value in step.__dict__.items() if name != "group"})
+
+
 class _AuthoredInputs:
     def __init__(self, project: Project):
         self.project = project
@@ -1298,7 +1304,7 @@ class _AuthoredInputs:
             if step is None:
                 chain[name] = None
                 break
-            chain[name] = content_digest(step)
+            chain[name] = _composed_digest(step)
             if not isinstance(step.base, StepBase):
                 break
             name = step.base.step
@@ -5042,7 +5048,7 @@ class _Compiler:
         project = self.variants[variant]
         authored = project.steps[name]
         kind = authored.kind
-        step = PlannedStep(kind, authored.group, MappingProxyType(dict(authored.inputs)), label=authored.label)
+        step = PlannedStep(kind, tuple(authored.group), MappingProxyType(dict(authored.inputs)), label=authored.label)
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
         if role is None and kind not in ("analyze", "report", "synthesize"):

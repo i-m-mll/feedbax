@@ -488,6 +488,27 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     assert dict(counts["compose_step"].inputs) == {"alone": 1}
 
 
+def test_moving_a_group_composes_no_step(tmp_path):
+    """Caught: renaming or moving a group composes again every step beneath it, though no derivation reads a group."""
+    from tests.support.compile_projects import branching
+
+    grouped = branching()
+    beneath = ("evaluate", "velocity", "wide")
+    for name in beneath:
+        grouped.steps[name].group = ["Study", "Test bank", "Responses"]
+    _write_project(tmp_path / "branching", grouped)
+    folders, project = ProjectFolder(tmp_path), "branching"
+    folders.read_plan(project, revision=folders.read(project).revision)
+    for name in beneath:
+        grouped.steps[name].group = ["Other study", "Responses"]
+    _write_project(tmp_path / project, grouped)
+    revision = folders.read(project).revision
+    with counting(compose_step) as counts:
+        plan = folders.read_plan(project, revision=revision).plan
+    assert plan.steps["default", "wide"].group == ("Other study", "Responses")
+    assert counts["compose_step"].calls == 0
+
+
 @contextmanager
 def _held_steps(monkeypatch) -> Iterator[Callable[[], None]]:
     """Hold every compile session's steps until the function given is called."""

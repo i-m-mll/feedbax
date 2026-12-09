@@ -492,7 +492,8 @@ class StudioPlanStep(StrictModel):
     step_id: str
     label: str
     kind: StepKind
-    group: str | None
+    group: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The path of the group the step is shown in, outermost first; empty for none."""
     inputs: list[StudioPlanInput]
     followed: list[StudioPlanFollowedInput] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The roles bound by following another role, with no source step of their own."""

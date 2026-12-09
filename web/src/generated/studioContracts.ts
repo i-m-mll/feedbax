@@ -3891,6 +3891,7 @@ export type GroupPresentation = {
   "name": string;
   "collapsed"?: true | null;
   "hidden"?: true | null;
+  "groups"?: Array<GroupPresentation>;
 };
 
 export type ImportedModelProvenance = {
@@ -4980,7 +4981,7 @@ export type Step = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
 };
 
 export type StepBase = {
@@ -5469,7 +5470,7 @@ export type StudioAnalyzeStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
 };
 
 export type StudioAnalyzeTableColumnValues = {
@@ -5750,7 +5751,7 @@ export type StudioEvaluateStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
 };
 
 export type StudioEvaluationCheckpointAttempt = {
@@ -6144,7 +6145,7 @@ export type StudioPlanStep = {
   "step_id": string;
   "label": string;
   "kind": StepKind;
-  "group": string | null;
+  "group"?: Array<string>;
   "inputs": Array<StudioPlanInput>;
   "followed"?: Array<StudioPlanFollowedInput>;
   "document_ids": Record<string, string>;
@@ -6413,7 +6414,7 @@ export type StudioProjectWindowMapStep = {
   "step_id": string;
   "label": string;
   "kind": StepKind;
-  "group": string | null;
+  "group"?: Array<string>;
   "inputs": Array<StudioProjectWindowMapInput>;
   "followed"?: Array<StudioPlanFollowedInput>;
   "document_ids": Record<string, string>;
@@ -6486,7 +6487,7 @@ export type StudioReportStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
 };
 
 export type StudioReportValues = {
@@ -6743,7 +6744,7 @@ export type StudioSynthesizeStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
 };
 
 export type StudioTaskCatalog = {
@@ -6826,7 +6827,7 @@ export type StudioTrainStep = {
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
-  "group"?: string | null;
+  "group"?: Array<string>;
 };
 
 export type StudioTrainingPlace = {
@@ -14354,6 +14355,7 @@ export const GroupPresentationSchema: z.ZodType<GroupPresentation> = z.lazy(() =
     "name": z.string().min(1),
     "collapsed": z.union([z.literal(true), z.null()]).optional(),
     "hidden": z.union([z.literal(true), z.null()]).optional(),
+    "groups": z.array(GroupPresentationSchema).optional(),
   }).strict()
 ) as unknown as z.ZodType<GroupPresentation>;
 
@@ -15821,7 +15823,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
   }).strict().superRefine((value, ctx) => { if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 ) as unknown as z.ZodType<Step>;
 
@@ -16500,7 +16502,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
@@ -16875,7 +16877,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluateStep>;
 
@@ -17389,7 +17391,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "step_id": z.string(),
     "label": z.string(),
     "kind": StepKindSchema,
-    "group": z.union([z.string(), z.null()]),
+    "group": z.array(z.string()).optional(),
     "inputs": z.array(StudioPlanInputSchema),
     "followed": z.array(StudioPlanFollowedInputSchema).optional(),
     "document_ids": z.record(z.string(), z.string()),
@@ -17722,7 +17724,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "step_id": z.string(),
     "label": z.string(),
     "kind": StepKindSchema,
-    "group": z.union([z.string(), z.null()]),
+    "group": z.array(z.string()).optional(),
     "inputs": z.array(StudioProjectWindowMapInputSchema),
     "followed": z.array(StudioPlanFollowedInputSchema).optional(),
     "document_ids": z.record(z.string(), z.string()),
@@ -17815,7 +17817,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioReportStep>;
 
@@ -18146,7 +18148,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSynthesizeStep>;
 
@@ -18249,7 +18251,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
-    "group": z.union([z.string().min(1), z.null()]).optional(),
+    "group": z.array(z.string().min(1)).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrainStep>;
 

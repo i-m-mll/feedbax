@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, check_analysis_labels
 from feedbax.contracts.artifact_custody import ContentTreeRef
@@ -476,8 +477,16 @@ class Step(StrictModel):
     inputs: dict[ProjectName, InputBinding | None] = Field(default_factory=dict)
     requires: list[PatchPath] = Field(default_factory=list)
     note: StepNote | None = None
-    group: NonemptyText | None = None
-    """The label of the group the step is shown in; it enters no request, run key or reference."""
+    group: list[NonemptyText] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The path of the group the step is shown in, outermost first; empty for none. It enters no request, run key or
+    reference."""
+
+    @field_validator("group", mode="before")
+    @classmethod
+    def _group_is_a_path(cls, value: object) -> object:
+        if isinstance(value, str):
+            raise PydanticCustomError("group_path", "A group is written as a list of names, outermost first.")
+        return value
 
     @model_validator(mode="after")
     def _no_model_difference(self) -> Step:
@@ -491,6 +500,20 @@ class Step(StrictModel):
         if not isinstance(self.base, StepBase) and None in self.set_fields.values():
             raise ValueError("Only a step based on another step removes a Set field")
         return self
+
+
+PATH_SEPARATOR = " / "
+"""Between the names of a group path shown as text. The text is for reading and is never parsed."""
+
+
+def group_text(path: Sequence[str]) -> str:
+    """A group named outside its frame: its path, joined ("Hold pilot / Test bank")."""
+    return PATH_SEPARATOR.join(path)
+
+
+def step_text(path: Sequence[str], label: str) -> str:
+    """A step named outside its group's frame: its group's path and its label ("Hold pilot / Test bank / Responses")."""
+    return PATH_SEPARATOR.join((*path, label))
 
 
 def _step_chain(steps: Mapping[str, Step], name: str) -> tuple[str, ...]:
