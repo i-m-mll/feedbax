@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { StudioProjectWindowMapProblem } from '@/generated/studioContracts';
-import { studioBytes, studioDuration, studioProblemName } from './studioVocabulary';
+import { studioMenuPresentation } from '@/features/projectWindow/studioNativeMenu';
+import { studioHelpText } from '@/help/studioHelp';
+import { studioBytes, studioDuration, studioName, studioProblemName, type StudioNameId } from './studioVocabulary';
 
 const problem = (document_path: string | null): StudioProjectWindowMapProblem => ({
   code: 'invalid_payload', path: 'payload.trial_documents.model', detail: 'Invalid.', variant: null, step: 'train', row: null,
@@ -34,4 +36,16 @@ it('rounds a duration across a unit boundary into the larger unit', () => {
   expect(studioDuration(3599.6)).toBe(studioDuration(3600));
   expect(studioDuration(7199.9)).toBe(studioDuration(7200));
   expect(studioDuration(7140)).not.toBe(studioDuration(7200));
+});
+
+// Catches: a command added to the Run menu, such as Run with Changes or a side run's Promote and Dismiss, that has a
+// name but no help, so its tip and the palette say nothing about it.
+it('gives every command of the Run menu a name and help', () => {
+  const context = { paletteOpen: false, dialog: false, editable: false, activity: false };
+  const run = studioMenuPresentation([], context).sections.find(({ title }) => title === 'Run')!.items;
+  expect(run.map(({ id }) => id)).toEqual(expect.arrayContaining(['runWithChanges', 'promoteSideRun', 'dismissSideRun']));
+  for (const { id, label } of run) {
+    expect(label, id).toBe(studioName(id as StudioNameId));
+    expect(studioHelpText(id), id).toBeTruthy();
+  }
 });

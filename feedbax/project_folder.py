@@ -532,10 +532,24 @@ class SettledProjectPlan:
         )
 
 
+@dataclass(frozen=True)
+class PlanEdit:
+    """An edit of a saved project that is compiled and never written.
+
+    ``apply`` makes the edited project from the saved one and the saved plan of ``steps``; the edited plan holds those
+    steps and the steps they read.
+    """
+
+    steps: frozenset[StepAt]
+    apply: Callable[[Project, ProjectPlan], Project]
+
+
 class SavedProjectPlans(Protocol):
     def read_plan(self, project_id: str, *, revision: str | None) -> SettledProjectPlan: ...
 
-    def admission_plan(self, project_id: str) -> AbstractContextManager[SettledProjectPlan]: ...
+    def admission_plan(
+        self, project_id: str, edit: PlanEdit | None = None,
+    ) -> AbstractContextManager[SettledProjectPlan]: ...
 
 
 _SAVED_PLAN_CACHE_SIZE = 4
@@ -1768,12 +1782,32 @@ class ProjectFolder:
         return RevisionPlan(self, project_id, revision)
 
     @contextmanager
-    def admission_plan(self, project_id: str) -> Iterator[SettledProjectPlan]:
-        """Hold the project folder's writer lock through comparison and Host admission."""
+    def admission_plan(self, project_id: str, edit: PlanEdit | None = None) -> Iterator[SettledProjectPlan]:
+        """Hold the project folder's writer lock through comparison and Host admission; with ``edit``, the plan is
+        the edited project's."""
         with self._locked_folder(project_id) as folder:
-            plan = self._compile(folder.location, self._load(folder.path))
+            text = self._load(folder.path)
+            plan = self._compile(folder.location, text) if edit is None else self._compile_edited(folder.location, text, edit)
             folder.check()
             yield plan
+
+    def edited_plan(self, project_id: str, edit: PlanEdit, *, revision: str | None = None) -> SettledProjectPlan:
+        """The plan of the saved project with ``edit``, which is not written: of its steps and the steps they read."""
+        location = self._folder(project_id)
+        text = self._read_authored_snapshot(location, revision=revision, declaration=None)
+        return self._compile_edited(location, text, edit)
+
+    def _compile_edited(self, location: ProjectFolderLocation, text: TextProject, edit: PlanEdit) -> SettledProjectPlan:
+        saved = self._compile(location, text, steps=edit.steps)
+        plan = compile_project(
+            edit.apply(text.project, saved.plan), readers=saved.readers, memo=self.plan_memo(location.project_id),
+            steps=edit.steps, operations=self.operations, components=self.components, functions=self.functions,
+            python_tasks=self.python_tasks, figure_templates=self.figure_templates,
+            training_methods=self.training_methods, synthesis_methods=self.synthesis_methods,
+        )
+        if self.packages is not None:
+            plan = package_problems(plan, self.packages, text.root)
+        return replace(saved, plan=plan)
 
     def project_examples(self) -> Mapping[str, ShippedExample]:
         return self._load_examples()

@@ -43,6 +43,7 @@ from feedbax.contracts.project_storage import (
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord
 from feedbax.contracts.studio_authoring import StudioAuthoringChange, StudioAuthoringSequence
 from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
@@ -918,34 +919,65 @@ def test_a_based_type_switch_with_new_shape_replaces_the_typed_object():
     assert result.payload["settings"]["optimizer"] == optimizer
 
 
-_SETTINGS_FIXTURES = {
-    MACHINES_SCHEMA: {"schema_id": MACHINES_SCHEMA, "machines": {
-        "runpod-rtx-4090": {"label": "RTX 4090", "gpu": "NVIDIA GeForce RTX 4090", "hourly_microusd": 700_000},
-        "runpod-a40": {
-            "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000,
-            "compute_slots": 6,
+def _machines(stored):
+    return Machines.model_validate(stored).profiles(RUNPOD_PLATFORM)
+
+
+def _side_run(stored):
+    record = SideRunRecord.model_validate(stored)
+    return record, record.id
+
+
+_RECORD_FIXTURES = {
+    MACHINES_SCHEMA: (_machines, lambda stored: Machines.model_validate(stored).stored(), {
+        "schema_id": MACHINES_SCHEMA, "machines": {
+            "runpod-rtx-4090": {"label": "RTX 4090", "gpu": "NVIDIA GeForce RTX 4090", "hourly_microusd": 700_000},
+            "runpod-a40": {
+                "label": "A40", "gpu": "NVIDIA A40", "hourly_microusd": 450_000, "maximum_microusd": 2_000_000,
+                "compute_slots": 6,
+            },
         },
-    }},
+    }),
+    SIDE_RUN_SCHEMA: (_side_run, lambda stored: json.loads(SideRunRecord.model_validate(stored).stored()), {
+        "schema_version": SIDE_RUN_SCHEMA, "step": "hold-adversary", "row": "window=random",
+        "patches": {
+            "training_config.replicates": {"value": 2}, "settings.optimizer.learning_rate.value": {"value": "2 * 1e-3"},
+            "training_config.batch_size": {"op": "remove"}, "training_config.schedule": {"value": [1, 2], "op": "add"},
+        },
+        "note": "two replicates", "request_id": "train:" + "a" * 64, "revision": "b" * 64,
+    }),
 }
+"""Files and Store records outside a project's documents: what each means, how it is written, and a fixture."""
 
 
-def test_the_machine_document_is_parsimonious():
-    def meaning(stored):
-        return Machines.model_validate(stored).profiles(RUNPOD_PLATFORM)
-
-    stored = _SETTINGS_FIXTURES[MACHINES_SCHEMA]
+@pytest.mark.parametrize("schema", sorted(_RECORD_FIXTURES))
+def test_each_registered_record_is_parsimonious(schema):
+    meaning, written, stored = _RECORD_FIXTURES[schema]
     expected = meaning(stored)
-    assert Machines.model_validate(stored).stored() == stored
-    restated = deepcopy(stored)
-    restated["machines"]["runpod-rtx-4090"]["maximum_microusd"] = 700_000
-    restated["machines"]["runpod-rtx-4090"]["compute_slots"] = GPU_COMPUTE_SLOTS
-    assert Machines.model_validate(restated).stored() == stored
+    assert written(stored) == stored
     for path in authored_key_paths(stored):
         try:
             changed = meaning(without_authored_key(stored, path))
         except ValueError:
             continue
-        assert changed != expected, f"machines.json repeats a default at {path}"
+        assert changed != expected, f"{schema} repeats a default at {path}"
+
+
+def test_the_machine_document_writes_no_default():
+    stored = _RECORD_FIXTURES[MACHINES_SCHEMA][2]
+    restated = deepcopy(stored)
+    restated["machines"]["runpod-rtx-4090"]["maximum_microusd"] = 700_000
+    restated["machines"]["runpod-rtx-4090"]["compute_slots"] = GPU_COMPUTE_SLOTS
+    assert Machines.model_validate(restated).stored() == stored
+
+
+def test_a_side_run_writes_no_default():
+    stored = _RECORD_FIXTURES[SIDE_RUN_SCHEMA][2]
+    restated = deepcopy(stored)
+    restated["patches"]["training_config.replicates"]["op"] = "replace"
+    assert json.loads(SideRunRecord.model_validate(restated).stored()) == stored
+    unnoted = {key: value for key, value in stored.items() if key != "note"}
+    assert json.loads(SideRunRecord.model_validate(unnoted | {"note": None}).stored()) == unnoted
 
 
 @pytest.mark.parametrize(("path", "value"), [(("guards", 0, "from"), 1), (("guards",), [])])

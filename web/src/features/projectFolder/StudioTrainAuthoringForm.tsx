@@ -72,6 +72,49 @@ interface Props {
   readonly reasons?: ReadonlyMap<string, string>;
   /** The marks of the fields that fail only for want of a package, by the anchor of each field. */
   readonly marks?: ReadonlyMap<string, ReactNode>;
+  /** Gathers the form's edits as changes of the run instead of writing them to the project. */
+  readonly collect?: CollectedChanges;
+}
+
+/** A value the form gathered for the field at its anchor, and the text it was typed as. */
+export interface CollectedValue {
+  readonly value: JsonValue;
+  readonly text: string;
+}
+
+/** The changes a form in collect mode gathers, by the anchor of the field each changes. */
+export interface CollectedChanges {
+  readonly values: ReadonlyMap<string, CollectedValue>;
+  /** Gathers `value` for the field at `anchor`; without one, drops the field's change. */
+  change(anchor: string, value?: CollectedValue): void;
+}
+
+/** A field's typed text as a value: read as JSON, else as text, as `feedbax run --set` reads it. */
+export function typedValue(text: string): JsonValue {
+  try {
+    return JSON.parse(text) as JsonValue;
+  } catch {
+    return text;
+  }
+}
+
+/** `model` and its parts showing the values `collect` gathered, each marked changed with a Reset that drops it. */
+function collected(model: FieldModel, collect: CollectedChanges): FieldModel {
+  const parts = model.parts?.map((part) => collected(part, collect));
+  const kinds = model.kinds.map((offer) => ({ ...offer, enabled: offer.enabled && offer.kind === model.kind }));
+  const shown = model.anchor === undefined ? undefined : collect.values.get(model.anchor);
+  if (!shown) return { ...model, kinds, parts };
+  const commit = model.commit;
+  return {
+    ...model, kinds, parts,
+    ...model.value === undefined ? { text: shown.text } : { value: shown.value, text: shown.text },
+    change: { from: { kind: 'value', text: model.text ?? rawText(model.value ?? null) }, reset: () => Promise.resolve(undefined) },
+    commit: commit && ((edit) => {
+      if (edit.kind !== 'reset') return commit(edit);
+      collect.change(model.anchor!);
+      return Promise.resolve(undefined);
+    }),
+  };
 }
 
 const settingsPrefix = '/settings';
@@ -316,6 +359,7 @@ function useTrainForm(props: Props) {
   const unplanned = !!props.runPending && !waits && !!props.plannedRun;
   /** Makes an edit now, for the runs shown, or before the plan, for the whole step once the plan is drawn. */
   const forScope: ForScope = (edit) => {
+    if (props.collect) return Promise.resolve(undefined);
     if (unplanned) return props.plannedRun!(stepId).then((run) => edit(runSelection(run)));
     // An edit on a drawn run the saved revision has yet to name waits for it, and is made on that revision's run.
     const { run: drawn, heldRun, fieldRows, fieldAxes, chosen, step } = props;
@@ -348,8 +392,12 @@ function useTrainForm(props: Props) {
     return () => lifetime.abort();
   }, [editor, stepId]);
 
-  /** Makes one change or class sweep edit for the selected runs, confirming the runs it removes. */
+  /** Makes one change or class sweep edit for the selected runs, confirming the runs it removes; in collect mode, gathers a change. */
   function apply(change: Pick<StudioTrainAuthoringRequest, 'change' | 'class_sweep' | 'reset'>, label: string): Promise<string | undefined> {
+    if (props.collect) {
+      if (change.change) props.collect.change(change.change.field, { value: change.change.value, text: rawText(change.change.value) });
+      return Promise.resolve(undefined);
+    }
     const lifetime = active.current;
     if (!lifetime) return Promise.resolve(undefined);
     const from = document.activeElement;
@@ -380,20 +428,29 @@ function useTrainForm(props: Props) {
   const projected = numeric.fields.data?.fields ?? [];
   const members = (sweepId?: string) => new Set(props.step && sweepId && selection.kind !== 'steps'
     ? selectedRuns(props.step, selection).map((row) => row.values[sweepId]).filter(Boolean) : []);
+  const collect = props.collect;
+  /** A projected field's edit: written for the selected runs, or in collect mode, its typed text gathered. */
+  const numericEdit = collect ? (id: string, edit: ProjectedEdit) => {
+    if (edit.kind === 'text') collect.change(id, { value: typedValue(edit.text), text: edit.text });
+    return Promise.resolve(undefined);
+  } : numeric.edit;
   const fieldModel = (field: TrainFieldView): FieldModel => ({ ...fromFieldView(field, numeric.fields.data!, {
     id: JSON.stringify([projectId, stepId, props.fieldRows, field.id]),
-    commit: numeric.edit && ((edit) => numeric.edit!(field.id, edit)),
-    changed: field.changed ? changeMark(field.id, numeric.edit && (() => numeric.edit!(field.id, { kind: 'reset' }))) : undefined,
+    commit: numericEdit && ((edit) => numericEdit(field.id, edit)),
+    changed: field.changed ? changeMark(field.id, !collect && numeric.edit ? () => numeric.edit!(field.id, { kind: 'reset' }) : undefined) : undefined,
     rowSelection: !!props.fieldRows?.length,
     selectedMembers: members(field.sweep?.id),
     chooseMember: field.sweep && onChooseSweepValue
       ? (valueId, extend) => onChooseSweepValue(field.sweep!.id, valueId, extend) : undefined,
   }), help: fieldHelp[field.id], anchor: field.id });
   const definedFields = shown?.fields ?? [];
-  const methodField = definedFields.find(({ id }) => id === '/method');
+  const savedMethod = definedFields.find(({ id }) => id === '/method');
+  const chosenMethod = savedMethod && collect?.values.get(savedMethod.id);
+  /** The method field, showing a method collect mode gathered; the settings stay those of the saved method. */
+  const methodField = savedMethod && chosenMethod ? { ...savedMethod, value: chosenMethod.value } : savedMethod;
   const methods = catalogEntries(catalog.data, 'training_methods');
   const method = catalog.data?.registries.training_methods.entries
-    .find((entry) => 'key' in entry && entry.key === methodField?.value);
+    .find((entry) => 'key' in entry && entry.key === savedMethod?.value);
   const settingsSchema = method && 'settings_schema' in method ? method.settings_schema : undefined;
   // The settings form draws the fields below `/settings` by the method's schema.
   const choices = definedFields.filter(({ id, control }) =>
@@ -408,7 +465,7 @@ function useTrainForm(props: Props) {
   const classFields = new Map((shown?.classes ?? []).map((field) => [field.id, field]));
   /** The changed mark of the value at `id`, a pointer in the definition, when a difference of its document sets it. */
   const changedAt = (id: string): ChangeMark | undefined => shown?.changed?.includes(id)
-    ? changeMark(id, editable ? () => apply({ reset: id }, studioName('reset')) : undefined) : undefined;
+    ? changeMark(id, editable && !collect ? () => apply({ reset: id }, studioName('reset')) : undefined) : undefined;
   const methodChange = changedAt('/method');
   const rowSelection = !!scope.rows?.length;
   /** A class field's kind, members and edits. Its sweep is changed only with the whole step selected. */
@@ -442,12 +499,12 @@ function useTrainForm(props: Props) {
 
   /** `model` with the reason of the plan's Problem placed on it. */
   const placed = (model: FieldModel): FieldModel => ({ ...model, reason: model.reason ?? props.reasons?.get(model.anchor!) });
-  const fields: FieldModel[] = [
+  const written: FieldModel[] = [
     ...choices.map((field) => placed(authoringField(field,
       editable ? (value) => apply({ change: { field: field.id, value } }, field.label) : undefined, changedAt(field.id)))),
     ...steps.map((field) => placed(fieldModel(field))),
     ...settingsSchema && shown?.settings ? settingsFields({
-      schema: settingsSchema, declaration: typeof methodField?.value === 'string' ? methodField.value : undefined, value: shown.settings,
+      schema: settingsSchema, declaration: typeof savedMethod?.value === 'string' ? savedMethod.value : undefined, value: shown.settings,
       anchor: (path) => settingsPrefix + pointer(path),
       mixed: (path) => isMixed(settingsPrefix + pointer(path)),
       reason: (path) => props.reasons?.get(settingsPrefix + pointer(path)),
@@ -470,6 +527,7 @@ function useTrainForm(props: Props) {
       },
     }) : [],
   ];
+  const fields = collect ? written.map((model) => collected(model, collect)) : written;
   /** Writes `value` in the field at `anchor`, for the fields the form draws with an editor of their own. */
   const write = editable ? (model: FieldModel, value: JsonValue) => apply({ change: { field: model.anchor!, value } }, model.label) : undefined;
   return {

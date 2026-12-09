@@ -1084,3 +1084,57 @@ def test_a_steps_guards_add_one_check_per_compile_and_no_document_work(first_com
         name: count.calls for name, count in many.derivations.items() if name in _SHARED_DOCUMENT_WORK
     }
     assert few["RegisteredTrainingMethod.guard_problems"].calls == many["RegisteredTrainingMethod.guard_problems"].calls == 1
+
+
+def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_compile_nothing(tmp_path, monkeypatch):
+    """Caught: a side run's launch compiles the whole edited project or grows with it, the listing compiles, or a plan
+    read opens a side run's record."""
+    import hashlib
+
+    from feedbax.contracts.project_sweep import SetValue
+    from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord, side_run_scope
+    from feedbax.contracts.store_closure import StoreClosureRef
+    from feedbax.jobs import JobService
+    from feedbax.planner.project_plan import RunKey
+
+    class Admitted(Exception):
+        pass
+
+    def admit(*_, **__):
+        raise Admitted
+
+    monkeypatch.setattr(JobService, "admit_plan", admit)
+    step = RunKey("default", "evaluate-0", "default")
+    work = []
+    for size in (SMALL, LARGE):
+        with _studio(tmp_path / str(size), size) as (client, store, revision):
+            project = client.get(_URL).json()["project_id"]
+            client.app.state.project_folders.read_plan(project, revision=revision)
+            composed: Counter[str] = Counter()
+            # The first launch also fills caches the process keeps; the second is the one compared.
+            for seed in (6, 5):
+                with _compiled(composed) as compiled, pytest.raises(Admitted):
+                    client.app.state.side_runs.launch(
+                        project, step, {"params.seed": SetValue(value=seed)}, revision=revision, token="launch",
+                    )
+            work.append((dict(compiled), dict(composed)))
+    assert work[0] == work[1] and work[0][1].keys() == {"evaluate-0"}, work
+
+    with _studio(tmp_path / "read", SMALL) as (client, store, revision):
+        project = client.get(_URL).json()["project_id"]
+        blobs = ImmutableArtifactBlobProvider(store)
+        record = SideRunRecord(
+            schema_version=SIDE_RUN_SCHEMA, step="evaluate-0", row="default", patches={"params.seed": SetValue(value=5)},
+            request_id="evaluate:" + "0" * 64, revision=revision,
+        )
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        blobs.compare_and_swap_ref(
+            f"{side_run_scope(settled.project_id)}/{record.id}", expected=None,
+            replacement=StoreClosureRef(roots=(blobs.store_object(record.stored()),)).model_dump(mode="json"),
+        )
+        with _compiled() as compiled:
+            (listed,) = client.get(f"/api/projects/{project}/side-runs", params={"step": "evaluate-0"}).json()["side_runs"]
+        assert listed["id"] == record.id and listed["status"] == "not_run" and not compiled
+        with _opened(store, monkeypatch) as opened:
+            _plan(client, revision)
+        assert opened[hashlib.sha256(record.stored()).hexdigest()] == 0

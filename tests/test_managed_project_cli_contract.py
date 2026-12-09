@@ -283,7 +283,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -572,3 +572,58 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
     assert attempt().status.value == "succeeded"
     code, _, problems = call("resume", declaration, "train", "--json")
     assert code == 1 and problems[0].code == "cannot_resume"
+
+
+def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.contracts.side_run import StudioSideRunLaunched, StudioSideRunPromoted, StudioSideRuns
+    from feedbax.host import HostClient
+    from tests.support.host import job_row, wait_until
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    for relative, data in dump_text_project(
+        managed_train_project(batches=10), ProjectConfiguration(project="managed", store="results"),
+    ).items():
+        path = declaration.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+
+    def settled(job_id):
+        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
+
+    code, _, problems = call("run", declaration, "train", "--note", "alone", "--json")
+    assert code == 2 and problems[0].code == "note_without_set"
+    code, _, problems = call("run", declaration, "train", "--set", "training_config.no_such=1", "--json")
+    assert code == 2 and (problems[0].code, problems[0].path) == ("side_run_path", "training_config.no_such")
+
+    code, out, _ = call(
+        "run", declaration, "train", "--set", "training_config.batch_size=2", "--until", "5", "--note", "small",
+        "--json",
+    )
+    assert code == 0, out
+    launched = StudioSideRunLaunched.model_validate_json(out)
+    (item,) = launched.submission.items
+    assert settled(item.job_id)["checkpoint"]["completed_updates"] == 5
+    code, out, _ = call("run", declaration, "train", "--set", "training_config.batch_size=3")
+    *submitted, last = out.splitlines()
+    assert code == 0 and last.startswith("side run ")
+    other = last.split()[-1]
+    settled(next(line.split()[-1] for line in submitted if " admitted " in line))
+
+    code, out, _ = call("side-run", "list", "train", "--project-dir", declaration, "--json")
+    listed = StudioSideRuns.model_validate_json(out).side_runs
+    assert {side.note for side in listed} == {"small", None}
+    code, out, _ = call("side-run", "promote", launched.id[:8], "--project-dir", declaration, "--json")
+    assert code == 0 and not StudioSideRunPromoted.model_validate_json(out).kept
+    code, _, _ = call("side-run", "dismiss", other, "--project-dir", declaration)
+    assert code == 0
+    code, out, _ = call("side-run", "list", "--project-dir", declaration)
+    assert (code, out) == (0, "")
+    code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
+    assert code == 2 and problems[0].code == "unknown_side_run"
+

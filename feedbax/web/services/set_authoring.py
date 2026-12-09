@@ -363,6 +363,16 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
         raise ProjectFolderInvalid("Duplicate Run names a run of the step.")
     plan = folders.read_plan(project_id, revision=revision).plan
     key = RunKey(command.run.variant, command.run.step, command.run.row)
+    stored, value, _ = copied_runs(project, plan, key, tuple(command.rows), command.axes or None)
+    return stored, value
+
+
+def copied_runs(
+    project: Project, plan, key: RunKey, chosen: tuple[str, ...] = (), axes=None,
+    patches: dict[str, Any] | None = None,
+) -> tuple[StoredEdit, StudioAxisValue, dict[str, str]]:
+    """The edit Duplicate Run makes for ``chosen`` rows of ``key``'s step (``key``'s row when none), with ``patches`` on
+    the value it adds; the value; and each copied row's copy."""
     if key.variant != plan.variants[0]:
         raise ProjectFolderInvalid("Duplicate Run is made in the default variant.")
     step = key.step
@@ -370,14 +380,17 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
     ids = {row.key.row for row in rows}
     if key.row not in ids:
         raise ProjectFolderInvalid("The selected run no longer belongs to this step.")
-    selected = set(command.rows) or {key.row}
-    whole = not command.rows or selected == ids
-    scope = None if whole else selection_scope(project, plan, key, tuple(command.rows), command.axes or None)
+    selected = set(chosen) or {key.row}
+    whole = not chosen or selected == ids
+    scope = None if whole else selection_scope(project, plan, key, chosen, axes)
     named = selected_value(project, step, scope) if scope is not None else None
     address, raw = _step_raw(project, step)
     sweep = raw.get("sweep") or {}
-    axes = sweep.get("axes", {})
+    axes_raw = sweep.get("axes", {})
+    changes = {"patches": patches} if patches else {}
     if named is not None and named.set is not None:
+        if patches:
+            raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
         content = _composed(project, named.set)
         entries = content["entries"]
         copy = _copy_key(named.value, entries.__contains__)
@@ -386,23 +399,31 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
         readers = set_readers(project, named.set)
         stored = set_document_write(project, named.set, edits, readers)
         stored = stored.then(_entry_copied(project, named.set, readers, named.value, copy))
-        return stored, StudioAxisValue(axis=named.axis, value=copy)
-    if named is not None:
-        values = axes[named.axis]["values"]
-        copy = _copy_key(named.value, values.__contains__)
-        value = values[named.value] | {"label": _next_run_name(values)}
         copies = {row: _recolumned(row, named.axis, named.value, copy) for row in selected}
-        updated = sweep | {"axes": axes | {named.axis: axes[named.axis] | {"values": values | {copy: value}}}}
-        return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=named.axis, value=copy)
+        return stored, StudioAxisValue(axis=named.axis, value=copy), copies
+    if named is not None:
+        values = axes_raw[named.axis]["values"]
+        copy = _copy_key(named.value, values.__contains__)
+        value = values[named.value] or {}
+        value = value | {"label": _next_run_name(values)}
+        if patches:
+            value["patches"] = value.get("patches", {}) | patches
+        copies = {row: _recolumned(row, named.axis, named.value, copy) for row in selected}
+        updated = sweep | {"axes": axes_raw | {named.axis: axes_raw[named.axis] | {"values": values | {copy: value}}}}
+        return (
+            StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=named.axis, value=copy), copies,
+        )
     authored = project.steps[step].sweep
     if authored is not None and isinstance(authored.combination, ManualCombination) or sweep.get("rows"):
         raise ProjectFolderInvalid("Duplicate Run needs a sweep whose axes are crossed.")
     for name, axis in (authored.axes.items() if authored is not None else ()):
         if isinstance(axis, NamedAxis | SetAxis) and axis.optional and selected == _kept_rows(rows, name):
-            return _optional_value_added(project, address, raw, name, axis, selected)
-    name = generated_name("run", axes.__contains__)
+            if isinstance(axis, SetAxis) and patches:
+                raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
+            return _optional_value_added(project, address, raw, name, axis, selected, changes)
+    name = generated_name("run", axes_raw.__contains__)
     value = generated_name(name, name.__eq__)
-    axis: dict[str, Any] = {"values": {value: {"label": numbered_run_name(2)}}, "optional": True}
+    axis: dict[str, Any] = {"values": {value: {"label": numbered_run_name(2)} | changes}, "optional": True}
     if isinstance(scope, SweepValuesRuns):
         axis["where"] = {"rule": scope.rule}
         values = axis_values(rows)
@@ -418,21 +439,22 @@ def _duplicate_run(folders, project_id, revision, project: Project, command: Dup
     else:
         picked = ids
     copies = {row: _divided(row, name, value) for row in picked}
-    updated = sweep | {"axes": axes | {name: axis}}
-    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value)
+    updated = sweep | {"axes": axes_raw | {name: axis}}
+    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value), copies
 
 
-def _optional_value_added(project: Project, address, raw, name: str, axis, kept: set[str]):
-    """Another copy of the rows an optional axis applies to: a value with no differences."""
+def _optional_value_added(project: Project, address, raw, name: str, axis, kept: set[str], changes: dict[str, Any]):
+    """Another copy of the rows an optional axis applies to: a value with ``changes``."""
     sweep = raw["sweep"]
     if isinstance(axis, SetAxis):
-        return _insert_set_entry(project, name, axis.set)
+        stored, added_value = _insert_set_entry(project, name, axis.set)
+        return stored, added_value, {row: _divided(row, name, added_value.value) for row in kept}
     values = sweep["axes"][name]["values"]
     value = generated_name(name, lambda key: key == name or key in values)
-    added = values | {value: {"label": _next_run_name(values)}}
+    added = values | {value: {"label": _next_run_name(values)} | changes}
     updated = sweep | {"axes": sweep["axes"] | {name: sweep["axes"][name] | {"values": added}}}
     copies = {row: _divided(row, name, value) for row in kept}
-    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value)
+    return StoredEdit([_with_sweep(address, raw, updated, copies)]), StudioAxisValue(axis=name, value=value), copies
 
 
 def _insert_set_entry(project: Project, axis: str, name: str) -> tuple[StoredEdit, StudioAxisValue]:

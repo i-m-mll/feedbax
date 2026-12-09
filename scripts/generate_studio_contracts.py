@@ -193,6 +193,10 @@ from feedbax.contracts.studio_api import (
 )
 from feedbax.contracts.base import ParentRef
 from feedbax.contracts.train_guard import GuardValue, GuardViolation
+from feedbax.contracts.side_run import (
+    SideRunRecord, StudioSideRun, StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted,
+    StudioSideRunRefusal, StudioSideRunRerun, StudioSideRuns,
+)
 from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.jobs import (
     GPU_COMPUTE_SLOTS,
@@ -613,6 +617,14 @@ JOB_MODELS = (
     StudioSavedTrainRunRequest,
     StudioSavedMachineQuoteRequest,
     StudioRunRefusal,
+    SideRunRecord,
+    StudioSideRun,
+    StudioSideRunLaunch,
+    StudioSideRunLaunched,
+    StudioSideRunPromoted,
+    StudioSideRunRefusal,
+    StudioSideRunRerun,
+    StudioSideRuns,
     StudioMachineApproval,
     StudioMachineApprovalReceipt,
     StudioSpendingBudget,

@@ -118,7 +118,7 @@ if TYPE_CHECKING:
     from feedbax.training.validation_placement import ValidationQualification
     from feedbax.component_registry import ComponentRegistry
     from feedbax.persistence.canonical_evaluate import EvaluationResult
-    from feedbax.project_folder import ProjectFolder, SavedProjectPlans, SettledProjectPlan
+    from feedbax.project_folder import PlanEdit, ProjectFolder, SavedProjectPlans, SettledProjectPlan
 
 
 type AutomaticRun = Literal["all", "no_train", "off"]
@@ -244,6 +244,17 @@ class PlanRunAdmission:
     confirmed_trains: Collection[RunKey]
     refused: Mapping[RunKey, str]
     trains_to_confirm: tuple[RunKey, ...]
+
+
+@dataclass(frozen=True)
+class SideRunAdmission:
+    """A side run admitted from its edit of the saved project: ``row`` is its row in the edited plan, ``address`` its
+    run key, which no row of any sweep has, and ``record`` its record's id."""
+
+    edit: PlanEdit
+    row: RunKey
+    address: str
+    record: str
 
 
 @dataclass(frozen=True)
@@ -671,10 +682,16 @@ class JobService(PlanJobReader):
         automatic: bool = False,
         expanded: PlanRunAdmission | None = None,
         until: int | None = None,
+        side_run: SideRunAdmission | None = None,
     ) -> StudioJobSubmission:
-        """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``."""
+        """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``.
+
+        With ``side_run``, ``reviewed`` is the plan of its edit, compiled again under the lock, and its row is admitted
+        at its own address, beside the rows: it advances no row's history.
+        """
         selected = {
-            plan_run_key(key.variant, key.step, key.row): key
+            side_run.address if side_run is not None and key == side_run.row
+            else plan_run_key(key.variant, key.step, key.row): key
             for key in run_keys
         }
         if not selected or not token:
@@ -726,7 +743,9 @@ class JobService(PlanJobReader):
         names_by_key = {key: name for name, key in selected.items()}
         known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
-        with folders.admission_plan(project) as current:
+        with (
+            folders.admission_plan(project) if side_run is None else folders.admission_plan(project, side_run.edit)
+        ) as current:
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")
             after = {run.key: run for run in current.plan.runs}
@@ -1003,7 +1022,9 @@ class JobService(PlanJobReader):
                 "actor": actor.model_dump(mode="json"),
                 "target": placement.model_dump(mode="json"),
             }
-            if train and any(item.job and item.job.request.startswith("train:") for item in items.values()):
+            if side_run is None and train and any(
+                item.job and item.job.request.startswith("train:") for item in items.values()
+            ):
                 requests = {
                     plan_run_key(key.variant, key.step, key.row): run.request_id
                     for key, run in after.items()
@@ -1024,7 +1045,8 @@ class JobService(PlanJobReader):
             for name in order:
                 item = _with_project_root(items[name], current.project_root)
                 if item.job is not None:
-                    job = replace(item.job, data=item.job.data | {"revision": current.revision})
+                    side = {"side_run": side_run.record} if side_run is not None and name == side_run.address else {}
+                    job = replace(item.job, data=item.job.data | {"revision": current.revision} | side)
                     item = replace(item, job=job)
                 if not reuse_completed and item.job is not None and item.job.request in directly_selected:
                     item = replace(item, force_execution=True)

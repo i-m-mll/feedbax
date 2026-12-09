@@ -171,6 +171,7 @@ from feedbax.jobs import (
     host_absent,
     JobService,
     PlanRunAdmission,
+    SideRunAdmission,
     PlanJobAttempt,
     PlanJobAttempts,
     PlanJobReader,
@@ -1306,22 +1307,35 @@ def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
+    side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
 ) -> StudioJobSubmission:
+    """Admit ``targets`` and the rows they wait for. With ``side_run``, the one target is the row a side run was
+    launched from, and the side run's row in its edited plan is admitted in its place."""
     selected = run_selection(read, targets)
+    reviewed = read.settled
+    if side_run is not None:
+        reviewed, admission = side_run
+        origin, = targets
+        selected = tuple(
+            replace(row, key=admission.row, action="submit", live_target=None, reason=None) if row.key == origin else row
+            for row in selected
+        )
+        targets = (admission.row,)
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
     refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
     confirmed = set(start_trains).intersection(keys)
-    trains = {row.key for row in read.settled.plan.runs if row.kind == "train"}
+    trains = {row.key for row in reviewed.plan.runs if row.kind == "train"}
     trains_to_confirm = tuple(
         row.key for row in selected
         if row.action == "submit" and not row.target
         and row.key in trains and row.key not in refused and row.key not in confirmed
     )
     return jobs.admit_plan(
-        folders, read.settled, run_keys=keys, token=token, actor=actor,
+        folders, reviewed, run_keys=keys, token=token, actor=actor,
         reuse_completed=not rerun_targets,
         expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm), until=until,
+        side_run=side_run[1] if side_run is not None else None,
     )
 
 
