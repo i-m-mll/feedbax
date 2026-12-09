@@ -559,6 +559,7 @@ def _run(
         resolve_training_request_binding, train_attempt_path,
     )
     from feedbax.host.method_checkpoint import write_method_checkpoint
+    from feedbax.compiler.trainability import model_trainability
     from feedbax.training.method_runtime import replica_value
     from feedbax.training.train_driver import drive_train
     from feedbax.persistence.evidence import stage_checkpoint_evidence
@@ -726,6 +727,7 @@ def _run(
         )
         state, loop = prepared.state, prepared.loop
         execution, writer, templates = prepared.execution, prepared.model_writer, prepared.templates
+        provenance["trained"] = list(model_trainability(templates[0])[0])
         completed = prepared.clock.completed_updates
         seed = prepared.clock.seed
         metric_prefix = prepared.starting_metrics if resume is not None else None

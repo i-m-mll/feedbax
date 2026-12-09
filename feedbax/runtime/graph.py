@@ -24,7 +24,7 @@ from jaxtyping import PRNGKeyArray, PyTree
 
 from feedbax._frozen_json import thaw_json
 from feedbax.contracts.array_values import ArrayValueSpec
-from feedbax.contracts.model_values import ModelFacts, SignalLeafPath
+from feedbax.contracts.model_values import ModelFacts, ModelValue, SignalLeafPath
 from feedbax.contracts.portable import ComponentOwner
 from feedbax.contracts._causal_inputs import input_driver_conflicts
 from feedbax.contracts.model_delay import ModelDelayCarry
@@ -384,18 +384,26 @@ class AuthoredArrayEncoding:
 
 
 @dataclasses.dataclass(frozen=True)
+class SelectedValues:
+    """Only these Model values of a component train."""
+
+    values: tuple[ModelValue, ...]
+
+
+type TrainingMode = Literal["frozen", "parameters", "interior"] | SelectedValues
+
+
+@dataclasses.dataclass(frozen=True)
 class ComponentBinding:
     """Registry identity and explicit graph-owned controls for one node."""
 
     type_id: str
     revision: int
     # Checkpoint slot fingerprints include the binding's repr via the PyTree definition.
-    trainable_override: bool | None = dataclasses.field(default=None, repr=False)
+    trainable_override: bool | tuple[str, ...] | None = dataclasses.field(default=None, repr=False)
     authored_arrays: tuple[AuthoredArrayEncoding, ...] = dataclasses.field(default=(), repr=False)
     owner_class: type[ComponentOwner] | None = dataclasses.field(default=None, compare=False, repr=False)
-    training_mode: Literal["frozen", "parameters", "interior"] = dataclasses.field(
-        default="frozen", repr=False,
-    )
+    training_mode: TrainingMode = dataclasses.field(default="frozen", repr=False)
 
     @property
     def model_facts(self) -> ModelFacts | None:

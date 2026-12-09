@@ -2593,3 +2593,23 @@ def test_a_listed_field_sweep_is_a_sweep_and_a_duplicate_run_axis_is_copies(tmp_
         assert saved.status_code == 200, saved.text
         (step,) = whole_train_runs(client, "kinds", train.revision)["window_map"]["steps"]
     assert {axis["id"]: axis["kind"] for axis in step["axes"]} == {"seed": "sweep", "learning-rate": "sweep", "run": "copies"}
+
+
+@pytest.mark.parametrize(("component", "fields"), [
+    ("cell", {"trainable": []}),
+    ("cell", {"trainable": ["recurrent_kernel", "recurrent_kernel"]}),
+    ("cell", {"trainable": ["kernel"]}),
+    ("cell", {"trainable": ["hidden"]}),
+    ("cell", {"trainable": ["gate_bias"], "use_bias": False}),
+    ("plant", {"trainable": ["mass"]}),
+])
+def test_each_refused_value_list_is_one_problem_on_its_trainable(component, fields):
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    model = next(document for document in raw["documents"].values() if "interior" in document["payload"])["payload"]
+    model["interior"]["components"][component]["fields"].update(fields)
+    plan = compile_project(Project.model_validate(raw))
+    (problem,) = [problem for row in plan.rows if row.key.step == "train" for problem in row.problems]
+    assert problem.path == f"/trial_documents/model/interior/components/{component}/fields/trainable", problem
+    assert problem.model_address == ModelAddress.model_validate({"composites": [], "element": {
+        "kind": "field", "parent": {"kind": "component", "id": component}, "path": ["fields", "trainable"],
+    }})

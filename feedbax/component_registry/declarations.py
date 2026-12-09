@@ -453,7 +453,7 @@ def split_lowering_metadata(
     params, metadata = dict(fields), {}
     if type_id == "feedbax.Sum" and "channel_adapter" in params:
         metadata["channel_adapter"] = params.pop("channel_adapter")
-    if declaration is not None and isinstance(params.get("trainable"), bool):
+    if declaration is not None and isinstance(params.get("trainable"), bool | list | tuple):
         contract = declaration.params
         if "trainable" not in contract.model.model_fields and "trainable" not in contract.build_context_fields:
             metadata["trainable"] = params.pop("trainable")

@@ -244,7 +244,8 @@ def graph_to_spec(graph: Any, component_registry: Any | None = None) -> GraphSpe
         if binding is not None:
             _restore_authored_arrays(params, binding.authored_arrays)
             if binding.trainable_override is not None:
-                params = {**params, "trainable": binding.trainable_override}
+                override = binding.trainable_override
+                params = {**params, "trainable": list(override) if isinstance(override, tuple) else override}
         nodes[name] = ComponentSpec(
             type=type_id,
             params=params,
@@ -360,7 +361,10 @@ def _instantiate_graph(
             component_bindings[node_name] = ComponentBinding(
                 type_id=node_type,
                 revision=node_spec.revision,
-                trainable_override=lowering_metadata.get("trainable"),
+                trainable_override=(
+                    tuple(trainable) if isinstance(trainable := lowering_metadata.get("trainable"), list | tuple)
+                    else trainable
+                ),
                 owner_class=declaration.owner_class if declaration is not None else None,
                 training_mode=component_training_mode(
                     node_spec, declaration, (spec.subgraphs or {}).get(node_name),
