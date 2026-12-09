@@ -1,3 +1,4 @@
+use crate::interface_notes::MountOutcome;
 use crate::window_session::{RecentProject, RecentProjects};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Mutex};
@@ -532,6 +533,7 @@ pub enum WindowAction {
     Drag {},
     Zoom {},
     Title { title: String },
+    InterfaceNotes { outcome: MountOutcome },
 }
 
 #[tauri::command]
@@ -572,6 +574,9 @@ fn apply_window_action(window: &WebviewWindow, action: WindowAction) -> Result<(
             }
             WindowAction::Title { .. } => {
                 return Err(std::io::Error::other("Invalid Studio project title").into());
+            }
+            WindowAction::InterfaceNotes { outcome } => {
+                crate::interface_notes::reported(window.app_handle(), &outcome)
             }
             action if window.is_focused()? && !window.is_fullscreen()? => match action {
                 WindowAction::Drag {} => window.start_dragging()?,
@@ -650,7 +655,11 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["allow-publish-studio-menu", "allow-studio-window-action"]
+            [
+                "allow-publish-studio-menu",
+                "allow-studio-window-action",
+                "allow-save-studio-file"
+            ]
         );
         let [pattern]: [String; 1] = permission.remote.unwrap().urls.try_into().unwrap();
         let pattern: RemoteUrlPattern = pattern.parse().unwrap();

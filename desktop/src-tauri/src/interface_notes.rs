@@ -10,6 +10,7 @@ use std::{
 use tauri::{menu::CheckMenuItem, AppHandle, Manager, Url, WebviewWindow};
 
 pub const MENU_ID: &str = "interface-notes";
+const LABEL: &str = "Interface Notes";
 const SETTINGS_FILE: &str = "studio-shell.json";
 const TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -19,6 +20,44 @@ pub struct InterfaceNotes {
     bridge: Url,
     item: CheckMenuItem<tauri::Wry>,
     settings: Mutex<Option<PathBuf>>,
+    /// The problem the item states, from the latest mount a project window reported.
+    problem: Mutex<Option<Problem>>,
+}
+
+/// What a project window's mount of the toolbar did, as Mandible's `mount()` resolves it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum MountOutcome {
+    Mounted,
+    Pending,
+    Refused { code: String },
+    Unreachable,
+}
+
+/// Why the toolbar is not shown, stated on the menu item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    Refused,
+    Unreachable,
+}
+
+impl Problem {
+    /// The pending grant link is shown on the page itself, so only a refusal or an unreachable Mandible is a problem.
+    fn of(outcome: &MountOutcome) -> Option<Self> {
+        match outcome {
+            MountOutcome::Mounted | MountOutcome::Pending => None,
+            MountOutcome::Refused { .. } => Some(Self::Refused),
+            MountOutcome::Unreachable => Some(Self::Unreachable),
+        }
+    }
+
+    fn label(problem: Option<Self>) -> &'static str {
+        match problem {
+            None => LABEL,
+            Some(Self::Refused) => "Interface Notes (Not Recognized by Mandible)",
+            Some(Self::Unreachable) => "Interface Notes (Mandible Not Reachable)",
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -94,12 +133,13 @@ pub fn install(app: &AppHandle) -> tauri::Result<Option<CheckMenuItem<tauri::Wry
     let Some((script, bridge)) = daemon_socket().as_deref().and_then(detect) else {
         return Ok(None);
     };
-    let item = CheckMenuItem::with_id(app, MENU_ID, "Interface Notes", true, false, None::<&str>)?;
+    let item = CheckMenuItem::with_id(app, MENU_ID, LABEL, true, false, None::<&str>)?;
     app.manage(InterfaceNotes {
         script,
         bridge,
         item: item.clone(),
         settings: Mutex::new(None),
+        problem: Mutex::new(None),
     });
     Ok(Some(item))
 }
@@ -133,11 +173,20 @@ fn enabled(app: &AppHandle) -> Option<tauri::State<'_, InterfaceNotes>> {
     notes.item.is_checked().unwrap_or(false).then_some(notes)
 }
 
+/// Mounts the toolbar and reports the outcome to the shell: once loaded, the script's own mount; afterwards, `mount()`.
 fn mount_script(script: &Url) -> String {
     let src = serde_json::json!(script.as_str());
     format!(
-        "window.mandibleInterfaceNotes ? window.mandibleInterfaceNotes.mount() \
-         : document.head.appendChild(Object.assign(document.createElement('script'), {{type: 'module', src: {src}}}));"
+        "(() => {{\
+           const report = outcome => window.__FEEDBAX_STUDIO_MENU__.windowAction({{kind: 'interfaceNotes', outcome}});\
+           const unreachable = () => report({{kind: 'unreachable'}});\
+           const notes = () => window.mandibleInterfaceNotes;\
+           if (notes()) return notes().mount().then(report, unreachable);\
+           const script = Object.assign(document.createElement('script'), {{type: 'module', src: {src}}});\
+           script.addEventListener('load', () => notes() ? notes().loaded.then(report, unreachable) : unreachable(), {{once: true}});\
+           script.addEventListener('error', unreachable, {{once: true}});\
+           document.head.appendChild(script);\
+         }})();"
     )
 }
 
@@ -167,12 +216,46 @@ pub fn toggled(app: &AppHandle, windows: impl Iterator<Item = WebviewWindow>) ->
     } else {
         UNMOUNT.to_owned()
     };
+    if !on {
+        state(&notes, None);
+    }
     for window in windows {
         window.eval(&script).map_err(io::Error::other)?;
     }
     let path = notes.settings.lock().unwrap().clone();
     let path = path.ok_or_else(|| io::Error::other("Studio settings are not loaded yet"))?;
     save(&path, on)
+}
+
+/// Takes a project window's report of its mount: states a refusal or an unreachable Mandible once on the item, and clears it when the toolbar mounts.
+pub fn reported(app: &AppHandle, outcome: &MountOutcome) {
+    let Some(notes) = enabled(app) else {
+        return;
+    };
+    if state(&notes, Problem::of(outcome)) {
+        match outcome {
+            MountOutcome::Refused { code } => {
+                eprintln!("Mandible refused interface notes for a project window: {code}")
+            }
+            MountOutcome::Unreachable => {
+                eprintln!("Mandible's interface notes did not load in a project window.")
+            }
+            MountOutcome::Mounted | MountOutcome::Pending => {}
+        }
+    }
+}
+
+/// Sets the problem the item states; whether it changed.
+fn state(notes: &InterfaceNotes, problem: Option<Problem>) -> bool {
+    let mut current = notes.problem.lock().unwrap();
+    if *current == problem {
+        return false;
+    }
+    *current = problem;
+    if let Err(error) = notes.item.set_text(Problem::label(problem)) {
+        eprintln!("Studio could not label Interface Notes: {error}");
+    }
+    true
 }
 
 #[cfg(test)]
@@ -240,6 +323,21 @@ mod tests {
             "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n".to_owned();
         assert_eq!(detect(&daemon(&directory, unavailable)), None);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_item_states_a_refusal_or_an_unreachable_mandible_and_nothing_else() {
+        let stated = |outcome: serde_json::Value| {
+            Problem::label(Problem::of(&serde_json::from_value(outcome).unwrap()))
+        };
+        // The values Mandible's `mount()` resolves to (`EmbedMountOutcome`).
+        assert_eq!(stated(serde_json::json!({"kind": "mounted"})), LABEL);
+        assert_eq!(stated(serde_json::json!({"kind": "pending"})), LABEL);
+        let refused =
+            stated(serde_json::json!({"kind": "refused", "code": "origin_not_registered"}));
+        let unreachable = stated(serde_json::json!({"kind": "unreachable"}));
+        assert!(![LABEL, unreachable].contains(&refused) && unreachable != LABEL);
+        assert!(!refused.contains("origin_not_registered"));
     }
 
     #[test]
