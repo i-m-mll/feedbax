@@ -9,7 +9,7 @@ import type {
 } from '@/generated/studioContracts';
 import { lastSeenQuery, recordAfterMs } from './lastSeen';
 import { ProjectEditController, type ProjectEditTransport } from './projectEditController';
-import { projectWindowPlan } from './projectWindowPlan';
+import { drawnPlanView, drawnStepPlan, type DrawnPlan } from './projectWindowPlan';
 import { withStepCompiled } from './planSteps';
 import { useSavedPlan } from './useSavedPlan';
 
@@ -105,13 +105,16 @@ async function reopen() {
   return {
     editor, plans: result, structure, full,
     /** Each run the window draws, with its checked status or the one it was last seen with. */
-    runs: () => Object.fromEntries((result.current.drawn
-      ? projectWindowPlan(project, names, result.current.drawn, null).steps[0].runs : [])
+    runs: () => Object.fromEntries((result.current.drawn.plan
+      ? drawnPlanView(result.current.drawn, null).steps[0].runs : [])
       .map(({ label, state, seen }) => [label, state ? { state } : { seen: seen?.status }])),
   };
 }
 
 beforeEach(() => localStorage.clear());
+
+/** Each pending step of `drawn` with how it is marked. */
+const marks = (drawn: DrawnPlan) => [...drawn.pending].map(([id, { mark }]) => [id, mark]);
 afterEach(() => vi.useRealTimers());
 
 // Catches: a project that reopens with no runs, and a command that acts on a status nobody checked.
@@ -119,8 +122,8 @@ it('draws the runs last seen until the plan is read, and gives nothing else thei
   keep(structureOf(hex(1), { a: 'request-a', b: 'request-b' }), { a: 'succeeded' });
   const { plans, runs } = await reopen();
   await waitFor(() => expect(runs()).toEqual({ a: { seen: 'succeeded' }, b: { seen: undefined } }));
-  expect(plans.current.drawn?.window_map?.rows[0]).toMatchObject({ seen: { status: 'succeeded', at: Date.parse(seenAt) } });
-  expect(plans.current.drawn?.window_map?.rows.some((row) => 'status' in row)).toBe(false);
+  expect(plans.current.drawn.plan?.window_map?.rows[0]).toMatchObject({ seen: { status: 'succeeded', at: Date.parse(seenAt) } });
+  expect(plans.current.drawn.plan?.window_map?.rows.some((row) => 'status' in row)).toBe(false);
   expect(plans.current).toMatchObject({ shown: undefined, current: false, complete: false, opened: false, waiting: true });
 });
 
@@ -137,7 +140,7 @@ it('keeps a last-seen mark only on a run that makes the same requests once the s
 it('draws no run of another revision, and marks the unchanged ones once the structure is read', async () => {
   keep(structureOf(hex(9), { a: 'request-a', b: 'request-b' }), { a: 'succeeded', b: 'failed' });
   const { plans, structure, runs } = await reopen();
-  expect(plans.current.drawn).toBeUndefined();
+  expect(plans.current.drawn.plan).toBeUndefined();
   act(() => structure.resolve(structureOf(hex(1), { a: 'request-a', b: 'another' })));
   await waitFor(() => expect(runs()).toEqual({ a: { seen: 'succeeded' }, b: { seen: undefined } }));
 });
@@ -148,7 +151,7 @@ it('draws no recorded structure with a step the project does not name', async ()
   structure.window_map.steps.push({ ...structure.window_map.steps[0], step_id: 'gone' });
   keep(structure, { a: 'succeeded' });
   const { plans, structure: read, runs } = await reopen();
-  expect(plans.current.drawn).toBeUndefined();
+  expect(plans.current.drawn.plan).toBeUndefined();
   act(() => read.resolve(structureOf(hex(1), { a: 'request-a' })));
   await waitFor(() => expect(runs()).toEqual({ a: { seen: 'succeeded' } }));
 });
@@ -207,7 +210,7 @@ it('draws no last-seen mark once the results cannot be read', async () => {
 it.each(['{', '{"seen_at":1,"structure":{},"runs":[]}'])('opens as with no record when its record is %s', async (stored) => {
   localStorage.setItem(recordKey, stored);
   const { plans, structure, runs } = await reopen();
-  expect(plans.current.drawn).toBeUndefined();
+  expect(plans.current.drawn.plan).toBeUndefined();
   act(() => structure.resolve(structureOf(hex(1), { a: 'request-a' })));
   await waitFor(() => expect(runs()).toEqual({ a: { seen: undefined } }));
 });
@@ -239,9 +242,7 @@ async function openTwoSteps() {
   const structure = held<StudioPlanStructure>();
   fetchPlanStructure.mockReturnValue(structure.promise);
   fetchSavedTrainRuns.mockReturnValue(new Promise(() => {}));
-  const opened = { ...snapshot, project: twoSteps, variant_names: twoNames };
-  /** The project as saved by an edit elsewhere, at revision 5. */
-  const edited = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...opened, revision: hex(5) } };
+  const opened: StudioProjectSnapshot = { ...snapshot, project: twoSteps, variant_names: twoNames };
   let saved = { configuration: { project: 'reach', store: 'results' }, snapshot: opened };
   const editor = new ProjectEditController(saved, { read: async () => saved } as unknown as ProjectEditTransport);
   const { result } = renderHook(() => useSavedPlan(editor), { wrapper });
@@ -251,13 +252,14 @@ async function openTwoSteps() {
     compile: (request: string, revision = hex(1)) => act(() => editor.planStep({
       project_id: 'reach', step: { variant: 'base', step_id: 'second' }, structure: shareOf(revision, 'second', request),
     })),
-    edit: () => act(() => {
-      saved = edited;
-      editor.observe({ project_id: 'reach', revision: hex(5), presentation_revision: hex(2) });
+    /** Saves the project as an edit elsewhere would, at `revision`, with `changes` to it. */
+    edit: (revision = hex(5), changes: Partial<StudioProjectSnapshot> = {}) => act(() => {
+      saved = { configuration: { project: 'reach', store: 'results' }, snapshot: { ...opened, ...changes, revision } };
+      editor.observe({ project_id: 'reach', revision, presentation_revision: hex(2) });
     }),
     /** Each step the window draws, with the request of each of its runs. */
-    steps: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps.map(({ id, runs }) =>
-      [id, runs.map(({ id: run }) => result.current.drawn?.window_map?.requests
+    steps: () => Object.fromEntries(drawnPlanView(result.current.drawn, null).steps.map(({ id, runs }) =>
+      [id, runs.map(({ id: run }) => drawnStepPlan(result.current.drawn, 'base', id)?.window_map?.requests
         ?.find(({ key }) => JSON.stringify([key.variant, key.step, key.row]) === run)?.request_id)])),
   };
 }
@@ -271,12 +273,12 @@ it('draws a pending step from the record until its event arrives, then from the 
   act(() => structure.resolve(partial(hex(1))));
   await waitFor(() => expect(plans.current.current).toBe(true));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-seen'] });
-  expect([...plans.current.pendingSteps]).toEqual([[JSON.stringify(['base', 'second']), 'first']]);
+  expect(marks(plans.current.drawn)).toEqual([[JSON.stringify(['base', 'second']), 'first']]);
   expect(plans.current.whole).toBe(false);
   compile('request-second');
   await waitFor(() => expect(plans.current.whole).toBe(true));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-second'] });
-  expect(plans.current.pendingSteps.size).toBe(0);
+  expect(plans.current.drawn.pending.size).toBe(0);
 });
 
 // Catches: a step that compiles while its reply, or a reply read again, is on the way staying pending.
@@ -314,12 +316,88 @@ it('after an edit, draws a pending step with the runs the earlier revision gave 
 
   fetchPlanStructure.mockResolvedValue(partial(hex(5)));
   edit();
-  await waitFor(() => expect(plans.current.drawn?.revision).toBe(hex(5)));
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-before'] });
-  expect([...plans.current.pendingSteps]).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
+  expect(marks(plans.current.drawn)).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
   compile('request-after', hex(5));
   await waitFor(() => expect(plans.current.whole).toBe(true));
   expect(steps()).toEqual({ first: ['request-first'], second: ['request-after'] });
+});
+
+/**
+ * Revision `revision` with `first` compiled, its run named `run`, and `second` reading it: compiled, with a Problem
+ * that it waits on that run, when `second` is true, else pending.
+ */
+function reading(revision: string, run: string, second: boolean): StudioPlanStructure {
+  const key = (step: string) => ({ variant: 'base', step, row: run });
+  const step = (step_id: string, inputs: StudioPlanStructure['window_map']['steps'][number]['inputs']) =>
+    ({ variant: 'base', step_id, label: step_id, kind: 'train' as const, inputs, document_ids: {} });
+  return { revision, rows: [], window_map: {
+    variants: [{ id: 'base', label: 'Base' }], edges: [],
+    steps: [step('first', []), ...second ? [step('second', [{ id: 'subject', source_step_id: 'first', subset: null }])] : []],
+    rows: [{ key: key('first'), name: run, label: null, coordinates: {} },
+      ...second ? [{ key: { variant: 'base', step: 'second', row: 'r' }, name: 'second-r', label: null, coordinates: {} }] : []],
+    problems: second ? [{
+      code: 'blocked_input', path: '', detail: '', variant: 'base', step: 'second', row: null, place: null, blocked_by: key('first'),
+    }] : [],
+  }, ...!second && { pending: [{ variant: 'base', step_id: 'second' }] } };
+}
+
+/** The step `id` of the window's view. */
+const viewStep = (drawn: DrawnPlan, id: string) => drawnPlanView(drawn, null).steps.find((step) => step.id === id);
+
+// Catches: a window that fails to draw when a pending step's earlier Problem names a run the new revision renamed.
+it('draws a pending step from the revision it was compiled in, with that revision\'s runs', async () => {
+  const { plans, structure, edit } = await openTwoSteps();
+  act(() => structure.resolve(reading(hex(1), 'before', true)));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+
+  fetchPlanStructure.mockResolvedValue(reading(hex(5), 'after', false));
+  edit();
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
+  const drawn = plans.current.drawn;
+  expect(viewStep(drawn, 'first')?.runs.map(({ label }) => label)).toEqual(['after']);
+  expect(marks(drawn)).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
+  const [run] = viewStep(drawn, 'second')!.runs;
+  expect(run.label).toBe('second-r');
+  expect(run.blockedBy?.label).toContain('before');
+});
+
+// Catches: a window that fails to draw when a pending step reads a step the new revision removed.
+it('draws a pending step that reads a removed step with the earlier revision\'s names', async () => {
+  const { plans, structure, edit } = await openTwoSteps();
+  act(() => structure.resolve(reading(hex(1), 'before', true)));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+
+  const removed = reading(hex(5), 'after', false);
+  fetchPlanStructure.mockResolvedValue({ ...removed, window_map: { ...removed.window_map, steps: [], rows: [] } });
+  edit(hex(5), {
+    project: { steps: { second: twoSteps.steps!.second } },
+    variant_names: { base: { documents: {}, steps: { second: 'Second' }, elements: {} } },
+  });
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
+  const second = viewStep(plans.current.drawn, 'second');
+  expect(second?.inputs.map(({ sourceLabel }) => sourceLabel)).toEqual(['First']);
+  expect(second?.runs.map(({ label }) => label)).toEqual(['second-r']);
+});
+
+// Catches: a step pending through two edits drawn from its files once the drawing before no longer holds it.
+it('keeps drawing a step pending through two edits from the revision it was compiled in', async () => {
+  const { plans, structure, edit } = await openTwoSteps();
+  act(() => structure.resolve(reading(hex(1), 'before', true)));
+  await waitFor(() => expect(plans.current.whole).toBe(true));
+
+  fetchPlanStructure.mockResolvedValue(reading(hex(5), 'after', false));
+  edit();
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
+  fetchPlanStructure.mockResolvedValue(reading(hex(6), 'later', false));
+  edit(hex(6));
+  await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(6)));
+  const drawn = plans.current.drawn;
+  expect(viewStep(drawn, 'first')?.runs.map(({ label }) => label)).toEqual(['later']);
+  expect(marks(drawn)).toEqual([[JSON.stringify(['base', 'second']), 'earlier']]);
+  const [run] = viewStep(drawn, 'second')!.runs;
+  expect([run.label, run.blockedBy?.label]).toEqual(['second-r', expect.stringContaining('before')]);
 });
 
 // Catches: a step left pending for good because its event was sent before the event connection opened, while the
@@ -387,7 +465,7 @@ async function openChecked() {
     /** The steps with a Problem of a failed check. */
     unchecked: () => result.current.shown?.window_map?.problems.filter(({ code }) => code === 'check_failed').map(({ step }) => step),
     /** Each step's run as drawn: its checked status, or the status it was last seen with. */
-    statuses: () => Object.fromEntries(projectWindowPlan(twoSteps, twoNames, result.current.drawn, null).steps
+    statuses: () => Object.fromEntries(drawnPlanView(result.current.drawn, null).steps
       .map(({ id, runs: [run] }) => [id, run.state ? { state: run.state } : { seen: run.seen?.status }])),
   };
 }

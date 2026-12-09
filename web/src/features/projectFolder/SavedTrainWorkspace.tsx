@@ -99,7 +99,7 @@ import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
 import { followedReference, followedValue } from './followedBindings';
-import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
+import { axisProblems, bestRankGroups, drawnPlanView, drawnStepPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
@@ -371,13 +371,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** Whether a command of the primary variant applies: until a plan names the variants it may, and a gesture waits. */
   const variantApplies = shown ? primaryVariant : true;
   const plan = useMemo(() => {
-    const read = projectWindowPlan(plans.project, plans.names, plans.drawn, variant);
+    const read = drawnPlanView(plans.drawn, variant);
     const drawn = withMethodLabels(plans.whole ? read : withAuthoredSteps(read, plans.project, saved), plans.project, authoringCatalog);
-    return variant === null || !plans.pendingSteps.size ? drawn : { ...drawn, steps: drawn.steps.map((step) => {
-      const pending = plans.pendingSteps.get(stepAddressId(variant, step.id));
-      return pending ? { ...step, pending } : step;
+    const { pending } = plans.drawn;
+    return variant === null || !pending.size ? drawn : { ...drawn, steps: drawn.steps.map((step) => {
+      const mark = pending.get(stepAddressId(variant, step.id))?.mark;
+      return mark ? { ...step, pending: mark } : step;
     }) };
-  }, [plans.project, plans.names, plans.drawn, plans.whole, plans.pendingSteps, saved, variant, authoringCatalog]);
+  }, [plans.project, plans.drawn, plans.whole, saved, variant, authoringCatalog]);
   const shownPlan = useMemo(() => planWithRefusal(planWithRefusal(plan, readRefusal), refusal), [plan, readRefusal, refusal]);
   const activityResultState = useMemo<ActivityResultState>(() => {
     const states = new Map(plan.steps.flatMap(({ runs }) => runs.flatMap(({ state, results }) =>
@@ -531,10 +532,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const { rows: definitionRows, selected: selectedDefinitionRows, row: namedRow } = pickedRow(shown);
   const namedRun = namedRunOf(namedRow, plans.current, !!step?.pending);
   /**
-   * The run the window draws the step's views of: of the drawn plan, which keeps a pending step's earlier rows, so the
-   * views stay while the saved revision's plan has yet to name the run.
+   * The run the window draws the step's views of: of the drawn plan, which draws a pending step from an earlier plan, so
+   * the views stay while the saved revision's plan has yet to name the run.
    */
-  const drawnRun = pickedRow(plans.drawn).row?.key ?? namedRow?.key;
+  const drawnRun = pickedRow(drawnStepPlan(plans.drawn, variant, step?.id)).row?.key ?? namedRow?.key;
   /** The runs the shown plan names for a step, as last rendered; a held gesture reads them when it runs. */
   const shownRuns = useRef<(id: string) => StudioSavedTrainKey[]>(undefined);
   shownRuns.current = (id) => shown?.window_map?.rows.filter(({ key }) => key.step === id).map(({ key }) => key) ?? [];
@@ -1377,7 +1378,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ? { kind: 'failed', issue: studioRegionIssue(name, plans.error), retry: retryPlan }
     : undefined;
   const planUnavailable: StudioRegionState | undefined = planError('runs') ??
-    (!plans.drawn ? { kind: 'loading' } : undefined);
+    (!plans.drawn.plan ? { kind: 'loading' } : undefined);
   const mapUnavailable = planError('pipelineMap');
   const renderMap = (body: ReactNode) => mapUnavailable
     ? <StudioRegion state={mapUnavailable} />
