@@ -78,6 +78,7 @@ pub struct Release {
 pub struct Paths {
     pub logs: PathBuf,
     pub control: PathBuf,
+    pub service_socket: PathBuf,
     pub projects: PathBuf,
     pub settings: PathBuf,
     pub storage_id: [u8; 16],
@@ -460,7 +461,7 @@ impl Control {
     fn new(release: &Release, paths: &Paths) -> Result<Self> {
         Ok(Self {
             client: Client::builder()
-                .unix_socket(paths.control.join("service.sock"))
+                .unix_socket(paths.service_socket.as_path())
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
             release: paths.release.clone(),
@@ -1072,6 +1073,7 @@ mod tests {
             let paths = Paths {
                 logs: directory.clone(),
                 control: directory.clone(),
+                service_socket: directory.join("service.sock"),
                 projects: directory.clone(),
                 settings: directory.clone(),
                 storage_id: [0; 16],

@@ -45,7 +45,7 @@ def service_at(home: AddressedHome) -> Iterator[Path]:
     `StudioNotRunning`.
     """
     paths = home.paths
-    control = paths.control / "service.sock"
+    control = paths.service_socket
     if _answers(control):
         yield control
         return

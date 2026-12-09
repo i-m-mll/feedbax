@@ -33,8 +33,6 @@ BACKGROUND_APP = f"Helpers/{BACKGROUND_NAME}.app"
 BACKGROUND_PROGRAM = f"{BACKGROUND_APP}/Contents/MacOS/{BACKGROUND_EXECUTABLE}"
 MANIFEST = "Resources/release.json"
 FIXTURE_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-CONTROL_SOCKET = "state/config/desktop-service/service.sock"
-SOCKET_ADDRESS_LIMIT = 103
 _HELPER = (*BACKGROUND_APP.split("/"), "Contents")
 RUNTIME_BUNDLE = "Frameworks/Feedbax Runtime.bundle"
 """Python and the third-party packages, signed as nested code so that the outer signature records it by its hash."""

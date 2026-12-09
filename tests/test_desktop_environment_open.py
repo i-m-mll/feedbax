@@ -93,14 +93,21 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
         def close(self):
             pass
 
+    def record_of(control: Path) -> BackendRecord:
+        (record,) = (
+            BackendRecord.read(saved) for saved in paths.control.glob("b*.json")
+            if paths.backend_socket(int(saved.stem[1:])) == control
+        )
+        return record
+
     def represented(path, action, *, body, timeout):
-        record = BackendRecord.read(path.with_suffix(".json"))
+        record = record_of(path)
         (match,) = (value for value in expected.values() if value.project_id == body["project_id"])
         assert body["generation"] == record.generation
         return {"declaration": str(match.path / (match.path.name + ".feedbax"))}
 
     def respond(path, body, *, timeout):
-        record = BackendRecord.read(path.with_suffix(".json"))
+        record = record_of(path)
         declaration = Path(body["project_file"])
         assert declaration.parent in {folder.path for folder in record.folders}
         return {

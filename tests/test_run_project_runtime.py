@@ -106,7 +106,7 @@ def test_an_environment_holding_another_feedbax_is_refused(tmp_path, monkeypatch
     " it, and each run must compute and record the project's current editable source."
 )
 def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them_and_current_source(
-    short_root, tmp_path,
+    tmp_path,
 ):
     """Caught: the Host or its worker started with the submitter's `uv run --with` interpreter, which uv deletes when
     the submitter exits; or the warm worker computing with stale bytecode or recording another source."""
@@ -141,7 +141,7 @@ def test_runs_from_temporary_interpreters_compute_with_a_host_that_outlives_them
     uv = _fake_uv(tmp_path / "bin", interpreter)
     store = ImmutableArtifactBlobProvider(folder / "results")
     speed_key = plan_run_key("default", "analysis-0", "default") + "/elements/speed"
-    home = short_root / "home"
+    home = tmp_path / "home"
     host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
 
     try:

@@ -14,6 +14,7 @@ from typing import Any
 from feedbax.home import (
     COMPILE_CACHE_VARIABLE, HOME_VARIABLE, HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE,
 )
+from feedbax.host.io import socket_path
 
 RELEASE_SCHEMA = "feedbax.desktop.release.v2"
 SERVICE_PROTOCOL = 1
@@ -143,6 +144,15 @@ class AppPaths:
     @property
     def control(self) -> Path:
         return self.config / "desktop-service"
+
+    @property
+    def service_socket(self) -> Path:
+        """The Service's control socket."""
+        return socket_path(self.control / "service.sock")
+
+    def backend_socket(self, port: int) -> Path:
+        """The control socket of the Service's backend whose Studio listens on ``port``."""
+        return socket_path(self.control / f"b{port}.sock")
 
     @property
     def logs(self) -> Path:

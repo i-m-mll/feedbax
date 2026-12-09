@@ -43,7 +43,6 @@ from seal import (
     BACKGROUND_NAME,
     BACKGROUND_PROGRAM,
     COMPONENTS,
-    CONTROL_SOCKET,
     FIXTURE_PREFIX,
     LAUNCHER,
     MANIFEST,
@@ -53,7 +52,6 @@ from seal import (
     RUNTIME_BUNDLE,
     RUNTIME_IDENTIFIER,
     RUNTIME_PYTHON,
-    SOCKET_ADDRESS_LIMIT,
     STAGED_BUNDLE,
     allow_owner_write,
     background_identifier,
@@ -432,11 +430,7 @@ class Identity:
     def resolve(cls, build_number: str, signing_identity: str, fixture_name: str | None) -> Identity:
         if not re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+){0,2}", build_number):
             raise ValueError("macOS bundle build number must be a positive numeric version")
-        bundle_id = PRODUCTION_BUNDLE_ID
-        if fixture_name is not None:
-            bundle_id = FIXTURE_PREFIX + fixture_name
-            if len(os.fsencode(fixture_root(fixture_name) / CONTROL_SOCKET)) > SOCKET_ADDRESS_LIMIT:
-                raise ValueError(f"fixture name {fixture_name!r} makes its control socket path exceed the macOS limit")
+        bundle_id = PRODUCTION_BUNDLE_ID if fixture_name is None else FIXTURE_PREFIX + fixture_name
         version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         return cls(bundle_id, version, build_number, fixture_name, resolve_identity(signing_identity)[0])
 

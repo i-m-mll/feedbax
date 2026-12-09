@@ -1221,7 +1221,7 @@ fn start_windows(app: &AppHandle) {
     let result = service::installed().and_then(|installed| {
         let paths = &installed.paths;
         let path = paths.settings.join("studio-windows.json");
-        project_document::ProjectDocuments::start(app, paths.control.clone())?;
+        project_document::ProjectDocuments::start(app, paths.service_socket.clone())?;
         let recents_path = paths.settings.join("studio-recents.json");
         interface_notes::load(app, &paths.settings)?;
         let recents = window_session::read(&recents_path);

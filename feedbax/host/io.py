@@ -33,10 +33,11 @@ def private_directory(path: Path) -> Path:
     return path
 
 
-def socket_path(root: Path) -> Path:
-    # macOS sockaddr_un allows 103 path bytes. Hash only the address, not the state root.
+def socket_path(address: Path) -> Path:
+    """Where the socket named by ``address`` is bound: in a directory private to this user under ``/tmp``, by a digest
+    of ``address``, because macOS allows an AF_UNIX path only 103 bytes and ``address`` may be any length."""
     socket_dir = private_directory(Path(f"/tmp/feedbax-host-{os.getuid()}"))
-    digest = hashlib.sha256(os.fsencode(root)).hexdigest()[:32]
+    digest = hashlib.sha256(os.fsencode(address)).hexdigest()[:32]
     return socket_dir / (digest + ".sock")
 
 

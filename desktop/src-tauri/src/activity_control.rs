@@ -25,7 +25,7 @@ impl Control {
         headers.insert("x-feedbax-release", paths.release.parse()?);
         Ok(Self(
             Client::builder()
-                .unix_socket(paths.control.join("service.sock"))
+                .unix_socket(paths.service_socket.as_path())
                 .default_headers(headers)
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(3))
