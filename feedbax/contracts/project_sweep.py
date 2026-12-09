@@ -10,7 +10,7 @@ from graphlib import CycleError, TopologicalSorter
 import math
 from typing import Annotated, Literal, TypeVar
 
-from pydantic import AfterValidator, Field, JsonValue, PrivateAttr, model_validator
+from pydantic import AfterValidator, Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError, model_validator
 
 from feedbax.contracts.base import StrictModel, diagnostic_detail, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
@@ -25,6 +25,9 @@ from feedbax.contracts.model_address import FieldElement, ModelAddress, ModelFie
 from feedbax.contracts.model_attachment import SetField
 from feedbax.contracts.request_refs import UpdateRule, axis_values_id, series_updates
 from feedbax.contracts.project_inputs import (
+    AuthoredValue,
+    FollowedValue,
+    InputBinding,
     NonemptyText,
     ProjectName,
     RowKey,
@@ -40,7 +43,7 @@ type IntegerSite = Callable[[str], bool]
 
 
 class SetValue(StrictModel):
-    value: JsonValue
+    value: AuthoredValue
     op: Literal["add", "replace"] = "replace"
 
 
@@ -333,6 +336,54 @@ class Sweep(StrictModel):
     exceptions: dict[ProjectName, SweepException | None] = Field(default_factory=dict)
     combination: Combination | None = None
     inherit_rows: bool = True
+
+
+_INPUT_BINDING: TypeAdapter[InputBinding] = TypeAdapter(InputBinding)
+
+
+def input_target(path: str) -> str | None:
+    """The role whose binding a sweep patch at ``path`` sets, when it sets one."""
+    head, dot, role = path.partition(".")
+    return role if head == "inputs" and dot else None
+
+
+def input_binding_write(role: str, write: PatchValue) -> InputBinding:
+    """The binding a sweep patch sets for ``role``: a step, a document, or what another role's run used."""
+    if "." in role:
+        raise ValueError("A sweep sets an input's whole binding, not a part of it.")
+    if isinstance(write, SetValue) and not isinstance(write.value, FollowedValue):
+        try:
+            return _INPUT_BINDING.validate_python(write.value)
+        except ValidationError:
+            pass
+    raise ValueError("Bind the input to a step, a document, or what another role's run used.")
+
+
+def _patch_sets(sweep: Sweep) -> Iterator[PatchSet]:
+    for axis in sweep.axes.values():
+        if isinstance(axis, NamedAxis):
+            yield from (value for value in axis.values.values() if value is not None)
+    yield from (row for row in sweep.rows.values() if row is not None)
+    yield from (exception for exception in sweep.exceptions.values() if exception is not None)
+
+
+def patched_bindings(sweep: Sweep | None) -> Iterator[tuple[str, InputBinding]]:
+    """Each input binding the sweep's values, rows and exceptions set, with its role; an invalid one is left to Plan."""
+    if sweep is None:
+        return
+    writes: list[tuple[str, PatchValue]] = []
+    for patches in _patch_sets(sweep):
+        writes.extend((path, write) for path, write in patches.patches.items() if write is not None)
+    for axis in sweep.axes.values():
+        if isinstance(axis, ListedAxis):
+            writes.extend((axis.path, SetValue(value=value)) for value in axis.values)
+    for path, write in writes:
+        if (role := input_target(path)) is None:
+            continue
+        try:
+            yield role, input_binding_write(role, write)
+        except ValueError:
+            continue
 
 
 def sweep_refines_parent(sweep: Sweep) -> bool:

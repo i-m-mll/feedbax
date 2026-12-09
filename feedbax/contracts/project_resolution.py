@@ -78,6 +78,8 @@ from feedbax.contracts.project_sweep import (
     SweepInheritanceError,
     authored_row,
     inherit_sweep,
+    input_binding_write,
+    input_target,
     merge_named,
     model_field_target,
     sweep_patch,
@@ -1318,6 +1320,9 @@ class _Resolver:
                         raise ValueError("A checkpoint rule target requires an Evaluate subject")
                     inputs = {**inputs, "subject": checkpoint_rule_write(inputs.get("subject"), write)}
                     continue
+                if (role := input_target(path)) is not None:
+                    inputs = {**inputs, role: input_binding_write(role, write)}
+                    continue
                 patch = sweep_patch(path, write)
                 if isinstance(patch, SetField):
                     address = patch.address
@@ -1330,8 +1335,6 @@ class _Resolver:
                     continue
                 authored = patch.path
                 validate_stored_patch_path(payload, authored)
-                if authored.split(".")[0] == "inputs" and not (isinstance(payload, dict) and "inputs" in payload):
-                    raise ValueError("An input is narrowed by its Runs rule and Checkpoint, not swept")
                 variation_index = None
                 if self.project.steps[name].kind == "evaluate" and (
                     lowered := subject_task_write(payload, patch)

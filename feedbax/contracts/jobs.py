@@ -425,6 +425,23 @@ class StudioPlanInput(StrictModel):
     can_sweep_checkpoint: bool = Field(default=False, exclude_if=lambda value: not value)
     metric_names: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Final scalar metrics declared by every candidate Train method."""
+    definition: bool = Field(default=False, exclude_if=lambda value: not value)
+    """The role reads the source step's runs only for their definitions: its edge is not a product edge, and the
+    step never waits on the source's runs."""
+    patched: bool = Field(default=False, exclude_if=lambda value: not value)
+    """A sweep value, row or exception binds this selection for the rows it applies to; ``id`` is then
+    ``<role>:<n>``, numbering the role's patched selections."""
+
+
+class StudioPlanFollowedInput(StrictModel):
+    """A role bound to what another role's runs state: the binding each producer row gave its ``input``, or, without
+    ``input``, the producer row itself, read for its definition. Each row's resolved members are on its inputs."""
+
+    id: str
+    of: str
+    input: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    definition: bool = Field(default=False, exclude_if=lambda value: not value)
+    patched: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class StudioProjectWindowMapInput(StudioPlanInput):
@@ -475,6 +492,8 @@ class StudioPlanStep(StrictModel):
     kind: StepKind
     group: str | None
     inputs: list[StudioPlanInput]
+    followed: list[StudioPlanFollowedInput] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """The roles bound by following another role, with no source step of their own."""
     document_ids: dict[str, str]
     document_uses: list[str] = Field(default_factory=list)
     exceptions: list[StudioProjectWindowMapException] = Field(default_factory=list, exclude_if=lambda value: not value)
@@ -680,6 +699,25 @@ class StudioPlanStructure(StrictModel):
     window_map: StudioPlanMap
     pending: list[StudioPlanStepAddress] = Field(default_factory=list, exclude_if=lambda value: not value)
     """Steps not compiled yet. Each arrives as a `plan_step` event, whose lists extend these."""
+
+
+class StudioRunFollowedMember(StrictModel):
+    run: StudioSavedTrainKey
+    """The producer run this member came from."""
+    element: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The producer's element whose product the member reads; none for a run read for its definition."""
+
+
+class StudioRunFollowed(StrictModel):
+    """What one run follows: the members of each role bound by following another role, read only for its
+    definition, or bound by a sweep patch, by the run each came from; and each value it follows, by where the value is authored (a sweep patch's
+    target, or ``operations.<element>.params.<parameter>``)."""
+
+    project_id: ProjectName
+    revision: str = Field(pattern=_DigestPattern)
+    key: StudioSavedTrainKey
+    roles: dict[str, list[StudioRunFollowedMember]] = Field(default_factory=dict)
+    values: dict[str, JsonValue] = Field(default_factory=dict)
 
 
 class StudioPlanStepCompiled(StrictModel):

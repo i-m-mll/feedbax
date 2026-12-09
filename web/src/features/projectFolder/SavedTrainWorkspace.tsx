@@ -65,7 +65,7 @@ import {
   type FigureLayoutMeta, type StudioActivityJob, type StudioJobSubmission, type StudioMachineQuote, type StudioProjectDocument, type StudioProjectWindowMapProblem,
   type LoadedModelReference, type StudioSavedTrainKey, type StepReference, type SubsetTerms,
   type StudioCheckpointRuleRequest, type JsonValue, type SweepExceptionTerms, type StudioPlanReviewSource, type StudioProjectWindowMapException, type ModelAddress, type PatchValue,
-  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch,
+  type StudioClassField, type StudioProjectSnapshot, type StudioProjectFilePatch, type InputBinding,
 } from '@/generated/studioContracts';
 import { useConnection } from '@/api/connection';
 import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
@@ -96,6 +96,7 @@ import {
 import { bindProjectEditor } from './openProjectEditor';
 import type { ProjectEditController } from './projectEditController';
 import { stepSelections } from './authoredInputs';
+import { followedReference, followedValue } from './followedBindings';
 import { axisProblems, bestRankGroups, projectWindowPlan, planVariants, savedRunId, savedRunKey, stepSourceRows, unvalued, withAuthoredSteps } from './projectWindowPlan';
 import { placeField, placeMember, placeView, removeGraphVariation, type Reveal } from './projectWindowProblems';
 import { settledWindowSelection, useProjectWindowSelection } from './projectWindowSelection';
@@ -148,7 +149,16 @@ const slots = ['primary', 'secondary'] as const;
 /** The anchor of an Evaluate's sampled number of trials, which the Trials editor draws. */
 const trialCount = '/params/trial_set/count';
 
-function valueText(value: JsonValue) {
+/**
+ * A patch's value as an exception shows it: a value read from another role's run by that run, a binding by what it
+ * reads (`stepName` names a step), any other value as written.
+ */
+function valueText(value: JsonValue, stepName: (id: string) => string) {
+  const follow = followedValue(value) ?? followedReference(value);
+  if (follow) return 'value' in follow ? studioFormat('followedSetting', { role: humanizeLabel(follow.of), setting: follow.value })
+    : studioFormat('followedFrom', { role: humanizeLabel(follow.of) });
+  const selections = stepSelections(value as InputBinding);
+  if (selections) return selections.map(({ step }) => stepName(step)).join(', ');
   return typeof value === 'string' ? value : JSON.stringify(value);
 }
 
@@ -165,7 +175,7 @@ function exceptionFieldLabel(path: string, labels: Readonly<Record<string, strin
  */
 function exceptionPatchTexts(
   patches: Readonly<Record<string, PatchValue | null>>, labels: Readonly<Record<string, string>>,
-  trainLabels: ReadonlyMap<string, string>, classes: readonly StudioClassField[],
+  trainLabels: ReadonlyMap<string, string>, classes: readonly StudioClassField[], stepName: (id: string) => string,
 ): string[] {
   const entries = Object.entries(patches);
   const chosen = classes.flatMap((field) => {
@@ -181,7 +191,7 @@ function exceptionPatchTexts(
     const pick = chosen.find((entry) => path === entry.tag);
     if (pick) return [pick.text];
     if (!patch || chosen.some((entry) => path.startsWith(entry.path + '.'))) return [];
-    return [`${exceptionFieldLabel(path, labels, trainLabels)} ${'value' in patch ? valueText(patch.value) : studioName('remove')}`];
+    return [`${exceptionFieldLabel(path, labels, trainLabels)} ${'value' in patch ? valueText(patch.value, stepName) : studioName('remove')}`];
   });
 }
 
@@ -1011,6 +1021,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     ? (focusSlot === 'primary' ? primary : secondary)[focusView] : undefined;
   const analyze = useManagedAnalyze({
     editor, key: step?.kind === 'analyze' ? drawnRun : undefined, keyPending: namedRun === pendingRun, heldRun, projection: shown, wholeStep,
+    rows: detailInputs.fieldRows, axes: detailInputs.fieldAxes,
     chosen: documentScopes.analysis?.lit,
     focusedView: windowState.mode === 'map' || focusHeld ? null : focusView, reveal: revealed, savePositions: saveElementPositions, selection: elements,
     sections: drawerSections, steps: plan.steps, failures: stepFailures(step?.kind === 'analyze' ? step.id : undefined),
@@ -1388,6 +1399,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The steps this step reads, each a link, and the inputs no field of the step draws, once the fields above them are drawn. */
   const listedInputs = step && !stepUnplanned ? step.inputs.filter(({ id, sourceStepId }) => !subjectSelection(id) &&
     (sourceStepId || !(evaluateInputs ? ['task', 'objective'] : authored?.kind === 'analyze' ? ['objective'] : []).includes(id))) : [];
+  /** The roles the step binds by following another role's runs, which read no step of their own. */
+  const followedInputs = step && !stepUnplanned ? (step.followed ?? []).filter(({ patched }) => !patched) : [];
   /** An input's checkpoint and selection; where a rule field draws the selection, only the ranks it has bound. */
   function inputDetail({ id, subset }: PlanStepView['inputs'][number], ruled = false) {
     return <>
@@ -1618,7 +1631,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function changeTrainStart(gesture: InputGesture) {
     if (gesture.kind === 'select') startTrain(stepSelections(gesture.binding)?.[0] ?? null, 'input');
     else if (gesture.kind === 'absent') startTrain(null, 'input');
-    else if (gesture.role === 'loaded_model') startTrain({ kind: 'loaded_model', source: { document: gesture.document } }, 'input');
+    else if (gesture.kind === 'document' && gesture.role === 'loaded_model') startTrain({ kind: 'loaded_model', source: { document: gesture.document } }, 'input');
   }
 
   function editEvaluation(field: Exclude<StepField, 'input' | 'checkpoint'>, name: string, patch: ProjectValueEdit) {
@@ -1695,7 +1708,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   function axisValueText(axis: string, valueId: string) {
     const coordinate = shown?.window_map?.rows.map(({ coordinates }) => coordinates[axis])
       .find((item) => item?.axis_value === valueId);
-    return coordinate ? valueText(coordinate.value) : valueId;
+    return coordinate ? valueText(coordinate.value, (id) => labelOf(saved.project.steps, id)) : valueId;
   }
 
   function removeSweepException(id: string) {
@@ -2501,7 +2514,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
               const where = exception.rule.where;
               const editable = !where?.rows && shown && variant;
               return { id: exception.id, text: [
-                ...exceptionPatchTexts(exception.rule.patches ?? {}, exception.field_labels ?? {}, trainLabels, trainClasses),
+                ...exceptionPatchTexts(exception.rule.patches ?? {}, exception.field_labels ?? {}, trainLabels, trainClasses,
+                  (id) => labelOf(saved.project.steps, id)),
                 ...editable ? [] : [exceptionRuns(step, exception)],
               ].join(' · '), rule: editable && <SelectionRule scope={{ project: saved.project_id, revision: shown.revision, variant }}
                 source={step} terms={{ rule: where?.rule ?? '' }} ranked={false} picking={elements}
@@ -2555,12 +2569,15 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                         { op: 'replace', path: '/base/inline/params/trial_set', value: rule })} />}
                     {authored?.kind === 'evaluate' && ownFields}
                   </FocusedFields>}
-                attachments={(exceptions.length > 0 || listedInputs.length > 0) && <>
+                attachments={(exceptions.length > 0 || listedInputs.length > 0 || followedInputs.length > 0) && <>
                   {exceptions.length > 0 && <SweepExceptions exceptions={exceptions} revealed={revealedException}
                     refusal={refusal?.kind === 'exception' && refusal.step === step.id
                       ? { id: refusal.exception, reason: refusal.reason } : undefined}
                     onRemove={applies && !saved.project.sweep ? onCurrentPlan('removeSweepException') : undefined} />}
-                  {listedInputs.length > 0 && <ul aria-label={studioName('inputs')}>{listedInputs.map((input) => {
+                  {(listedInputs.length > 0 || followedInputs.length > 0) && <ul aria-label={studioName('inputs')}>{followedInputs.map(({ id, of }) =>
+                    <li key={id}><InspectorRow>
+                      <span className="text-shell-muted">{humanizeLabel(id)}</span>{' · '}{studioFormat('followedFrom', { role: humanizeLabel(of) })}
+                    </InspectorRow></li>)}{listedInputs.map((input) => {
                     const source = input.sourceStepId && plan.steps.find((item) => item.id === input.sourceStepId);
                     const member = input.id.includes('.');
                     return <li key={input.id}>

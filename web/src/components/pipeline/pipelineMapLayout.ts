@@ -20,6 +20,8 @@ export interface MapEdge {
   inputId: string | null;
   /** The row on the card the edge ends at, which an input with a subset has; none for the card's head. */
   row: string | null;
+  /** The input reads `from`'s runs only for what they state, not for a product. */
+  definition?: boolean;
 }
 
 export const mapCardWidth = 256;
@@ -78,17 +80,17 @@ export function layoutPipelineMap(plan: PlanView) {
   const downstream = new Map(plan.steps.map(({ id }) => [id, new Set<string>()]));
   const edges = new Map<string, MapEdge>();
 
-  function connect(from: string, to: string, inputId: string | null, row: string | null = null) {
+  function connect(from: string, to: string, inputId: string | null, row: string | null = null, definition = false) {
     if (from === to || !upstream.has(from) || !upstream.has(to)) return;
     const id = JSON.stringify([from, to, inputId]);
-    edges.set(id, { id, from, to, inputId, row });
+    edges.set(id, { id, from, to, inputId, row, ...definition && { definition } });
     upstream.get(to)!.add(from);
     downstream.get(from)!.add(to);
   }
 
   for (const step of plan.steps) {
     for (const input of step.inputs) {
-      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, mapInputRowId(input));
+      if (input.sourceStepId) connect(input.sourceStepId, step.id, input.id, mapInputRowId(input), input.definition);
     }
   }
   for (const { from, to } of plan.edges) {

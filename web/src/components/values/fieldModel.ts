@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import type { StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { PartDraft } from './partDrafts';
 import type {
   DrawCadence, ExpressionPartSite, FieldKind, FieldKindEdit, FieldNameEdit, FieldTextEdit, FieldValue, StudioFieldFunction, JsonValue, Level, NodePath, StudioFieldName,
@@ -74,8 +76,11 @@ export function withReset(commit: FieldCommit | undefined, change: ChangeMark | 
   return (edit) => edit.kind === 'reset' ? reset() : commit(edit);
 }
 
-/** A field's kind: one its site offers, or an epoch End's Until or Rest, which only an End's site offers. */
-export type ValueKind = FieldKind | 'until' | 'rest';
+/**
+ * A field's kind: one its site offers, an epoch End's Until or Rest, which only an End's site offers, or a value read
+ * from another role's run, which a field with `follow` offers.
+ */
+export type ValueKind = FieldKind | 'until' | 'rest' | 'follow';
 
 /** The text of an epoch End that is Until: its condition, then its limit. */
 export const untilText = (condition: string, limit: string) => `${condition} ≤ ${limit}`;
@@ -84,6 +89,29 @@ export const untilText = (condition: string, limit: string) => `${condition} ≤
 export function untilParts(text: string): readonly [condition: string, limit: string] {
   const at = text.lastIndexOf('≤');
   return at < 0 ? [text.trim(), ''] : [text.slice(0, at).trim(), text.slice(at + 1).trim()];
+}
+
+/** A value one of a producer's runs states, which a field may read in place of its own. */
+export interface FollowChoice {
+  readonly id: string;
+  readonly label: string;
+}
+
+/**
+ * Where a field may read its value from the run another role's member came from: each role's run, as a group of the
+ * settings that run has. A field that reads one has kind `follow` and `chosen`; `rows` shows what each run receives.
+ */
+export interface FieldFollow {
+  readonly groups: readonly { readonly label: string; readonly choices: readonly FollowChoice[] }[];
+  readonly chosen?: FollowChoice;
+  /** Following was asked for and no setting is chosen yet: the field shows the choice of setting. */
+  readonly pending?: boolean;
+  readonly rows?: ReactNode;
+  choose?(id: string): void;
+  /** Asks to follow, as the field's command does. */
+  start?(): void;
+  /** Gives the field its own value again, or drops a follow not yet chosen. */
+  release?(): void;
 }
 
 export interface FieldKindOffer {
@@ -128,6 +156,9 @@ export interface FieldModel {
   readonly kind: ValueKind;
   /** The kinds the site offers. One offer of Value means the field has no mark and no menu. */
   readonly kinds: readonly FieldKindOffer[];
+  readonly follow?: FieldFollow;
+  /** The commands that take the field, which its context menu draws. */
+  readonly commands?: () => readonly StudioCommand[];
   readonly members?: FieldMembers;
   /** The member a sweep keeps when Value is chosen from its kind menu. */
   readonly keeps?: string;

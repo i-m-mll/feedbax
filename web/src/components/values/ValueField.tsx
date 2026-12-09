@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { ArrowRightToLine, Dices, Hourglass, Layers, Link, Sigma, Spline, X } from 'lucide-react';
+import { ArrowRightToLine, Dices, Hourglass, Layers, Link, Route, Sigma, Spline, X } from 'lucide-react';
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { JsonValue } from '@/generated/studioContracts';
@@ -22,6 +22,8 @@ import { Select } from '@/components/ui/Select';
 import { Section } from '@/components/ui/Section';
 import { popupItem, popupSurface, primaryText, secondaryText } from '@/components/ui/styles';
 import { TextField, type TextTerm } from '@/components/ui/TextField';
+import { ReferenceField } from './ReferenceField';
+import { CommandContextMenu } from '@/components/pipeline/CommandContextMenu';
 import {
   callOf, callText, completions, drawCentre, drawOf, hasMark, kindEdit, kindOffers, shapeFrom, untilParts, untilText, valueKind,
   type ChangeMark as FieldChangeMark, type ChangeSource, type Completion, type FieldEdit, type FieldModel, type FieldOption,
@@ -84,6 +86,7 @@ const kindGlyphs: Record<ValueKind, ReactNode> = {
   link: <Link aria-hidden="true" />,
   until: <Hourglass aria-hidden="true" />,
   rest: <ArrowRightToLine aria-hidden="true" />,
+  follow: <Route aria-hidden="true" />,
 };
 
 /**
@@ -159,7 +162,8 @@ function problemTerm(model: FieldModel, refusal: Refused | undefined) {
  */
 export function ValueField({ model, form = 'row' }: { model: FieldModel; form?: ValueFieldForm }) {
   const field = <Field model={model} form={form} />;
-  return model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
+  const anchored = model.anchor ? <div data-field={model.anchor} className="contents">{field}</div> : field;
+  return model.commands ? <CommandContextMenu commands={model.commands} trigger={<div className="contents">{anchored}</div>} /> : anchored;
 }
 
 function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldForm }) {
@@ -189,8 +193,16 @@ function Field({ model: stored, form }: { model: FieldModel; form: ValueFieldFor
   const below = model.origin && <Origin id={originId} text={model.origin} reveal={model.revealOrigin} />;
 
   function chooseKind(kind: ValueKind) {
+    if (kind === 'follow') { model.follow?.start?.(); return; }
+    if (model.kind === 'follow' || model.follow?.pending) {
+      model.follow?.release?.();
+      if (model.kind === 'follow') return;
+    }
     const edit = kindEdit(model, kind);
     if (edit) void submit(edit);
+  }
+  if (model.follow && (model.kind === 'follow' || model.follow.pending) && form === 'row') {
+    return <FollowedField model={model} follow={model.follow} labelId={labelId} readOnly={readOnly} chooseKind={chooseKind} />;
   }
 
   const parameter = type.kind === 'class' && model.kind !== 'sweep' && model.parts?.length === 1 ? model.parts[0] : undefined;
@@ -523,6 +535,7 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
         chosen.current = kind;
         return;
       case 'rest': void submit({ kind: 'text', text: 'rest' }); return;
+      case 'follow': chooseKind(kind); return;
       case 'draw': startDraw(model, present); return;
       case 'link': setPartDraft(model.id, { kind: 'link' }); return;
       case 'shape': {
@@ -640,6 +653,30 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
       onKeyDown={onKeyDown} />
     {open && <CompletionList id={listId} anchor={input} items={offered.items} highlight={highlight} onChoose={accept} />}
   </>;
+}
+
+/**
+ * A field that reads its value from another role's run: its kind mark, the setting of that run it reads, grouped by
+ * role, and what each run receives.
+ */
+function FollowedField({ model, follow, labelId, readOnly, chooseKind }: {
+  model: FieldModel; follow: NonNullable<FieldModel['follow']>; labelId: string; readOnly: boolean;
+  chooseKind(kind: ValueKind): void;
+}) {
+  const [menu, setMenu] = useState(false);
+  const focus = useRef<HTMLInputElement>(null);
+  const groups = follow.groups.map(({ label, choices }) => ({ label, choices }));
+  return <section className="value-field grid min-w-0" aria-label={studioFieldLabel('field', model.label)}>
+    <FieldRow label={model.label} help={model.help} labelId={labelId} below={follow.rows}>
+      <div className="flex min-w-0 items-center gap-1">
+        <span className="flex h-control w-control shrink-0"><KindMark model={model} kind="follow" readOnly={readOnly} open={menu}
+          onOpenChange={setMenu} finalFocus={focus} onChoose={chooseKind} /></span>
+        <ReferenceField className="flex-1" label={model.label} aria-labelledby={labelId} groups={groups}
+          value={follow.chosen ?? null} problem={model.reason}
+          onChoose={readOnly || !follow.choose ? undefined : (choice) => follow.choose!(choice.id)} />
+      </div>
+    </FieldRow>
+  </section>;
 }
 
 /**

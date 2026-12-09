@@ -9,7 +9,7 @@ from typing_extensions import TypeVar
 
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.figure_document import StoredFigureSource
-from feedbax.contracts.project_inputs import DocumentReference, NonemptyText, ProjectName
+from feedbax.contracts.project_inputs import AuthoredValue, DocumentReference, NonemptyText, ProjectName
 from feedbax.contracts.table_document import StoredTable
 
 
@@ -59,7 +59,15 @@ class AnalyzeTaskInput(StrictModel):
     kind: Literal["task"]
 
 
-AnalyzeInput = Annotated[AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput, Field(discriminator="kind")]
+class AnalyzeDefinitionInput(StrictModel):
+    """A role read only for its definition: rows to fan out over and to follow, whose products nothing reads."""
+
+    kind: Literal["definition"]
+
+
+AnalyzeInput = Annotated[
+    AnalyzeDatasetInput | AnalyzeModelInput | AnalyzeTaskInput | AnalyzeDefinitionInput, Field(discriminator="kind"),
+]
 
 
 def _analysis_role(name: str) -> str:
@@ -77,7 +85,7 @@ class OperationElement(StrictModel):
     operation: NonemptyText
     label: NonemptyText
     inputs: dict[ProjectName, DatasetSource]
-    params: dict[str, JsonValue] = Field(default_factory=dict)
+    params: dict[str, AuthoredValue] = Field(default_factory=dict)
 
 
 _Figure = TypeVar("_Figure", default=StoredFigureSource | DocumentReference)

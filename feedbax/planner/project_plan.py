@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, fields, replace
 from functools import cache, cached_property, partial
 from threading import Lock
-from types import MappingProxyType
+from types import EllipsisType, MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
-from pydantic_core import to_json
+from pydantic_core import to_json, to_jsonable_python
 
 from feedbax._recent import Recent
 from feedbax.application.composition import application_python_tasks, load_application
@@ -22,7 +22,9 @@ from feedbax.planner.collection import collect_less_often
 from feedbax.plugins.declarations import UnknownDeclaration, missing_declaration
 from feedbax.contracts import request_identity
 from feedbax.contracts._request_codec import same_typed_value
-from feedbax.contracts.analysis_document import AnalysisInputs, AnalyzeDatasetInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput
+from feedbax.contracts.analysis_document import (
+    AnalysisInputs, AnalyzeDatasetInput, AnalyzeDefinitionInput, AnalyzeInput, AnalyzeModelInput, AnalyzeTaskInput,
+)
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.dataset import FieldDescriptor, replica_coordinate
@@ -40,7 +42,7 @@ from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_val
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.stored_regions import StoredRegionResolver
+from feedbax.contracts.stored_regions import StoredRegionResolver, step_inline_model
 from feedbax.contracts.model_input import (
     DocumentInput, InitialModelSource, authored_document_input, decode_document_input, encode_document_input,
     model_port_reference,
@@ -62,7 +64,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions
 from feedbax.contracts.project_storage import (
-    difference_parent_paths, document_difference_basis, stored_expression_site, stored_keyed_collection,
+    declared_basis, difference_parent_paths, document_difference_basis, stored_expression_site, stored_keyed_collection,
     stored_project_expression_site, stored_project_keyed_collection, stored_project_value,
 )
 from feedbax.contracts.expression_text import RuleBest
@@ -74,6 +76,8 @@ from feedbax.contracts.project_inputs import (
     CheckpointBatches,
     CheckpointCadence,
     DocumentInputReference,
+    FollowedReference,
+    FollowedValue,
     InitialModelReference,
     InputBinding,
     LoadedModelReference,
@@ -128,6 +132,7 @@ from feedbax.contracts.project_sweep import (
     InputAxis,
     NamedAxis,
     SetAxis,
+    SetValue,
     Sweep,
     SweepCoordinate,
     SweepInputCoordinate,
@@ -141,7 +146,10 @@ from feedbax.contracts.project_sweep import (
     numbered_run_name, sweep_row_name,
     sweep_value_name,
     expand_sweep,
+    input_binding_write,
+    input_target,
     model_field_target,
+    patched_bindings,
     sweep_patch,
 )
 from feedbax.contracts.project_sources import (
@@ -195,7 +203,9 @@ from feedbax.contracts.task_document import (
     TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
-from feedbax.contracts.train_settings import normalize_train_method, setting_field_title, settings_error_path
+from feedbax.contracts.train_settings import (
+    normalize_train_method, setting_field_title, settings_error_path, train_sweep_basis,
+)
 from feedbax.training.methods import metric_dataset_port
 from feedbax.planner.trial_names import (
     TrialNameParts, TrialValueNames, listed_set_axis_labels, numbered_trial_parts, trial_coordinate_value_names,
@@ -322,8 +332,9 @@ def label_value_names(labels: Mapping[str, MemberLabel], names: LabelNames) -> d
     }
 
 
-class PendingProduct(ReferenceValue):
-    """The product of a row that has no request, which a reading row waits on."""
+class ProducerRow(ReferenceValue):
+    """A producer row by its variant, step and row: one that has no request yet, or one read only for its
+    definition."""
 
     variant: str
     step: str
@@ -338,14 +349,23 @@ class PendingMember(ReferenceValue):
     """A member whose producer has no request: it keeps its key and labels, and no request reads it."""
 
     key: str
-    reference: PendingProduct
+    reference: ProducerRow
+    labels: dict[str, MemberLabel] = Field(default_factory=dict)
+
+
+class DefinitionMember(ReferenceValue):
+    """A producer row read only for its definition: a role fans out over it and follows it, and no request reads it,
+    so a reader neither covers nor waits on its request."""
+
+    key: str
+    reference: ProducerRow
     labels: dict[str, MemberLabel] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class PlannedInput:
     producer: RunKey | None
-    member: InputMember | PendingMember
+    member: InputMember | PendingMember | DefinitionMember
     producer_element: str | None = None
     producer_member: str | None = None
     """The mapped request of ``producer_element`` this member reads, when the element maps over labels."""
@@ -355,6 +375,8 @@ class PlannedInput:
     """What the producer row is about, carried by an input axis and paired by a zip."""
     selection: StepReference | None = field(default=None, compare=False)
     """The authored selection that chose this member."""
+    followed: FollowedReference | None = field(default=None, compare=False)
+    """The authored follow that bound this member: its producer's binding, read through another role's member."""
     named: Mapping[str, LabelName] = field(default_factory=dict)
     """What the member's step-valued labels name. The request identifies each by content (`_identified`)."""
     model_replicas: tuple[str, ...] | None = None
@@ -365,6 +387,9 @@ class PlannedInput:
 
     @property
     def sources(self) -> tuple[RunKey, ...]:
+        """The producer rows whose products a reader reads: none for a member read only for its definition."""
+        if isinstance(self.member, DefinitionMember):
+            return ()
         return (self.producer,) if self.producer is not None else self.candidates
 
     @property
@@ -524,6 +549,9 @@ class PlannedRow:
     """Why the row cannot run, each at its own path: Problems in its documents, and its admission problems."""
     trial_names: TrialNameParts | None = field(default=None, kw_only=True)
     """Presentation data from the current trial rules, kept outside request identity."""
+    followed_values: Mapping[str, JsonValue] = field(default_factory=dict, kw_only=True)
+    """Each value this row follows from a producer row, by where it is authored: a sweep patch's target, or
+    ``operations.<element>.params.<parameter>``."""
 
 
 @dataclass(frozen=True)
@@ -669,6 +697,8 @@ class PlannedStep:
     can_sweep_checkpoint: bool = False
     unexpanded_axis_titles: Mapping[str, str] = field(default_factory=dict)
     exception_field_labels: Mapping[str, str] = field(default_factory=dict)
+    definition_roles: frozenset[str] = frozenset()
+    """The roles its Analysis document declares read only for their definitions."""
 
 
 @dataclass(frozen=True)
@@ -899,9 +929,10 @@ def _restore_evaluation_task_origins(
 
 
 def authored_sources(variants: Mapping[str, Project], variant: str, name: str) -> Iterator[tuple[str, str]]:
-    """The steps the step's authored inputs name, which compile before it even when it cannot read them: what is shown
-    of its inputs reads their rows."""
-    for binding in variants[variant].steps[name].inputs.values():
+    """The steps the step's authored inputs and its sweep's input patches name, which compile before it even when it
+    cannot read them: what is shown of its inputs reads their rows."""
+    step = variants[variant].steps[name]
+    for binding in (*step.inputs.values(), *(binding for _, binding in patched_bindings(step.sweep))):
         for reference in binding if isinstance(binding, list) else (binding,):
             if not isinstance(reference, StepReference):
                 continue
@@ -1019,6 +1050,10 @@ def _variant_label(row: ExpandedRow, number: int) -> str:
     return row.label or ("Default" if row.id == DEFAULT_SWEEP_ROW else f"Variant {number}")
 
 
+DEFINITION = "definition"
+"""What a role read only for its definition takes of a producer row in place of a product."""
+
+
 @dataclass(frozen=True)
 class _Role:
     name: str
@@ -1034,9 +1069,16 @@ class _Role:
     checkpoint_sets: bool = False
     """Whether a selection's checkpoint may name a series of updates, read as one member with an ``update``
     dimension."""
+    definition: bool = False
+    """Whether the role reads a step's rows only for their definitions: any step's, with no product."""
 
     @property
     def producers(self) -> tuple[InputProducer, ...]:
+        if self.definition:
+            return tuple(
+                InputProducer(kind=kind, product=DEFINITION, operation_outputs=False)
+                for kind in get_args(StepKind.__value__)
+            )
         primary = InputProducer(
             kind=self.producer_kind, product=self.product_role, operation_outputs=self.operation_outputs,
         )
@@ -1074,6 +1116,8 @@ def _analyze_role(name: str, declaration: AnalyzeInput) -> _Role | None:
             return _Role(name, True, "train", "checkpoint", documents=("model", "loaded_model"), checkpoint_sets=True)
         case AnalyzeDatasetInput():
             return _Role(name, True, "evaluate", "states", gathers=True, operation_outputs=True)
+        case AnalyzeDefinitionInput():
+            return _Role(name, True, "train", DEFINITION, definition=True)
         case AnalyzeTaskInput():
             return None
 
@@ -1089,7 +1133,7 @@ def step_input_roles() -> dict[str, dict[str, InputRole]]:
 def analyze_input_roles() -> dict[str, InputRole]:
     """The input an Analyze document's declaration of each kind gives its step."""
     roles = {}
-    for kind in ("model", "dataset", "task"):
+    for kind in ("model", "dataset", "task", "definition"):
         role = _analyze_role(kind, _ANALYZE_INPUT.validate_python({"kind": kind}))
         roles[kind] = role.entry if role is not None else _ANALYZE_TASK_ROLE
     return roles
@@ -1319,6 +1363,77 @@ class _ModelSource:
             trial.input_bindings if trial is not None else None,
             self.stored_task.model_dump(mode="json", exclude_unset=True) if self.stored_task is not None else None,
         )))
+
+
+@dataclass
+class _Selection:
+    """A step's members by role: authored roles, and followed roles resolved after the role each follows."""
+
+    members: dict[str, _Members] = field(default_factory=dict)
+    roots: dict[str, str] = field(default_factory=dict)
+    """The authored role each role follows to; itself for an authored role."""
+    owners: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    """For each member, the key of its root role's member it was followed from."""
+    refused: dict[str, dict[str, ProjectDiagnostic]] = field(default_factory=dict)
+    """Why a root member's producer cannot be followed, by followed role and root member key."""
+    problems: list[ProjectDiagnostic] = field(default_factory=list)
+
+    def add(self, role: str, members: _Members) -> None:
+        self.members[role] = members
+        self.roots[role] = role
+        self.owners[role] = tuple(binding.member.key for binding, _ in members)
+
+    def row_members(self, role: str, row: ExpandedRow) -> tuple[PlannedInput, ...]:
+        """The members of ``role`` a row reads: its input axis's member, the members followed from its root role's
+        axis member, or all of them."""
+        members = self.members[role]
+        if (key := row.input_keys.get(role)) is not None:
+            return tuple(binding for binding, _ in members if binding.member.key == key)
+        root = self.roots[role]
+        if root != role and (key := row.input_keys.get(root)) is not None:
+            return tuple(binding for (binding, _), owner in zip(members, self.owners[role], strict=True) if owner == key)
+        return tuple(binding for binding, _ in members)
+
+    def refusal(self, role: str, row: ExpandedRow) -> ProjectDiagnostic | None:
+        """Why the row cannot read ``role``: a member it reads cannot be followed."""
+        refused = self.refused.get(role)
+        if not refused:
+            return None
+        key = row.input_keys.get(self.roots[role])
+        return next(iter(refused.values())) if key is None else refused.get(key)
+
+
+def _planned_bindings(row: PlannedRow | None) -> Mapping[str, tuple[PlannedInput, ...]] | None:
+    """What a producer row bound at each role, when it is known: it has a request, or waits on one."""
+    if isinstance(row, PlannedRun):
+        return {role: (binding,) for role, binding in row.inputs.items()}
+    if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
+        return row.inputs
+    return None
+
+
+def _payload_at(payload: object, path: str) -> tuple[bool, JsonValue]:
+    value = payload
+    for part in path.split("."):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
+        else:
+            return False, None
+    return True, cast(JsonValue, value)
+
+
+def _followed_value_shape(value: object) -> FollowedValue | None:
+    """A composed value of exactly the followed shape, which is never a literal where a value may follow."""
+    if isinstance(value, FollowedValue):
+        return value
+    if isinstance(value, dict) and value.keys() == {"of", "value"}:
+        try:
+            return FollowedValue.model_validate(value)
+        except ValidationError:
+            return None
+    return None
 
 
 @dataclass
@@ -2674,6 +2789,10 @@ class _Compiler:
         self.element_holders: dict[str, ElementHolders] = {}
         self.numbered_rows: dict[RunKey, tuple[PlannedRow, PlannedRow]] = {}
         """Each row of a compiled step, and the row numbered within its step, for `snapshot`."""
+        self.expanded: dict[RunKey, ExpandedRow] = {}
+        """Each planned row's expanded sweep row, its followed values resolved, which a follower composes."""
+        self.followed_payloads: dict[RunKey, Payload | None] = {}
+        """Each producer row's composed payload that something follows, composed once."""
 
     @cached_property
     def trial_pairs(self) -> TrialPairs:
@@ -3607,6 +3726,7 @@ class _Compiler:
             if isinstance(resolved, ProjectDiagnostic):
                 return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False)
             payload = resolved.payload
+            self.followed_payloads.setdefault(key, payload)
             document_ids = MappingProxyType(resolved.document_ids)
             document_uses = resolved.document_uses
             document_pointers = resolved.document_pointers
@@ -4927,17 +5047,58 @@ class _Compiler:
             return ()
         members, omissions, subsets = selected
         self.record_subsets(variant, name, subsets)
-        datasets: dict[str, _Members] = {}
+
+        def dataset_role_of(dataset_role: str) -> _Role:
+            return _Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True)
+
+        static = _Selection()
+        static.add(role.name, members)
+        followed: dict[str, FollowedReference] = {}
         for dataset_role in dataset_roles:
-            chosen_dataset = self.select_input(
-                variant, name, template, _Role(dataset_role, True, "evaluate", "states", gathers=True, operation_outputs=True),
-                active,
-            )
+            if isinstance(binding := template.inputs.get(dataset_role), FollowedReference):
+                followed[dataset_role] = binding
+                continue
+            chosen_dataset = self.select_input(variant, name, template, dataset_role_of(dataset_role), active)
             if isinstance(chosen_dataset, ProjectDiagnostic):
                 self.diagnostics.append(replace(chosen_dataset, variant=variant))
                 return ()
-            datasets[dataset_role], _, dataset_subsets = chosen_dataset
-            self.record_subsets(variant, name, dataset_subsets)
+            static.add(dataset_role, chosen_dataset[0])
+            self.record_subsets(variant, name, chosen_dataset[2])
+        self.follow_roles(variant, name, static, followed)
+        if static.problems:
+            self.diagnostics.extend(static.problems)
+            return ()
+        datasets = {dataset_role: static.members[dataset_role] for dataset_role in dataset_roles}
+        patched_selections: dict[str, _Selection] = {}
+
+        def select_patched(patched: Mapping[str, InputBinding]) -> _Selection:
+            """The step's members with the roles a row's patches bind selected again, and every followed role
+            followed again."""
+            references = {
+                dataset_role: binding for dataset_role in dataset_roles
+                if isinstance(binding := patched.get(dataset_role, template.inputs.get(dataset_role)), FollowedReference)
+            }
+            selection = _Selection()
+            for bound in (role.name, *dataset_roles):
+                if bound in references:
+                    continue
+                if bound not in patched:
+                    selection.add(bound, static.members[bound])
+                    continue
+                chosen = self.select_input(
+                    variant, name, template, role if bound == role.name else dataset_role_of(bound), active,
+                    patched[bound],
+                )
+                if isinstance(chosen, ProjectDiagnostic):
+                    selection.problems.append(replace(chosen, variant=variant))
+                    continue
+                selection.add(bound, chosen[0])
+            self.follow_roles(variant, name, selection, references)
+            return selection
+
+        axis_roles = {
+            axis.input for axis in (sweep.axes.values() if sweep is not None else ()) if isinstance(axis, InputAxis)
+        }
         by_key = {item.member.key: item for item, _ in members}
         subject = template.inputs.get("subject") if kind == "evaluate" else None
         has_checkpoint_axis = kind == "evaluate" and sweep is not None and any(
@@ -4961,8 +5122,27 @@ class _Compiler:
         basis = template.row_basis if self.previous is not None else None
         train_rows = _TrainRows() if kind == "train" and len(rows) > 1 else None
         result = []
+        static_members = members
         for row in rows:
             run_key = RunKey(variant, name, row.id)
+            patched = self.patched_inputs(template, run_key, row, axis_roles, roles)
+            if isinstance(patched, ProjectDiagnostic):
+                self.diagnostics.append(patched)
+                continue
+            selection, members, row_sets = static, static_members, datasets
+            if patched:
+                identity = to_json(sorted((bound, to_jsonable_python(binding)) for bound, binding in patched.items())).decode()
+                if identity not in patched_selections:
+                    patched_selections[identity] = select_patched(patched)
+                    self.diagnostics.extend(
+                        replace(problem, row=row.id) for problem in patched_selections[identity].problems
+                    )
+                selection = patched_selections[identity]
+                if selection.problems:
+                    continue
+                members = selection.members[role.name]
+                row_sets = {dataset_role: selection.members[dataset_role] for dataset_role in dataset_roles}
+            by_key = {item.member.key: item for item, _ in members}
             key = row.input_keys.get(role.name)
             chosen = by_key[key] if key is not None else None
             if chosen is None and paired_step is not None:
@@ -4981,6 +5161,7 @@ class _Compiler:
                         self.excluded_checkpoint_rows.add(run_key)
                         continue
             coordinates = MappingProxyType(dict(row.coordinates))
+            self.expanded[run_key] = row
             self.rows[run_key] = PlannedRow(
                 run_key, kind, row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
@@ -5022,9 +5203,16 @@ class _Compiler:
                 continue
             if chosen is None and members:
                 chosen = members[0][0]
-            bound_datasets = self.row_datasets(variant, name, row, datasets)
+            bound_datasets = self.row_datasets(variant, name, row, row_sets, selection)
             if bound_datasets is None:
                 continue
+            followed_row = self.follow_patches(template, run_key, row, {
+                role_: (binding,) for role_, binding in ({role.name: chosen} if chosen else {}).items()
+            } | {role_: (binding,) for role_, binding in bound_datasets.items()})
+            if isinstance(followed_row, ProjectDiagnostic):
+                self.diagnostics.append(followed_row)
+                continue
+            row = self.expanded[run_key] = followed_row
             if (chosen is not None or bound_datasets) and self.block_row(
                 run_key, template, row,
                 {role_: (binding,) for role_, binding in ({role.name: chosen} if chosen else {}).items()}
@@ -5175,7 +5363,7 @@ class _Compiler:
         self.rows[key] = BlockedRow(
             planned.key, planned.kind, planned.label, planned.coordinates, MappingProxyType(dict(inputs)), producer,
             axis_keys=planned.axis_keys, input_axes=planned.input_axes, kept_axes=planned.kept_axes,
-            set_entries=planned.set_entries,
+            set_entries=planned.set_entries, followed_values=planned.followed_values,
             resolved=not isinstance(resolved, ProjectDiagnostic),
             **({} if isinstance(resolved, ProjectDiagnostic) else {
                 "document_ids": MappingProxyType(dict(resolved.document_ids)),
@@ -5298,6 +5486,7 @@ class _Compiler:
             task_variable_labels=lowered.task_variable_labels,
             trial_names=lowered.trial_names,
             evaluation_trials=lowered.evaluation_trials,
+            followed_values=row.followed_values,
         )
         self.rows[key] = run
         return run
@@ -5351,15 +5540,40 @@ class _Compiler:
             for role, members in selected.items()
         }
         basis = template.row_basis if self.previous is not None else None
+        axis_roles = {
+            axis.input for axis in (template.sweep.axes.values() if template.sweep is not None else ())
+            if isinstance(axis, InputAxis)
+        }
+        patched_members: dict[str, dict[str, PlannedInput] | None] = {}
         runs = []
         for row in rows:
             key = RunKey(variant, name, row.id)
             coordinates = MappingProxyType(dict(row.coordinates))
+            self.expanded[key] = row
             self.rows[key] = PlannedRow(
                 key, "report", row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
                 kept_axes=row.kept_axes,
             )
+            patched = self.patched_inputs(template, key, row, axis_roles, roles)
+            if isinstance(patched, ProjectDiagnostic):
+                self.diagnostics.append(patched)
+                continue
+            row_roles = dict(by_role)
+            for name_of_role, binding in patched.items():
+                identity = to_json((name_of_role, to_jsonable_python(binding))).decode()
+                if identity not in patched_members:
+                    chosen = self.select_input(
+                        variant, name, template, _Role(name_of_role, True, "analyze", roles[name_of_role]), active, binding,
+                    )
+                    if isinstance(chosen, ProjectDiagnostic):
+                        self.diagnostics.append(replace(chosen, variant=variant, row=row.id))
+                    patched_members[identity] = None if isinstance(chosen, ProjectDiagnostic) else {
+                        binding.member.key: binding for binding, _ in chosen[0]
+                    }
+                row_roles[name_of_role] = patched_members[identity]
+            if any(candidates is None for candidates in row_roles.values()):
+                continue
             self.diagnostics.extend(
                 ProjectDiagnostic(
                     ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report view role",
@@ -5368,7 +5582,8 @@ class _Compiler:
                 for role in unknown_roles
             )
             inputs = {}
-            for role, candidates in by_role.items():
+            for role, candidates in row_roles.items():
+                assert candidates is not None
                 if (member := row.input_keys.get(role)) is not None:
                     inputs[role] = candidates[member]
                 elif len(candidates) == 1:
@@ -5392,26 +5607,28 @@ class _Compiler:
         return tuple(runs)
 
     def row_datasets(
-        self, variant: str, name: str, row: ExpandedRow, datasets: Mapping[str, _Members],
+        self, variant: str, name: str, row: ExpandedRow, datasets: Mapping[str, _Members], selection: _Selection,
     ) -> dict[str, PlannedInput] | None:
-        """The member a row reads for each Dataset role: its input axis's member, or the one member of the role.
+        """The member a row reads for each Dataset role: its input axis's member, the member followed from its root
+        role's member, or the one member of the role.
 
-        None, with one Problem, when a role has several members and no axis chooses among them."""
+        None, with one Problem, when a role has several members and no axis chooses among them, or its member cannot
+        be followed."""
         bound = {}
-        for role, candidates in datasets.items():
-            by_key = {item.member.key: item for item, _ in candidates}
-            key = row.input_keys.get(role)
-            if key is None and len(by_key) == 1:
-                (key,) = by_key
-            if key is None:
+        for role in datasets:
+            if (refusal := selection.refusal(role, row)) is not None:
+                self.diagnostics.append(replace(refusal, row=row.id))
+                return None
+            candidates = selection.row_members(role, row)
+            if len(candidates) != 1:
                 self.diagnostics.append(ProjectDiagnostic(
                     ResolutionCode.BAD_REFERENCE, f"inputs.{role}",
-                    f"role requires one row; candidates are {', '.join(by_key) or 'none'}. "
+                    f"role requires one row; candidates are {', '.join(item.member.key for item in candidates) or 'none'}. "
                     f"Select one row or use a {role} input axis.",
                     name, row=row.id, variant=variant,
                 ))
                 return None
-            bound[role] = by_key[key]
+            bound[role] = candidates[0]
         return bound
 
     def training_inputs(self, variant: str, template: StepComposition) -> tuple[str, ...]:
@@ -5471,15 +5688,40 @@ class _Compiler:
             self.diagnostics.append(rows)
             return ()
         result = []
+        axis_roles = {
+            axis.input for axis in (template.sweep.axes.values() if template.sweep is not None else ())
+            if isinstance(axis, InputAxis)
+        }
+        patched_members: dict[str, _Members | ProjectDiagnostic] = {}
         for row in rows:
             key = RunKey(variant, name, row.id)
+            self.expanded[key] = row
             self.rows[key] = PlannedRow(
                 key, "synthesize", row.label, MappingProxyType(dict(row.coordinates)),
                 axis_keys=MappingProxyType(dict(row.axis_value_ids)), input_axes=MappingProxyType(dict(row.input_axes)),
                 set_entries=MappingProxyType(dict(row.set_entries)),
             )
+            patched = self.patched_inputs(template, key, row, axis_roles, roles)
+            if isinstance(patched, ProjectDiagnostic):
+                self.diagnostics.append(patched)
+                continue
+            row_selected = dict(selected)
+            for role_name, binding in patched.items():
+                identity = to_json((role_name, to_jsonable_python(binding))).decode()
+                if identity not in patched_members:
+                    chosen = self.select_input(
+                        variant, name, template, _Role(role_name, True, "evaluate", "states", operation_outputs=True),
+                        active, binding,
+                    )
+                    patched_members[identity] = replace(chosen, variant=variant, row=row.id) \
+                        if isinstance(chosen, ProjectDiagnostic) else chosen[0]
+                    if isinstance(chosen, ProjectDiagnostic):
+                        self.diagnostics.append(patched_members[identity])
+                row_selected[role_name] = patched_members[identity]
+            if any(isinstance(members, ProjectDiagnostic) for members in row_selected.values()):
+                continue
             inputs = {}
-            for role_name, members in selected.items():
+            for role_name, members in row_selected.items():
                 chosen = row.input_keys.get(role_name)
                 matching = [binding for binding, _ in members if chosen is None or binding.member.key == chosen]
                 if len(matching) != 1:
@@ -5488,6 +5730,11 @@ class _Compiler:
                     break
                 inputs[role_name] = matching[0]
             else:
+                followed_row = self.follow_patches(template, key, row, {role: (binding,) for role, binding in inputs.items()})
+                if isinstance(followed_row, ProjectDiagnostic):
+                    self.diagnostics.append(followed_row)
+                    continue
+                row = self.expanded[key] = followed_row
                 if self.block_row(key, template, row, {role: (binding,) for role, binding in inputs.items()}):
                     continue
                 self.remember_definition(key, row, {role: (binding,) for role, binding in inputs.items()})
@@ -5523,87 +5770,167 @@ class _Compiler:
             return ()
         for unknown in sorted(template.inputs.keys() - declarations.keys() - {"objective"}):
             problem(f"inputs.{unknown}", "The Analyze document does not declare this role.")
-        selected = {}
-        document_refs = {}
-        if (objective := template.inputs.get("objective")) is not None:
-            if not isinstance(objective, ObjectiveDocumentReference):
-                problem("inputs.objective", "Declare an Objective document input")
-                return ()
-            document_refs["objective"] = objective
-        for name_of_role, declaration in declarations.items():
-            reference = template.inputs.get(name_of_role)
-            if reference is None or isinstance(reference, OmittedReference):
-                continue
-            path = f"inputs.{name_of_role}"
-            if isinstance(reference, (InitialModelReference, LoadedModelReference, TaskDocumentReference)):
-                expected = AnalyzeTaskInput if isinstance(reference, TaskDocumentReference) else AnalyzeModelInput
-                if not isinstance(declaration, expected):
-                    problem(path, f"A document reference cannot supply a {declaration.kind} role of this kind.")
+        self.steps[variant, name] = replace(self.steps[variant, name], definition_roles=frozenset(
+            role for role, declaration in declarations.items() if isinstance(declaration, AnalyzeDefinitionInput)
+        ))
+        objective = template.inputs.get("objective")
+        if objective is not None and not isinstance(objective, ObjectiveDocumentReference):
+            problem("inputs.objective", "Declare an Objective document input")
+            return ()
+
+        def select(
+            bindings: Mapping[str, InputBinding | None],
+        ) -> tuple[_Selection, dict[str, DocumentInputReference], dict[str, PlannedSubset], bool]:
+            """The members of every declared role under ``bindings``, and whether a selected axis value is missing,
+            which refuses the step."""
+            selection = _Selection()
+            documents: dict[str, DocumentInputReference] = {"objective": objective} if objective is not None else {}
+            subsets: dict[str, PlannedSubset] = {}
+            followed: dict[str, FollowedReference] = {}
+            for name_of_role, declaration in declarations.items():
+                reference = bindings.get(name_of_role)
+                if reference is None or isinstance(reference, OmittedReference):
                     continue
-                document_refs[name_of_role] = reference
-                continue
-            if isinstance(declaration, AnalyzeTaskInput):
-                problem(path, "A Task role requires a Task document reference.")
-                continue
-            if isinstance(declaration, AnalyzeModelInput):
-                if not isinstance(reference, StepReference) or (
-                    reference.checkpoint not in (None, "last")
-                    and not isinstance(reference.checkpoint, (BatchCheckpoint, tuple))
-                ):
-                    problem(path, "Select an initial Model document or a Train row's terminal checkpoint or updates.")
+                path = f"inputs.{name_of_role}"
+
+                def refuse(detail: str, at: str = path) -> None:
+                    selection.problems.append(ProjectDiagnostic(
+                        ResolutionCode.BAD_REFERENCE, at, detail, name, variant=variant,
+                    ))
+
+                if isinstance(reference, FollowedReference):
+                    if isinstance(declaration, AnalyzeTaskInput):
+                        refuse("A Task role requires a Task document reference.")
+                    elif isinstance(declaration, AnalyzeDefinitionInput) and reference.input is not None:
+                        refuse("A definition role reads the run another role came from: name only that role.")
+                    elif not isinstance(declaration, AnalyzeDefinitionInput) and reference.input is None:
+                        refuse("Name the input of that role's run to follow.")
+                    else:
+                        followed[name_of_role] = reference
                     continue
-                if isinstance(reference.checkpoint, BatchCheckpoint) and not (
-                    0 <= reference.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
-                ):
-                    problem(f"{path}.checkpoint", "Select a completed Train update.")
+                if isinstance(declaration, AnalyzeDefinitionInput) and not isinstance(reference, StepReference):
+                    refuse("Select a step's runs, or the run another role came from.")
                     continue
-            role = _analyze_role(name_of_role, declaration)
-            assert role is not None
-            resolved = self.select_input(variant, name, template, role, active)
-            if isinstance(resolved, ProjectDiagnostic):
-                self.diagnostics.append(replace(resolved, variant=variant))
-                if resolved.selection_value is not None:
-                    return ()
-                continue
-            members, _, subsets = resolved
-            if isinstance(declaration, AnalyzeModelInput):
-                if reference.checkpoint is None:
-                    members = tuple((replace(binding, member=binding.member.model_copy(update={
-                        "reference": binding.member.reference.model_copy(update={"select": LastMember()}),
-                    })) if _train_checkpoint(binding.member) else binding, run) for binding, run in members)
-                if any(
-                    isinstance(binding.member, InputMember) and not model_port_reference(binding.member.reference)
-                    for binding, _ in members
-                ):
-                    problem(path, "Select an initial Model document, a Synthesize step, or a Train row's checkpoint or updates.")
+                if isinstance(reference, (InitialModelReference, LoadedModelReference, TaskDocumentReference)):
+                    expected = AnalyzeTaskInput if isinstance(reference, TaskDocumentReference) else AnalyzeModelInput
+                    if not isinstance(declaration, expected):
+                        refuse(f"A document reference cannot supply a {declaration.kind} role of this kind.")
+                        continue
+                    documents[name_of_role] = reference
                     continue
-            selected[name_of_role] = members
-            self.record_subsets(variant, name, subsets)
-        rows = self.expand_rows(variant, name, template, selected)
+                if isinstance(declaration, AnalyzeTaskInput):
+                    refuse("A Task role requires a Task document reference.")
+                    continue
+                if isinstance(declaration, AnalyzeModelInput):
+                    if not isinstance(reference, StepReference) or (
+                        reference.checkpoint not in (None, "last")
+                        and not isinstance(reference.checkpoint, (BatchCheckpoint, tuple))
+                    ):
+                        refuse("Select an initial Model document or a Train row's terminal checkpoint or updates.")
+                        continue
+                    if isinstance(reference.checkpoint, BatchCheckpoint) and not (
+                        0 <= reference.checkpoint.at <= MAX_CHECKPOINT_COORDINATE
+                    ):
+                        refuse("Select a completed Train update.", f"{path}.checkpoint")
+                        continue
+                role = _analyze_role(name_of_role, declaration)
+                assert role is not None
+                resolved = self.select_input(variant, name, template, role, active, reference)
+                if isinstance(resolved, ProjectDiagnostic):
+                    selection.problems.append(replace(resolved, variant=variant))
+                    if resolved.selection_value is not None:
+                        return selection, documents, subsets, True
+                    continue
+                members, _, chosen_subsets = resolved
+                if isinstance(declaration, AnalyzeModelInput):
+                    assert isinstance(reference, StepReference)
+                    if reference.checkpoint is None:
+                        members = tuple((replace(binding, member=binding.member.model_copy(update={
+                            "reference": binding.member.reference.model_copy(update={"select": LastMember()}),
+                        })) if _train_checkpoint(binding.member) else binding, run) for binding, run in members)
+                    if not self.model_members(members):
+                        refuse("Select an initial Model document, a Synthesize step, or a Train row's checkpoint or updates.")
+                        continue
+                selection.add(name_of_role, members)
+                subsets.update(chosen_subsets)
+            self.follow_roles(variant, name, selection, followed)
+            for name_of_role in followed:
+                members = selection.members.get(name_of_role)
+                if members is not None and isinstance(declarations[name_of_role], AnalyzeModelInput) and not self.model_members(members):
+                    del selection.members[name_of_role]
+                    selection.problems.append(ProjectDiagnostic(
+                        ResolutionCode.BAD_REFERENCE, f"inputs.{name_of_role}",
+                        "The followed input is not a Model: follow a role's checkpoint or Model.", name, variant=variant,
+                    ))
+            return selection, documents, subsets, False
+
+        static, static_documents, static_subsets, refused_step = select(template.inputs)
+        self.diagnostics.extend(static.problems)
+        if refused_step:
+            return ()
+        self.record_subsets(variant, name, static_subsets)
+        static_problems = {(problem.path, problem.detail) for problem in static.problems}
+        rows = self.expand_rows(variant, name, template, static.members)
         if isinstance(rows, ProjectDiagnostic):
             self.diagnostics.append(rows)
             return ()
+        axis_roles = {
+            axis.input for axis in (template.sweep.axes.values() if template.sweep is not None else ())
+            if isinstance(axis, InputAxis)
+        }
+        patched_selections: dict[str, tuple[_Selection, dict[str, DocumentInputReference]] | None] = {}
         runs = []
         for row in rows:
             key = RunKey(variant, name, row.id)
             coordinates = MappingProxyType(dict(row.coordinates))
+            self.expanded[key] = row
             self.rows[key] = PlannedRow(
                 key, "analyze", row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
                 kept_axes=row.kept_axes,
             )
-            inputs = {}
-            for role, members in selected.items():
-                chosen = row.input_keys.get(role)
-                if chosen is not None:
-                    inputs[role] = tuple(binding for binding, _ in members if binding.member.key == chosen)
-                elif isinstance(declaration := declarations[role], AnalyzeDatasetInput) and declaration.cardinality == "many":
-                    inputs[role] = tuple(binding for binding, _ in members)
-                elif len(members) == 1:
-                    inputs[role] = (members[0][0],)
+            patched = self.patched_inputs(template, key, row, axis_roles, declarations.keys())
+            if isinstance(patched, ProjectDiagnostic):
+                self.diagnostics.append(patched)
+                continue
+            selection, document_refs = static, static_documents
+            if patched:
+                identity = to_json(sorted((role, to_jsonable_python(binding)) for role, binding in patched.items())).decode()
+                if identity not in patched_selections:
+                    chosen = select({**template.inputs, **patched})
+                    patched_selections[identity] = None if chosen[3] else chosen[:2]
+                    self.diagnostics.extend(
+                        replace(problem, row=row.id) for problem in chosen[0].problems
+                        if (problem.path, problem.detail) not in static_problems
+                    )
+                if (chosen_selection := patched_selections[identity]) is None:
+                    continue
+                selection, document_refs = chosen_selection
+            inputs: dict[str, tuple[PlannedInput, ...]] = {}
+            refused = next((
+                refusal for role in selection.members if (refusal := selection.refusal(role, row)) is not None
+            ), None)
+            if refused is not None:
+                self.diagnostics.append(replace(refused, row=row.id))
+                continue
+            for role in selection.members:
+                members = selection.row_members(role, row)
+                declaration = declarations[role]
+                if (
+                    role in row.input_keys or selection.roots[role] in row.input_keys
+                    or isinstance(declaration, AnalyzeDefinitionInput)
+                    or isinstance(declaration, AnalyzeDatasetInput) and declaration.cardinality == "many"
+                    or len(members) == 1
+                ):
+                    inputs[role] = members
                 else:
-                    candidates = ", ".join(binding.member.key for binding, _ in members)
+                    candidates = ", ".join(binding.member.key for binding in members)
                     problem(f"inputs.{role}", f"Select one member from {candidates}.", row.id)
+            followed_row = self.follow_patches(template, key, row, inputs)
+            if isinstance(followed_row, ProjectDiagnostic):
+                self.diagnostics.append(followed_row)
+                continue
+            row = self.expanded[key] = followed_row
             if self.block_row(key, template, row, inputs):
                 continue
             self.remember_definition(key, row, inputs)
@@ -5611,6 +5938,11 @@ class _Compiler:
             if isinstance(resolved, ProjectDiagnostic):
                 self.diagnostics.append(replace(resolved, variant=variant))
                 continue
+            payload, parameter_problems, misfits = self.follow_parameters(key, resolved.payload, inputs)
+            if parameter_problems:
+                self.diagnostics.extend(parameter_problems)
+                continue
+            resolved = replace(resolved, payload=payload)
             for role, reference in document_refs.items():
                 if role not in resolved.input_documents:
                     continue
@@ -5635,13 +5967,55 @@ class _Compiler:
                     continue
                 inputs[role] = (binding,)
             lowered = self.memoized_analyze_row(template, key, inputs, resolved, objective_bound=objective is not None)
-            self.diagnostics.extend(lowered.diagnostics)
+            self.diagnostics.extend(
+                replace(problem, detail=misfit) if (misfit := next((
+                    detail for path, detail in misfits.items()
+                    if problem.path == path or problem.path.startswith(f"{path}.")
+                ), None)) is not None else problem
+                for problem in lowered.diagnostics
+            )
             for request in lowered.requests:
                 self.requests[request.id] = request.data
                 self.documents.update(request.documents)
             self.rows[key] = lowered.row
             runs.append(lowered.row)
         return tuple(runs)
+
+    @staticmethod
+    def model_members(members: _Members) -> bool:
+        return not any(
+            isinstance(binding.member, InputMember) and not model_port_reference(binding.member.reference)
+            for binding, _ in members
+        )
+
+    def patched_inputs(
+        self, template: StepComposition, key: RunKey, row: ExpandedRow, axis_roles: Collection[str],
+        roles: Collection[str],
+    ) -> dict[str, InputBinding] | ProjectDiagnostic:
+        """The bindings the row's sweep patches set, by role. A patch that does not bind is left to the row's
+        resolution, which refuses it."""
+        patched = {}
+        for path, write in row.patches.items():
+            if (role := input_target(path)) is None:
+                continue
+            try:
+                binding = input_binding_write(role, write)
+            except ValueError:
+                continue
+            detail = (
+                "An input axis binds this input, so a sweep cannot set it." if role in axis_roles or role in row.input_keys
+                else None if role in roles else "The step has no such input."
+            )
+            if detail is not None:
+                problem = ProjectDiagnostic(
+                    ResolutionCode.INVALID_SWEEP, path, detail, key.step, row=key.row, variant=key.variant,
+                )
+                origin = template.bind(
+                    self.variants[key.variant], variant_sources=self.variant_sources.get(key.variant),
+                ).sweep_source(row, path)
+                return self.locate_authored_problem(problem, origin)
+            patched[role] = binding
+        return patched
 
     def share[T](
         self, key: Hashable, read_document: Callable[[str], Document | None],
@@ -5753,7 +6127,7 @@ class _Compiler:
         for bindings in inputs.values():
             for binding in bindings:
                 source_facts.append((binding.selection, binding.best_path, binding.model_document))
-                if binding.producer is None:
+                if binding.producer is None or isinstance(binding.member, DefinitionMember):
                     continue
                 if (element := binding.element) is not None:
                     upstream.append(self.rows[element.run].elements[element])
@@ -5928,6 +6302,7 @@ class _Compiler:
             kept_axes=original.kept_axes,
             document_ids=MappingProxyType(dict(resolved.document_ids)),
             document_uses=resolved.document_uses,
+            followed_values=original.followed_values,
         )
         return _LoweredAnalyzeRow(run, tuple(encoded), tuple(problems))
 
@@ -6011,7 +6386,7 @@ class _Compiler:
                         group=coordinates,
                     )) if waiting is None else PendingMember(
                         key=best_rank_key(position, coordinates),
-                        reference=PendingProduct(variant=waiting.variant, step=waiting.step, row=waiting.row),
+                        reference=ProducerRow(variant=waiting.variant, step=waiting.step, row=waiting.row),
                     )
                 )
                 ranks.append(member.key)
@@ -6117,9 +6492,11 @@ class _Compiler:
         template: StepComposition,
         role: _Role,
         active: tuple[tuple[str, str], ...],
+        binding: InputBinding | None | EllipsisType = ...,
     ) -> tuple[_Members, dict[str, str], dict[str, PlannedSubset]] | ProjectDiagnostic:
-        """The role's members and omissions, and the subset of each selection by its input ID."""
-        reference = template.inputs.get(role.name)
+        """The role's members and omissions, and the subset of each selection by its input ID: of its authored binding,
+        or of ``binding``, which a sweep patch sets."""
+        reference = template.inputs.get(role.name) if binding is ... else binding
         if isinstance(reference, list):
             return self.select_list(variant, name, template, role, active, reference)
         selected = self.select_reference(variant, name, template, role, active, reference, f"inputs.{role.name}")
@@ -6128,6 +6505,202 @@ class _Compiler:
         members, omissions, subset = selected
         subsets = {role.name: subset} if subset is not None else {}
         return _identified(members, labelled=_labelled(role, members))[0], omissions, subsets
+
+    def follow_roles(
+        self, variant: str, name: str, selection: _Selection, references: Mapping[str, FollowedReference],
+    ) -> None:
+        """Resolve each followed role into ``selection`` after the role it follows.
+
+        A followed member is the binding its root member's producer row gave the followed role, under that member's
+        key; a member of a role read for its definition is the producer row itself. A member whose producer cannot be
+        followed is refused, by its root member's key."""
+        failed: set[str] = set()
+
+        def problem(role: str, detail: str, **fields: Any) -> ProjectDiagnostic:
+            return ProjectDiagnostic(
+                ResolutionCode.BAD_REFERENCE, f"inputs.{role}", detail, name, variant=variant, **fields,
+            )
+
+        def resolve(role: str, chain: tuple[str, ...]) -> None:
+            if role in selection.members or role in failed:
+                return
+            reference = references[role]
+            source = reference.of
+            if source == role or source in chain:
+                failed.add(role)
+                cycle = (*(chain[chain.index(source):] if source in chain else ()), role, source)
+                selection.problems.append(problem(role, "Followed inputs form a cycle: " + " → ".join(cycle) + "."))
+                return
+            if source in references:
+                resolve(source, (*chain, role))
+            if source not in selection.members:
+                failed.add(role)
+                selection.problems.append(problem(role, f"{source!r} has no runs to follow."))
+                return
+            members: list[tuple[PlannedInput, PlannedRow | None]] = []
+            owners: list[str] = []
+            refused: dict[str, ProjectDiagnostic] = {}
+            for (binding, run), owner in zip(selection.members[source], selection.owners[source], strict=True):
+                producer = binding.producer
+                key = binding.member.key
+                if producer is None:
+                    refused[owner] = problem(role, f"{source!r} member {key!r} is not made by a run of this project.")
+                    continue
+                if reference.input is None:
+                    members.append((PlannedInput(
+                        producer, DefinitionMember(
+                            key=key, reference=ProducerRow(variant=producer.variant, step=producer.step, row=producer.row),
+                        ),
+                        coordinates=binding.coordinates, named=binding.named, followed=reference,
+                    ), self.rows.get(producer)))
+                    owners.append(owner)
+                    continue
+                producer_row = self.rows.get(producer)
+                bindings = _planned_bindings(producer_row)
+                if bindings is None:
+                    refused[owner] = problem(
+                        role, f"{self.row_title(producer)} has a Problem, so what it bound at {reference.input!r} is not known.",
+                        blocked_by=producer,
+                    )
+                    continue
+                found = bindings.get(reference.input, ())
+                if not found:
+                    refused[owner] = problem(role, f"{self.row_title(producer)} binds no input {reference.input!r}.")
+                    continue
+                for item in found:
+                    member_key = key if len(found) == 1 else f"{key}/{item.member.key}"
+                    members.append((
+                        replace(
+                            item, member=item.member.model_copy(update={"key": member_key}), selection=None,
+                            followed=reference,
+                        ),
+                        self.rows.get(item.producer) if item.producer is not None else None,
+                    ))
+                    owners.append(owner)
+            selection.members[role] = tuple(members)
+            selection.roots[role] = selection.roots[source]
+            selection.owners[role] = tuple(owners)
+            if refused:
+                selection.refused[role] = refused
+
+        for role in references:
+            resolve(role, ())
+
+    def row_title(self, key: RunKey) -> str:
+        """The step and run a Problem names."""
+        step = member_name(self.variants[key.variant].steps, key.step)
+        row = self.rows.get(key)
+        if row is None or len(self.step_rows(key.variant, key.step)) <= 1:
+            return step
+        return f"{step} · {self.run_name(row)}"
+
+    def followed_payload(self, key: RunKey) -> Payload | None:
+        """The producer row's composed payload, composed once however many rows follow it."""
+        if key not in self.followed_payloads:
+            self.followed_payloads[key] = self.compose_followed(key)
+        return self.followed_payloads[key]
+
+    def compose_followed(self, key: RunKey) -> Payload | None:
+        template = self.compose(key.variant, key.step)
+        row = self.expanded.get(key)
+        if row is None or isinstance(template, ProjectDiagnostic):
+            return None
+        resolved = self.resolve_row(template, key, row, None, check_requires=False)
+        return resolved.payload if isinstance(resolved, ResolvedStep) else None
+
+    def followed_value(
+        self, inputs: Mapping[str, tuple[PlannedInput, ...]], value: FollowedValue,
+    ) -> JsonValue | str:
+        """The value a row's member of ``value.of`` has at the path, or why it has none."""
+        members = inputs.get(value.of, ())
+        if not members:
+            return f"{value.of!r} has no run to follow."
+        if len(members) != 1:
+            return f"{value.of!r} has {len(members)} runs for this row; a value follows one."
+        (member,) = members
+        producer = member.producer
+        if producer is None:
+            return f"{value.of!r} is not made by a run of this project."
+        payload = self.followed_payload(producer)
+        if payload is None:
+            return f"{self.row_title(producer)} has a Problem, so its {value.value} is not known."
+        found, read = _payload_at(payload, value.value)
+        if not found:
+            kind = self.variants[producer.variant].steps[producer.step].kind
+            basis = (
+                train_sweep_basis(payload, value.value, self.training_methods) if kind == "train"
+                else declared_basis(step_inline_model(kind, payload), payload, (tuple(value.value.split(".")),),
+                                    registries=self.regions)
+            )
+            found, read = _payload_at(basis, value.value)
+        if not found:
+            return f"{self.row_title(producer)} has no {value.value}."
+        return read
+
+    def follow_patches(
+        self, template: StepComposition, key: RunKey, row: ExpandedRow, inputs: Mapping[str, tuple[PlannedInput, ...]],
+    ) -> ExpandedRow | ProjectDiagnostic:
+        """The row with each followed patch value resolved from its producer row, before the site validates it."""
+        patches = dict(row.patches)
+        for path, write in row.patches.items():
+            if not isinstance(write, SetValue) or (followed := _followed_value_shape(write.value)) is None:
+                continue
+            value = self.followed_value(inputs, followed)
+            if isinstance(value, str):
+                problem = ProjectDiagnostic(
+                    ResolutionCode.BAD_REFERENCE, path, value, key.step, row=key.row, variant=key.variant,
+                )
+                origin = template.bind(
+                    self.variants[key.variant], variant_sources=self.variant_sources.get(key.variant),
+                ).sweep_source(row, path)
+                return self.locate_authored_problem(problem, origin)
+            patches[path] = write.model_copy(update={"value": value})
+            self.record_followed(key, path, value)
+        return replace(row, patches=MappingProxyType(patches)) if patches != dict(row.patches) else row
+
+    def record_followed(self, key: RunKey, at: str, value: JsonValue) -> None:
+        row = self.rows[key]
+        self.rows[key] = replace(row, followed_values=MappingProxyType({**row.followed_values, at: value}))
+
+    def follow_parameters(
+        self, key: RunKey, payload: Payload, inputs: Mapping[str, tuple[PlannedInput, ...]],
+    ) -> tuple[Payload, tuple[ProjectDiagnostic, ...], dict[str, str]]:
+        """The Analyze payload with each operation parameter that follows a producer row resolved to its value, the
+        Problems of those that cannot, and what a Problem of each resolved one's type says instead of the validator,
+        by its path."""
+        operations = payload.get("operations")
+        if not isinstance(operations, dict):
+            return payload, (), {}
+        resolved: dict[str, Any] = {}
+        problems = []
+        misfits: dict[str, str] = {}
+        for element, operation in operations.items():
+            params = operation.get("params") if isinstance(operation, dict) else None
+            if not isinstance(params, dict):
+                continue
+            followed = {
+                parameter: value for parameter, raw in params.items() if (value := _followed_value_shape(raw)) is not None
+            }
+            if not followed:
+                continue
+            written = dict(params)
+            for parameter, value in followed.items():
+                read = self.followed_value(inputs, value)
+                if isinstance(read, str):
+                    problems.append(ProjectDiagnostic(
+                        ResolutionCode.BAD_REFERENCE, f"payload.operations.{element}.params.{parameter}", read,
+                        key.step, row=key.row, variant=key.variant, element=element,
+                    ))
+                    continue
+                written[parameter] = read
+                self.record_followed(key, f"operations.{element}.params.{parameter}", read)
+                misfits[f"payload.operations.{element}.params.{parameter}"] = (
+                    f"The {value.value} that {value.of!r}'s run has does not fit this parameter."
+                )
+            resolved[element] = operation | {"params": written}
+        if not resolved:
+            return payload, tuple(problems), misfits
+        return payload | {"operations": operations | resolved}, tuple(problems), misfits
 
     def record_subsets(self, variant: str, step: str, subsets: Mapping[str, PlannedSubset]) -> None:
         for input_id, subset in subsets.items():
@@ -6277,6 +6850,13 @@ class _Compiler:
                 ResolutionCode.BAD_REFERENCE, path, "The input reference is unresolved.",
                 name, missing_subject=target,
             )
+        if role.definition and (
+            reference.checkpoint is not None or reference.element is not None or reference.product is not None
+        ):
+            return ProjectDiagnostic(
+                ResolutionCode.BAD_REFERENCE, path,
+                "This role reads a step's runs, without a checkpoint, element or product.", name,
+            )
         reads_train = role.operation_outputs and reference.element is None and getattr(
             self.variants[variant].steps.get(reference.step), "kind", None,
         ) == "train"
@@ -6424,7 +7004,7 @@ class _Compiler:
                 coordinate_label=sweep_value_name,
                 missing=problems.append,
                 producer=member_name(self.variants[variants[0]].steps, reference.step),
-                final_metrics=common_train_metrics if role.producer_kind == "train" else None,
+                final_metrics=common_train_metrics if role.producer_kind == "train" and not role.definition else None,
             )
         except RuleRefusal as error:
             self.diagnostics.extend(map(rule_problem, problems))
@@ -6433,7 +7013,7 @@ class _Compiler:
             self.diagnostics.extend(map(rule_problem, problems[1:]))
             return rule_problem(problems[0])
         self.diagnostics.extend(map(rule_problem, problems))
-        if (product_role == "model" or synthesis_dataset) and (best is not None or conditions):
+        if (product_role == "model" or synthesis_dataset or role.definition) and (best is not None or conditions):
             return ProjectDiagnostic(
                 ResolutionCode.BAD_REFERENCE, f"{path}.where", "Metric conditions and Best require a Train step.", name,
             )
@@ -6503,13 +7083,25 @@ class _Compiler:
                     labels = {}
             except ValueError as error:
                 return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, diagnostic_detail(error), name)
+            if role.definition:
+                members.append((
+                    PlannedInput(
+                        run.key,
+                        DefinitionMember(
+                            key=key, reference=ProducerRow(variant=run.key.variant, step=run.key.step, row=run.key.row),
+                        ),
+                        coordinates=MappingProxyType(coordinates), selection=reference, named=MappingProxyType(named),
+                    ),
+                    run,
+                ))
+                continue
             if not requests:
                 members.append((
                     PlannedInput(
                         run.key,
                         PendingMember(
                             key=key,
-                            reference=PendingProduct(variant=run.key.variant, step=run.key.step, row=run.key.row),
+                            reference=ProducerRow(variant=run.key.variant, step=run.key.step, row=run.key.row),
                             labels=labels,
                         ),
                         producer_element=reference.element,

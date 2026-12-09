@@ -9,7 +9,7 @@ import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/com
 import { outputName, type PlanStepView } from '@/features/pipeline/planView';
 import type { ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import type {
-  DocumentInputReference, InputBinding, InputRole, StepReference, StudioSavedTrainKey,
+  DocumentInputReference, FollowedReference, InputBinding, InputRole, StepReference, StudioSavedTrainKey,
 } from '@/generated/studioContracts';
 import type { AuthoredProject } from './authoredEdits';
 import {
@@ -27,11 +27,23 @@ import { outputChoice, outputChoiceId, type CardOutput } from './AnalyzeReferenc
 import type { HelpId } from '@/help/studioHelp';
 import { studioLabel } from '@/help/StudioName';
 
-/** What a gesture on an input asks for: its step selections changed, a document read instead, or nothing bound. */
+/**
+ * What a gesture on an input asks for: its step selections changed, a document read instead, what another role's run
+ * used, or nothing bound.
+ */
 export type InputGesture =
   | { kind: 'select'; binding: InputBinding }
   | { kind: 'document'; document: string; role: DocumentKind }
+  | { kind: 'follow'; binding: FollowedReference }
   | { kind: 'absent' };
+
+/** A binding to what another role's run states, offered beside the steps an input can read. */
+export interface InputFollow {
+  readonly binding: FollowedReference;
+  readonly label: string;
+}
+
+const followChoiceId = ({ of, input }: FollowedReference) => JSON.stringify(['follow', of, input ?? null]);
 
 /** The binding by which an input reads the project's document `document` of kind `role`. */
 export function documentBinding(role: DocumentKind, document: string): DocumentInputReference {
@@ -107,7 +119,7 @@ function unresolvedChoice(spelling: string): ReferenceChoice {
  * Checkpoint. Add makes an empty row, and nothing is written until its step is chosen.
  */
 export function InputEditor({ label, help, role, binding, self, steps, project, documents, outputs = [], absent, picking, refusal, selection,
-  checkpoint, only, onReveal, onChange }: {
+  checkpoint, only, follows = [], followed, resolved, onReveal, onChange }: {
   label: string;
   help?: HelpId;
   role: InputRole;
@@ -128,6 +140,12 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
   checkpoint?: CheckpointControl;
   /** Draw selection `only` alone, as what a wire stores: its Checkpoint and Runs, with no picker. */
   only?: number;
+  /** What the input can read from another role's run instead of a step. */
+  follows?: readonly InputFollow[];
+  /** The input's binding's name, when it follows another role. */
+  followed?: string;
+  /** What each run receives, where the runs differ in what they read. */
+  resolved?: ReactNode;
   /** Selects a step a blocked selection links to. */
   onReveal?: (step: string) => void;
   onChange?: (gesture: InputGesture) => void;
@@ -169,6 +187,8 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
   const choose = (index: number | 'new', choice: ReferenceChoice) => {
     if (!onChange) return;
     if (absent && choice.id === absent.id) return onChange({ kind: 'absent' });
+    const follow = follows.find(({ binding: offered }) => followChoiceId(offered) === choice.id);
+    if (follow) return onChange({ kind: 'follow', binding: follow.binding });
     const document = chosenDocument(choice);
     const chosen = document !== undefined && documentKind(project, document, role.documents);
     if (chosen) return onChange({ kind: 'document', document, role: chosen });
@@ -182,10 +202,13 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     if (!selections) return onChange({ kind: 'select', binding: added(reference) });
     onChange({ kind: 'select', binding: changedSelections(current, { kind: 'replace', index, reference: added(reference) }) });
   };
+  const followGroup: ReferenceGroup[] = follows.length ? [{ ...studioLabel('runs'), choices: follows.map(({ binding: follow, label: shown }) =>
+    ({ id: followChoiceId(follow), label: shown })) }] : [];
   const groups = (only: boolean): ReferenceGroup[] => [
     ...absent ? [{ ...studioLabel('documents'), choices: [absent] }] : [],
     ...only || !role.gathers ? documentGroups : [],
     ...stepGroups,
+    ...only ? followGroup : [],
   ];
   const checkpointSelections = (selections ?? []).flatMap((reference, index) =>
     readsCheckpoint(reference) ? [{ reference, index }] : []);
@@ -196,6 +219,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
     ? rules[0] : undefined;
   const rows: { value: ReferenceChoice | null; reference?: StepReference }[] = selections
     ? selections.map((reference) => ({ value: shown(reference), reference }))
+    : followed ? [{ value: { id: 'followed', label: followed } }]
     : role.gathers && !document ? []
       : [{ value: document !== undefined
         ? documentChoice(documents, documentKind(project, document, role.documents) ?? role.documents[0] ?? 'model', document)
@@ -216,7 +240,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
       }}
       onToSweep={checkpoint?.onToSweep} />;
   }
-  const addable = onChange && role.gathers && document === undefined;
+  const addable = onChange && role.gathers && document === undefined && !followed;
   /** A refusal with no picker to land on: the input's own, at its label's end. */
   const unplaced = !rows.length && !adding && refusal !== undefined;
   const removable = (count: number) => onChange && (role.gathers ? count > 1 : !role.required && !absent);
@@ -237,7 +261,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
       {addable && <IconButton size="mark" label={studioAccessibleName('add', label)}
         icon={<Plus aria-hidden="true" />} disabled={adding} onClick={() => setAdding(true)} />}
     </>}
-    below={sharedRule && checkpointEditor(sharedRule)}>
+    below={(sharedRule || resolved) && <>{sharedRule && checkpointEditor(sharedRule)}{resolved}</>}>
     <ul aria-labelledby={labelId} className="grid min-w-0 gap-1">
       {rows.map(({ value, reference }, index) => {
         const problems = parts[index]?.problems;
@@ -260,7 +284,7 @@ export function InputEditor({ label, help, role, binding, self, steps, project, 
       })}
       {adding && <li className="flex min-w-0 items-center gap-1">
         <ReferenceField className="flex-1" label={label} aria-labelledby={labelId} picking={picking}
-          groups={stepGroups} value={null} problem={rows.length ? undefined : refusal}
+          groups={rows.length ? stepGroups : [...stepGroups, ...followGroup]} value={null} problem={rows.length ? undefined : refusal}
           onChoose={(choice) => choose('new', choice)} />
         <IconButton size="mark" label={studioAccessibleName('remove', label)} icon={<X aria-hidden="true" />}
           onClick={() => setAdding(false)} />

@@ -113,6 +113,7 @@ def _deferred(value: Any) -> bool:
         return (
             value.get("kind") == "unresolved"
             or isinstance(value.get("document"), str) and value.keys() <= {"document", "pointer", "unresolved"}
+            or value.keys() == {"of", "value"} and all(isinstance(part, str) for part in value.values())
             or any(_deferred(child) for child in value.values())
         )
     return isinstance(value, list) and any(_deferred(child) for child in value)

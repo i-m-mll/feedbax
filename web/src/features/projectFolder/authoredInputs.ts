@@ -9,7 +9,7 @@ export function stepSelections(binding: InputBinding | null | undefined): StepRe
 }
 
 /** What each input of step `id` binds. One the step leaves out is its base step's, and one it sets to null has none. */
-function stepBindings(steps: NonNullable<Project['steps']>, id: string) {
+export function stepBindings(steps: NonNullable<Project['steps']>, id: string) {
   const chain: string[] = [];
   for (let at: string | undefined = id; at !== undefined && steps[at] && !chain.includes(at); at = baseStep(steps[at])) chain.push(at);
   const bindings = new Map<string, InputBinding>();

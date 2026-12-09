@@ -44,6 +44,7 @@ from feedbax.contracts.jobs import (
     StudioPlanCheckFailed,
     StudioPlanStepChecked,
     StudioPlanStepCompiled,
+    StudioRunFollowed,
     StudioStoppedCheckpoint,
     StudioPlanStructure,
     StudioSavedTrainRuns,
@@ -151,6 +152,19 @@ def plan_step(
     try:
         return _project_response(response, lambda: request.app.state.project_plan.step_structure(
             project_id, revision=revision, variant=variant, step=step,
+        ))
+    except LookupError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+
+
+@router.get("/projects/{project_id}/run-followed", response_model_exclude_unset=True)
+def run_followed(
+    project_id: ProjectName, revision: Sha256, variant: str, step: str, row: str, request: Request, response: Response,
+) -> StudioRunFollowed:
+    """What one run follows, read when a followed field is shown."""
+    try:
+        return _project_response(response, lambda: request.app.state.project_plan.run_followed(
+            project_id, revision=revision, variant=variant, step=step, row=row,
         ))
     except LookupError as exc:
         raise HTTPException(404, detail=str(exc)) from exc

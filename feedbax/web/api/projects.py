@@ -27,6 +27,8 @@ from feedbax.contracts.studio_removed_runs import StudioRemovedRuns, StudioRemov
 from feedbax.contracts.studio_authoring import (
     StudioAuthoringCatalog,
     StudioAuthoringSurface,
+    StudioInputBindingEdit,
+    StudioInputBindingRequest,
     StudioTrainAuthoring,
     StudioTrainAuthoringRequest,
     StudioTrainStartEdit,
@@ -192,6 +194,17 @@ def start_train_step(
     from feedbax.web.services.train_start import prepare_train_start
 
     return _project_response(response, lambda: prepare_train_start(
+        request.app.state.project_folders, project_id, step_id, body,
+    ))
+
+
+@router.post("/{project_id}/authoring/steps/{step_id}/input")
+def bind_step_input(
+    project_id: ProjectName, step_id: ProjectName, body: StudioInputBindingRequest, request: Request, response: Response,
+) -> StudioInputBindingEdit:
+    from feedbax.web.services.input_binding import input_binding_edit
+
+    return _project_response(response, lambda: input_binding_edit(
         request.app.state.project_folders, project_id, step_id, body,
     ))
 

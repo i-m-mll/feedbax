@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { StudioRegion, StudioRegionBoundary, studioRegionIssue, type StudioRegionState } from '@/components/activity/StudioRegion';
 import { readStudioAnalyze } from '@/api/studioAnalyze';
 import type { HeldRun } from './namedRun';
-import { studioAccessibleName, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioFormat, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { CanvasStrip } from '@/components/canvas/CanvasStrip';
 import { canvasViewportCommands, type CanvasViewport } from '@/components/canvas/StudioCanvas';
 import { Button } from '@/components/ui/Button';
@@ -43,10 +43,13 @@ import { SelectionRule } from './SelectionRule';
 import { stepSelections } from './authoredInputs';
 import { changedSelections, selectionProblems, withSubsetTerms } from './selectionEdits';
 import { documentBinding, InputEditor } from './InputEditor';
-import { useAuthoringCatalog } from '@/api/studioAuthoring';
+import { prepareInputBinding, useAuthoringCatalog } from '@/api/studioAuthoring';
+import {
+  followedReference, followedValue, FollowedRows, inputFollows, memberText, roleSettings, valueText,
+} from './followedBindings';
 import { ProjectEditConflictError, type ProjectEditController, type ProjectEditSnapshot } from './projectEditController';
-import type { ChangeMark } from '@/components/values/fieldModel';
-import { savedRunId, stepSourceRows } from './projectWindowPlan';
+import type { ChangeMark, FieldModel } from '@/components/values/fieldModel';
+import { savedRunId, savedRunKey, stepSourceRows } from './projectWindowPlan';
 import { placeElement, placedField, type Reveal } from './projectWindowProblems';
 import { ProblemRow } from '@/features/projectWindow/StudioProblems';
 import { SavedFigureResult } from './SavedLightProducts';
@@ -113,8 +116,12 @@ const tablePlace = '/table';
 const summaryTemplate = 'feedbax.VelocitySummary';
 
 export function useManagedAnalyze({
-  editor, key, keyPending = false, heldRun, projection, wholeStep, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
+  editor, key, keyPending = false, heldRun, projection, wholeStep, rows, axes, chosen, focusedView, reveal, savePositions, selection, sections, steps, failures, selectStep, mean,
 }: {
+  /** The selected runs of the step, by row, when they are not the whole step; an input is then bound for them. */
+  rows?: readonly string[];
+  /** The sweep values the selected runs are exactly the runs of. */
+  axes?: Readonly<Record<string, readonly string[]>>;
   /** The clock's Mean, which every figure draws while it is picked. */
   mean?: TrialMeanSelection;
   editor: ProjectEditController;
@@ -183,9 +190,12 @@ export function useManagedAnalyze({
   const catalogReady = !!catalog && catalog.document === document && authoring.data?.shape === catalogShape;
   /** A catalog still being read may yet allow the edit; the workspace waits for it, so a command made then is held. */
   const editApplies = bindApplies && !!analysis && !!document && (authoring.isFetching || catalogReady);
-  const canBind = bindApplies;
+  /** An input is bound for the whole step, or for the selected runs. */
+  const canBind = !!step && (wholeStep || !!rows?.length) && !outside;
   const canEdit = bindApplies && !!analysis && !!document && catalogReady;
   const [inspected, setInspected] = useState<{ scope: string; id: string }>();
+  /** The parameter Follow Run was asked for, by scope, element and name, until a setting is chosen or it is dropped. */
+  const [pendingFollow, setPendingFollow] = useState<string>();
   /** The request of the selected element shown in the inspector, when the element maps over labels. */
   const [chosenRequest, setChosenRequest] = useState<{ scope: string; element: string; member: string }>();
   const opened = dialog?.scope === scope ? dialog : undefined;
@@ -212,6 +222,13 @@ export function useManagedAnalyze({
   const selectedFigure = selected && figure ? figureDefinition(selected, figure.figure) : undefined;
   const definition = operation && definitions.get(operation.operation);
   const declarations = analysis?.inputs ?? {};
+  const bindings = step?.inputs ?? {};
+  const declaredRoles = Object.entries(declarations).map(([name, declared]) => ({ name, definition: declared.kind === 'definition' }));
+  /** The name of what role `role` is bound to, where it follows another role's run. */
+  function followedName(role: string) {
+    const follow = followedReference(bindings[role]);
+    return follow && studioFormat('followedFrom', { role: humanizeLabel(follow.of) });
+  }
   const figureRoles = (element: string) => catalog?.figure_roles?.[element] ?? {};
   const roles = figure || table ? Object.entries(selected ? figureRoles(selected) : {}).map(([name, label]) => ({ name, label, kind: 'dataset' as const }))
     : Object.entries(definition?.inputs ?? {}).map(([name, port]) => ({ name, label: port.label, kind: port.kind ?? 'dataset' }));
@@ -400,6 +417,20 @@ export function useManagedAnalyze({
   }
   function bind(role: string, binding: InputBinding) {
     if (!key) return;
+    if (!wholeStep && rows?.length) {
+      void perform(async (current) => {
+        if (liveScope.current !== scope) throw new ProjectEditConflictError();
+        const run = await heldRun(key);
+        if (!run) throw new ProjectEditConflictError();
+        const { files } = await prepareInputBinding(current.project_id, key.step, {
+          revision: current.revision, run, rows: [...rows], role, binding,
+          axes: Object.fromEntries(Object.entries(axes ?? {}).map(([axis, values]) => [axis, [...values]])),
+        }, editor.signal);
+        editor.editFiles(humanizeLabel(role), files, { reviewedRevision: current.revision });
+        await editor.flush();
+      }, canBind, [role, role]);
+      return;
+    }
     void perform(async (current) => {
       if (liveScope.current !== scope) throw new ProjectEditConflictError();
       const inputs = current.project.steps?.[key.step]?.inputs;
@@ -457,7 +488,7 @@ export function useManagedAnalyze({
     ];
   }
   const items: CanvasNode[] = [
-    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: inputName(name), glyph: <Database />, source: true })),
+    ...Object.keys(declarations).map((name) => ({ id: name, selectionId: name, name: followedName(name) ?? inputName(name), glyph: <Database />, source: true })),
     ...[...Object.keys(operations).map((name) => [name, <Sigma />] as const),
       ...Object.entries(views).map(([name, view]) => [name, isTable(view) ? <Table2 /> : <ChartLine />] as const)].map(([name, glyph]): CanvasNode => ({
       id: name, selectionId: name, name: shown(name), glyph, ports: elementPorts(name), problem: problemOf(name), status: planned.has(name) ? planned.get(name)!.status ?? null : undefined,
@@ -615,14 +646,92 @@ export function useManagedAnalyze({
       (current) => save(current, label, atFigure(['views', selected, 'table'], edits)), canEdit, [selected, tablePlace],
     ) : undefined} />;
   const viewElement = figure ?? table;
+  const stepView = key ? steps.find(({ id }) => id === key.step) : undefined;
+  /** The runs a field shows what each receives for: the selected ones, else the step's. */
+  const shownRuns = stepView?.runs.filter(({ id }) => !rows?.length || rows.includes(savedRunKey(id).row)) ?? [];
+  /** What each shown run reads at role `role`, where the runs read different things: it follows, or a sweep sets it. */
+  function resolvedRows(role: string) {
+    const varies = !!followedReference(bindings[role]) ||
+      [...stepView?.inputs ?? [], ...stepView?.followed ?? []].some(({ id }) => id.startsWith(role + ':'));
+    return varies && projection && shownRuns.length > 0 ? <FollowedRows project={saved.project_id} revision={projection.revision}
+      runs={shownRuns} label={humanizeLabel(role)} text={(read) => memberText(read.roles?.[role], steps)} /> : undefined;
+  }
+  /** The Train method settings schemas, by key, which list the settings a followed role's runs have. */
+  const methodSchemas = new Map((authoringCatalog?.registries.training_methods.entries ?? []).flatMap((entry) =>
+    'settings_schema' in entry ? [[entry.key, entry.settings_schema as JsonValue] as const] : []));
+  /** The settings of the runs of each role a parameter can read from: the step's Model roles and its definition roles. */
+  const followable = roleSettings({
+    roles: Object.entries(declarations).filter(([, declared]) => declared.kind === 'definition' || declared.kind === 'model').map(([name]) => name),
+    bindings, project: draft, composed: saved.composed, methods: methodSchemas,
+  });
+  const followAt = (name: string) => JSON.stringify([scope, selected, name]);
+  /** Follow Run on parameter `name` of the selected operation: the field then offers the settings to read. */
+  function followCommand(name: string) {
+    return bindStudioCommand('followRun', () => setPendingFollow(followAt(name)), {
+      enabled: canEdit && followable.length > 0, subject: humanizeLabel(name), instance: name,
+    });
+  }
+  /** Follow Run on each parameter of the selected operation, for the palette. */
+  const followCommands = operation && definition ? definition.param_schema.map(({ name }) => followCommand(name)) : [];
+  /** Parameter `name` of the selected operation, read from another role's run or offered to be. */
+  function followedParameter(name: string, field: FieldModel): FieldModel {
+    if (!selected || !operation) return field;
+    const follow = followedValue(operation.params?.[name]);
+    const pending = !follow && pendingFollow === followAt(name);
+    if (!follow && !followable.length) return field;
+    const choiceId = (role: string, path: string) => JSON.stringify([role, path]);
+    const groups = followable.map(({ role, settings }) => ({
+      label: studioFormat('followedFrom', { role: humanizeLabel(role) }),
+      choices: settings.map(({ path, label }) => ({ id: choiceId(role, path), label })),
+    }));
+    const setting = follow && followable.find(({ role }) => role === follow.of)?.settings.find(({ path }) => path === follow.value);
+    const site = `operations.${selected}.params.${name}`;
+    const element = selected;
+    const offer = { kind: 'follow' as const, enabled: followable.length > 0 };
+    const own = field.kinds.length ? field.kinds : [{ kind: 'value' as const, enabled: true }];
+    /** A field with a kind menu lists From Run in it; a followed one has the menu to return to its own value. */
+    const kinds = follow || pending || field.kinds.length > 1 ? [...own, offer] : field.kinds;
+    return {
+      ...field,
+      ...follow && { kind: 'follow' as const, text: null, value: undefined },
+      kinds,
+      commands: () => [followCommand(name)],
+      follow: {
+        groups,
+        pending,
+        start: () => setPendingFollow(followAt(name)),
+        chosen: follow && {
+          id: choiceId(follow.of, follow.value),
+          label: studioFormat('followedSetting', { role: humanizeLabel(follow.of), setting: setting?.label ?? follow.value }),
+        },
+        rows: follow && projection && shownRuns.length > 0 ? <FollowedRows project={saved.project_id} revision={projection.revision}
+          runs={shownRuns} label={field.label} text={(read) => valueText(read.values?.[site])} /> : undefined,
+        choose: canEdit ? (id) => {
+          const [of, value] = JSON.parse(id) as [string, string];
+          setPendingFollow(undefined);
+          writeParameter([name], { of, value });
+        } : undefined,
+        release: () => {
+          setPendingFollow(undefined);
+          if (follow && canEdit) void perform((current) => save(current, field.label, { kind: 'edit', edits: [
+            { op: 'remove', path: authoredPointer(['operations', element, 'params', name]) },
+          ] }));
+        },
+      },
+    };
+  }
   const inspector = selected && (operation || viewElement || selectedInput) && <Inspector name={operation || viewElement ? shown(selected) : inputName(selected)}
     type={operation ? <span {...helpAttributes(declarationHelpId(operation.operation))}>{definition?.label ?? operation.operation}</span>
       : figure ? <StudioName id="figures" /> : table ? <StudioName id="table" />
-      : humanizeLabel(selectedInput!.kind ?? 'dataset')}
+      : selectedInput!.kind === 'definition' ? <StudioName id="definitionRole" /> : humanizeLabel(selectedInput!.kind ?? 'dataset')}
     attachments={layers || tableEditor}>
     {selected && selectedInput && key && inputRole && <InputEditor label={humanizeLabel(selected)} role={inputRole}
       binding={step?.inputs?.[selected]} self={key.step} project={saved.project} documents={shownDocuments(draft)} steps={steps} picking={selection}
       refusal={roleRefusal(selected, selected)} outputs={cardOutputs()} onReveal={selectStep}
+      follows={inputFollows({
+        input: selected, definition: selectedInput.kind === 'definition', roles: declaredRoles, bindings, project: draft, plan: steps,
+      })}
+      followed={followedName(selected)} resolved={resolvedRows(selected)}
       selection={(index, reference) => {
         const binding = step?.inputs?.[selected];
         const listed = Array.isArray(binding);
@@ -644,7 +753,7 @@ export function useManagedAnalyze({
         };
       }}
       onChange={canBind ? (gesture) => {
-        if (gesture.kind === 'select') bind(selected, gesture.binding);
+        if (gesture.kind === 'select' || gesture.kind === 'follow') bind(selected, gesture.binding);
         else if (gesture.kind === 'document') bind(selected, documentBinding(gesture.role, gesture.document));
       } : undefined} />}
     {selected && document && (operation ?? viewElement) && <AnalyzeElementInputs document={document} element={selected} roles={roles}
@@ -675,13 +784,14 @@ export function useManagedAnalyze({
           const within = Object.keys(kinds).some((setting) => setting.startsWith(schema.name + '.'));
           const root = definition.parameter_json_schema;
           const declared = isRecord(root.properties) ? root.properties[schema.name] ?? null : null;
-          return kind || within ? settingChoiceField({
+          if (followedValue(value)) return followedParameter(schema.name, fromParamSchema(schema, undefined, change, { declaration: definition.key }));
+          return followedParameter(schema.name, kind || within ? settingChoiceField({
             // A draft is held by field id, so it stays with this element.
             id: JSON.stringify([scope, selected, schema.name]), label: humanizeLabel(schema.name), kind, several: schema.type === 'array', value, change,
             choices: settingChoices(schema.name), nested: (part) => settingChoices([schema.name, ...part].join('.')),
             schema: { property: declared, root },
             reason: (part) => fieldProblem(authoredPointer(['params', schema.name, ...part])),
-          }) : fromParamSchema(schema, value, change, { declaration: definition.key });
+          }) : fromParamSchema(schema, value, change, { declaration: definition.key }));
         }}
         changed={(path) => changedAt(['operations', selected, 'params', ...path])}
         reason={(path) => fieldProblem(authoredPointer(['params', ...path]))}
@@ -775,7 +885,7 @@ export function useManagedAnalyze({
     </>, drawer, inspector: libraryInspector || (viewElement ? inspector : undefined) },
     results: operationResults.length > 0 ? { body: <OperationProducts operations={operationResults} />, drawer,
       inspector: libraryInspector || (operation ? inspector : undefined) } : undefined,
-    commands: document && focusedView === 'analysis' ? [addCommand, removeCommand, ...selectedCommands, ...viewport]
+    commands: document && focusedView === 'analysis' ? [addCommand, removeCommand, ...selectedCommands, ...followCommands, ...viewport]
       : document && focusedView === 'figures' ? [addCommand, addTableCommand, removeCommand, ...selectedCommands] : [],
     overlay: opened && <Dialog ariaLabel={studioName('addOperation')}
       manageFocus panelClassName="grid w-[min(26rem,90vw)] gap-3" onClose={() => setDialog(undefined)}>
