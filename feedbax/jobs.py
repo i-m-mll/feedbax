@@ -1606,6 +1606,19 @@ class JobService(PlanJobReader):
                             job, launch=replace(job.launch, payload=payload),
                             edges=tuple(edge for edge in job.edges if edge is not held_edge),
                         )
+                if job.request.startswith("train:") and (start_edge := next((
+                    edge for edge in job.edges
+                    if edge.authenticated_completion and edge.job_id in reused and edge.job_id not in checkpoint_roots
+                ), None)) is not None:
+                    from feedbax.persistence.train_start import store_train_start
+
+                    checkpoint = BoundStudioTrainingJobInput.model_validate(job.launch.payload).canonical_request.checkpoint
+                    start = store_train_start(view.store, checkpoint) if checkpoint is not None else None
+                    if start is not None:
+                        job = replace(
+                            _with_train_binding(job, start=start),
+                            edges=tuple(edge for edge in job.edges if edge is not start_edge),
+                        )
                 foreign = any(
                     not edge.authenticated_completion and edge.job_id in reused
                     and reused[edge.job_id].receipt.attempt not in attempts
@@ -1641,6 +1654,11 @@ class JobService(PlanJobReader):
                         else:
                             anchor = edge.job_id
                             receipt = terminal_receipts.get(anchor)
+                if any(edge.authenticated_completion and edge.job_id in reused for edge in job.edges):
+                    chosen.append(_rejected(
+                        item.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
+                    ))
+                    continue
                 unconfirmed = (
                     unconfirmed_trains is not None and item.run_key in unconfirmed_trains
                     and job.request.startswith("train:")
@@ -1672,11 +1690,13 @@ class JobService(PlanJobReader):
                     reused[job.id] = reusable
                     retained = reusable.receipt.attempt
                     if job.request.startswith("train:") and retained in attempts:
-                        # The Host authenticates checkpoint selections through the original Train attempt.
-                        root = attempts[retained]
-                        while root["continues"] is not None:
-                            root = attempts[root["continues"]]
-                        checkpoint_roots[job.id] = root["id"]
+                        # The Host authenticates checkpoint selections through the original Train attempt, and only
+                        # of a chain it ran itself; a collected chain is read through the reused Store receipt.
+                        chain = [attempts[retained]]
+                        while chain[-1]["continues"] is not None:
+                            chain.append(attempts[chain[-1]["continues"]])
+                        if not any(is_collected_train(attempt) for attempt in chain):
+                            checkpoint_roots[job.id] = chain[-1]["id"]
                     chosen.append(AdmissionItem(
                         run_key=item.run_key, disposition="reused", checked_through=snapshot["cursor"],
                         terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
