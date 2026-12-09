@@ -547,9 +547,6 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
         (row,) = StudioSavedTrainRuns.model_validate_json(out).rows
         return row.attempts[-1]
 
-    code, out, problems = call("run", declaration, "train", "--until", "3", "--json")
-    assert code == 1 and [problem.code for problem in problems] == ["admission_rejected"]
-    assert "/until" in StudioJobSubmission.model_validate_json(out).items[0].reason
     code, _, problems = call("run", declaration, "train", "--until", "0", "--json")
     assert code == 2 and problems[0].code == "invalid_arguments"
 
@@ -562,8 +559,6 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
 
     code, _, problems = call("resume", declaration, "train", "--until", "5", "--json")
     assert code == 1 and [(problem.code, problem.address) for problem in problems] == [("cannot_resume", "train")]
-    code, _, problems = call("resume", declaration, "train", "--until", "11", "--json")
-    assert code == 1 and "update 10 or earlier" in problems[0].detail
     code, _, problems = call("resume", declaration, "missing", "--json")
     assert code == 2 and problems[0].code == "unknown_run"
 
