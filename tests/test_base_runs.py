@@ -290,3 +290,22 @@ def test_a_step_that_takes_the_optional_runs_can_leave_them_by_rule_and_one_that
     plan = compile_project(Project.model_validate(untaken))
     (problem,) = [problem for problem in plan.diagnostics if problem.step == "child"]
     assert problem.path == "base.where.rule" and problem.detail.endswith("copy is not swept in this step")
+
+
+def test_a_copied_run_of_a_step_that_takes_its_bases_optional_runs_leaves_them_there():
+    """Caught: Duplicate Run on a based step names its new axis after one the step takes from its base, which redefines
+    that axis and drops the base's copies."""
+    from feedbax.planner.project_plan import RunKey
+    from feedbax.web.services.set_authoring import copied_runs
+    from feedbax.web.services.trial_scope import preview_stored
+
+    data = _with_optional(_project(child=_train({"step": "fit", "optional": True}, sweep={"axes": _RATES})),
+                          run=_optional("again"))
+    project = Project.model_validate(data)
+    plan = compile_project(project)
+    before = _runs(plan, "child")
+    stored, value, copies = copied_runs(project, plan, RunKey("default", "child", "arm=a--lr=fast"))
+    edited = compile_project(preview_stored(project, stored))
+    assert not edited.diagnostics
+    after = _runs(edited, "child")
+    assert value.axis != "run" and before.items() <= after.items() and copies["arm=a--lr=fast"] in after

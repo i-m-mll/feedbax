@@ -39,7 +39,7 @@ from feedbax.contracts.trial_record import TrialSetEntry
 from feedbax.execution.trial_record import SetChoice
 from feedbax.project_members import generated_name, new_document_name
 from feedbax.web.services.authored_scope import choose_authored_store, choose_prepared_edit, selected_edit_runs
-from feedbax.web.services.axis_values import axis_values
+from feedbax.web.services.axis_values import axis_values, gather_axes
 from feedbax.web.services.project_folder import ProjectFolderInvalid
 from feedbax.web.services.store_choice import EditStore
 from feedbax.web.services.set_entries import add_named_entry, entry_edit, rename_variable
@@ -421,7 +421,9 @@ def copied_runs(
             if isinstance(axis, SetAxis) and patches:
                 raise ProjectFolderInvalid("A run of a Set entry takes its changes in the Set.")
             return _optional_value_added(project, address, raw, name, axis, selected, changes)
-    name = generated_name("run", axes_raw.__contains__)
+    # The step's runs may also vary along axes it takes from its base; a new axis of the same name would redefine one.
+    taken = {axis.id for axis in gather_axes(rows)[0]} | set(axes_raw)
+    name = generated_name("run", taken.__contains__)
     value = generated_name(name, name.__eq__)
     axis: dict[str, Any] = {"values": {value: {"label": numbered_run_name(2)} | changes}, "optional": True}
     if isinstance(scope, SweepValuesRuns):
