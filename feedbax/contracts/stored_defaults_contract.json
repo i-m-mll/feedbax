@@ -1492,7 +1492,7 @@
     "inputs": {},
     "requires": [],
     "note": null,
-    "group": null
+    "group": []
   },
   "feedbax.contracts.project.StepBase": {
     "row": null,
@@ -1847,7 +1847,8 @@
   },
   "feedbax.contracts.studio_project.GroupPresentation": {
     "collapsed": null,
-    "hidden": null
+    "hidden": null,
+    "groups": []
   },
   "feedbax.contracts.studio_project.PresentationCamera": {},
   "feedbax.contracts.studio_project.PresentationDocument": {

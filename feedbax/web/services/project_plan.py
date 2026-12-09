@@ -930,7 +930,7 @@ def plan_map(
         steps=[
             StudioPlanStep(
                 variant=variant, step_id=step_id, label=step.label,
-                kind=step.kind, group=step.group,
+                kind=step.kind, group=list(step.group),
                 inputs=list(inputs(variant, step_id)),
                 followed=list(followed(variant, step_id)),
                 document_ids=document_ids.get((variant, step_id), {}),

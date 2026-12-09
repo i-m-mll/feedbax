@@ -170,7 +170,10 @@ _PRESENTATION = {
         "camera": {"x": 0, "y": 0, "zoom": 0.5},
     }},
     "steps": {"train": {"sweep_order": ["length"], "model_positions": {"model": {"component.point": {"x": 2, "y": 0}}}}},
-    "groups": [{"name": "Imported ensembles", "collapsed": True}, {"name": "Trial", "hidden": True}],
+    "groups": [
+        {"name": "Imported ensembles", "collapsed": True},
+        {"name": "Hold pilot", "groups": [{"name": "Test bank", "groups": [{"name": "Responses", "hidden": True}]}]},
+    ],
 }
 
 type _Observe = Callable[[Project], object]
@@ -413,7 +416,8 @@ def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
 def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     assert kind in _STEP_FIXTURES, f"Register an inline step harness fixture for {kind}."
     step = Step.model_validate({
-        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]}, "group": "Imported ensembles",
+        "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
+        "group": ["Hold pilot", "Test bank", "Responses"],
     })
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
