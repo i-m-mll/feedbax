@@ -211,12 +211,16 @@ def _campaign_request(plan, step):
     return decode_request(plan.requests[run.request_id], plan.documents.__getitem__).spec
 
 
-@pytest.mark.parametrize("continued", [False, True], ids=["direct", "through-train-checkpoint"])
+@pytest.mark.parametrize("continued", [None, "inherits", "removes"], ids=[
+    "direct", "through-train-checkpoint", "through-checkpoint-without-the-set",
+])
 def test_evaluate_applies_its_own_trial_set_over_a_placing_train(continued):
     documents, steps = _campaign_with_listed_bank()
     if continued:
         file = successor_file()
         steps[file["id"]] = file["step"]
+        if continued == "removes":
+            file["step"]["set_fields"] = {"kicks": None}
         steps["kick-check"]["inputs"]["subject"]["step"] = file["id"]
 
     plan = _compile_campaign(documents, steps)
@@ -231,9 +235,10 @@ def test_evaluate_applies_its_own_trial_set_over_a_placing_train(continued):
     assert trained.model != product.model
     if continued:
         successor = _campaign_request(plan, "successor").trial_documents
-        assert successor.model == product.model
-        assert successor.task == product.task
-        assert successor.unplaced is None
+        expected = trained if continued == "inherits" else product
+        assert successor.model == expected.model
+        assert successor.task == expected.task
+        assert (successor.unplaced is None) == (continued == "removes")
 
     evaluated = _campaign_request(plan, "kick-check")
     assert evaluated.params["trial_set"] == {"kind": "every_condition"}

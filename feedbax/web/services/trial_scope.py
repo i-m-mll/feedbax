@@ -127,7 +127,18 @@ def set_fields_file(project: Project, step: str, fields: Mapping[str, TrialSetFi
         axis: None if field is None else field.model_dump(mode="json", exclude_unset=True)
         for axis, field in set_field_changes(project.steps, step, fields).items()
     }
-    return file_value(address, raw, ("set_fields",), changes)
+    if "set_fields" not in raw:
+        return file_value(address, raw, ("set_fields",), changes)
+    patches = []
+    for path, difference in diff(raw["set_fields"], changes).items():
+        at = pointer(("set_fields", *json_pointer_parts(path)))
+        if isinstance(difference, RemoveDocumentValue):
+            patches.append(RemoveProjectValue(op="remove", path=at))
+        else:
+            assert isinstance(difference, SetDocumentValue)
+            stored = _member(raw["set_fields"], json_pointer_parts(path)) is not _ABSENT
+            patches.append(SetProjectValue(op="replace" if stored else "add", path=at, value=difference.value))
+    return StudioProjectFilePatch(address=address, patches=patches)
 
 
 def source_value_file(project: Project, origin: ValueSource, before, after) -> StudioProjectFilePatch | None:
