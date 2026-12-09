@@ -1,5 +1,6 @@
 """Evaluate and Analyze on This Mac read a Train checkpoint that only the project's Store holds."""
 
+import json
 import os
 import secrets
 import signal
@@ -564,3 +565,94 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
         assert evaluated.disposition == "admitted", evaluated.reason
         assert settled(host, evaluated.job_id)["state"] == "succeeded"
         assert evaluate("again").disposition == "reused"
+
+
+@pytest.mark.real_process(
+    "A Train that succeeded on another Host is collected here, and a Run that reuses it reads its saved updates."
+)
+def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_path):
+    from feedbax.application.composition import load_application
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.contracts.project_io import ProjectConfiguration
+    from feedbax.host.light_jobs import dataset_member
+    from feedbax.persistence.dataset import open_stored_dataset
+    from tests.support.managed_train_fixture import managed_evaluation_step
+
+    registries = load_application().bundle
+    venue = HostClient(tmp_path / "venue-host", interpreter=Path(sys.executable))
+    probe.raw["steps"]["train"]["base"]["inline"]["training_config"]["n_batches"] = 6
+    probe.document("read-model", "read_weight")
+    probe.analyze("held", "read-model", {"at": 2})
+    probe.analyze("series", "read-model", [{"at": 2}, {"at": 4}])
+    evaluate = managed_evaluation_step("train")
+    evaluate["inputs"]["subject"]["checkpoint"] = {"at": 2}
+    probe.raw["steps"]["evaluate"] = evaluate
+    reviewed = probe.save()
+    keys = {row.key.step: row.key for row in reviewed.plan.rows}
+
+    def settled(client, job):
+        def read():
+            (found,) = client.jobs(job_id=job, include_launch=True)
+            return found if found["outcome"] is not None else None
+
+        return wait_until(read)
+
+    def close_venue():
+        if venue.address.exists():
+            os.kill(venue.ping()["pid"], signal.SIGTERM)
+            wait_until(lambda: not venue.address.exists())
+        venue.prohibit_start()
+
+    with ExitStack() as cleanup:
+        venue.policy(compute=1)
+        cleanup.callback(close_venue)
+        (train,) = JobService(venue, registries).admit_plan(
+            probe.folders, reviewed, run_keys=(keys["train"],), token=token("venue-train"),
+        ).items
+        trained = settled(venue, train.job_id)
+        assert trained["state"] == "succeeded", trained["outcome"]
+        close_venue()
+
+        probe.analyze("unsaved", "read-model", {"at": 5})  # added after the Train ran, so the Train did not save it
+        for name, data in dump_text_project(
+            Project.model_validate(probe.raw),
+            ProjectConfiguration(project="probe", store=str(tmp_path / "collected-results")),
+        ).items():
+            (probe.folders.root / "probe" / name).write_bytes(data)
+        local = probe.folders.read_plan("probe", revision=None)
+        keys = {row.key.step: row.key for row in local.plan.rows}
+        take_custody(ImmutableArtifactBlobProvider(reviewed.store_path), trained, project=local.project_id, store=local.store_path)
+        probe.jobs.mirror_session_attempt(
+            trained, project=local.project_id, store=local.store_path, project_root=local.project_root,
+        )
+
+        def run(name, *steps):
+            items = probe.jobs.admit_plan(
+                probe.folders, local, run_keys=tuple(keys[step] for step in steps), token=token(name),
+                reuse_completed=True,
+            ).items
+            return {json.loads(item.run_key.split("/")[0])[1]: item for item in items}
+
+        consumers = ("held", "series", "evaluate")
+        first = run("first", "train", *consumers, "unsaved")
+        assert first["train"].disposition == "reused", first["train"].reason
+        rows = {}
+        for step in consumers:
+            assert first[step].disposition == "admitted", (step, first[step].reason)
+            rows[step] = settled(probe.host, first[step].job_id)
+            assert rows[step]["state"] == "succeeded", (step, rows[step]["outcome"])
+        assert first["unsaved"].disposition == "rejected"
+        assert run("outside", "unsaved")["unsaved"].reason == first["unsaved"].reason
+
+        store = ImmutableArtifactBlobProvider(local.store_path)
+        receipt = SuccessView(store).read_success(ContentObjectRef.model_validate(rows["series"]["outcome"]["store_success"])).receipt
+        (product,) = receipt.products["weight"]
+        with open_stored_dataset(store, dataset_member(product)) as data:
+            assert data.data("update").tolist() == [2, 4]
+            assert np.ravel(data.data("weight")).tolist() == pytest.approx([3.0, 5.0])  # one, plus one per update
+        (bound,) = receipt.inputs["model"]
+        assert bound.checkpoint_series is not None
+        assert [source.pointer.run_id for source in bound.checkpoint_series.checkpoints] == [train.job_id] * 2
+
+        again = run("again", "train", *consumers)
+        assert {step: again[step].disposition for step in consumers} == dict.fromkeys(consumers, "reused")
