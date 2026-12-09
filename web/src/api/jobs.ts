@@ -309,8 +309,11 @@ export async function stopStudioJobs(jobIds: string[], mode: 'checkpoint' | 'for
   }
 }
 
-export function resumeStudioJob(jobId: string, token: string) {
-  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, { contract: 'StudioJobResumeRequest', body: { token } });
+/** Resume a stopped Train attempt, to update `until` when given, else to its end. */
+export function resumeStudioJob(jobId: string, token: string, until?: number) {
+  return readContract(`/api/jobs/${encodeURIComponent(jobId)}/resume`, 'StudioActivityJob', undefined, {
+    contract: 'StudioJobResumeRequest', body: { token, ...until !== undefined && { until } },
+  });
 }
 
 export function acknowledgeStudioJob(jobId: string) {

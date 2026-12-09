@@ -75,6 +75,13 @@ def ordinary_files(batches: str, *rates: str, scenario: str = "simple-reaches"):
     return files
 
 
+def guarded_files(batches: str, holds: str, start: str):
+    """The ordinary Train of ``batches`` updates, under one guard that holds from update ``start``."""
+    *documents, train = ordinary_files(batches)
+    train["step"]["guards"] = [{"holds": holds, "from": int(start)}]
+    return [*documents, train]
+
+
 HOLD_CAMPAIGN_MODEL = "campaign-point-mass"
 HOLD_CAMPAIGN_TASK = "campaign-task"
 HOLD_CAMPAIGN_OBJECTIVE = "campaign-objective"
@@ -430,6 +437,7 @@ ACTIONS = {
     "run-saved-cli": NonSeed(run_saved_cli, "executes the CLI to submit a saved Train"),
     "seed-variants": HomeSeed(seed_variants),
     "history-files": FileSeed(history_files),
+    "guarded-files": FileSeed(guarded_files, cases=(("15", "train_loss < 0", "15"),)),
     "observe": NonSeed(lambda home, *args: observe(Path(home), *args), "reads saved Train attempts"),
     "observe-history": NonSeed(lambda home, *args: observe_history(Path(home), *args), "reads Train attempt history"),
     "observe-swept": NonSeed(lambda home, project, *args: observe_swept(Path(home), project, args),

@@ -1,4 +1,4 @@
-import { studioFormat, studioName, studioOpeningStage, studioOpeningStep, type StudioResultState } from '@/components/activity/studioVocabulary';
+import { studioFormat, studioGuardReason, studioName, studioOpeningStage, studioOpeningStep, type StudioResultState } from '@/components/activity/studioVocabulary';
 import { statusCounted } from '@/components/ui/StatusMark';
 import {
   runResultState, type PlanEvaluationRecord, type PlanResultView, type PlanRunView, type PlanStepView, type PlanSweepValueView, type PlanSweepView, type PlanView,
@@ -419,6 +419,7 @@ export function projectWindowPlan(
     const producer = sourceStep && bound ? sourceRows.get(savedRunId({ ...bound, step: sourceStep })) : undefined;
     const change = training?.change ?? row.light?.changed ?? undefined;
     const acquiringFailed = row.status === 'failed' && row.opening_step === 'acquiring' && row.reason;
+    const guard = row.status === 'failed' ? training?.attempts?.at(-1)?.guard : undefined;
     const [summary, ...openingErrors] = acquiringFailed ? acquiringFailed.split('\n') : [];
     const openingReason = row.status === 'starting' && row.opening_step
       ? studioFormat('runOpeningMachine', { stage: studioOpeningStage(row.opening_step) })
@@ -428,6 +429,7 @@ export function projectWindowPlan(
         : undefined;
     const reason = openingReason ? openingReason
       : row.opening_step ? [studioOpeningStep(row.opening_step), row.reason].filter(Boolean).join(' · ')
+      : guard ? studioGuardReason(guard)
       : row.reason ?? undefined;
     const evaluation = evaluations.get(id);
     const results = resultsOf(id);

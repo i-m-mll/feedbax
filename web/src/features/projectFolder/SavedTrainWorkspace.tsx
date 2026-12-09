@@ -35,6 +35,7 @@ import { editedElement, useChoiceMenu } from '@/components/ui/ChoiceMenu';
 import { Dialog } from '@/components/ui/Dialog';
 import { PackageProblem } from '@/components/ui/FieldProblem';
 import { Select } from '@/components/ui/Select';
+import { NumberField } from '@/components/ui/NumberField';
 import { TextField } from '@/components/ui/TextField';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
 import type { PipelineCardPresentation } from '@/components/pipeline/pipelineMapLayout';
@@ -123,6 +124,7 @@ import {
   type TrialChangeScope,
 } from './StudioTrialAuthoring';
 import { TrialTaskDocument, trialTaskInspector, unfedTasks } from './task/trialTask';
+import { trainGuards } from './TrainGuards';
 import { documentFamily, fittedModel, useProjectDocuments, type DocumentRole } from './useProjectDocuments';
 import { LoadedModelFacts } from './LoadedModelFacts';
 import { useManagedAnalyze } from './useManagedAnalyze';
@@ -295,8 +297,10 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
   /** The upstream Trains a Run waits for the user to confirm, by run ID. */
-  const [trainConfirmation, setTrainConfirmation] = useState<readonly string[]>();
+  const [trainConfirmation, setTrainConfirmation] = useState<{ trains: readonly string[]; until?: number }>();
   const [rename, setRename] = useState<{ name: string; revision: string }>();
+  /** The update a Run Until or Resume Until being asked for stops at, while its dialog is open. */
+  const [until, setUntil] = useState<{ command: 'runUntil' | 'resumeUntil'; update: number | null }>();
   const projectNameProblemId = useId();
   const projectNameProblem = refusal?.kind === 'projectName' && rename?.revision === saved.revision && !outside
     ? refusal.reason : undefined;
@@ -378,6 +382,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const runMenu: RunMenu = (runs) => {
     const owner = runs[0] && plan.steps.find(({ id }) => id === (JSON.parse(runs[0].id) as string[])[1]);
     return [
+      ...owner?.kind === 'train' && runUntilCommand ? [runUntilCommand] : [],
+      ...owner?.kind === 'train' && resumeUntilCommand ? [resumeUntilCommand] : [],
       ...owner ? [sets.duplicateRun(owner, runs)] : [],
       ...owner?.kind === 'train' && runs.length === 1 ? [exportModel(runs[0])] : [],
     ];
@@ -694,6 +700,16 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
    * connecting leaves the workspace unsettled, and a gesture made then is held until it settles.
    */
   const applies = Boolean((shown || plans.waiting) && !outside && reachable && !plans.error);
+  const guarded = authored?.kind === 'train' ? authored.guards ?? [] : [];
+  const guards = trainGuards({
+    stepId: step?.id ?? '', guards: guarded,
+    problems: (shown?.window_map?.problems ?? []).filter((problem) => problem.step === step?.id &&
+      (problem.variant === null || problem.variant === variant)),
+    edit: step && authored?.kind === 'train' && applies && wholeStep ? (name, next) => {
+      void editor.edit({ kind: 'step', id: step.id }, name,
+        next.length ? [{ op: guarded.length ? 'replace' : 'add', path: '/guards', value: [...next] }] : [{ op: 'remove', path: '/guards' }]);
+    } : undefined,
+  });
   /** The stopped attempt of a focused single run whose checkpoints an Evaluate can use, in the plan it was read from. */
   const stoppedAttempt = ({ row, attempt }: ReturnType<typeof focusedResult>, source: ShownPlan | undefined) =>
     !saved.project.sweep && windowState.mode !== 'map' &&
@@ -1114,11 +1130,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     actions.refresh();
   }
 
-  /** Run on its targets; `confirmed` are the upstream Trains the user agreed to start. */
-  function run(confirmed?: readonly string[]) {
+  /**
+   * Run on its targets; `confirmed` are the upstream Trains the user agreed to start. With `until`, each Train stops at
+   * that update with a checkpoint.
+   */
+  function run(confirmed?: readonly string[], until?: number) {
     if (!ready || !shown || !runChecked || !readiness || readiness.block || machineQuote || !machineReady) return;
     if (!confirmed && readiness.confirm.length) {
-      setTrainConfirmation(readiness.confirm.map(({ run }) => run.id));
+      setTrainConfirmation({ trains: readiness.confirm.map(({ run }) => run.id), until });
       return;
     }
     setTrainConfirmation(undefined);
@@ -1131,23 +1150,41 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       if (await editor.flush() !== revision) throw new Error('The project changed before the run was submitted.');
       const project = editor.getSnapshot().saved.project_id;
       if (remoteMachine) {
-        setMachineQuote(await quoteSavedRun(project, { revision, run_keys: keys, target: remoteMachine }));
+        setMachineQuote(await quoteSavedRun(project, { revision, run_keys: keys, target: remoteMachine, until }));
         return;
       }
-      const intent = JSON.stringify([revision, keys, startTrains]);
+      const intent = JSON.stringify([revision, keys, startTrains, until]);
       const token = submission.current?.intent === intent ? submission.current.token : crypto.randomUUID();
       submission.current = { intent, token };
       const result = await runSavedTrain(project, {
         revision, run_keys: keys, token, ...(startTrains.length ? { start_trains: startTrains } : {}),
+        ...until !== undefined && { until },
       });
       submission.current = undefined;
       if (!result.refused) applySubmission(result.answer);
       else {
         // The plan changed between the read and the click: the Service names the Trains to confirm now.
         await refetchPlan();
-        setTrainConfirmation(result.refusal.run_keys.map(savedRunId));
+        setTrainConfirmation({ trains: result.refusal.run_keys.map(savedRunId), until });
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
+  }
+
+  /** Resume the selected stopped Train run, to update `until` when given. */
+  function resume(until?: number) {
+    if (!resumable || !exactRow) return;
+    const job = resumable;
+    const key = exactRow.key;
+    void perform(async () => {
+      if (!remoteMachine) {
+        await actions.resume(job.job_id, until);
+        return;
+      }
+      if (!shown || await editor.flush() !== shown.revision) throw new Error('The project changed before the run was submitted.');
+      setMachineQuote(await quoteSavedRun(editor.getSnapshot().saved.project_id, {
+        revision: shown.revision, run_keys: [key], target: remoteMachine, continues: job.job_id, until,
+      }));
+    }, refuseRuns([job.run_key]));
   }
 
   function approveMachine() {
@@ -2146,22 +2183,17 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     if (!eligible.length && id === 'forceStop') continue;
     runCommands.push(bindStudioCommand(id, () => stop(eligible, mode), { enabled: eligible.length > 0 }));
   }
+  const canResume = step?.kind === 'train' && !!resumable && !!exactRow && jobAllowsCommand(resumable, 'resume');
+  const resumeEnabled = !machineQuote && (!remoteMachine || machineReady);
+  const runUntilCommand = step?.kind === 'train' ? bindStudioCommand('runUntil', () => setUntil({ command: 'runUntil', update: null }), {
+    enabled: runCommand.enabled, reason: runCommand.reason,
+  }) : undefined;
+  const resumeUntilCommand = canResume
+    ? bindStudioCommand('resumeUntil', () => setUntil({ command: 'resumeUntil', update: null }), { enabled: resumeEnabled })
+    : undefined;
   if (step?.kind === 'train') {
-    if (resumable && exactRow && jobAllowsCommand(resumable, 'resume')) {
-      const key = exactRow.key;
-      runCommands.push(bindStudioCommand('resume', () => {
-        void perform(async () => {
-          if (!remoteMachine) {
-            await actions.resume(resumable.job_id);
-            return;
-          }
-          if (!shown || await editor.flush() !== shown.revision) throw new Error('The project changed before the run was submitted.');
-          setMachineQuote(await quoteSavedRun(editor.getSnapshot().saved.project_id, {
-            revision: shown.revision, run_keys: [key], target: remoteMachine, continues: resumable.job_id,
-          }));
-        }, refuseRuns([resumable.run_key]));
-      }, { enabled: !machineQuote && (!remoteMachine || machineReady) }));
-    }
+    if (runUntilCommand) runCommands.splice(1, 0, runUntilCommand);
+    if (canResume) runCommands.push(bindStudioCommand('resume', () => resume(), { enabled: resumeEnabled }), resumeUntilCommand!);
     runCommands.push(bindStudioCommand('openRun', () => { if (exactRow) showRun(exactRow.key); }, { enabled: !!exactJob }));
   }
   /** A slot's pin: unpin when pinned; else, on a view a pin keeps, pin to the selected step and its run. */
@@ -2288,7 +2320,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           {analyze.overlay}
           {report.overlay}
           {trainConfirmation && <StudioTrainConfirmation busy={busy}
-            trains={trainConfirmation.flatMap((id) => {
+            trains={trainConfirmation.trains.flatMap((id) => {
               const owner = plan.steps.find((item) => item.runs.some((candidate) => candidate.id === id));
               const found = owner?.runs.find((candidate) => candidate.id === id);
               if (!owner || !found) return [];
@@ -2298,7 +2330,27 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
-            onStart={() => run(trainConfirmation)} onCancel={() => setTrainConfirmation(undefined)} />}
+            onStart={() => run(trainConfirmation.trains, trainConfirmation.until)} onCancel={() => setTrainConfirmation(undefined)} />}
+          {until && <Dialog ariaLabel={studioName(until.command)} manageFocus
+            onClose={() => { if (!busy) setUntil(undefined); }} panelClassName="w-[min(18rem,90vw)]">
+            <form className="grid gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              if (until.update === null) return;
+              const update = until.update;
+              setUntil(undefined);
+              if (until.command === 'runUntil') run(undefined, update);
+              else resume(update);
+            }}>
+              <label className="grid gap-1">
+                <StudioName id="update" />
+                <NumberField data-dialog-autofocus value={until.update} min={1} step={1}
+                  onValueChange={(update) => setUntil({ ...until, update })} />
+              </label>
+              <Button type="submit" className="justify-self-end" disabled={until.update === null}>
+                <StudioName id={until.command} />
+              </Button>
+            </form>
+          </Dialog>}
           {machineQuote && <StudioMachineApproval quote={machineQuote} busy={busy}
             error={refusal?.kind === 'quote' ? refusal.reason : undefined}
             onApprove={approveMachine} onCancel={() => {
@@ -2551,6 +2603,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
+                    {authored?.kind === 'train' && guards.section}
                     {catalogUnread && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
                       mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>
