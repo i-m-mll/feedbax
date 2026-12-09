@@ -15,11 +15,11 @@ from feedbax.contracts.project import Project
 from feedbax.contracts.project_resolution import RunKey
 from feedbax.contracts.project_sweep import PatchValue
 from feedbax.contracts.side_run import (
-    SIDE_RUN_SCHEMA, SideRunRecord, StudioSideRun, StudioSideRunPromoted, path_problem, side_run_address,
-    side_run_scope,
+    SIDE_RUN_SCHEMA, SideRunRecord, StudioSideRun, StudioSideRunPromoted, path_problem, side_run_scope,
 )
 from feedbax.contracts.store_closure import StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
+from feedbax.host.plan_history import plan_run_key
 from feedbax.jobs import JobService, SideRunAdmission
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import PlannedRun, ProjectPlan
@@ -37,6 +37,11 @@ type RefusalCode = Literal[
 
 SIDE_RUN_KINDS = frozenset({"train", "evaluate"})
 """The kinds of step Duplicate Run copies a run of. An Analyze, Render or Report is cheap and is edited in place."""
+
+
+def side_run_address(step: str, record: str) -> str:
+    """The run key of a side run's attempts, which no row of any variant has (``~`` is in no variant or row id)."""
+    return plan_run_key("~", step, f"~{record}")
 
 
 class SideRunRefused(Exception):

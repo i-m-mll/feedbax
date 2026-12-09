@@ -8,7 +8,7 @@ import pytest
 from feedbax.application.composition import load_application
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_sweep import SetValue
-from feedbax.contracts.side_run import side_run_address, side_run_scope
+from feedbax.contracts.side_run import side_run_scope
 from feedbax.contracts.studio_project import StudioProjectCreateFiles
 from feedbax.contracts.studio_sets import StudioSetEditRequest
 from feedbax.contracts.studio_project import StudioProjectPatchBatch
@@ -20,7 +20,7 @@ from feedbax.persistence.retirement import apply_retirement, plan_retirement, se
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.set_authoring import set_edit
-from feedbax.web.services.side_runs import SideRunRefused, SideRuns
+from feedbax.web.services.side_runs import SideRunRefused, SideRuns, side_run_address
 from tests.support.host import job_row, token, wait_until
 from tests.support.managed_train_fixture import managed_stored_train_payload
 

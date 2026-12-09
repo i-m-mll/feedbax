@@ -66,13 +66,6 @@ def side_run_scope(project_id: str) -> str:
     return f"{SIDE_RUN_REFS}/{sha256(project_id.encode()).hexdigest()}"
 
 
-def side_run_address(step: str, record: str) -> str:
-    """The run key of a side run's attempts, which no row of any variant has (``~`` is in no variant or row id)."""
-    from feedbax.host.plan_history import plan_run_key
-
-    return plan_run_key("~", step, f"~{record}")
-
-
 class StudioSideRunLaunch(StrictModel):
     revision: Sha256
     run: StudioSavedTrainKey
