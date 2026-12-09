@@ -47,16 +47,36 @@ def result_objects(
     return tuple(objects)
 
 
+type _Pending = tuple[ReceiptRoot, tuple[DecodedRequest, BoundMember] | None]
+type _Ancestry = tuple[tuple[ContentObjectRef, ...], tuple[_Pending, ...]]
+
+
 class ReceiptClosure:
-    """Walk frozen receipt selections in one locked Store snapshot."""
+    """Walk frozen receipt selections in one locked Store snapshot.
+
+    What a receipt needs apart from its selected products is derived once, however many walks reach the receipt,
+    so ``visitors`` see those objects and array anchors in the first walk that reaches it."""
 
     def __init__(
-        self, store: ImmutableArtifactBlobProvider, index: SuccessIndex | None = None
+        self, store: ImmutableArtifactBlobProvider, index: SuccessIndex | None = None, *,
+        visitors: ClosureVisitors | None = None,
     ) -> None:
         self.store = store
         self.index = index
+        self.visitors = visitors
         self._receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
         self._requests: dict[str, DecodedRequest] = {}
+        self._owned: dict[str, tuple[ContentObjectRef, ...]] = {}
+        self._ancestries: dict[str, _Ancestry] = {}
+
+    def committed(self, index: SuccessIndex) -> "ReceiptClosure":
+        """A closure in the same snapshot that reads only receipts ``index`` commits, sharing what this one has
+        derived from receipts."""
+        closure = ReceiptClosure(self.store, index, visitors=self.visitors)
+        closure._requests = self._requests
+        closure._owned = self._owned
+        closure._ancestries = self._ancestries
+        return closure
 
     def receipt_at(self, ref: ContentObjectRef) -> Success:
         cached = self._receipts.get(ref.sha256)
@@ -91,11 +111,9 @@ class ReceiptClosure:
         receipt = self.receipt_at(ref)
         return result_objects(self.store, ref, receipt, receipt_evidence_objects(self.store, receipt))
 
-    def walk(
-        self, closure: StoreClosureRef, *, visitors: ClosureVisitors | None = None,
-    ) -> tuple[ContentObjectRef, ...]:
-        """Return the closure and optionally visit exact objects and array anchors."""
-        return self._walk(closure, visitors=visitors)
+    def walk(self, closure: StoreClosureRef) -> tuple[ContentObjectRef, ...]:
+        """Return the closure, visiting exact objects and array anchors."""
+        return self._walk(closure)
 
     def for_admission(self, ref: ContentObjectRef) -> SuccessClosure:
         """Resolve whole receipts for the exact attempt, its inputs and superseded results."""
@@ -105,11 +123,11 @@ class ReceiptClosure:
         return SuccessClosure(tuple(receipts.values()), objects)
 
     def _walk(
-        self, closure: StoreClosureRef, *, visitors: ClosureVisitors | None = None,
-        admitted: dict[str, tuple[ContentObjectRef, Success]] | None = None,
+        self, closure: StoreClosureRef, *, admitted: dict[str, tuple[ContentObjectRef, Success]] | None = None,
     ) -> tuple[ContentObjectRef, ...]:
+        visitors = self.visitors
         objects: dict[str, ContentObjectRef] = {}
-        pending: list[tuple[ReceiptRoot, tuple[DecodedRequest, BoundMember] | None]] = []
+        pending: list[_Pending] = []
         visited: set[tuple[str, str | None, str | None, bytes | None]] = set()
 
         def add(ref: ContentObjectRef) -> None:
@@ -177,15 +195,13 @@ class ReceiptClosure:
             if key in visited:
                 continue
             visited.add(key)
-            for ref in (receipt.request.object, *receipt.request.documents):
+            for ref in self._own(root.receipt, receipt):
                 add(ref)
-            for ref in receipt_evidence_objects(self.store, receipt):
-                add(ref)
-            decoded = self._request_at(root.receipt, receipt)
-            if receipt.evaluation_manifest is not None:
-                add(receipt.evaluation_manifest)
-                for ref in verify_evaluation_success_evidence(self.store, receipt, visitors=visitors):
+            if closure.include_ancestry:
+                needed, inputs = self._ancestry(root.receipt, receipt)
+                for ref in needed:
                     add(ref)
+                pending.extend(inputs)
             for product in products:
                 for ref in success_content_objects(self.store, product, visitors=visitors):
                     add(ref)
@@ -193,45 +209,62 @@ class ReceiptClosure:
                 for ref in continuation_objects(receipt.continuation, visitors=visitors):
                     add(ref)
 
-            retained = retained_request_inputs(decoded, receipt.excluded)
-            for role, members in decoded.inputs.items():
-                for member in members:
-                    if (proof := receipt.excluded.get(role, {}).get(member.key)) is not None and closure.include_ancestry:
-                        assert isinstance(member.reference, ProductRef)
-                        for ref in exclusion_objects(self.store, proof, member.reference.request_id):
-                            add(ref)
-            for role, members in retained.items():
-                for member, bound in zip(members, receipt.inputs[role], strict=True):
-                    reference = member.reference
-                    selection = bound.selection
-                    if bound.checkpoint_bound:
-                        if closure.include_ancestry:
-                            objects = (
-                                checkpoint_model_objects if bound.checkpoint_model is not None
-                                else checkpoint_series_objects
-                            )
-                            for ref in objects(self.store, member, bound, visitors=visitors):
-                                add(ref)
-                    elif bound.evaluation_subject is not None:
-                        if closure.include_ancestry:
-                            for ref in evaluation_subject_objects(
-                                self.store, decoded, member, bound, visitors=visitors,
-                            ):
-                                add(ref)
-                    elif isinstance(reference, ProductRef):
-                        if selection is None:
-                            raise ValueError(f"Missing producer selection for {role}.{bound.key}")
-                        if closure.include_ancestry:
-                            pending.append(
-                                (ReceiptRoot(receipt=selection.receipt, product=reference), (decoded, bound))
-                            )
-                    elif (
-                        not isinstance(reference, ContentRef) or bound.content != reference
-                        or selection is not None or bound.descriptor is not None
-                    ):
-                        raise ValueError(f"Unexpected producer evidence for {role}.{bound.key}")
-                    elif closure.include_ancestry:
-                        for ref in success_content_objects(self.store, reference, visitors=visitors):
-                            add(ref)
-
         return tuple(objects[digest] for digest in sorted(objects))
+
+    def _own(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
+        """The objects a receipt needs whichever of its products is selected, once its inputs' evidence is
+        checked."""
+        if (own := self._owned.get(ref.sha256)) is not None:
+            return own
+        visitors = self.visitors
+        needed: list[ContentObjectRef] = [receipt.request.object, *receipt.request.documents]
+        needed.extend(receipt_evidence_objects(self.store, receipt))
+        decoded = self._request_at(ref, receipt)
+        if receipt.evaluation_manifest is not None:
+            needed.append(receipt.evaluation_manifest)
+            needed.extend(verify_evaluation_success_evidence(self.store, receipt, visitors=visitors))
+        for role, members in retained_request_inputs(decoded, receipt.excluded).items():
+            for member, bound in zip(members, receipt.inputs[role], strict=True):
+                reference = member.reference
+                if bound.checkpoint_bound or bound.evaluation_subject is not None:
+                    continue
+                if isinstance(reference, ProductRef):
+                    if bound.selection is None:
+                        raise ValueError(f"Missing producer selection for {role}.{bound.key}")
+                elif (
+                    not isinstance(reference, ContentRef) or bound.content != reference
+                    or bound.selection is not None or bound.descriptor is not None
+                ):
+                    raise ValueError(f"Unexpected producer evidence for {role}.{bound.key}")
+        own = self._owned[ref.sha256] = tuple(needed)
+        return own
+
+    def _ancestry(self, ref: ContentObjectRef, receipt: Success) -> _Ancestry:
+        """The objects a receipt's inputs need, and the producer selections it reads, once ``_own`` has checked
+        its inputs' evidence."""
+        if (ancestry := self._ancestries.get(ref.sha256)) is not None:
+            return ancestry
+        visitors = self.visitors
+        decoded = self._request_at(ref, receipt)
+        needed: list[ContentObjectRef] = []
+        inputs: list[_Pending] = []
+        for role, members in decoded.inputs.items():
+            for member in members:
+                if (proof := receipt.excluded.get(role, {}).get(member.key)) is not None:
+                    assert isinstance(member.reference, ProductRef)
+                    needed.extend(exclusion_objects(self.store, proof, member.reference.request_id))
+        for role, members in retained_request_inputs(decoded, receipt.excluded).items():
+            for member, bound in zip(members, receipt.inputs[role], strict=True):
+                reference = member.reference
+                if bound.checkpoint_bound:
+                    derive = checkpoint_model_objects if bound.checkpoint_model is not None else checkpoint_series_objects
+                    needed.extend(derive(self.store, member, bound, visitors=visitors))
+                elif bound.evaluation_subject is not None:
+                    needed.extend(evaluation_subject_objects(self.store, decoded, member, bound, visitors=visitors))
+                elif isinstance(reference, ProductRef):
+                    assert bound.selection is not None
+                    inputs.append((ReceiptRoot(receipt=bound.selection.receipt, product=reference), (decoded, bound)))
+                else:
+                    needed.extend(success_content_objects(self.store, reference, visitors=visitors))
+        ancestry = self._ancestries[ref.sha256] = tuple(needed), tuple(inputs)
+        return ancestry
