@@ -327,7 +327,7 @@ export function TrialTaskDocument({ view, commit, runs, entries, selected, selec
     unstarted={shown.unstarted} selected={row}
     select={choose} edits={variableEdits(shown.task, commit, shown.owned, entries?.selected)}
     drawn={drawn} />}
-    sets={(used.length > 0 || !!uses.add) && <TaskSets sets={used} uses={uses} selected={row} select={choose} />}
+    sets={used.length > 0 && <TaskSets sets={used} uses={uses} selected={row} select={choose} />}
     grid={<TrialTaskGrid view={view} commit={commit} runs={runs} selected={selected} select={select} />}
     trials={<ValidationTrials view={view} commit={commit} selected={selected} select={select} />} />;
 }

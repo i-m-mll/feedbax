@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Layers, Plus } from 'lucide-react';
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Layers, ListPlus, Plus } from 'lucide-react';
 import { ReactFlowProvider, ViewportPortal, useReactFlow } from '@xyflow/react';
 import {
   memo,
@@ -228,7 +228,7 @@ function stepGestures(
   };
 }
 
-export type CardMenuId = 'newSweep' | 'useSet';
+export type CardMenuId = 'newSweep' | 'useSet' | 'useSetInTrials';
 export type CardMenuCommand = StudioCommand & { readonly id: CardMenuId };
 
 export interface CardMenu {
@@ -309,7 +309,7 @@ function cardStatus(counts: PlanStepView['statusCounts'] = {}): CardStatus | und
   return states.length && states.every((state) => state === 'succeeded') ? 'success' : undefined;
 }
 
-const cardMenuGlyphs: Record<CardMenuId, typeof Plus> = { newSweep: Plus, useSet: Layers };
+const cardMenuGlyphs: Record<CardMenuId, typeof Plus> = { newSweep: Plus, useSet: Layers, useSetInTrials: ListPlus };
 
 function CardMenuControl({ command, menu }: { command: CardMenuCommand; menu?: CardMenu }) {
   const Glyph = cardMenuGlyphs[command.id];

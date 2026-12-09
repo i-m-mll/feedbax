@@ -135,7 +135,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /**
    * Save Set and Inline Set on a step's authored axis, which convert between its values and the Model and training differences of a
    * Set and so apply only while the step reads a Model document (`model`); Add Entry on an axis whose Set has no
-   * entries (`empty`), which Duplicate Run cannot copy one of; and Use in Trials on a Train or Evaluate Set axis, which moves the Set
+   * entries (`empty`), which Duplicate Run cannot copy one of; and Move to Trials on a Train or Evaluate Set axis, which moves the Set
    * into the run's trials.
    */
   function axisCommands(
@@ -211,7 +211,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
   /** Uses `set` in the trials of the selected runs of the step. */
   function useInTrials(step: string, set: string) {
     void perform(async () => {
-      await store(studioAccessibleName('toField', labelOf(project.documents, set)), { kind: 'apply_set', step, set, use: 'in_trials' },
+      await store(studioAccessibleName('useSetInTrials', labelOf(project.documents, set)), { kind: 'apply_set', step, set, use: 'in_trials' },
         false, trialRuns(step));
     }, refuseStep(step));
   }
@@ -324,6 +324,13 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
     return bindStudioCommand('useSet', open, { enabled: applies, subject, instance: step });
   }
 
+  /** Use in Trials on a Train or Evaluate step's selected runs; `open` shows its menu of the Sets the step can use. */
+  function useSetInTrials(step: string, open: () => void, subject?: string) {
+    const kind = project.steps?.[step]?.kind;
+    if (kind !== 'train' && kind !== 'evaluate') return undefined;
+    return bindStudioCommand('useSetInTrials', open, { enabled: applies, subject, instance: step });
+  }
+
   /** Uses `set` across runs on the step: an axis that reads it, one run per entry. */
   function applySet(step: string, set: string, done: () => void) {
     void perform(async () => {
@@ -385,7 +392,7 @@ export function setAuthoring({ editor, project, applies, perform, state, select,
 
   return {
     duplicateRun, axisCommands, toSweep, fieldWeight, fieldSampling, removeField, useInTrials, newTrialSet, entryTask, selectedEntry,
-    removeValue, axisPicker, useSet, applySet, combination, editSet, newSet, applies, trialRuns,
+    removeValue, axisPicker, useSet, useSetInTrials, applySet, combination, editSet, newSet, applies, trialRuns,
   };
 }
 

@@ -2043,6 +2043,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return [
       bindStudioCommand('newSweep', () => setOpenCardMenu({ step: stepId, id: 'newSweep' }), { enabled: applies, subject, instance: stepId }),
       sets.useSet(stepId, () => setOpenCardMenu({ step: stepId, id: 'useSet' }), subject),
+      sets.useSetInTrials(stepId, () => setOpenCardMenu({ step: stepId, id: 'useSetInTrials' }), subject),
     ].filter((command) => !!command);
   }
   const sweepStep = openCardMenu?.step;
@@ -2055,6 +2056,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       selection.select(selectStep(latestState.current, sweepStep));
       setShown.open({ set }, focusSlot);
     })} />,
+  } : sweepStep && openCardMenu.id === 'useSetInTrials' ? {
+    stepId: sweepStep, id: 'useSetInTrials',
+    close: () => setOpenCardMenu(undefined),
+    items: <UseSetItems editor={editor} step={sweepStep} choose={(set) => sets.useInTrials(sweepStep, set)}
+      create={() => sets.newTrialSet(sweepStep, (set) => setShown.open({ set }, focusSlot))} />,
   } : sweepStep ? {
     stepId: sweepStep, id: 'newSweep',
     close: () => setOpenCardMenu(undefined),
