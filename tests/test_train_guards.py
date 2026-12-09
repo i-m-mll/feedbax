@@ -7,8 +7,10 @@ import pytest
 
 from feedbax.application.composition import load_application
 from feedbax.contracts.studio_project import StudioProjectCreateFiles
+from feedbax.contracts.receipt_validity import ResultReplay
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.contracts.train_guard import Guard
+from feedbax.host.train_validity import recheck_train
 from feedbax.jobs import JobConflict, JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -82,8 +84,8 @@ def test_a_guarded_run_until_then_resume_is_the_uninterrupted_request(host, tmp_
     guards = saved_step_guards(folders)
     request_id = reviewed.plan.row(_TRAIN).request_id
 
-    refused = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("too-early"), until=3)
-    assert refused.items[0].disposition == "rejected" and "/until" in refused.items[0].reason
+    refused = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("too-early"), until=0)
+    assert refused.items[0].disposition == "rejected" and "already at update 0" in refused.items[0].reason
 
     (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=6).items
     stopped = _finished(host, first.job_id)
@@ -182,6 +184,28 @@ def test_a_launch_with_another_until_or_guards_attaches_to_the_live_attempt(host
         (again,) = jobs.admit_plan(folders, guarded, run_keys=(_TRAIN,), token=token("second")).items
         assert (again.disposition, again.job_id) == ("attached", live.job_id)
         host.stop([live.job_id], "checkpoint")
+
+
+@pytest.mark.parametrize("until", [3, _UPDATES - 3])
+def test_a_segment_shorter_than_five_updates_rechecks_equal(host, tmp_path, monkeypatch, until):
+    """A Train stopped within five updates of its start or its end and resumed keeps a complete witness of each
+    segment, so its result's environment recheck is equal."""
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    registries = load_application().bundle
+    jobs = JobService(host, registries)
+    folders = _folders(tmp_path, "short")
+    reviewed = _saved(folders, name="short")
+    (first,) = jobs.admit_plan(folders, reviewed, run_keys=(_TRAIN,), token=token("until"), until=until).items
+    assert first.disposition == "admitted", first.reason
+    assert _finished(host, first.job_id)["checkpoint"]["completed_updates"] == until
+    second = jobs.resume(first.job_id, token("resume"), guards=saved_step_guards(folders))
+    assert _finished(host, second.job_id)["state"] == "succeeded"
+    success, _ = _losses(reviewed.store_path, second.job_id)
+    checked = recheck_train(ResultReplay(
+        store_root=reviewed.store_path, request_id=success.receipt.request.id, receipt=success.ref,
+        checks=("environment",),
+    ), registries)
+    assert checked.environment.outcome == "equal", checked
 
 
 @pytest.mark.real_process("The worker process must really stop at the update and leave a readable checkpoint.")
