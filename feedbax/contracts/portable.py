@@ -268,11 +268,7 @@ def _project_value(value, annotation):
         return None
     if origin in (Union, UnionType):
         candidates = [item for item in args if item is not type(None)]
-        candidate = next(
-            (item for item in candidates if isinstance(item, type) and isinstance(value, item)),
-            candidates[0],
-        )
-        return _project_value(value, candidate)
+        return _project_value(value, _union_member(value, candidates))
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         raw = (
             {name: getattr(value, name) for name in annotation.model_fields}
@@ -297,6 +293,20 @@ def _project_value(value, annotation):
         items = [_project_value(item, Any) for item in value]
         return tuple(items) if isinstance(value, tuple) else items
     return value
+
+
+def _union_member(value, candidates):
+    """The member of a union that ``value`` is, whether it is the member or its effective clone."""
+    for item in candidates:
+        member = get_args(item)[0] if get_origin(item) is Annotated else item
+        if isinstance(member, type) and (
+            isinstance(value, member)
+            or (issubclass(member, BaseModel) and type(value) is _effective_model(member))
+        ):
+            return item
+    if isinstance(value, BaseModel):
+        raise TypeError(f"{type(value).__name__} is not a member of the union {candidates}")
+    return candidates[0]
 
 
 def project_configuration_values(raw, model):
