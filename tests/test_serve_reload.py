@@ -1,6 +1,7 @@
 """Studio's backend restarts after any edit to a project package that its worker may not have loaded."""
 
 import os
+from pathlib import Path
 from queue import Queue
 import shutil
 import subprocess
@@ -137,3 +138,35 @@ def test_an_edit_made_while_a_worker_starts_restarts_it(supervise, package):
         lambda: (package / "second.py").write_text("d = 1\n"),
     )
     supervise(during_start=during_start, workers=3)
+
+
+@pytest.mark.real_process("A backend worker told to stop with a request in flight must really exit, within a bound.")
+def test_a_worker_told_to_stop_ends_a_request_that_never_ends():
+    """Caught: a backend sent SIGTERM while a request hangs waits for it forever, so every new window's ticket times
+    out until someone kills the process."""
+    from contextlib import closing
+    import signal
+    import socket
+    import sys
+
+    from feedbax.host.platform import ProcessExit
+    from tests.support.held_request import HELD_VARIABLE
+
+    entered, held = os.pipe()
+    with socket.socket() as listener, open(entered, "rb", buffering=0) as entered_file:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "feedbax.web.serve", "--worker", "tests.support.held_request:app", str(listener.fileno())],
+            pass_fds=(listener.fileno(), held), env=os.environ | {HELD_VARIABLE: str(held)}, cwd=Path(__file__).parents[1],
+        )
+        os.close(held)
+        try:
+            with socket.create_connection(listener.getsockname()) as client, closing(ProcessExit(worker.pid)) as exited:
+                client.sendall(b"GET /held HTTP/1.1\r\nHost: test\r\n\r\n")
+                assert serve._any_ready([entered_file, exited], HANG_SECONDS) and entered_file.read(1) == b"\0"
+                worker.send_signal(signal.SIGTERM)
+                worker.wait(timeout=HANG_SECONDS)
+        finally:
+            worker.kill()
+            worker.wait()

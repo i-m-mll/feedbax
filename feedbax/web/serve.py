@@ -45,6 +45,10 @@ STUDIO_APP = "feedbax.web.serve:studio_app"
 _SETTLE_SECONDS = 0.25
 """How long a save of several files, or the bytecode a new worker writes, has to finish before the files are compared."""
 
+_GRACE_SECONDS = 2
+"""How long a worker told to stop lets its requests in flight finish before it cancels them, within the 5 s that
+`stop_process` waits before it kills the worker."""
+
 
 def end_with_owner() -> None:
     """End this process when the owner it was started with exits."""
@@ -109,7 +113,9 @@ def _preview(app: ASGIApp, path: Path) -> ASGIApp:
 def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:
     import uvicorn
 
-    config = uvicorn.Config(factory, factory=True, access_log=False, proxy_headers=False)
+    config = uvicorn.Config(
+        factory, factory=True, access_log=False, proxy_headers=False, timeout_graceful_shutdown=_GRACE_SECONDS,
+    )
     server = uvicorn.Server(config)
     server.run(sockets=listeners)
     if not server.started:
