@@ -248,24 +248,204 @@ def test_a_definition_role_is_admitted_and_runs_with_its_producer_not_run(budget
     assert not [job for job in jobs if job["request"].startswith("train:")]
 
 
-def test_check_advises_following_where_steps_restate_what_their_producer_runs_state(budget_bundle):
-    from feedbax.bin.family_advice import followable_step_advice, sibling_step_advice
+_KINDS = {"a-low": "known", "a-high": "hidden", "a-side": "hidden"}
+_TASKS = {"A": "simple-reaches-task", "B": "other-task"}
+_OBJECTIVE = {"kind": "objective", "source": {"document": "simple-reaches-objective"}}
 
-    raw = _campaign()
-    for arm, calibration in _ARMS.items():
-        _replay(raw, {"model": {"kind": "model"}}, {
-            "model": {"step": "campaign", "where": {"rule": f"arm={arm}"}},
-            "budget": {"step": f"calibration-{calibration}", "element": "crossing", "product": "budget"},
-        }, None)
-        raw["steps"][f"replay-{arm}"] = raw["steps"].pop("replay") | {"label": f"Replay {arm}"}
-    project = Project.model_validate(raw)
-    (advice,) = followable_step_advice(project)
-    assert set(advice.members) == {"replay-a-low", "replay-a-high"} and advice.path == "/inputs/model"
-    assert "input budget" in advice.detail
-    assert not [item for item in sibling_step_advice(project) if set(item.members) == set(advice.members)]
 
-    raw["steps"]["replay-a-high"]["inputs"]["budget"]["step"] = "source"
-    assert not followable_step_advice(Project.model_validate(raw))
+def _arms_campaign(channels: bool = True) -> dict:
+    """A campaign whose arms state a structured setting, and whose side arm also states a channel's weight."""
+    raw = _campaign({"a-low": "low", "a-high": "high", "a-side": "side"})
+    for arm, value in raw["steps"]["campaign"]["sweep"]["axes"]["arm"]["values"].items():
+        value["patches"] = {"settings.arm": {"value": {"kind": _KINDS[arm]}}}
+        if arm == "a-side" and channels:
+            value["patches"]["settings.channels.position"] = {"value": 0.003}
+    _replay(raw, {"model": {"kind": "model"}, "adversary": {"kind": "definition"}}, {}, None)
+    raw["steps"].pop("replay")
+    raw["documents"]["replay-analysis"]["payload"]["operations"]["replay"]["params"]["channels"] = {"velocity": 0.001}
+    raw["documents"]["replay-position"] = {
+        "label": "Replay with position", "schema": ANALYSIS_SCHEMA, "base": {"document": "replay-analysis"},
+        "differences": {"/operations/replay/params/channels/position": {"value": 0.003}},
+    }
+    return raw
+
+
+def _member(raw: dict, name: str, model: dict, budget: str, *, task: str = "A", position: bool = False,
+            sweep: dict | None = None) -> None:
+    """A replay of a producer's runs at a budget, on the plain or the position document, with a Task."""
+    raw["steps"][name] = {
+        "label": name, "kind": "analyze",
+        "base": {"document": "replay-position" if position else "replay-analysis"},
+        "inputs": {
+            "model": model, "task": {"kind": "task", "source": {"document": _TASKS[task]}},
+            "budget": {"step": budget, "element": "crossing", "product": "budget"},
+        },
+    }
+    if sweep is not None or "step" in model:
+        raw["steps"][name]["sweep"] = sweep or {"axes": {"model": {"input": "model"}}}
+
+
+def _arm(arm: str) -> dict:
+    return {"step": "campaign", "where": {"rule": f"arm={arm}"}}
+
+
+_KNOWN = {"axes": {"model": {"input": "model"}}, "exceptions": {"known": {
+    "where": {"rule": "arm=a-low"}, "patches": {"operations.replay.params.arm": {"value": {"kind": "known"}}},
+}}}
+
+
+def _advice(raw: dict) -> dict[str, set[tuple[frozenset[str], str]]]:
+    """Each code's reports, by members and path, leaving out the fixture's own calibration siblings."""
+    from feedbax.bin.family_advice import step_family_advice
+
+    found: dict[str, set[tuple[frozenset[str], str]]] = {"followable_steps": set(), "sibling_steps": set()}
+    for item in step_family_advice(Project.model_validate(raw)):
+        if not all(name.startswith("calibration-") for name in item.members):
+            found[item.code].add((frozenset(item.members), item.path))
+    return found
+
+
+def _read_family(*, exceptions: bool = True, task: bool = True) -> dict:
+    raw = _arms_campaign()
+    _member(raw, "low", _arm("a-low"), "calibration-low", sweep=_KNOWN if exceptions else None)
+    _member(raw, "high", _arm("a-high"), "calibration-high")
+    _member(raw, "side", _arm("a-side"), "calibration-side", position=True, task="B" if task else "A")
+    return raw
+
+
+def test_steps_reading_a_producers_runs_and_restating_what_it_states_are_one_followable_family():
+    """Caught: a family is dropped because a member restates a producer setting in an exception, uses a based
+    document adding a producer-stated parameter, or differs in its Task; or the Task-free form is missed."""
+    for raw in (_read_family(), _read_family(exceptions=False, task=False)):
+        assert _advice(raw) == {
+            "followable_steps": {(frozenset({"low", "high", "side"}), "/inputs/model")}, "sibling_steps": set(),
+        }
+
+
+def test_steps_reading_different_producers_that_each_state_their_own_runs_are_one_family():
+    """Caught: a family whose members read different producer steps (each its own reference) is missed."""
+    raw = _arms_campaign()
+    campaign = raw["steps"].pop("campaign")
+    for arm, calibration in {"a-low": "low", "a-high": "high", "a-side": "side"}.items():
+        producer = deepcopy(campaign) | {"label": f"Reference {arm}"}
+        producer["inputs"]["budget"] = [{"step": f"calibration-{calibration}", "element": "crossing", "product": "budget"}]
+        arms = producer["sweep"]["axes"]["arm"]["values"]
+        arms[arm]["patches"].setdefault("settings.channels.velocity", {"value": 0.001})
+        producer["sweep"] = {"axes": {"calibration": {"input": "budget"}, "arm": {"values": {arm: arms[arm]}}}}
+        raw["steps"][f"reference-{arm}"] = producer
+        _member(raw, arm, {"step": f"reference-{arm}"}, f"calibration-{calibration}", position=arm == "a-side",
+                task="B" if arm == "a-side" else "A")
+    assert _advice(raw)["followable_steps"] == {(frozenset({"a-low", "a-high", "a-side"}), "/inputs/model")}
+
+
+def test_steps_whose_sweep_values_name_a_producers_runs_are_one_family_by_that_axis():
+    """Caught: members that read an unrelated model and key a sweep by a producer's axis values are missed."""
+    raw = _arms_campaign()
+    for arm, calibration in {"a-low": "low", "a-high": "high", "a-side": "side"}.items():
+        rule = {"values": {arm: {"label": arm, "patches": {"operations.replay.params.arm": {"value": {"kind": _KINDS[arm]}}}}}}
+        _member(raw, arm, {"step": "source"}, f"calibration-{calibration}", position=arm == "a-side",
+                task="B" if arm == "a-side" else "A", sweep={"axes": {"rule": rule}})
+    assert _advice(raw)["followable_steps"] == {(frozenset({"a-low", "a-high", "a-side"}), "/sweep/axes/rule")}
+
+
+def test_arms_crossed_with_two_tasks_are_one_family_and_their_task_pairs_no_sibling_report():
+    """Caught: the Task pairs inside a followable family are reported again as siblings, or the cross splits."""
+    raw = _arms_campaign()
+    for arm, calibration in {"a-low": "low", "a-high": "high", "a-side": "side"}.items():
+        for task in _TASKS:
+            _member(raw, f"{arm}-{task}", _arm(arm), f"calibration-{calibration}", task=task, position=arm == "a-side")
+    assert _advice(raw) == {
+        "followable_steps": {(frozenset(f"{arm}-{task}" for arm in _KINDS for task in _TASKS), "/inputs/model")},
+        "sibling_steps": set(),
+    }
+
+
+def test_a_task_only_pair_is_siblings_and_not_followable():
+    raw = _arms_campaign()
+    for task in _TASKS:
+        _member(raw, task, _arm("a-low"), "calibration-low", task=task)
+    assert _advice(raw) == {"followable_steps": set(), "sibling_steps": {(frozenset(_TASKS), "/inputs/task")}}
+
+
+def test_sibling_groups_that_share_a_step_are_one_report():
+    """Caught: two collapses of one step are reported apart, though acting on one removes the other."""
+    raw = _arms_campaign()
+    _member(raw, "random", {"step": "source"}, "calibration-low")
+    _member(raw, "full", {"step": "source"}, "calibration-low", task="B")
+    _member(raw, "position", {"step": "source"}, "calibration-low", position=True)
+    for name in ("random", "full", "position"):
+        _member(raw, f"after-{name}", {"step": name}, "calibration-low")
+        raw["steps"][f"after-{name}"]["inputs"]["objective"] = _OBJECTIVE
+    found = _advice(raw)
+    assert not found["followable_steps"]
+    assert {members for members, _ in found["sibling_steps"]} == {
+        frozenset({"random", "full", "position"}), frozenset({"after-random", "after-full", "after-position"}),
+    }
+
+
+def test_steps_that_no_producer_explains_are_not_followable():
+    """Caught: following is advised where a member's difference is not what its producer states."""
+    per_model = _arms_campaign()
+    for name, calibration in (("one", "low"), ("two", "high")):
+        _member(per_model, name, {"kind": "loaded_model", "source": {"document": f"model-{name}"}}, f"calibration-{calibration}")
+
+    dynamics = _arms_campaign()
+    for name in ("continuous", "discrete"):
+        document = {"kind": "loaded_model", "source": {"document": f"model-{name}"}}
+        _member(dynamics, f"joint-{name}", document, "calibration-low")
+        _member(dynamics, f"dynamics-{name}", document, "calibration-low")
+        dynamics["steps"][f"dynamics-{name}"]["inputs"] |= {"equilibria": {"step": f"joint-{name}"}, "objective": _OBJECTIVE}
+
+    unstated = _arms_campaign(channels=False)
+    _member(unstated, "low", _arm("a-low"), "calibration-low")
+    _member(unstated, "high", _arm("a-high"), "calibration-low", position=True)
+
+    unbound = _read_family(exceptions=False, task=False)
+    unbound["steps"]["high"]["inputs"]["budget"]["step"] = "source"
+    del unbound["steps"]["side"]
+
+    two = _read_family(exceptions=False)
+    del two["steps"]["high"]
+    two["documents"]["replay-position"]["differences"]["/operations/replay/params/scale"] = {"value": 7.25}
+
+    for raw in (per_model, dynamics, unstated, unbound, two):
+        assert not _advice(raw)["followable_steps"]
+    assert _advice(dynamics)["sibling_steps"] >= {(frozenset({"dynamics-continuous", "dynamics-discrete"}), "/inputs/model")}
+
+
+def _collapsed(form: str) -> dict:
+    """One step for each family above, written with followed inputs and values and a sweep for the Task."""
+    raw = _arms_campaign()
+    raw["documents"]["replay-followed"] = {
+        "label": "Replay, followed", "schema": ANALYSIS_SCHEMA, "base": {"document": "replay-analysis"},
+        "differences": {
+            "/operations/replay/params/arm": {"value": {"of": "adversary", "value": "settings.arm"}},
+            "/operations/replay/params/channels": {"value": {"of": "adversary", "value": "settings.channels"}},
+        },
+    }
+    full = {"inputs.task": {"value": {"kind": "task", "source": {"document": _TASKS["B"]}}}}
+    followed = {"adversary": {"of": "model"}, "budget": {"of": "adversary", "input": "budget"}}
+    model, axes = {"step": "campaign"}, {"model": {"input": "model"}}
+    if form == "definition":
+        model, axes = {"step": "source"}, {"adversary": {"input": "adversary"}}
+        followed = {"adversary": {"step": "campaign"}, "budget": followed["budget"]}
+    if form == "producers":
+        model = [{"step": "campaign", "where": {"rule": f"arm={arm}"}} for arm in _KINDS]
+    sweep = {"axes": axes, "exceptions": {"full": {"where": {"rule": "arm=a-side"}, "patches": full}}}
+    if form == "cross":
+        sweep = {"axes": axes | {"probes": {"values": {"A": {}, "B": {"patches": full}}}}}
+    raw["steps"]["replay"] = {
+        "label": "Replay", "kind": "analyze", "base": {"document": "replay-followed"}, "sweep": sweep,
+        "inputs": {"model": model, "task": {"kind": "task", "source": {"document": _TASKS["A"]}}} | followed,
+    }
+    return raw
+
+
+def test_a_collapsed_family_is_advised_nothing():
+    """Caught: a step written with followed inputs, a followed value or a definition role is taken for a member of a
+    family, or its bindings break the advice."""
+    for form in ("read", "producers", "definition", "cross"):
+        assert _advice(_collapsed(form)) == {"followable_steps": set(), "sibling_steps": set()}, form
 
 
 def test_rows_that_follow_one_producer_row_share_its_resolution(budget_bundle):
