@@ -17,8 +17,6 @@ import math
 import re
 from typing import Any, Literal, TypeAlias, cast
 
-import rfc8785
-
 from feedbax._frozen_json import FrozenArray, FrozenObject
 
 
@@ -74,45 +72,81 @@ def canonical_json_v1_bytes(value: object) -> bytes:
 def validate_canonical_json_v2(value: object) -> None:
     """Require a value in the canonical JSON v2 input domain."""
 
-    if not _in_v2_domain(value, set()):
+    _spelling_plan(value)
+
+
+class _SpellingPlan:
+    """What a validation walk learned about how to spell each container of one value.
+
+    ``python`` holds the ids of containers with a non-ASCII key or a float that Python's ``repr`` and ECMAScript spell
+    differently beneath them, and ``utf16`` the objects among them with a non-ASCII key. Every other container is
+    spelled by the standard library's C encoder, whose output is then JCS: its string escapes are JCS's, code-point
+    order is UTF-16 order for ASCII keys, and ``repr`` spells a float as ECMAScript does when it is not integral and
+    its magnitude is in [1e-4, 1e16), where neither uses an exponent.
+    """
+
+    __slots__ = ("python", "utf16")
+
+    def __init__(self) -> None:
+        self.python: set[int] = set()
+        self.utf16: set[int] = set()
+
+
+def _spelling_plan(value: object) -> _SpellingPlan:
+    plan = _SpellingPlan()
+    if _plan_value(value, set(), plan) is None:
         _validate_v2_value(value, path="", active_containers=set())
+    return plan
 
 
-def _in_v2_domain(value: object, active: set[int]) -> bool:
-    """Whether ``value`` is in the v2 input domain; `_validate_v2_value` says where it is not."""
+def _plan_value(value: object, active: set[int], plan: _SpellingPlan) -> bool | None:
+    """Whether the C encoder spells ``value`` (None outside the v2 domain; `_validate_v2_value` says where)."""
     value_type = type(value)
+    simple = True
     if value_type in _OBJECTS:
         items = value.values()  # type: ignore[union-attr]
         for key in value:  # type: ignore[union-attr]
-            if type(key) is not str or not key.isascii() and _SURROGATE.search(key):
-                return False
+            if type(key) is not str:
+                return None
+            if not key.isascii():
+                if _SURROGATE.search(key):
+                    return None
+                simple = False
+        if not simple:
+            plan.utf16.add(id(value))
     elif value_type in _ARRAYS:
         items = value
     else:
-        return _scalar_in_v2_domain(value, value_type)
+        return _plan_scalar(value, value_type)
     identity = id(value)
     if identity in active:
-        return False
+        return None
     active.add(identity)
     for item in items:  # type: ignore[union-attr]
         item_type = type(item)
         if item_type in _OBJECTS or item_type in _ARRAYS:
-            if not _in_v2_domain(item, active):
-                return False
-        elif not _scalar_in_v2_domain(item, item_type):
-            return False
+            spelled = _plan_value(item, active, plan)
+        else:
+            spelled = _plan_scalar(item, item_type)
+        if spelled is None:
+            return None
+        simple = simple and spelled
     active.discard(identity)
-    return True
+    if not simple:
+        plan.python.add(identity)
+    return simple
 
 
-def _scalar_in_v2_domain(value: Any, value_type: type) -> bool:
+def _plan_scalar(value: Any, value_type: type) -> bool | None:
     if value_type is str:
-        return value.isascii() or not _SURROGATE.search(value)
+        return True if value.isascii() or not _SURROGATE.search(value) else None
     if value_type is int:
-        return -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER
+        return True if -_MAX_SAFE_INTEGER <= value <= _MAX_SAFE_INTEGER else None
     if value_type is float:
-        return math.isfinite(value)
-    return value is None or value_type is bool
+        if 1e-4 <= value < 1e16 or -1e16 < value <= -1e-4:
+            return not value.is_integer()
+        return False if math.isfinite(value) else None
+    return True if value is None or value_type is bool else None
 
 
 def canonical_json_v2_bytes(value: object) -> bytes:
@@ -124,20 +158,89 @@ def canonical_json_v2_bytes(value: object) -> bytes:
     contract with :class:`CanonicalJsonError`.
     """
 
-    validate_canonical_json_v2(value)
-    return _dump_canonical_json_v2(value)
+    plan = _spelling_plan(value)
+    value_type = type(value)
+    if value_type is float:
+        return _ecmascript_number(cast(float, value)).encode()
+    if (value_type in _OBJECTS or value_type in _ARRAYS) and id(value) in plan.python:
+        parts: list[str] = []
+        _spell(value, plan, parts)
+        return "".join(parts).encode()
+    return _c_spelling(value).encode()
 
 
-def _dump_canonical_json_v2(value: object) -> bytes:
-    try:
-        return rfc8785.dumps(cast(Any, value))
-    except rfc8785.CanonicalizationError as exc:
-        raise CanonicalJsonError(
-            CanonicalJsonErrorCode.ENCODING_FAILURE,
-            path="",
-            detail=str(exc),
-            value_type=type(value).__name__,
-        ) from exc
+_c_spelling = json.JSONEncoder(
+    ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False, check_circular=False,
+).encode
+_c_string = json.encoder.encode_basestring
+
+
+def _spell(value: object, plan: _SpellingPlan, parts: list[str]) -> None:
+    if type(value) in _OBJECTS:
+        mapping = cast(dict[str, object], value)
+        keys = sorted(mapping, key=_utf16) if id(mapping) in plan.utf16 else sorted(mapping)
+        parts.append("{")
+        for index, key in enumerate(keys):
+            if index:
+                parts.append(",")
+            parts.append(_c_string(key))
+            parts.append(":")
+            _spell_item(mapping[key], plan, parts)
+        parts.append("}")
+    else:
+        parts.append("[")
+        for index, item in enumerate(cast(list[object], value)):
+            if index:
+                parts.append(",")
+            _spell_item(item, plan, parts)
+        parts.append("]")
+
+
+def _spell_item(item: object, plan: _SpellingPlan, parts: list[str]) -> None:
+    item_type = type(item)
+    if item_type is float:
+        parts.append(_ecmascript_number(cast(float, item)))
+    elif item_type is str:
+        parts.append(_c_string(item))
+    elif item_type is int:
+        parts.append(int.__repr__(cast(int, item)))
+    elif item_type is bool or item is None:
+        parts.append(_LITERALS[cast(bool | None, item)])
+    elif id(item) in plan.python:
+        _spell(item, plan, parts)
+    else:
+        parts.append(_c_spelling(item))
+
+
+_LITERALS = {None: "null", True: "true", False: "false"}
+
+
+def _utf16(key: str) -> bytes:
+    return key.encode("utf-16-be")
+
+
+def _ecmascript_number(number: float) -> str:
+    """Spell a finite float as ECMA-262 Number::toString does, which RFC 8785 section 3.2.2.3 adopts."""
+    if (1e-4 <= number < 1e16 or -1e16 < number <= -1e-4) and not number.is_integer():
+        return repr(number)
+    if number == 0:
+        return "0"
+    if number < 0:
+        return "-" + _ecmascript_number(-number)
+    mantissa, _, exponent_text = repr(number).partition("e")
+    exponent = int(exponent_text) if exponent_text else 0
+    whole, _, fraction = mantissa.partition(".")
+    if fraction == "0":
+        fraction = ""
+    if 0 < exponent < 21:
+        digits = whole + fraction
+        return digits + "0" * (exponent + 1 - len(digits))
+    if -7 < exponent < 0:
+        return "0." + "0" * (-exponent - 1) + whole + fraction
+    decimal = f"{whole}.{fraction}" if fraction else whole
+    if exponent:
+        return f"{decimal}e{'+' if exponent > 0 else '-'}{abs(exponent)}"
+    return decimal
 
 
 def _validate_v2_value(value: object, *, path: str, active_containers: set[int]) -> None:

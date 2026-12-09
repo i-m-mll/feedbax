@@ -1,4 +1,4 @@
-"""Verify a saved project's Store and advise on authored files."""
+"""Check a saved project's files and advise on them, or verify its Store."""
 
 import argparse
 from pathlib import Path
@@ -21,12 +21,20 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="Project declaration file or directory to search upward (default: current directory).",
     )
     action = parser.add_mutually_exclusive_group()
-    action.add_argument("--attempt", help="Check this committed result and its bound inputs.")
+    action.add_argument(
+        "--store", action="store_true",
+        help="Also verify every object in the Store, every closure its references reach, and every tensor.",
+    )
+    action.add_argument("--attempt", help="Verify only this committed result and its bound inputs.")
     action.add_argument("--fix-declaration", action="store_true", help="Re-save the project declaration in canonical form.")
+    parser.description = (
+        "Check the project's files and advise on them, and report damage already recorded in its Store. "
+        "Store objects are read only with --store or --attempt."
+    )
     parser.epilog = (
         "Exit codes:\n"
-        "  0  Success. The requested scope verified.\n"
-        "  1  Damaged objects.\n"
+        "  0  Success. The requested scope checked.\n"
+        "  1  Damaged objects: recorded in the Store, or found by --store or --attempt.\n"
         "  2  Invalid project, selection, or incomplete check scope."
     )
 
@@ -35,17 +43,19 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     from feedbax.application.project_parsimony import restated_default_advice
     from feedbax.bin.family_advice import followable_step_advice, sibling_step_advice, unrolled_family_advice
     from feedbax.contracts.project_io import locate_text_project, read_text_project_snapshot
-    from feedbax.contracts.store_check import StoreCheckResult
+    from feedbax.contracts.store_check import AttemptScope, CheckResult, ProjectScope, StoreScope
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-    from feedbax.persistence.store_check import check_store
+    from feedbax.persistence.store_check import check_store, recorded_damage
 
     try:
         root, declaration = locate_text_project(args.project_dir)
         project = read_text_project_snapshot(root, declaration=declaration)
         store = ImmutableArtifactBlobProvider(project.store_path)
-        if args.attempt is None and _absent(project.root / project.configuration.store):
-            report = StoreCheckResult(
-                store=str(store.root), attempt=None, receipt=None, verified_objects=0, verified_bytes=0, findings=(),
+        if not args.store and args.attempt is None:
+            report = CheckResult(store=str(store.root), scope=ProjectScope(kind="project"), findings=recorded_damage(store))
+        elif args.attempt is None and _absent(project.root / project.configuration.store):
+            report = CheckResult(
+                store=str(store.root), scope=StoreScope(kind="store", verified_objects=0, verified_bytes=0), findings=(),
             )
         else:
             report = check_store(store, attempt=args.attempt)
@@ -75,8 +85,13 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     if output.json:
         output.response(report)
     else:
-        scope = report.attempt or report.store
-        output.write(f"{scope}: verified {report.verified_objects} objects, {report.verified_bytes} bytes")
+        match report.scope:
+            case ProjectScope():
+                pass
+            case StoreScope(verified_objects=objects, verified_bytes=size):
+                output.write(f"{report.store}: verified {objects} objects, {size} bytes")
+            case AttemptScope(attempt=attempt, verified_objects=objects, verified_bytes=size):
+                output.write(f"{attempt}: verified {objects} objects, {size} bytes")
         for item in report.advice:
             output.write(f"Advice {item.address}:{item.path} {item.detail}")
     for finding in report.findings:

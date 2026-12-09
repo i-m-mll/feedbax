@@ -99,6 +99,24 @@ def read_damage(store: ImmutableArtifactBlobProvider, digest: str) -> DamageObse
     return observation
 
 
+def damage_records(store: ImmutableArtifactBlobProvider) -> tuple[DamageObservation, ...]:
+    """Every outstanding observation, by object address, without reading the objects."""
+    folder = store.root / "integrity"
+    try:
+        prefixes = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return ()
+    found = []
+    for prefix in prefixes:
+        for digest in sorted(os.listdir(folder / prefix)):
+            # A crashed metadata write leaves its temporary file beside the records.
+            if digest.startswith("."):
+                continue
+            if (observation := read_damage(store, digest)) is not None:
+                found.append(observation)
+    return tuple(found)
+
+
 def record_damage(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, error: Exception,
     *, verifier: str, descriptor_sha256: str | None = None,

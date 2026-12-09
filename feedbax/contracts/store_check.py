@@ -38,11 +38,35 @@ class RestatedDefaultAdvice(StrictModel):
 type CheckAdvice = Annotated[UnrolledFamilyAdvice | RestatedDefaultAdvice, Field(discriminator="code")]
 
 
-class StoreCheckResult(StrictModel):
-    store: str
-    attempt: str | None
-    receipt: ContentObjectRef | None
+class ProjectScope(StrictModel):
+    """The project's files, and the damage already recorded in its Store's ``integrity/`` folder."""
+
+    kind: Literal["project"]
+
+
+class StoreScope(StrictModel):
+    """Every object in the Store, every closure its references reach, and every tensor of its containers."""
+
+    kind: Literal["store"]
     verified_objects: int
     verified_bytes: int
+
+
+class AttemptScope(StrictModel):
+    """One committed result and its bound inputs."""
+
+    kind: Literal["attempt"]
+    attempt: str
+    receipt: ContentObjectRef
+    verified_objects: int
+    verified_bytes: int
+
+
+type CheckScope = Annotated[ProjectScope | StoreScope | AttemptScope, Field(discriminator="kind")]
+
+
+class CheckResult(StrictModel):
+    store: str
+    scope: CheckScope
     findings: tuple[StoreCheckFinding, ...]
     advice: tuple[CheckAdvice, ...] = Field(default=(), exclude_if=lambda value: not value)

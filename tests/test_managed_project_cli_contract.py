@@ -22,7 +22,7 @@ from feedbax.contracts.project_io import (
 from feedbax.contracts.project_sweep import Sweep
 from feedbax.contracts.studio_authoring import AuthoringCatalog, StudioAuthoringCatalog
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.store_check import StoreCheckResult
+from feedbax.contracts.store_check import CheckResult, ProjectScope
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import compile_project
@@ -111,8 +111,8 @@ def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, caps
     assert main(["check", str(tmp_path), "--json"]) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
-    result = StoreCheckResult.model_validate_json(captured.out)
-    assert not result.findings and result.verified_objects == 1
+    result = CheckResult.model_validate_json(captured.out)
+    assert not result.findings and result.scope == ProjectScope(kind="project")
     expected = {
         ("documents/cost.json", "/payload/terms", ("early", "late")),
         ("documents/bank.json", "/payload/entries", ("low", "high")),
@@ -123,7 +123,7 @@ def test_check_advises_on_unrolled_families_without_writing_files(tmp_path, caps
     assert main(["check", str(tmp_path / "study.feedbax")]) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
-    assert len(captured.out.splitlines()) == 4
+    assert len(captured.out.splitlines()) == 3
     for item in result.advice:
         assert f"Advice {item.address}:{item.path} {item.detail}" in captured.out
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
@@ -144,8 +144,8 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
     assert main(["check", str(tmp_path), "--json"]) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
-    report = StoreCheckResult.model_validate_json(captured.out)
-    assert report.verified_objects == report.verified_bytes == 0 and not report.findings
+    report = CheckResult.model_validate_json(captured.out)
+    assert report.scope == ProjectScope(kind="project") and not report.findings
     (item,) = report.advice
     assert (item.address, item.path, item.members, item.count) == (
         "documents/second.json", "/differences/~1terms~1second", ("first", "second"), 2,
@@ -157,13 +157,19 @@ def test_check_locates_unrolled_family_in_a_fresh_based_project(tmp_path, capsys
     assert captured.out == "" and StudioProjectWindowMapProblem.model_validate_json(captured.err).code == "io_error"
     assert not store.exists()
     store.mkdir()
-    assert main(["check", str(tmp_path), "--json"]) == 2
+    assert main(["check", str(tmp_path), "--store", "--json"]) == 2
     captured = capsys.readouterr()
     assert captured.out == "" and StudioProjectWindowMapProblem.model_validate_json(captured.err).code == "io_error"
     assert not tuple(store.iterdir())
 
 
-def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, capsys):
+def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, capsys, monkeypatch):
+    from feedbax.application import project_parsimony
+
+    deletions = []
+    monkeypatch.setattr(project_parsimony, "without_authored_key", lambda value, path, _delete=(
+        project_parsimony.without_authored_key
+    ): deletions.append(path) or _delete(value, path))
     schema = STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
     project = Project.model_validate({
         "documents": {
@@ -188,18 +194,21 @@ def test_check_reports_individual_restatements_in_saved_project_files(tmp_path, 
         path.write_bytes(data)
 
     assert main(["check", str(tmp_path), "--json"]) == 0
-    result = StoreCheckResult.model_validate_json(capsys.readouterr().out)
+    result = CheckResult.model_validate_json(capsys.readouterr().out)
     assert {(item.code, item.address, item.path) for item in result.advice} == {
         ("restated_default", "study.feedbax", "/sweep"),
         ("restated_default", "study.feedbax", "/variants"),
         ("restated_default", "steps/train.json", "/sweep"),
         ("restated_default", "documents/base.json", "/payload/terms/first/enabled"),
     }
+    assert len(deletions) == 4, "only the keys the writer leaves out are read without themselves"
     assert {name: (tmp_path / name).read_bytes() for name in legacy_bytes} == legacy_bytes
     for name, data in files.items():
         (tmp_path / name).write_bytes(data)
+    deletions.clear()
     assert main(["check", str(tmp_path), "--json"]) == 0
-    assert not StoreCheckResult.model_validate_json(capsys.readouterr().out).advice
+    assert not CheckResult.model_validate_json(capsys.readouterr().out).advice
+    assert not deletions
 
 
 @pytest.mark.parametrize("with_variants", [False, True])
@@ -234,7 +243,7 @@ def test_check_can_resave_a_declaration_without_changing_its_project(tmp_path, c
     assert path.read_bytes() == old
     assert main(["check", str(path), "--fix-declaration", "--json"]) == 0
     captured = capsys.readouterr()
-    report = StoreCheckResult.model_validate_json(captured.out)
+    report = CheckResult.model_validate_json(captured.out)
     assert not captured.err and not report.findings
     assert not any(advice.code == "restated_default" and advice.address == name for advice in report.advice)
 
@@ -268,7 +277,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     declared_store = ImmutableArtifactBlobProvider(train / "results")
     payload = declared_store.store_object(b"integrity witness")
     cases = {
-        "check": (StoreCheckResult, (str(declaration),)),
+        "check": (CheckResult, (str(declaration), "--store")),
         "plan": (StudioSavedTrainRuns, (str(walkthrough), "--out", str(baseline))),
         "status": (StudioSavedTrainRuns, (str(walkthrough / "reaching.feedbax"),)),
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
@@ -319,11 +328,11 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
 
     _, problems = call(["pla", "--json"], 2)
     assert [problem.code for problem in problems] == ["unknown_command"]
-    assert results["check"].verified_bytes == payload.size_bytes
-    assert results["check"].verified_objects == 1
+    assert results["check"].scope.verified_bytes == payload.size_bytes
+    assert results["check"].scope.verified_objects == 1
     _, problems = call(["check", str(declaration), "--attempt", "absent", "--json"], 2)
     assert "No committed receipt" in problems[0].detail
-    before_damage, problems = call(["check", str(declaration), "--json"], 0, StoreCheckResult)
+    before_damage, problems = call(["check", str(declaration), "--store", "--json"], 0, CheckResult)
     assert not problems
     object_path = declared_store.object_path(payload)
     with writable_store_object(object_path):
@@ -331,12 +340,17 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         altered = b"x" * len(original)
         try:
             object_path.write_bytes(altered)
-            damaged, problems = call(["check", str(declaration), "--json"], 1, StoreCheckResult)
-            assert damaged.verified_objects == before_damage.verified_objects - 1
+            damaged, problems = call(["check", str(declaration), "--store", "--json"], 1, CheckResult)
+            assert damaged.scope.verified_objects == before_damage.scope.verified_objects - 1
             assert [problem.address for problem in problems] == [payload.object_id]
             assert object_path.read_bytes() == altered
         finally:
             object_path.write_bytes(original)
+    # The damage stays recorded, and a project check reports it, until a Store check settles it.
+    _, problems = call(["check", str(declaration), "--json"], 1, CheckResult)
+    assert [problem.address for problem in problems] == [payload.object_id]
+    call(["check", str(declaration), "--store", "--json"], 0, CheckResult)
+    assert call(["check", str(declaration), "--json"], 0, CheckResult)[1] == []
 
     plan = results["plan"]
     status = results["status"]
@@ -408,8 +422,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     )
     separate_store = ImmutableArtifactBlobProvider(walkthrough / "results")
     separate_store.store_object(b"independent of Plan compilation")
-    checked, problems = call(["check", str(walkthrough), "--json"], 0, StoreCheckResult)
-    assert checked.verified_objects == 1 and problems == []
+    checked, problems = call(["check", str(walkthrough), "--store", "--json"], 0, CheckResult)
+    assert checked.scope.verified_objects == 1 and problems == []
     project_errors = {}
     for name in cases.keys() - {"describe", "check"}:
         if name == "run":
@@ -468,7 +482,7 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         (tmp_path / name).write_bytes(data)
 
     assert main(["check", str(tmp_path), "--json"]) == 0
-    report = StoreCheckResult.model_validate_json(capsys.readouterr().out)
+    report = CheckResult.model_validate_json(capsys.readouterr().out)
     found = {(item.path, frozenset(item.members)) for item in report.advice if item.code == "sibling_steps"}
     assert found == {
         ("/inputs/subject", frozenset({"fast", "slow", "slow-copy"})),

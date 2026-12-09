@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import rfc8785
+from hypothesis import given, settings, strategies as st
 
 from feedbax.contracts.canonical_json import (
     CANONICAL_JSON_V2,
@@ -82,3 +84,28 @@ def test_canonical_json_v1_bytes_are_permanently_unchanged() -> None:
     )
     assert canonical_json_v1_bytes(value) == expected
     assert canonical_json_bytes(value) == expected
+
+
+_FLOAT_EDGES = (
+    1e-7, 1e-6, 9.999999999999999e-7, 1e21, 9.999999999999999e20, 1e20, 123456789012345680000.0, 1.0, 2.0**53, -0.0,
+    5e-324, 2.2250738585072014e-308, 1.7976931348623157e308, 0.1, 1 / 3,
+)
+_KEYS = st.text(st.characters(exclude_categories=("Cs",)), max_size=4) | st.sampled_from(
+    ("a", "b", "\x00", "\x1f", "\u007f", "é", "", "\U0001f600", "\U00010000", "￿"),
+)
+_SCALARS = (
+    st.none() | st.booleans() | st.integers(-(2**53 - 1), 2**53 - 1)
+    | st.floats(allow_nan=False, allow_infinity=False) | st.integers(-(2**70), 2**70).map(float)
+    | st.sampled_from(_FLOAT_EDGES + tuple(-number for number in _FLOAT_EDGES))
+    | st.text(st.characters(exclude_categories=("Cs",)))
+)
+_VALUES = st.recursive(
+    _SCALARS, lambda children: st.lists(children, max_size=5) | st.dictionaries(_KEYS, children, max_size=5),
+    max_leaves=40,
+)
+
+
+@settings(max_examples=2000, deadline=None)
+@given(_VALUES)
+def test_canonical_json_v2_spells_rfc8785(value: object) -> None:
+    assert canonical_json_v2_bytes(value) == rfc8785.dumps(value)
