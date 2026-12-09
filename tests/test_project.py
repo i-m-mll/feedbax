@@ -19,7 +19,6 @@ from feedbax.contracts.project_resolution import (
     ProjectDiagnostic,
     ResolvedStep,
     ResolutionCode,
-    SelectedRow,
     compose_step,
     resolve_step,
     validate_project_documents,
@@ -275,7 +274,7 @@ def test_resolution_failure_names_the_location(documents, steps, code, path):
     assert (failure.code, failure.path) == (code, path)
 
 
-def test_row_sources_survive_authored_only_and_generated_rows_use_exact_reader():
+def test_row_sources_survive_authored_only():
     project = Project.model_validate(
         {
             "steps": {
@@ -313,11 +312,6 @@ def test_row_sources_survive_authored_only_and_generated_rows_use_exact_reader()
                     },
                 },
                 "from_local": {"label": "From local", "kind": "train", "base": {"step": "derived", "row": "long_repeat"}},
-                "from_generated": {
-                    "label": "From generated",
-                    "kind": "train",
-                    "base": {"step": "first", "row": "seed=sample"},
-                },
             }
         }
     )
@@ -329,16 +323,6 @@ def test_row_sources_survive_authored_only_and_generated_rows_use_exact_reader()
     assert isinstance(local, ResolvedStep)
     assert local.payload == {"seed": 20, "batches": 200, "model_specific_delta": {"floor": 4}}
     assert local.sweep is None
-
-    def select(step, row):
-        assert step.name == "first"
-        assert row == "seed=sample"
-        return SelectedRow(step.payload | {"seed": 83}, step.inputs)
-
-    generated = resolve_step(project, "from_generated", readers=BaseReaders(row=select))
-    assert isinstance(generated, ResolvedStep)
-    assert generated.payload == {"seed": 83, "batches": 2}
-    assert generated.sweep is None
 
 
 def test_external_and_historical_bases_use_exact_readers():

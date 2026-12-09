@@ -26,6 +26,9 @@ class _Definition:
     sweep: dict[str, Any] | None
     inputs: dict[str, Any]
     requires: tuple[str, ...]
+    base_rules: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    """Each rule by which the step and its bases keep runs of theirs, with the step that wrote it and the optional
+    axes it did not take."""
 
 
 def _definition(project: Project, step_id: str) -> _Definition | ProjectDiagnostic:
@@ -38,6 +41,7 @@ def _definition(project: Project, step_id: str) -> _Definition | ProjectDiagnost
         template.sweep.model_dump(mode="json", by_alias=True) if template.sweep is not None else None,
         {name: binding.model_dump(mode="json", by_alias=True) for name, binding in template.inputs.items()},
         template.requires,
+        tuple((rule.author, rule.rule, tuple(sorted(rule.untaken))) for rule in template.sweep.base_rules) if template.sweep is not None else (),
     )
 
 
@@ -80,9 +84,14 @@ def _sweep_difference(parent: dict[str, Any] | None, own: dict[str, Any] | None)
 
 def _started(
     own: _Definition, payload: dict[str, Any],
-    source: StepReference | LoadedModelReference | None, parent: _Definition | None,
+    source: StepReference | LoadedModelReference | None, parent: _Definition | None, base: dict[str, Any],
 ):
-    """The step's authored fields that give it ``payload``, its sweep, inputs and requirements from ``source``."""
+    """The step's authored fields that give it ``payload``, its sweep, inputs and requirements from ``source``.
+
+    A step that starts from the step it is based on keeps how it takes that step's runs, as written. A step that
+    starts from another step takes every run of it, its optional runs included, so that each run it continues is
+    there.
+    """
     inputs = {name: binding for name, binding in own.inputs.items() if name != "checkpoint"}
     if parent is None:
         if source is not None:
@@ -97,7 +106,10 @@ def _started(
         layer_id=_LAYER, patches=patches, acknowledges_ancestor_paths=[patch.path for patch in patches],
     )
     return {
-        "base": {"step": source.step},
+        "base": {"step": source.step} | (
+            {key: base[key] for key in ("where", "optional") if key in base} if base.get("step") == source.step
+            else {"optional": True}
+        ),
         "deltas": [layer.model_dump(mode="json", exclude_unset=True)] if patches else None,
         "sweep": _sweep_difference(parent.sweep, own.sweep),
         "inputs": _named(
@@ -151,7 +163,7 @@ def prepare_train_start(
     if source is not None:
         payload[_POLICY] = "initialize_from"
     raw = step.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    fields = _started(own, payload, source, parent_definition)
+    fields = _started(own, payload, source, parent_definition, raw["base"])
     authored = {key: value for key, value in raw.items() if key not in fields} | {
         key: value for key, value in fields.items() if value is not None
     }
@@ -163,7 +175,8 @@ def prepare_train_start(
         {"checkpoint": source.model_dump(mode="json", by_alias=True)} if source is not None else {}
     )
     if (
-        (result.payload, result.sweep, result.requires) != (payload, own.sweep, own.requires)
+        (result.payload, result.sweep, result.requires, result.base_rules)
+        != (payload, own.sweep, own.requires, own.base_rules)
         or result.inputs != intended
     ):
         raise ProjectFolderInvalid(f"{member_name(project.steps, step_id)} cannot keep its definition with this start.")

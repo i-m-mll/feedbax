@@ -843,7 +843,7 @@ def _saved_session(
         imported_model=portable_model_reader(text.root, store, components or _builtin_model_registry(), publish=publish_models),
     )
     settle = _Settle(text, project_id, store, readers, packages)
-    if readers.run is not None or readers.row is not None:
+    if readers.run is not None:
         return settle, None
     registries = CompilerRegistries.of(
         text.project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,

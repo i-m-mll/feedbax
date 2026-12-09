@@ -5,7 +5,7 @@ import type { RuleChoice } from "@/features/projectWindow/elementSelection";
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, useRegionPending, type RegionPending, type StudioRegionState } from "@/components/activity/StudioRegion";
 import { StudioRunStatus } from "@/components/activity/StudioRunStatus";
 import {
-  studioAccessibleName, studioChangeDetail, studioCountOf, studioMentionReason, studioName, studioPlaceName, studioProblemName,
+  studioAccessibleName, studioChangeDetail, studioCountOf, studioMentionReason, studioName, studioPlaceName, studioProblemDetail, studioProblemName,
   studioReason, studioRunReason, studioRunStatus, studioValidityReason, studioVersionNotice, type StudioPlace, type StudioResultState, type StudioValidityRows,
 } from "@/components/activity/studioVocabulary";
 import { StatusMark } from "@/components/ui/StatusMark";
@@ -258,7 +258,7 @@ export function StudioStepInspector({
   for (const run of chosen ? selected : []) {
     counts.set(run.state, (counts.get(run.state) ?? 0) + 1);
     const named: RunMention[] = [
-      ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.place, detail: problem.detail, problem })),
+      ...(run.problems ?? []).map((problem) => ({ name: studioProblemName(problem), place: problem.place, detail: studioProblemDetail(problem), problem })),
       ...run.change ? [{ name: studioPlaceName(run.change.place), place: run.change.place, detail: studioChangeDetail(run.change) }] : [],
     ];
     for (const mention of named) mentions.set(studioMentionReason(mention.name, mention.detail), { run, mention });

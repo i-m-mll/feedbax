@@ -12,7 +12,7 @@ import {
 } from '@/api/studioAuthoring';
 import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemName, studioReason, studioRunStatus, studioStep,
+  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioRunStatus, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
@@ -103,7 +103,7 @@ import { settledWindowSelection, useProjectWindowSelection } from './projectWind
 import { planWithRefusal, problemKey, type GestureFailures, type Refusal } from './refusals';
 import { SubjectTask, TrialsEditor, type StepField } from './StudioEvaluateAuthoring';
 import { SelectionRule } from './SelectionRule';
-import { authoredSubset, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
+import { authoredSubset, baseRuleProblem, bindingEdit, connection, disconnection, exceptionRuleProblem, selectionProblems, subjectAxisEdits, withSubsetTerms } from './selectionEdits';
 import { InputEditor, type InputGesture } from './InputEditor';
 import { SynthesisForm, withMethodLabels } from './SynthesisForm';
 import { documentChoice } from './referenceChoices';
@@ -1219,7 +1219,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setPanel(null);
   }
   function revealProblem(problem: StudioProjectWindowMapProblem) {
-    reveal(problem, { name: studioProblemName(problem), place: problem.place, detail: problem.detail, problem });
+    reveal(problem, { name: studioProblemName(problem), place: problem.place, detail: studioProblemDetail(problem), problem });
   }
   function revealRunMention(run: PlanRunView, mention: RunMention) {
     if (mention.problem) return revealProblem(mention.problem);
@@ -1738,6 +1738,40 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, (reason) => ({ kind: 'exception', step: step.id, exception: id, reason }));
   }
 
+  /** Writes `rule` as the rule by which the step keeps runs of its base step; an empty rule keeps every run. */
+  function editBaseRuns(rule: string) {
+    const base = authored?.base;
+    if (!step || !applies || saved.project.sweep || !base || !('step' in base) || base.row != null) return;
+    const where = rule.trim() ? { rule } : undefined;
+    if ((base.where?.rule ?? '') === (where?.rule ?? '')) return;
+    const files = [{ address: { kind: 'step' as const, id: step.id }, patches: [where
+      ? { op: base.where ? 'replace' as const : 'add' as const, path: '/base/where', value: where }
+      : { op: 'remove' as const, path: '/base/where' }] }];
+    void perform(async (current) => {
+      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
+      editor.editFiles(studioName('editBaseRuns'), files, {
+        reviewedRevision: current.revision, dependencies: [{ kind: 'step', id: base.step }],
+      });
+      await editor.flush();
+    }, refuseField('baseRuns'));
+  }
+
+  /** Writes whether step `id` also takes the optional runs of its base step, such as its copies of a run. */
+  function setBaseOptional(id: string, optional: boolean) {
+    const base = saved.project.steps?.[id]?.base;
+    if (!applies || saved.project.sweep || !base || !('step' in base) || base.row != null || (base.optional ?? false) === optional) return;
+    const files = [{ address: { kind: 'step' as const, id }, patches: [optional
+      ? { op: 'add' as const, path: '/base/optional', value: true }
+      : { op: 'remove' as const, path: '/base/optional' }] }];
+    void perform(async (current) => {
+      if (!await runRemoval.confirm(filesRemoval(current.project_id, current.revision, files, editor.signal))) return;
+      editor.editFiles(studioName(optional ? 'setBaseOptional' : 'excludeOptionalRuns'), files, {
+        reviewedRevision: current.revision, dependencies: [{ kind: 'step', id: base.step }],
+      });
+      await editor.flush();
+    }, refuseStep(id));
+  }
+
   function freezeEvaluationSubset(inputId: string, source: string, attempts: string[], index: number) {
     if (!step || !variant || !applies) return;
     void perform(async (current) => {
@@ -1815,9 +1849,11 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
 
   /** The inspector's gestures as last rendered: one made while the plan is read runs on the render of the current plan. */
   const latestGestures = useRef({ changeEvaluateSubject, chooseSubjectTask, chooseObjective, editEvaluation, editEvaluationCheckpoint, editSynthesis,
-    applyCheckpointSweepEdit, freezeEvaluationSubset, removeSweepException, editExceptionRule, replay, startTrain, changeTrainStart });
+    applyCheckpointSweepEdit, freezeEvaluationSubset, removeSweepException, editExceptionRule, editBaseRuns, replay, startTrain,
+    changeTrainStart });
   latestGestures.current = { changeEvaluateSubject, chooseSubjectTask, chooseObjective, editEvaluation, editEvaluationCheckpoint, editSynthesis,
-    applyCheckpointSweepEdit, freezeEvaluationSubset, removeSweepException, editExceptionRule, replay, startTrain, changeTrainStart };
+    applyCheckpointSweepEdit, freezeEvaluationSubset, removeSweepException, editExceptionRule, editBaseRuns, replay, startTrain,
+    changeTrainStart };
   type InspectorGestures = typeof latestGestures.current;
   /** The run that edits of the whole of step `id` are made for, once the shown revision's plan is drawn. */
   const plannedRunOf = useRef<(id: string) => StudioSavedTrainKey | undefined>(undefined);
@@ -2049,6 +2085,24 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   /** The steps a step's Group and Ungroup act on: the selected steps when it is one of them, else itself. */
   const groupedWith = (target: PlanStepView) => state.selection?.kind === 'steps' && state.selection.stepIds.includes(target.id)
     ? plan.steps.filter(({ id }) => (state.selection as { stepIds: readonly string[] }).stepIds.includes(id)) : [target];
+  /** The step `id` is based on, when it is a Train or Evaluate step that keeps runs of it by rule rather than one row. */
+  const basedOnRuns = (id: string) => {
+    const authoredStep = saved.project.steps?.[id];
+    const base = authoredStep?.base;
+    return (authoredStep?.kind === 'train' || authoredStep?.kind === 'evaluate') && base && 'step' in base &&
+      !base.unresolved && base.row == null ? base.step : undefined;
+  };
+  /** Include or Exclude Optional Runs on step `id`, when the step it is based on has optional runs. */
+  const baseOptionalCommand = (id: string, subject: string) => {
+    const baseStep = basedOnRuns(id);
+    if (baseStep === undefined || !plan.steps.find(({ id: shownId }) => shownId === baseStep)?.optionalRuns) return undefined;
+    const base = saved.project.steps?.[id]?.base;
+    const optional = !!base && 'step' in base && base.optional === true;
+    return bindStudioCommand('setBaseOptional', () => setBaseOptional(id, !optional), {
+      name: optional ? 'excludeOptionalRuns' : 'setBaseOptional', subject, instance: id,
+      enabled: applies && !saved.project.sweep,
+    });
+  };
   /** The commands on a step: its context menu, and the palette's for the selected step. */
   const stepCommands: StepMenu = (target, rename = {
     start: () => setRenamingStep({ stepId: target.id, surface: mapSurface }), surface: mapSurface,
@@ -2057,6 +2111,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       subject: target.label, instance: JSON.stringify([target.id, rename.surface]), enabled: !outside,
     }),
     bindStudioCommand('duplicateStep', () => duplicateStep?.(target.id), { subject: target.label, instance: target.id, enabled: !outside }),
+    ...basedOnRuns(target.id) ? [bindStudioCommand('editBaseRuns', () => {
+      selection.select(selectStep(latestState.current, target.id));
+      setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
+      setFieldFocus({ key: crypto.randomUUID(), step: target.id, target: 'baseRuns' });
+    }, { subject: target.label, instance: target.id, enabled: applies && !saved.project.sweep })] : [],
+    ...[baseOptionalCommand(target.id, target.label)].filter((command) => command !== undefined),
     ...mergeCommand(target),
     ...stepGroupCommands(groupEditing, groupedWith(target)),
     ...mapIsolation.commands(target),
@@ -2526,6 +2586,27 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
             });
             const revealedException = exceptionReveal?.revision === saved.revision && exceptionReveal.step === step.id
               ? exceptionReveal.id : undefined;
+            const baseStep = basedOnRuns(step.id);
+            const baseView = baseStep !== undefined ? plan.steps.find(({ id }) => id === baseStep) : undefined;
+            const baseRule = authored?.base && 'step' in authored.base ? authored.base.where?.rule ?? '' : '';
+            const baseOptional = baseOptionalCommand(step.id, step.label);
+            const baseRuns = baseStep !== undefined && shown && variant && <div data-field="baseRuns" className="contents">
+              <SelectionRule scope={{ project: saved.project_id, revision: shown.revision, variant }}
+                source={{ ...step, ruleAxes: { ...step.ruleAxes, ...baseView?.ruleAxes && Object.fromEntries(
+                  Object.entries(baseView.ruleAxes).filter(([axis]) => step.ruleAxes?.[axis] !== undefined)) } }}
+                terms={{ rule: baseRule }} ranked={false} base label={studioName('baseRuns')}
+                actions={<>
+                  {baseView && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
+                    onClick={() => selection.select(selectStep(state, baseView.id))}>{baseView.label}</Button>}
+                  {baseOptional && <Button variant="bare" size="content" className="underline-offset-2 hover:underline"
+                    {...commandAttributes(baseOptional)} disabled={!baseOptional.enabled} onClick={baseOptional.run}>
+                    <StudioName id={baseOptional.name} /></Button>}
+                </>}
+                problem={refusedAt('baseRuns') !== undefined ? { reason: refusedAt('baseRuns')! }
+                  : baseRuleProblem(shown.window_map?.problems ?? [], step.id, variant)}
+                disabled={!applies || !!saved.project.sweep}
+                onCommit={({ rule }) => onCurrentPlan('editBaseRuns')(rule ?? '')} />
+            </div>;
             const ownFieldProps = authoring && { ...authoring, run: drawnRun, runPending: namedRun === pendingRun, plannedRun, heldRun,
               fieldRows: detailInputs.fieldRows, fieldAxes: detailInputs.fieldAxes };
             const ownFields = ownFieldProps && <StudioTrainAuthoringForm {...ownFieldProps}
@@ -2547,7 +2628,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onShowStep={(stepId) => selection.select(selectStep(state, stepId))} /> : undefined}
                 selectionKey={JSON.stringify([variant, selection.pipeline.selection])} planned={planHolds(shown, step.id)}
                 awaiting={!plans.complete && !plans.error && !plans.resultsError}
-                fields={(stepUnplanned || catalogUnread || authoring || inputEditor || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
+                fields={(stepUnplanned || catalogUnread || authoring || inputEditor || baseRuns || trialsEditor || objectiveEditor || authored?.kind === 'synthesize') &&
                   <FocusedFields request={slot === focusSlot && fieldFocus?.step === step.id ? fieldFocus : undefined}
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
@@ -2558,6 +2639,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                       onEdit={applies && wholeStep ? onCurrentPlan('editSynthesis') : undefined} />}
                     {!catalogUnread && stepUnplanned && step.kind !== 'evaluate' && <StudioRegion state={{ kind: 'loading' }} />}
                     {inputEditor}
+                    {baseRuns}
                     {subjectDocuments && <SubjectTask task={subjectDocuments.task} project={saved.project} documents={namedDocuments}
                       onChoose={applies && wholeStep ? onCurrentPlan('chooseSubjectTask') : undefined} />}
                     {authoredEditors.isLoading && <StudioRegion state={{ kind: 'loading' }} />}

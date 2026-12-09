@@ -137,3 +137,23 @@ def set_entries(entries: int, rows: int) -> Project:
     evaluate["set_fields"] = {"bank": {"axis": {"set": "bank"}, "sampling": {"kind": "weighted", "none": 0}}}
     evaluate["sweep"] = {"axes": {"seed": {"path": "params.seed", "values": list(range(rows))}}}
     return Project.model_validate(raw)
+
+
+def kept_runs(rows: int, copies: int = 0) -> Project:
+    """A Train `train` swept over `rows` seeds, with `copies` copies of its runs on an optional axis, and a Train `kept`
+    based on it that keeps its seed-0 run by rule and does not take the copies.
+
+    `kept` has one run at every size; work for it that grows with `rows` or `copies` runs for the base's runs it drops.
+    """
+    documents, train, _ = parts()
+    axes: dict = {"seed": {"path": "seed", "values": list(range(rows))}}
+    if copies:
+        axes["copy"] = {"optional": True, "values": {
+            f"copy-{number}": {"patches": {"training_config.n_batches": {"value": 3}}} for number in range(copies)
+        }}
+    return Project.model_validate({"documents": documents, "steps": {
+        "train": _seeded(train, 0) | {"sweep": {"axes": axes}},
+        "kept": {"label": "Kept", "kind": "train", "base": {"step": "train", "where": {"rule": "seed=0"}}, "deltas": [{
+            "layer_id": "kept", "patches": [{"path": "training_config.n_batches", "value": 7}],
+        }]},
+    }})

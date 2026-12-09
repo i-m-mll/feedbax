@@ -533,6 +533,20 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     assert list(observe(project)["derived"]) == ["kept", "replaced"]
 
 
+def test_a_step_based_on_some_runs_of_another_stores_its_rule_as_written(tmp_path):
+    project = Project.model_validate({"steps": {
+        "train": {
+            "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+            "sweep": {"axes": {"arm": {"values": {"a": {"patches": {"seed": {"value": 1}}}, "b": {}}}}},
+        },
+        "derived": {"kind": "train", "label": "Derived", "base": {"step": "train", "where": {"rule": " arm = b "}, "optional": True}},
+        "plain": {"kind": "train", "label": "Plain", "base": {"step": "train", "optional": False}},
+    }})
+    files = _verify_parsimony(tmp_path, project)
+    assert json.loads(files["steps/derived.json"])["base"] == {"step": "train", "where": {"rule": " arm = b "}, "optional": True}
+    assert json.loads(files["steps/plain.json"])["base"] == {"step": "train"}
+
+
 def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path):
     schema = STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
     term = deepcopy(_DOCUMENT_FIXTURES[schema]["terms"]["effort"])

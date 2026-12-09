@@ -67,7 +67,10 @@ from feedbax.contracts.project_sources import (
     source_shape,
 )
 from feedbax.contracts.project_sweep import (
+    BaseRule,
     CHECKPOINT_RULE_TARGET,
+    NamedAxis,
+    SetAxis,
     checkpoint_rule_write,
     ExpandedRow,
     ListedAxis,
@@ -175,12 +178,6 @@ class ResolvedStep:
 
 
 @dataclass(frozen=True)
-class SelectedRow:
-    payload: Payload
-    inputs: dict[str, InputBinding]
-
-
-@dataclass(frozen=True)
 class _ResolvedTrial:
     authored: dict[str, Any]
     payload: Payload
@@ -273,9 +270,6 @@ _NOT_AN_INPUT = {"input": False}
 class BaseReaders:
     """Read exact historical payloads and external bytes from caller-owned sources.
 
-    Explicit authored rows resolve within this module. A sweep implementation can
-    supply `row` to resolve a generated row from the parent step and its exact id.
-    It returns the selected payload and inputs, including any fan-out bindings.
     Missing values return None. OSError from a reader becomes a diagnostic.
     External bytes are checked against the authored pin before parsing.
     Step bases and named Analyze figures use separate read-only authorities.
@@ -283,7 +277,6 @@ class BaseReaders:
 
     run: Callable[[str], Payload | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     external: Callable[[str], bytes | None] | None = None
-    row: Callable[[ResolvedStep, str], SelectedRow | None] | None = field(default=None, metadata=_NOT_AN_INPUT)
     figure_external: Callable[[str], bytes | None] | None = None
     terminal_train: Callable[[str], TerminalTrainSource | None] | None = None
     imported_model: Callable[[LoadedModelRead], ResolvedImportedModel] | None = None
@@ -291,7 +284,7 @@ class BaseReaders:
 
     def inputs(self) -> dict[str, Callable[[Any], Any]]:
         """The readers of what a compile reads from outside the project, by field: every reader but those marked
-        as selecting rows (``run``, ``row``) or declaring regions (``stored_regions``, part of a compile's authority)."""
+        as selecting rows (``run``) or declaring regions (``stored_regions``, part of a compile's authority)."""
         return {
             item.name: reader for item in fields(self)
             if item.metadata.get("input", True) and (reader := getattr(self, item.name)) is not None
@@ -322,10 +315,11 @@ class _Problem(Exception):
         document_path: str | None = None,
         model_address: ModelAddress | None = None,
         missing_subject: str | None = None,
+        span: TextSpan | None = None,
     ):
         self.diagnostic = ProjectDiagnostic(
             code, path, detail, step, layer, document, document_path=document_path, model_address=model_address,
-            missing_subject=missing_subject,
+            missing_subject=missing_subject, span=span,
         )
         super().__init__(detail)
 
@@ -1005,6 +999,24 @@ class _StepState:
     root_pointer: tuple[str, ...] = ()
 
 
+def _base_entry(name: str, base: StepBase, own: Sweep | None, parent: Sweep | None) -> BaseRule | None:
+    """What step ``name`` does to the runs it inherits from its base, or None when it takes them all.
+
+    It does not take the optional axes of its base unless its base says ``optional``; an optional axis it authors,
+    even one that redefines the base's by name, is its own.
+    """
+    untaken = frozenset() if base.optional or parent is None else frozenset(
+        axis for axis, value in parent.axes.items()
+        if isinstance(value, NamedAxis | SetAxis) and value.optional and (own is None or axis not in own.axes)
+        and axis not in parent.untaken_axes
+    )
+    where = base.where
+    if not untaken and where is None:
+        return None
+    inherited = frozenset(row for row, value in parent.rows.items() if value) if where and parent else frozenset()
+    return BaseRule(name, where.rule if where else "", inherited, untaken)
+
+
 class _Resolver:
     def __init__(
         self,
@@ -1169,6 +1181,10 @@ class _Resolver:
             raise _Problem(
                 ResolutionCode.INVALID_SWEEP, f"sweep.rows.{error.row}.from", str(error), step=name
             ) from error
+        if isinstance(step.base, StepBase) and step.base.row is None and (
+            entry := _base_entry(name, step.base, step.sweep, parent.sweep)
+        ):
+            sweep = (sweep or Sweep()).with_base_rule(entry)
         return _StepState(
             payload,
             sweep,
@@ -1198,36 +1214,15 @@ class _Resolver:
 
     def select_row(self, child: str, base: StepBase, parent: _StepState) -> _StepState:
         assert base.row is not None
-        if parent.sweep is not None and parent.sweep.rows.get(base.row) is not None:
-            try:
-                row = authored_row(parent.sweep, base.row)
-            except SweepExpansionError as error:
-                raise _Problem(
-                    ResolutionCode.INVALID_SWEEP, error.path, error.detail, step=base.step
-                ) from error
-            if row is None:
-                raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
-            state = self.apply_row(base.step, parent, row)
-        elif self.readers.row is not None:
-            parent_step = self.finish(base.step, parent, check_requires=False)
-            try:
-                generated = self.readers.row(parent_step, base.row)
-            except OSError as error:
-                raise _Problem(
-                    ResolutionCode.MISSING_AUTHORITY, "base.row", str(error), step=child
-                ) from error
-            if generated is None:
-                raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
-            state = _StepState(
-                generated.payload,
-                inputs=generated.inputs,
-                requires=parent.requires,
-                document_uses=parent_step.document_uses,
-                root_document=parent.root_document,
-                root_pointer=parent.root_pointer,
-            )
-        else:
+        try:
+            row = authored_row(parent.sweep, base.row)
+        except SweepExpansionError as error:
+            raise _Problem(
+                ResolutionCode.INVALID_SWEEP, error.path, error.detail, step=error.author or base.step, span=error.span,
+            ) from error
+        if row is None:
             raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
+        state = self.apply_row(base.step, parent, row)
         documents = self.row_documents(base.step, state)
         selected = self.finish(base.step, state, documents=documents)
         origins = (

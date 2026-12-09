@@ -42,7 +42,7 @@ from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
-from tests.support.compile_projects import analyzed_model, shared_rows
+from tests.support.compile_projects import analyzed_model, kept_runs, shared_rows
 from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
@@ -367,6 +367,34 @@ def test_rows_that_share_their_documents_walk_them_and_their_scopes_for_keys_onc
 
 
 _STEP_COMPILES = Derivation("feedbax.planner.project_plan:_Compiler.compile_step", key=lambda arguments: arguments["name"])
+
+
+def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_keeps(first_compile):
+    """Caught: a base rule that composes or compiles a step again, or resolves, lowers or encodes the runs it drops,
+    including the base's optional runs the step does not take."""
+    def kept(arguments) -> bool:
+        spec = arguments.get("spec")
+        return getattr(getattr(spec, "training_config", None), "n_batches", None) == 7
+
+    def work(rows: int, copies: int = 0) -> Counter[str]:
+        project = kept_runs(rows, copies)
+        counts = _compile_cold(
+            project, first_compile, Derivation(compose_step, key=lambda arguments: arguments["step"]), _STEP_COMPILES,
+            Derivation(StepTemplate.resolve, key=lambda arguments: arguments["self"].name),
+            Derivation(lower_analyze), Derivation(encode_request, key=kept),
+        )
+        assert dict(counts["compose_step"].inputs) == dict(counts["_Compiler.compile_step"].inputs) == dict.fromkeys(
+            project.steps, 1,
+        )
+        return Counter({
+            "resolve": counts["StepTemplate.resolve"].inputs["kept"], "lower_analyze": counts["lower_analyze"].calls,
+            "encode_request": counts["encode_request"].inputs[True],
+        })
+
+    small, large = work(SMALL), work(LARGE)
+    assert small["resolve"] and small["encode_request"], small
+    assert large == small
+    assert work(SMALL, copies=LARGE) == small
 
 
 def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that_could_share_an_anchor():

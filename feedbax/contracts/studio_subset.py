@@ -35,6 +35,8 @@ class StudioRunRuleRequest(StrictModel):
     rule: str
     ranked: bool = True
     """Whether the rule may rank or filter by a final metric. A sweep exception is decided before results."""
+    base: bool = False
+    """Whether the rule is the step's base rule, read against the runs the step has without it. It does not rank."""
 
 
 class StudioRunRuleChosen(StrictModel):
