@@ -24,6 +24,7 @@ from pydantic import Field as ConfigField
 
 from feedbax.contracts.component import PortType
 from feedbax.contracts.graph import ParameterConstraintSpec
+from feedbax.contracts.model_values import ModelFacts, ModelValue
 from feedbax.contracts.portable import ComponentOptions, ConfigBinding, Ports
 from feedbax.builtins.models.support import (
     interleave_unequal,
@@ -638,13 +639,20 @@ class _VanillaRNNConfig(BaseModel):
 class VanillaRNN(Component):
     """Standalone vanilla RNN cell."""
 
+    model_facts = ModelFacts(
+        values=(
+            ModelValue("input_kernel", "cell.weight_ih", "parameter"),
+            ModelValue("recurrent_kernel", "cell.weight_hh", "parameter"),
+            ModelValue("bias", "cell.bias", "parameter"),
+        ),
+        states=GRU.model_facts.states,
+    )
+
     config: ClassVar[type[BaseModel]] = _VanillaRNNConfig
 
-    ports: ClassVar[Ports] = Ports(
-        inputs={"input": PortType(label="Input", dtype="vector"), "hidden": PortType(label="Hidden state", dtype="vector")},
-        outputs={"output": PortType(label="Output", dtype="vector"), "hidden": PortType(label="Hidden state", dtype="vector")},
-    )
+    ports: ClassVar[Ports] = GRU.ports
     component_options: ClassVar[ComponentOptions] = ComponentOptions(
+        reset_outputs=("hidden", "output"),
         output_prototype_fn=recurrent_output_prototype,
         build_context_fields=("key",),
         trainable_by_default=True,
