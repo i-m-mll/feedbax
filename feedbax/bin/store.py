@@ -111,11 +111,12 @@ def _size(count: int) -> str:
 
 
 def _show_plan(planned: Planned, output: CommandOutput) -> None:
+    from feedbax.persistence.retirement import plan_listing
+
     plan = planned.plan
     if output.json:
         print(json.dumps({
-            "plan": plan.id, **plan.model_dump(mode="json"),
-            "shared": [ref.model_dump(mode="json") for ref in plan.shared],
+            **plan_listing(planned.snapshot.store, plan, plan.shared),
             "refusals": [{"subject": item.subject, "detail": item.detail} for item in planned.refusals],
         }, indent=2), file=output.stdout)
         return
@@ -207,14 +208,22 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     except RetirementRefused as refused:
         _show_plan(replace(planned, refusals=refused.refusals), output)
         return 2
-    _show_record(record, output)
+    _show_record(store, record, output)
     return 0
 
 
-def _show_record(record: RetirementRecord, output: CommandOutput, name: str | None = None) -> None:
+def _show_record(
+    store: ImmutableArtifactBlobProvider, record: RetirementRecord, output: CommandOutput, name: str | None = None,
+) -> None:
+    from feedbax.persistence.retirement import plan_listing
+
     plan = record.plan
     if output.json:
-        print(json.dumps({"record": name, **record.model_dump(mode="json")}, indent=2), file=output.stdout)
+        print(json.dumps({
+            "record": name, "retired_at": record.retired_at.isoformat(), "reason": record.reason,
+            "source": record.source, "selectors": list(record.selectors),
+            **plan_listing(store, plan, record.shared),
+        }, indent=2), file=output.stdout)
         return
     output.write(
         f"{record.retired_at.isoformat()}\t{len(plan.attempts)} attempts\t{len(plan.objects)} objects "
@@ -227,19 +236,20 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.retirement import retirement_records
 
-    records = retirement_records(ImmutableArtifactBlobProvider(text.store_path))
+    store = ImmutableArtifactBlobProvider(text.store_path)
+    records = retirement_records(store)
     if args.record is not None:
         found = [(name, record) for name, record in records if name.startswith(args.record)]
         if len(found) != 1:
             raise ValueError(f"{len(found)} retirements match {args.record!r}")
         name, record = found[0]
-        _show_record(record, output, name)
+        _show_record(store, record, output, name)
         if not output.json:
             for item in record.plan.attempts:
                 output.write(f"{item.attempt}\t{item.request or '-'}")
         return 0
     for name, record in records:
-        _show_record(record, output, name[:16])
+        _show_record(store, record, output, name[:16])
     return 0
 
 

@@ -27,7 +27,9 @@ from feedbax.contracts.manifest import canonical_manifest_path, training_run_man
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError, strict_json_loads
 from feedbax.persistence._store_metadata import sync_directory
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
+from feedbax.persistence.artifact_custody import (
+    ImmutableArtifactBlobProvider, _encode_store_document, content_object_relative_path,
+)
 from feedbax.persistence.content_retention import _read_index, _target_objects, _write_index
 from feedbax.persistence.reachability import (
     RootObservation,
@@ -920,6 +922,67 @@ def _remove_files(
         for file in item.files:
             if file.path.startswith("checkpoints/"):
                 _prune(root / "checkpoints", (root / file.path).parent)
+
+
+# Listing
+
+
+def _entry(kind: str, path: str, size: int | None, **detail: JsonValue) -> dict[str, JsonValue]:
+    return {"kind": kind, "path": path, "size": size, **detail}
+
+
+def _object(ref: ContentObjectRef) -> dict[str, JsonValue]:
+    return _entry("object", content_object_relative_path(ref.sha256).as_posix(), ref.size_bytes)
+
+
+def plan_listing(store: ImmutableArtifactBlobProvider, plan: RetirementPlan, shared: tuple[ContentObjectRef, ...]) -> dict:
+    """Every Store-relative path the plan removes or changes, with its size and kind, and the shared objects it keeps.
+
+    An index entry, a retention record and a manifest row are parts of one file; their path names the file and the
+    part after ``#``, and they have no size of their own. A ref that falls back to a remaining result is listed with
+    ``restores``. Objects and damage records belong to the set, since several of its attempts can reach one."""
+
+    def attempt(item: AttemptRetirement) -> dict[str, JsonValue]:
+        entries = [
+            _entry("index entry", f"refs/{INDEX_REF}#{entry.field}/{entry.key}", None, restores=entry.after is not None)
+            for entry in item.index
+        ]
+        entries += [
+            _entry("ref", f"refs/{entry.name}", len(_encode_store_document(entry.before)), restores=entry.after is not None)
+            for entry in item.refs
+        ]
+        entries += [_entry("file", file.path, file.size) for file in item.files]
+        entries += [_entry("retention record", f"retention/index.json#{key}", None) for key in item.retention]
+        entries += [_entry("manifest row", f"index/feedbax.sqlite#manifests/{row}", None) for row in item.manifest_rows]
+        return {"attempt": item.attempt, "request": item.request, "scanned": item.scanned, "removes": entries}
+
+    def damage(digest: str) -> dict[str, JsonValue]:
+        relative = Path("integrity", *content_object_relative_path(digest).parts[2:])
+        try:
+            size: int | None = (store.root / relative).lstat().st_size
+        except FileNotFoundError:
+            size = None
+        return _entry("damage record", relative.as_posix(), size)
+
+    attempts = [attempt(item) for item in plan.attempts]
+    removes = [
+        *(_object(ref) for ref in plan.objects),
+        *(_entry("retention record", f"retention/index.json#{key}", None) for key in plan.import_roots),
+        *(damage(digest) for digest in plan.damage),
+    ]
+    every = [*removes, *(entry for item in attempts for entry in item["removes"])]
+    totals: dict[str, dict[str, int]] = {}
+    for entry in every:
+        total = totals.setdefault(entry["kind"], {"count": 0, "bytes": 0})
+        total["count"] += 1
+        total["bytes"] += entry["size"] or 0
+    return {
+        "plan": plan.id,
+        "totals": totals,
+        "attempts": attempts,
+        "removes": removes,
+        "keeps": [_object(ref) for ref in shared],
+    }
 
 
 # Records

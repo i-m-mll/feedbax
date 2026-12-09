@@ -264,6 +264,12 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
             command.add_argument("project_dir", nargs="?", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
         add_home_argument(command)
 
+    def json_argument(command: argparse.ArgumentParser) -> None:
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS,
+            help="List every path with its size and kind, as JSON.",
+        )
+
     gc = commands.add_parser("gc", help="Report retained and potentially collectable Store bytes.")
     gc.add_argument("--dry-run", action="store_true", required=True)
     project_argument(gc)
@@ -282,10 +288,12 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     retire.add_argument("--until", metavar="TIME", help="With --host-db, jobs queued at or before this ISO time.")
     retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
     retire.add_argument("--reason", help="Why the results are retired; required with --apply.")
+    json_argument(retire)
     project_argument(retire)
 
     retired = commands.add_parser("retired", help="List the Store's retirements, or show one.")
     retired.add_argument("record", nargs="?", metavar="ID", help="A retirement record id or its prefix.")
+    json_argument(retired)
     project_argument(retired, option=True)
 
     export = commands.add_parser("export", help="Export an exact committed receipt to a same-volume packet.")
