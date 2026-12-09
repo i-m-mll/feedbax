@@ -337,5 +337,33 @@ class OmittedReference(StrictModel):
     not_applicable: NonemptyText
 
 
-type Reference = StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference
+class FollowedReference(StrictModel):
+    """What each member of the role ``of`` was made with: the binding its producer row gave its role ``input``, or,
+    without ``input``, the producer row itself, read only for its definition."""
+
+    of: ProjectName
+    input: ProjectName | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+type PayloadPath = Annotated[str, StringConstraints(pattern=r"^[^.]+(?:\.[^.]+)*$")]
+
+
+class FollowedValue(StrictModel):
+    """The value the producer row of the role ``of`` has at the dotted payload path ``value``.
+
+    It is the whole value of a sweep patch or of one operation parameter; an object of exactly this shape is never a
+    literal there."""
+
+    of: ProjectName
+    value: PayloadPath
+
+
+type AuthoredValue = Annotated[FollowedValue | JsonValue, Field(union_mode="left_to_right")]
+"""A literal value, or the value a producer row has, which Plan resolves before the site's type validates it."""
+
+
+type Reference = (
+    StepReference | RunReference | StoreSubset | NamedSubset | OmittedReference | DocumentInputReference
+    | FollowedReference
+)
 type InputBinding = Reference | list[StepReference]

@@ -63,3 +63,16 @@ def budgeted(state, ctx):
     state, metrics = supervised_gradient(state, ctx)
     read = jnp.asarray(np.asarray(ctx.datasets["budget"].data("top_budget")), dtype=metrics["train_loss"].dtype)
     return state, {"train_loss": metrics["train_loss"], "budget": read}
+
+
+class ReplaySettings(BaseModel):
+    scale: float = 1.0
+
+
+@operation(settings=ReplaySettings, label="Replay")
+def replay(
+    budget: Annotated[Dataset, DatasetInputPort(label="Budget", **BUDGET.model_dump())], params: ReplaySettings,
+) -> Annotated[Dataset, DatasetOutput("budget", BUDGET, label="Replayed budget")]:
+    """The budget times ``scale``, as an adversary replayed at the budget and setting its network trained with."""
+    value = params.scale * np.asarray(budget.data("top_budget"))
+    return Dataset.from_arrays({"top_budget": Variable(value, ())}, schema_id=BUDGET.schema_ids[0])

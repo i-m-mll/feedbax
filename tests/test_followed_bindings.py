@@ -1,0 +1,248 @@
+"""A step reads what its input's producer states: a followed input, a followed value, a role read only for its
+definition, and an input a sweep patch binds."""
+
+from copy import deepcopy
+
+from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from feedbax.contracts.project import Project
+from feedbax.contracts.request_identity import decode_request
+from feedbax.desktop.release import AppPaths
+from feedbax.web.services.project_folder import ProjectFolderService
+from tests.support.inline_host import inline_host_at
+from tests.test_canonical_evaluate_admission import _save_project
+from tests.test_train_dataset_inputs import CALIBRATIONS, _run_budgets, budget_project, compile_budget
+
+_ARMS = {"a-low": "low", "a-high": "high"}
+_CLIPS = {"a-low": 0.25, "a-high": 0.75}
+
+
+def _campaign(arms: dict[str, str] = _ARMS) -> dict:
+    """The budget fixture whose arms also set a training setting each, which a follower may read."""
+    raw = budget_project(arms=arms)
+    raw["steps"]["campaign"]["sweep"]["axes"]["arm"]["values"] = {
+        arm: {"label": arm, "patches": {"settings.grad_clip": {"value": _CLIPS.get(arm, 0.5)}}} for arm in arms
+    }
+    return raw
+
+
+def _replay(raw: dict, inputs: dict, bindings: dict, sweep: dict | None, scale: object = 1.0) -> dict:
+    """An Analyze step that replays a budget, scaled by ``scale``."""
+    raw["documents"]["replay-analysis"] = {"label": "Replay", "schema": ANALYSIS_SCHEMA, "payload": {
+        "inputs": inputs | {"budget": {"kind": "dataset", "cardinality": "one"}},
+        "operations": {"replay": {
+            "label": "Replay", "operation": "budget_input.replay", "params": {"scale": scale},
+            "inputs": {"budget": {"input": "budget"}},
+        }},
+    }}
+    raw["steps"]["replay"] = {
+        "label": "Replay", "kind": "analyze", "base": {"document": "replay-analysis"}, "inputs": bindings,
+        **({"sweep": sweep} if sweep is not None else {}),
+    }
+    return raw
+
+
+def _following(raw: dict, scale: object = 1.0) -> dict:
+    """Replay each campaign network's adversary at the budget and clip its row trained with."""
+    return _replay(
+        raw, {"model": {"kind": "model"}, "adversary": {"kind": "definition"}},
+        {
+            "model": {"step": "campaign"}, "adversary": {"of": "model"},
+            "budget": {"of": "adversary", "input": "budget"},
+        },
+        {"axes": {"model": {"input": "model"}}}, scale,
+    )
+
+
+def _definition_only(raw: dict) -> dict:
+    """Replay each campaign row's adversary without reading any campaign network."""
+    return _replay(
+        raw, {"adversary": {"kind": "definition"}},
+        {"adversary": {"step": "campaign"}, "budget": {"of": "adversary", "input": "budget"}},
+        {"axes": {"adversary": {"input": "adversary"}}},
+        {"of": "adversary", "value": "settings.grad_clip"},
+    )
+
+
+def _problems(plan, step="replay"):
+    return [problem for problem in plan.diagnostics if problem.step == step]
+
+
+def _by_arm(plan, step="replay"):
+    return {run.coordinates["arm"].value_id: run for run in plan.rows if run.key.step == step}
+
+
+def _request(plan, run):
+    (element,) = run.elements.values()
+    return element.request_id, decode_request(plan.requests[element.request_id], plan.documents.__getitem__)
+
+
+def _budget_step(plan, request) -> str:
+    (member,) = request.inputs["budget"]
+    return next(
+        element.key.run.step for element in plan.elements.values() if element.request_id == member.reference.request_id
+    )
+
+
+def test_a_followed_budget_gives_each_row_the_budget_its_network_trained_with(budget_bundle):
+    plan = compile_budget(budget_bundle, _following(_campaign()))
+    assert not _problems(plan), _problems(plan)
+    rows = _by_arm(plan)
+    assert {arm: _budget_step(plan, _request(plan, run)[1]) for arm, run in rows.items()} == {
+        arm: f"calibration-{name}" for arm, name in _ARMS.items()
+    }
+
+
+def test_rebinding_one_train_row_changes_only_that_rows_request(budget_bundle):
+    raw = _following(_campaign())
+    before = {arm: _request(plan, run)[0] for plan in [compile_budget(budget_bundle, raw)] for arm, run in _by_arm(plan).items()}
+    rebound = deepcopy(raw)
+    rebound["steps"]["campaign"]["inputs"]["budget"].append(
+        {"step": "calibration-side", "element": "crossing", "product": "budget"},
+    )
+    rebound["steps"]["calibration-side"] = deepcopy(rebound["steps"]["calibration-high"]) | {"label": "Side"}
+    rebound["steps"]["calibration-side"]["deltas"][0]["patches"][0]["value"] = CALIBRATIONS["side"]
+    for pair in rebound["steps"]["campaign"]["sweep"]["combination"]["manual"]:
+        if pair["arm"] == "a-high":
+            pair["calibration"] = "calibration-side/default"
+    assert rebound["steps"]["replay"] == raw["steps"]["replay"]
+    plan = compile_budget(budget_bundle, rebound)
+    after = {arm: _request(plan, run) for arm, run in _by_arm(plan).items()}
+    assert after["a-low"][0] == before["a-low"]
+    assert after["a-high"][0] != before["a-high"]
+    assert _budget_step(plan, after["a-high"][1]) == "calibration-side"
+
+
+def test_a_producer_without_the_followed_role_is_refused_by_name(budget_bundle):
+    raw = _following(_campaign())
+    raw["steps"]["replay"]["inputs"]["budget"] = {"of": "adversary", "input": "tuning"}
+    problems = _problems(compile_budget(budget_bundle, raw))
+    assert problems and {problem.path for problem in problems} == {"inputs.budget"}, problems
+    assert all("'tuning'" in problem.detail for problem in problems)
+    assert not [run for run in compile_budget(budget_bundle, raw).runs if run.key.step == "replay"]
+
+
+def test_a_followed_value_resolves_is_type_checked_and_is_refused_when_absent(budget_bundle):
+    plan = compile_budget(budget_bundle, _following(_campaign(), {"of": "adversary", "value": "settings.grad_clip"}))
+    assert not _problems(plan), _problems(plan)
+    scales = {arm: _request(plan, run)[1].spec.params for arm, run in _by_arm(plan).items()}
+    assert {arm: params["scale"] for arm, params in scales.items()} == _CLIPS
+
+    defaulted = _campaign()
+    del defaulted["steps"]["campaign"]["sweep"]["axes"]["arm"]["values"]["a-low"]["patches"]
+    plan = compile_budget(budget_bundle, _following(defaulted, {"of": "adversary", "value": "settings.grad_clip"}))
+    assert _request(plan, _by_arm(plan)["a-low"])[1].spec.params["scale"] == 1.0
+
+    for path in ("settings.optimizer", "settings.momentum"):
+        plan = compile_budget(budget_bundle, _following(_campaign(), {"of": "adversary", "value": path}))
+        problems = _problems(plan)
+        assert problems, path
+        assert {problem.element for problem in problems} == {"replay"}, problems
+        assert all(path in problem.detail for problem in problems), problems
+
+
+def test_an_exception_that_binds_an_input_changes_only_its_rows(budget_bundle):
+    raw = budget_project(arms=_ARMS)
+    raw["steps"]["source-2"] = deepcopy(raw["steps"]["source"]) | {"label": "Second source"}
+    raw["steps"]["source-2"]["base"]["inline"]["settings"] = {"value": 0.5}
+    raw["documents"]["probe-task"] = deepcopy(raw["documents"]["simple-reaches-task"]) | {"label": "Probe"}
+    raw["documents"]["reading-analysis"] = {"label": "Reading", "schema": ANALYSIS_SCHEMA, "payload": {
+        "inputs": {"source": {"kind": "dataset", "cardinality": "one"}, "task": {"kind": "task"}},
+        "operations": {"crossing": {
+            "label": "Crossing", "operation": "budget_input.budget", "params": {"scale": 1.0},
+            "inputs": {"source": {"input": "source"}},
+        }},
+    }}
+    task = {"kind": "task", "source": {"document": "simple-reaches-task"}}
+    raw["steps"]["reading"] = {
+        "label": "Reading", "kind": "analyze", "base": {"document": "reading-analysis"},
+        "inputs": {"source": {"step": "source", "product": "diagnostic"}, "task": task},
+        "sweep": {"axes": {"x": {"values": {"a": {"label": "a"}, "b": {"label": "b"}, "c": {"label": "c"}}}}},
+    }
+    plain = compile_budget(budget_bundle, raw)
+    assert not _problems(plain, "reading"), _problems(plain, "reading")
+    raw["steps"]["reading"]["sweep"]["exceptions"] = {
+        "second": {"where": {"rule": "x=b"}, "patches": {
+            "inputs.source": {"value": {"step": "source-2", "product": "diagnostic"}},
+        }},
+        "probe": {"where": {"rule": "x=c"}, "patches": {
+            "inputs.task": {"value": {"kind": "task", "source": {"document": "probe-task"}}},
+        }},
+    }
+    plan = compile_budget(budget_bundle, raw)
+    assert not _problems(plan, "reading"), _problems(plan, "reading")
+
+    def requests(plan):
+        return {run.key.row: _request(plan, run)[0] for run in plan.rows if run.key.step == "reading"}
+
+    assert requests(plan)["x=a"] == requests(plain)["x=a"] == requests(plan)["x=c"]
+    assert requests(plan)["x=b"] != requests(plain)["x=b"]
+    tasks = {run.key.row: run.document_ids["inputs.task"] for run in plan.rows if run.key.step == "reading"}
+    assert tasks == {"x=a": "simple-reaches-task", "x=b": "simple-reaches-task", "x=c": "probe-task"}
+
+
+def test_an_input_axis_role_cannot_also_be_set_by_a_sweep(budget_bundle):
+    raw = _following(_campaign())
+    raw["steps"]["replay"]["sweep"]["exceptions"] = {"other": {"where": {"rule": "arm=a-low"}, "patches": {
+        "inputs.model": {"value": {"step": "campaign"}},
+    }}}
+    problems = _problems(compile_budget(budget_bundle, raw))
+    assert [problem.path for problem in problems] == ["inputs.model"], problems
+
+
+def test_a_definition_role_reads_no_request_of_its_producer(budget_bundle):
+    raw = _definition_only(_campaign())
+    plan = compile_budget(budget_bundle, raw)
+    assert not _problems(plan), _problems(plan)
+    rows = _by_arm(plan)
+    assert set(rows) == set(_ARMS)
+    trains = {run.request_id for run in plan.runs if run.key.step == "campaign"}
+    for arm, run in rows.items():
+        request_id, request = _request(plan, run)
+        encoded = plan.requests[request_id].decode()
+        assert not any(train.partition(":")[2] in encoded for train in trains)
+        assert _budget_step(plan, request) == f"calibration-{_ARMS[arm]}"
+        assert request.spec.params["scale"] == _CLIPS[arm]
+
+
+def test_a_train_change_nothing_follows_leaves_every_analyze_request(budget_bundle):
+    raw = _definition_only(_campaign())
+    before = {run.key.row: _request(plan, run)[0] for plan in [compile_budget(budget_bundle, raw)] for run in plan.rows
+              if run.key.step == "replay"}
+    raw["steps"]["campaign"]["base"]["inline"]["training_config"]["n_batches"] = 3
+    plan = compile_budget(budget_bundle, raw)
+    trains_changed = {run.key.row for run in plan.runs if run.key.step == "campaign"}
+    assert trains_changed
+    assert {run.key.row: _request(plan, run)[0] for run in plan.rows if run.key.step == "replay"} == before
+
+
+def test_a_definition_role_wired_to_an_operation_port_is_refused(budget_bundle):
+    raw = _definition_only(_campaign())
+    raw["documents"]["replay-analysis"]["payload"]["operations"]["replay"]["inputs"]["budget"] = {"input": "adversary"}
+    problems = _problems(compile_budget(budget_bundle, raw))
+    assert problems and all(problem.element == "replay" for problem in problems), problems
+
+
+def test_following_a_model_gives_each_row_its_own_models_row(budget_bundle):
+    plan = compile_budget(budget_bundle, _following(_campaign()))
+    for run in plan.rows:
+        if run.key.step != "replay":
+            continue
+        (model,) = run.inputs["model"]
+        (adversary,) = run.inputs["adversary"]
+        assert adversary.producer == model.producer
+        assert not adversary.sources
+
+
+def test_a_definition_role_is_admitted_and_runs_with_its_producer_not_run(budget_bundle, tmp_path):
+    projects = tmp_path / "projects"
+    folders = ProjectFolderService(projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods)
+    _save_project(folders, "budgets", Project.model_validate(_definition_only(_campaign())))
+    review = folders.read_plan("budgets", revision=None)
+    assert not review.plan.diagnostics, review.plan.diagnostics
+    with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
+        host.policy(compute=1, light=1)
+        jobs = _run_budgets(host, folders, review, "replay")
+    assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
+    replays = {element.request_id for element in review.plan.elements.values() if element.key.run.step == "replay"}
+    assert replays <= {job["request"] for job in jobs}
+    assert not [job for job in jobs if job["request"].startswith("train:")]
