@@ -42,7 +42,7 @@ from feedbax.project_folder import ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
-from tests.support.compile_projects import analyzed_model, kept_runs, shared_rows
+from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL, saved_project
@@ -392,6 +392,31 @@ def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_
 
     small, large = work(SMALL), work(LARGE)
     assert small["resolve"] and small["encode_request"], small
+    assert large == small
+
+
+def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first_compile):
+    """Caught: a repeated block that selects its role once per run, or makes a Report request per value."""
+    def report(arguments) -> bool:
+        return type(arguments.get("spec")).__name__ == "ReportRequestSpec"
+
+    def work(rows: int) -> Counter[str]:
+        project = repeated_report(rows)
+        counts = _compile_cold(
+            project, first_compile, _STEP_COMPILES, Derivation(encode_request, key=report),
+            Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
+        )
+        plan = compile_project(project)
+        (run,) = (run for run in plan.runs if run.kind == "report")
+        assert len(run.repeated["velocity_summary"]) == rows
+        return Counter({
+            "compile_step": counts["_Compiler.compile_step"].inputs["report"],
+            "encode_request": counts["encode_request"].inputs[True],
+            "select_input": counts["_Compiler.select_input"].inputs["report"],
+        })
+
+    small, large = work(SMALL), work(LARGE)
+    assert small == Counter({"compile_step": 1, "encode_request": 1, "select_input": 1}), small
     assert large == small
 
 

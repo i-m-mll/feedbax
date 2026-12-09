@@ -1203,7 +1203,7 @@ class RunSelectionRow:
 
 def _run_inputs(row: PlannedRow) -> Iterable[PlannedInput]:
     if isinstance(row, PlannedRun):
-        return row.inputs.values()
+        return chain.from_iterable(row.input_groups.values())
     if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
         return chain.from_iterable(row.inputs.values())
     return ()

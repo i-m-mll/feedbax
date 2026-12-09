@@ -62,7 +62,7 @@ from feedbax.contracts.project import (
     StepBase, StepKind,
     apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields,
 )
-from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions
+from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
     declared_basis, difference_parent_paths, document_difference_basis, stored_expression_site, stored_keyed_collection,
     stored_project_expression_site, stored_project_keyed_collection, stored_project_value,
@@ -591,6 +591,13 @@ class PlannedRun(PlannedRow):
     metric_names: frozenset[str] = frozenset()
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     evaluation_trials: tuple[str, ...] = ()
+    repeated: Mapping[str, tuple[PlannedInput, ...]] = field(default_factory=dict)
+    """A Report's repeated roles, each with its members in run order; ``inputs`` holds the roles of one member."""
+
+    @property
+    def input_groups(self) -> Mapping[str, tuple[PlannedInput, ...]]:
+        """Every role's members."""
+        return {**{role: (binding,) for role, binding in self.inputs.items()}, **self.repeated}
 
     @property
     def admission_problem(self) -> RunProblem | None:
@@ -652,7 +659,7 @@ def planned_input_groups(
 ) -> Mapping[str, tuple[PlannedInput, ...]]:
     if isinstance(node, PlannedElement):
         return node.inputs
-    return {role: (binding,) for role, binding in node.inputs.items()}
+    return node.input_groups
 
 
 @dataclass(frozen=True)
@@ -1423,7 +1430,7 @@ class _Selection:
 def _planned_bindings(row: PlannedRow | None) -> Mapping[str, tuple[PlannedInput, ...]] | None:
     """What a producer row bound at each role, when it is known: it has a request, or waits on one."""
     if isinstance(row, PlannedRun):
-        return {role: (binding,) for role, binding in row.inputs.items()}
+        return row.input_groups
     if isinstance(row, (PlannedAnalyzeRun, BlockedRow)):
         return row.inputs
     return None
@@ -2317,6 +2324,8 @@ def _encode_row(
     synthesis_methods: SynthesisMethodRegistry | None = None,
     placed: tuple[ModelDocument, TaskDocument] | None = None,
     printed_names: ReportPrintedNames | None = None,
+    repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
+    repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
 ) -> _LoweredRow:
     if components is not None and kind in ("train", "synthesize") and (
         unregistered := _unregistered_component(payload, components)
@@ -2398,20 +2407,22 @@ def _encode_row(
             invalid = [
                 (ResolutionCode.INVALID_PAYLOAD, "payload.blocks", "The report has no blocks."),
             ] if not document.blocks else []
+            bound = {**{role: (binding,) for role, binding in inputs.items()}, **repeated}
             invalid += [
                 (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", f"required {expected[role]} input is missing")
-                for role in sorted(expected.keys() - inputs.keys())
+                for role in sorted(expected.keys() - bound.keys())
             ] + [
                 (ResolutionCode.BAD_REFERENCE, f"inputs.{role}", "unknown Report view role")
-                for role in sorted(inputs.keys() - expected.keys())
+                for role in sorted(bound.keys() - expected.keys())
             ] + [
                 (ResolutionCode.BAD_REFERENCE, f"payload.blocks.{index}.{role}", f"Choose a {role} for this block.")
                 for index, block in enumerate(document.blocks)
                 if isinstance(block, (ReportFigure, ReportTable))
                 and (role := "figure" if isinstance(block, ReportFigure) else "table")
-                and (binding := inputs.get(getattr(block, role))) is not None
-                and isinstance(reference := binding.member.reference, ProductRef)
-                and reference.role != role
+                and any(
+                    isinstance(reference := binding.member.reference, ProductRef) and reference.role != role
+                    for binding in bound.get(getattr(block, role), ())
+                )
             ]
             if invalid:
                 return _LoweredRow(
@@ -2421,7 +2432,10 @@ def _encode_row(
                     ) for code, path, detail in invalid),
                     lowering_stamp,
                 )
-            spec = ReportRequestSpec(document=document, printed_names=printed_names or {})
+            spec = ReportRequestSpec(
+                document=document, printed_names=printed_names or {},
+                repeat_names={role: dict(names) for role, names in repeat_names.items()},
+            )
         elif kind == "synthesize":
             assert synthesis_methods is not None
             spec = _synthesis_request(
@@ -2553,7 +2567,10 @@ def _encode_row(
         else:
             encoded = request_identity.encode_request(
                 spec,
-                {role: (binding.request_member,) for role, binding in inputs.items()},
+                {
+                    **{role: (binding.request_member,) for role, binding in inputs.items()},
+                    **{role: tuple(binding.request_member for binding in members) for role, members in repeated.items()},
+                },
                 document_memo=document_memo,
                 capture_train_task=kind == "train",
                 params_from=params_from,
@@ -3720,9 +3737,17 @@ class _Compiler:
         inputs: Mapping[str, PlannedInput],
         basis: str | None,
         train_rows: _TrainRows | None = None,
+        repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
+        repeat_names: Mapping[str, Mapping[str, str]] = MappingProxyType({}),
     ) -> _LoweredRow:
         fields = self.set_fields(key.variant, key.step)
-        member = to_json(tuple(
+        member = to_json((
+            tuple((role, binding.member.model_dump(mode="json")) for role, binding in sorted(inputs.items())),
+            tuple(
+                (role, tuple(binding.member.model_dump(mode="json") for binding in members))
+                for role, members in sorted(repeated.items())
+            ),
+        ) if repeated else tuple(
             (role, binding.member.model_dump(mode="json")) for role, binding in sorted(inputs.items())
         ))
         subject = inputs.get("subject") if kind == "evaluate" else None
@@ -3761,7 +3786,9 @@ class _Compiler:
         if kind == "report":
             from feedbax.planner.figure_names import report_printed_names
 
-            printed_names = report_printed_names(self.rows.get, inputs)
+            printed_names = report_printed_names(
+                self.rows.get, {**{role: (binding,) for role, binding in inputs.items()}, **repeated},
+            )
 
         def lower(reader=None, previous=None):
             resolved = self.resolve_row(
@@ -3950,6 +3977,7 @@ class _Compiler:
                 previous=previous,
                 checkpoint_source=checkpoint_source, components=self.components or _builtin_model_registry(),
                 synthesis_methods=self.synthesis_methods, placed=placed, printed_names=printed_names,
+                repeated=repeated, repeat_names=repeat_names,
             )
             if kind == "synthesize" and trial_names is None and isinstance(lowered.encoded_spec, SynthesisRequestSpec):
                 task = lowered.encoded_spec.trial_documents.task
@@ -3979,7 +4007,8 @@ class _Compiler:
             self.work.rows,
             key,
             (kind, basis, to_json(tuple(row.patches.items())), tuple(sorted(inputs.items())), source_stamp,
-             printed_names, to_json(dict(sorted(composition.inputs.items()))),
+             printed_names, tuple(sorted(repeated.items())), tuple(sorted((role, tuple(names.items())) for role, names in repeat_names.items())),
+             to_json(dict(sorted(composition.inputs.items()))),
              to_json(tuple(entry.model_dump(mode="json") for entry in row.task_additions)),
              to_json({name: value.model_dump(mode="json") for name, value in fields.items()})),
             self.authored_inputs[key.variant],
@@ -5461,7 +5490,7 @@ class _Compiler:
 
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
-        omissions: Mapping[str, str],
+        omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     ) -> PlannedRun | None:
         row = self.rows[key]
         followed = lowered.followed_documents
@@ -5532,6 +5561,7 @@ class _Compiler:
             trial_names=lowered.trial_names,
             evaluation_trials=lowered.evaluation_trials,
             followed_values=row.followed_values,
+            repeated=MappingProxyType(dict(repeated)),
         )
         self.rows[key] = run
         return run
@@ -5562,15 +5592,21 @@ class _Compiler:
             self.diagnostics.extend(report)
             return ()
         roles = report.product_roles
-        table_blocks = {block.table: index for index, block in enumerate(report.blocks) if isinstance(block, ReportTable)}
+        repeats = report.repeats
+        blocks: dict[str, str] = {}
+        for index, block in enumerate(report.blocks):
+            if isinstance(block, ReportFigure):
+                blocks.setdefault(block.figure, f"payload.blocks.{index}")
+            elif isinstance(block, ReportTable):
+                blocks.setdefault(block.table, f"payload.blocks.{index}")
         selected = {}
         unknown_roles = sorted(template.inputs.keys() - roles.keys())
         for name_of_role in sorted(template.inputs.keys() & roles.keys()):
             role = _Role(name_of_role, True, "analyze", roles[name_of_role])
             result = self.select_input(variant, name, template, role, active)
             if isinstance(result, ProjectDiagnostic):
-                if name_of_role in table_blocks:
-                    result = replace(result, path=f"payload.blocks.{table_blocks[name_of_role]}.table", document=document_id)
+                if roles[name_of_role] == "table":
+                    result = replace(result, path=f"{blocks[name_of_role]}.table", document=document_id)
                 self.diagnostics.append(replace(result, variant=variant))
                 return ()
             members, _, subsets = result
@@ -5627,29 +5663,65 @@ class _Compiler:
                 for role in unknown_roles
             )
             inputs = {}
+            repeated: dict[str, tuple[PlannedInput, ...]] = {}
+            repeat_names: dict[str, dict[str, str]] = {}
             for role, candidates in row_roles.items():
                 assert candidates is not None
-                if (member := row.input_keys.get(role)) is not None:
+                member = row.input_keys.get(role)
+                if role in repeats:
+                    members = (candidates[member],) if member is not None else tuple(candidates.values())
+                    names = self.repeat_names(variant, members, repeats[role])
+                    if isinstance(names, str):
+                        self.diagnostics.append(ProjectDiagnostic(
+                            ResolutionCode.BAD_REFERENCE, f"{blocks[role]}.repeat.axis", names,
+                            name, row=row.id, variant=variant, document=document_id,
+                        ))
+                        break
+                    repeated[role] = members
+                    repeat_names[role] = names
+                elif member is not None:
                     inputs[role] = candidates[member]
                 elif len(candidates) == 1:
                     inputs[role] = next(iter(candidates.values()))
                 else:
                     self.diagnostics.append(ProjectDiagnostic(
-                        ResolutionCode.BAD_REFERENCE, f"inputs.{role}",
+                        ResolutionCode.BAD_REFERENCE, f"{blocks[role]}.{roles[role]}",
                         f"{roles[role]} role requires one row; candidates are {', '.join(candidates) or 'none'}",
-                        name, row=row.id, variant=variant,
+                        name, row=row.id, variant=variant, document=document_id,
                     ))
                     break
             else:
-                if self.block_row(key, template, row, {role: (binding,) for role, binding in inputs.items()}):
+                groups = {**{role: (binding,) for role, binding in inputs.items()}, **repeated}
+                if self.block_row(key, template, row, groups):
                     continue
-                self.remember_definition(key, row, {role: (binding,) for role, binding in inputs.items()})
-                lowered = self.lower_row(template, key, row, "report", inputs, basis)
+                self.remember_definition(key, row, groups)
+                lowered = self.lower_row(
+                    template, key, row, "report", inputs, basis, repeated=repeated, repeat_names=repeat_names,
+                )
                 if unknown_roles:
                     lowered = replace(lowered, request=None)
-                if (run := self.record_run(key, lowered, inputs, {})) is not None:
+                if (run := self.record_run(key, lowered, inputs, {}, repeated)) is not None:
                     runs.append(run)
         return tuple(runs)
+
+    def repeat_names(
+        self, variant: str, members: tuple[PlannedInput, ...], axis: str,
+    ) -> dict[str, str] | str:
+        """Each member's name on ``axis``, by member key; or why the members do not repeat over it: a member does not
+        carry the axis, or two share a value."""
+        rows = tuple(
+            self.rows[binding.producer].selection_coordinates if binding.producer is not None else {}
+            for binding in members
+        )
+        values = swept_values(rows).get(axis, [])
+        if len(values) != len(members):
+            producer = next((binding.producer.step for binding in members if binding.producer is not None), "")
+            return not_swept((axis,), member_name(self.variants[variant].steps, producer))
+        names = tuple(map(sweep_value_name, values))
+        counts = Counter(coordinate.value_id for coordinate in values)
+        if shared := next((coordinate for coordinate in values if counts[coordinate.value_id] > 1), None):
+            return f"{counts[shared.value_id]} runs have {axis} {sweep_value_name(shared)}; choose one with the rule."
+        return {binding.member.key: printed for binding, printed in zip(members, names, strict=True)}
 
     def row_datasets(
         self, variant: str, name: str, row: ExpandedRow, datasets: Mapping[str, _Members], selection: _Selection,

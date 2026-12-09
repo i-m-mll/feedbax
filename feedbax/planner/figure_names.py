@@ -114,17 +114,20 @@ def _dataset_source_port(row: Callable[[RunKey], PlannedRow | None], binding: Pl
 
 
 def report_printed_names(
-    row: Callable[[RunKey], PlannedRow | None], inputs: Mapping[str, PlannedInput],
+    row: Callable[[RunKey], PlannedRow | None], inputs: Mapping[str, tuple[PlannedInput, ...]],
 ) -> ReportPrintedNames:
-    """Project display names used by each of the bound views."""
+    """Project display names used by each of the bound views, the names every member of a role gives alike."""
     result: ReportPrintedNames = {}
-    for role, binding in inputs.items():
-        if (key := binding.element) is None or not isinstance(producer := row(key.run), PlannedAnalyzeRun):
+    for role, bindings in inputs.items():
+        elements = tuple(
+            producer.elements[key] for binding in bindings
+            if (key := binding.element) is not None and isinstance(producer := row(key.run), PlannedAnalyzeRun)
+        )
+        if not elements or len(elements) != len(bindings):
             continue
-        element = producer.elements[key]
-        document = element.view_document
+        document = elements[0].view_document
         if isinstance(document, TableDocument):
-            source = dataset_view_names(row, (element,))[document.dataset]
+            source = dataset_view_names(row, elements)[document.dataset]
             names = _table_printed_names(document, source)
             if names.axes or names.coordinates:
                 result[role] = {document.dataset: names}
@@ -132,7 +135,7 @@ def report_printed_names(
         if not isinstance(document, FigureDocument):
             continue
         figure = document
-        names = dataset_view_names(row, (element,))
+        names = dataset_view_names(row, elements)
         axes: dict[str, dict[str, str]] = {}
         coordinates: dict[str, dict[str, dict[str, str]]] = {}
         first_layers = {}
@@ -145,7 +148,9 @@ def report_printed_names(
                 continue
             printed = set(legend_coordinate_fields(layer))
             for name in categorical_axis_fields(panels[layer.panel], layer).values():
-                ports = (_dataset_source_port(row, item) for item in element.inputs[layer.role])
+                ports = (
+                    _dataset_source_port(row, item) for element in elements for item in element.inputs[layer.role]
+                )
                 if all(port is not None and (field := port.coordinates.get(name)) is not None and field.dtype == "text"
                        for port in ports):
                     printed.add(name)

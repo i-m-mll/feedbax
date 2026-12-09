@@ -1255,10 +1255,26 @@
       "caption": {
         "absent": null
       },
-      "figure": {}
+      "figure": {},
+      "repeat": {
+        "absent": null
+      }
+    },
+    "feedbax.contracts.report_document.ReportRepeat": {
+      "axis": {},
+      "layout": {
+        "absent": "stacked",
+        "values": [
+          "side_by_side",
+          "stacked"
+        ]
+      }
     },
     "feedbax.contracts.report_document.ReportTable": {
       "caption": {
+        "absent": null
+      },
+      "repeat": {
         "absent": null
       },
       "table": {}
@@ -1574,6 +1590,9 @@
         "absent": {}
       },
       "printed_names": {
+        "absent": {}
+      },
+      "repeat_names": {
         "absent": {}
       }
     },

@@ -151,3 +151,19 @@ def kept_runs(rows: int) -> Project:
             "layer_id": "kept", "patches": [{"path": "training_config.n_batches", "value": 7}],
         }]},
     }})
+
+
+def repeated_report(rows: int) -> Project:
+    """`shared_rows(rows)`'s Train, Evaluate and `velocity`, and a Report that draws `velocity`'s figure once per run.
+
+    The Report's one block repeats over `velocity`'s `model` axis, so its one row binds `rows` members.
+    """
+    documents, _, report = parts()
+    steps = shared_rows(rows).model_dump(mode="json", by_alias=True, exclude_unset=True)["steps"]
+    documents["velocity-report"]["payload"]["blocks"][1]["repeat"] = {"axis": "model"}
+    return Project.model_validate({"documents": documents, "steps": {
+        **{name: steps[name] for name in ("train", "evaluate", "velocity")},
+        "report": report | {"inputs": {"velocity_summary": {
+            "step": "velocity", "element": "profile", "product": "figure",
+        }}},
+    }})
