@@ -19,6 +19,7 @@ from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
+from feedbax.contracts.train_guard import GuardViolation
 from feedbax.contracts.model_origin import ModelOrigin, ModelProductKey
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName, SelectedAxisValueProblem, StepReference, SubsetTerms
 from feedbax.contracts.project_inputs import CheckpointRule
@@ -70,6 +71,8 @@ class JobError(StrictModel):
     message: str
     phase: str | None = None
     path: str | None = None
+    guard: GuardViolation | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The guard a ``guard_violated`` Train did not meet."""
 
 
 class JobProgress(StrictModel):
@@ -103,6 +106,8 @@ class StudioSavedTrainAttempt(StrictModel):
     successful_receipt: JobReceipt | None
     continues: str | None
     checkpoint_source: StudioTrainCheckpointSource | None
+    guard: GuardViolation | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The guard a failed attempt did not meet; its reason states it."""
 
 
 class StudioSavedTrainKey(ModelProductKey):
@@ -815,6 +820,8 @@ class StudioSavedMachineQuoteRequest(StrictModel):
     target: TargetId = LOCAL_TARGET_ID
     continues: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """A Resume: the attempt of the one Train row in ``run_keys`` that the machine continues."""
+    until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    """The update each Train attempt stops at; none runs it to the end."""
 
 
 class StudioSavedTrainRunRequest(StudioSavedMachineQuoteRequest):
@@ -1239,6 +1246,8 @@ class StudioJobStopItem(StrictModel):
 
 class StudioJobResumeRequest(StrictModel):
     token: Token
+    until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    """The update the resumed attempt stops at; none runs it to the end."""
 
 
 class StudioJobEvent(StrictModel):

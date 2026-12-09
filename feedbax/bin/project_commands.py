@@ -53,6 +53,10 @@ PROJECT_COMMANDS = {
         "run", "Submit saved project rows for local admission and print their dispositions.",
         configure="configure_run_parser", execute="run_saved_project", delegated=True, backend=True,
     ),
+    "resume": ProjectCommand(
+        "resume", "Resume the latest attempt of saved Train rows and print the attempts it starts.",
+        configure="configure_resume_parser", execute="resume_saved_project", delegated=True, backend=True,
+    ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
     "store": ProjectCommand(
         "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
@@ -247,8 +251,34 @@ def configure_run_parser(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("runs", nargs="*", metavar="step[@row][:axis=value,...]")
     parser.add_argument("--start-trains", action="store_true", help="Confirm starting upstream Trains.")
+    add_until_argument(parser)
     parser.add_argument("--label", help="Label the submission (default: FEEDBAX_ACTOR_LABEL).")
     add_home_argument(parser)
+
+
+def configure_resume_parser(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "project_dir", nargs="?", type=Path, default=Path("."),
+        help="Project declaration file or directory. Use . before selectors for the current project.",
+    )
+    parser.add_argument("runs", nargs="+", metavar="step[@row][:axis=value,...]")
+    add_until_argument(parser)
+    parser.add_argument("--label", help="Label the attempts (default: FEEDBAX_ACTOR_LABEL).")
+    add_home_argument(parser)
+
+
+def _update(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("an update is a positive whole number")
+    return value
+
+
+def add_until_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--until", type=_update, metavar="N",
+        help="Stop each Train at update N with a checkpoint, as Stop (checkpoint) does; resume it to go on.",
+    )
 
 
 _PROJECT_DIR_HELP = "Project declaration file or directory (default: search from current directory)."

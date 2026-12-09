@@ -160,9 +160,11 @@ from feedbax.host import HostError
 from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
+from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     AutomaticRuns,
+    StepGuards,
     JobConflict,
     JobNotFound,
     StoreReads,
@@ -1289,10 +1291,19 @@ def run_refusals(
     return refused
 
 
+def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
+    """The guards of a project's step as its files hold them now."""
+    def guards(project: str, step: str) -> tuple[Guard, ...]:
+        saved = folders.read_authored_snapshot(project, revision=None).project.steps.get(step)
+        return saved.guards if saved is not None else ()
+
+    return guards
+
+
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
     token: str, start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
-    actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+    actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
 ) -> StudioJobSubmission:
     selected = run_selection(read, targets)
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
@@ -1308,7 +1319,7 @@ def admit_run_selection(
     return jobs.admit_plan(
         folders, read.settled, run_keys=keys, token=token, actor=actor,
         reuse_completed=not rerun_targets,
-        expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm),
+        expanded=PlanRunAdmission(targets, confirmed, refused, trains_to_confirm), until=until,
     )
 
 
@@ -2250,6 +2261,7 @@ def read_settled_project_plan(
                 observed.job_id, observed.status, observed.phase, observed.progress, observed.reason, None,
                 running_since_ms=observed.running_since_ms, continues=observed.continues, collection_progress=observed.collection_progress,
                 target=observed.target,
+                guard=observed.outcome.error.guard if observed.outcome is not None and observed.outcome.error is not None else None,
             ))
         jobs = replace(jobs, by_request=MappingProxyType(by_request))
     if checked is not None:

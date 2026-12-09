@@ -1492,7 +1492,8 @@
     "inputs": {},
     "requires": [],
     "note": null,
-    "group": null
+    "group": null,
+    "guards": []
   },
   "feedbax.contracts.project.StepBase": {
     "row": null,
@@ -1919,6 +1920,10 @@
     "marker": null
   },
   "feedbax.contracts.time_units.TimeValue": {},
+  "feedbax.contracts.train_guard.Guard": {
+    "from": null,
+    "through": null
+  },
   "feedbax.contracts.training_document.TrainingDocument": {},
   "feedbax.contracts.window.StoredWindow": {},
   "feedbax.contracts.window.StoredWindowInterval": {},

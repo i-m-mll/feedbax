@@ -192,6 +192,7 @@ from feedbax.contracts.studio_api import (
     TrainingTrajectoryPayload,
 )
 from feedbax.contracts.base import ParentRef
+from feedbax.contracts.train_guard import GuardValue, GuardViolation
 from feedbax.contracts.receipt_validity import ReceiptValidity
 from feedbax.contracts.jobs import (
     GPU_COMPUTE_SLOTS,
@@ -565,6 +566,8 @@ NONE_TYPE = type(None)
 JOB_MODELS = (
     KeepOpen, CloseWhenIdle, HostRuntime, RunMemory, RunMemoryChange, LocalTargetProfile, SessionTargetProfile, LocalTarget, TargetRealization, SessionTarget,
     ReadyTarget, OffTarget, UnreachableTarget, NoAccountTarget, TargetOption, ExecutionTargets, VenueObservation, OpeningObservation,
+    GuardValue,
+    GuardViolation,
     JobError,
     JobOutcome,
     JobProgress,
@@ -1510,6 +1513,12 @@ def zod_schema(
     return "z.unknown()"
 
 
+def _wire_name(model: type[BaseModel], name: str) -> str:
+    """The field's name as the model writes it: its alias when it serializes by alias."""
+    field = model.model_fields[name]
+    return field.alias if field.alias and model.model_config.get("serialize_by_alias") else name
+
+
 def emit_interface(model: type[BaseModel]) -> str:
     if model.__pydantic_root_model__:
         return f"export type {model.__name__} = {ts_type(model.model_fields['root'].annotation)};"
@@ -1518,7 +1527,7 @@ def emit_interface(model: type[BaseModel]) -> str:
     for name, field in model.model_fields.items():
         annotation = hints[name]
         optional = "?" if not field.is_required() else ""
-        lines.append(f"  {name}{optional}: {ts_type(annotation)};")
+        lines.append(f"  {_wire_name(model, name)}{optional}: {ts_type(annotation)};")
     if model.model_config.get("extra") == "allow":
         lines.append("  [property: string]: unknown;")
     lines.append("}")
@@ -1546,7 +1555,7 @@ def emit_schema(model: type[BaseModel]) -> str:
         )
         if not field.is_required():
             schema = f"{schema}.optional()"
-        lines.append(f"      {json.dumps(name)}: {schema},")
+        lines.append(f"      {json.dumps(_wire_name(model, name))}: {schema},")
     extras = (
         ".catchall(jsonValueSchema)" if model.model_config.get("extra") == "allow" else ".strict()"
     )

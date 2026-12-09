@@ -40,6 +40,7 @@ from feedbax.web.services.project_plan import ProjectPlanService, admit_run_sele
 from tests.support.trial_replay import trial_rows
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.store_damage import writable_store_object
+from tests.support.host import no_guards
 
 
 def _save_project(folders, project, authored):
@@ -229,7 +230,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     (stopped,) = jobs.stop((queued.job_id,), "checkpoint")
     assert stopped.job.status == "stopped" and not stopped.job.can_resume
     with pytest.raises(JobConflict, match="resubmit the saved Evaluate row"):
-        jobs.resume(queued.job_id, token("evaluate-resume"))
+        jobs.resume(queued.job_id, token("evaluate-resume"), guards=no_guards)
     release.touch()
 
     trained = wait_until(lambda: job_row(host, source.job_id, "succeeded"))

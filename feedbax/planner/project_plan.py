@@ -203,6 +203,7 @@ from feedbax.contracts.task_document import (
     TaskAdditions, TaskDocument, Variable, add_to_task,
 )
 from feedbax.contracts.training import TrialSlotsInvalid, UnplacedTrialDocuments, lower_stored_trial_documents
+from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.train_settings import (
     normalize_train_method, setting_field_title, settings_error_path, train_sweep_basis,
 )
@@ -228,7 +229,7 @@ if TYPE_CHECKING:
     from feedbax.contracts.trial_bindings import InputDriver
     from feedbax.tasks.registry import PythonTaskRegistry
     from feedbax.training.evaluation_variant import EvaluationVariant
-    from feedbax.training.methods import TrainingMethodRegistry
+    from feedbax.training.methods import RegisteredTrainingMethod, TrainingMethodRegistry
     from feedbax.component_registry import ComponentRegistry
     from feedbax.compiler.model_document import LoweredModelDocument
     from feedbax.contracts.expression_registry import FunctionRegistry
@@ -699,6 +700,8 @@ class PlannedStep:
     exception_field_labels: Mapping[str, str] = field(default_factory=dict)
     definition_roles: frozenset[str] = frozenset()
     """The roles its Analysis document declares read only for their definitions."""
+    guards: tuple[Guard, ...] = ()
+    """A Train's guards, which apply to every run of the step."""
 
 
 @dataclass(frozen=True)
@@ -1765,6 +1768,8 @@ class _LoweredRow:
     retainable: Mapping[str, str] = field(default_factory=dict)
     kept_size: KeptSize | None = None
     metric_names: frozenset[str] = frozenset()
+    guard_scope: tuple[RegisteredTrainingMethod, DocumentTrainingRequestSpec] | None = None
+    """A Train's method and request, which its step's guards are checked against."""
     trial_names: TrialNameParts | None = None
     task_variable_labels: Mapping[str, str] = field(default_factory=dict)
     document_inputs: Mapping[str, PlannedInput] = field(default_factory=dict)
@@ -2328,6 +2333,7 @@ def _encode_row(
         ),), lowering_stamp)
     checkpoint_problem = None
     metric_names = frozenset()
+    guard_scope = None
     pairing_problems: tuple[RunProblem, ...] = ()
     preparation: _TrainPreparation | None = None
     unresolved_task: tuple[Problem, ...] = ()
@@ -2474,6 +2480,7 @@ def _encode_row(
             try:
                 spec, method, settings = normalize_train_method(spec, training_methods)
                 metric_names = method.metric_names
+                guard_scope = method, spec
             except ValidationError as error:
                 model = training_methods.resolve(spec.method).settings_model
                 raise _PayloadProblems(tuple(
@@ -2596,6 +2603,7 @@ def _encode_row(
         return _LoweredRow(
             encoded, (), lowering_stamp, problems=refusals,
             model_source=model_source, encoded_spec=encoded_spec, metric_names=metric_names,
+            guard_scope=guard_scope,
         )
     return _LoweredRow(
         None,
@@ -2812,6 +2820,9 @@ class _Compiler:
         """Work that rows of this compile share, with the documents it read."""
         self.documents: dict[str, bytes] = {}
         self.diagnostics: list[ProjectDiagnostic] = []
+        self.guard_problems: set[ProjectDiagnostic] = set()
+        self.guard_checks: dict[tuple, list[tuple[str, str]]] = {}
+        """Each distinct guard check's problems, by its method, guards, target and the identity of its Objective."""
         self.subsets: dict[tuple[str, str, str], PlannedSubset] = {}
         self.exception_matches: dict[tuple[str, str], Mapping[str, tuple[str, ...]]] = {}
         self.model_sources: dict[RunKey, _ModelSource] = {}
@@ -4998,7 +5009,9 @@ class _Compiler:
         project = self.variants[variant]
         authored = project.steps[name]
         kind = authored.kind
-        step = PlannedStep(kind, authored.group, MappingProxyType(dict(authored.inputs)), label=authored.label)
+        step = PlannedStep(
+            kind, authored.group, MappingProxyType(dict(authored.inputs)), label=authored.label, guards=authored.guards,
+        )
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
         if role is None and kind not in ("analyze", "report", "synthesize"):
@@ -5477,6 +5490,19 @@ class _Compiler:
         )
         if (definition := self.definition_rows.get(key)) is not None:
             definition.producer_model = lowered.model_source
+        if lowered.guard_scope is not None and (guards := self.variants[key.variant].steps[key.step].guards):
+            method, spec = lowered.guard_scope
+            objective = spec.trial_documents.objective
+            check = (method.key, guards, spec.target_total, id(objective))
+            if (problems := self.guard_checks.get(check)) is None:
+                problems = self.guard_checks[check] = method.guard_problems(
+                    guards, objective, target=spec.target_total,
+                )
+            for path, reason in problems:
+                problem = ProjectDiagnostic(ResolutionCode.INVALID_PAYLOAD, path, reason, key.step, variant=key.variant)
+                if problem not in self.guard_problems:
+                    self.guard_problems.add(problem)
+                    self.diagnostics.append(problem)
         if (encoded := lowered.request) is None:
             self.rows[key] = replace(
                 row, document_ids=lowered.document_ids, document_uses=lowered.document_uses,

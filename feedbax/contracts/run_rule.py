@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from collections import Counter
 from dataclasses import dataclass
+import math
 import operator
 from typing import Any, Protocol
 
@@ -50,7 +51,10 @@ _FUNCTIONS: Mapping[str, Callable[..., Any]] = {
     "lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge, "eq": operator.eq, "ne": operator.ne,
     "and": lambda left, right: left and right, "or": lambda left, right: left or right, "not": operator.not_,
     "neg": operator.neg, "pos": operator.pos, "abs": abs, "min": min, "max": max, "pow": operator.pow,
+    "finite": lambda value: math.isfinite(value),
 }
+CONDITIONS = frozenset({"lt", "le", "gt", "ge", "eq", "ne", "and", "or", "not", "finite"})
+"""The functions whose value is true or false: an expression rooted at one of them is a condition."""
 
 
 def value_text(coordinate: SweepCoordinate) -> str:
@@ -79,6 +83,11 @@ def _text(rule: str, span: TextSpan) -> str:
     return rule[span.start:span.end]
 
 
+def expression_names(expression: Expression) -> set[str]:
+    """The names ``expression`` reads."""
+    return _names(expression)
+
+
 def _names(expression: Expression) -> set[str]:
     match expression:
         case NameValue(reference=name):
@@ -95,6 +104,11 @@ def _matches(coordinate: SweepCoordinate, value: LiteralValue | NameValue) -> bo
     return scalar is value.value if type(value.value) is bool else (
         type(scalar) is not bool and isinstance(scalar, int | float) and scalar == value.value
     )
+
+
+def evaluate_condition(expression: Expression, values: Mapping[str, Any]) -> bool:
+    """Whether the condition ``expression`` holds when its names have ``values``."""
+    return _evaluate(expression, values)
 
 
 def _evaluate(expression: Expression, values: Mapping[str, Any]) -> bool:
@@ -147,9 +161,7 @@ def bind_metric_conditions(
     for term in conditions:
         try:
             expression = bind(term.expression)
-            if not isinstance(expression, CallValue) or expression.function not in {
-                "lt", "le", "gt", "ge", "eq", "ne", "and", "or", "not",
-            }:
+            if not isinstance(expression, CallValue) or expression.function not in CONDITIONS:
                 raise ValueError("A rule term must be a condition.")
             bound.append(expression)
         except ValueError as error:

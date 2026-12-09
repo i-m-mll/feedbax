@@ -907,3 +907,23 @@ def test_the_machine_document_is_parsimonious():
         except ValueError:
             continue
         assert changed != expected, f"machines.json repeats a default at {path}"
+
+
+@pytest.mark.parametrize(("path", "value"), [(("guards", 0, "from"), 1), (("guards",), [])])
+def test_a_train_steps_guards_are_parsimonious(tmp_path, path, value):
+    guards = [{"holds": "train_loss < 50", "from": 3, "through": 9}, {"holds": "finite(train_loss)"}]
+    step = Step.model_validate({
+        "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]}, "guards": guards,
+    })
+    files = _verify_parsimony(tmp_path, Project(steps={"train": step}))
+    authored = json.loads(files["steps/train.json"])
+    assert authored["guards"] == guards
+    if path == ("guards",):
+        del authored["guards"]
+        files = _verify_parsimony(tmp_path, Project(steps={"train": step.model_copy(update={"guards": ()})}))
+        authored = json.loads(files["steps/train.json"])
+    reduce(getitem, path[:-1], authored)[path[-1]] = value
+    redundant = files | {"steps/train.json": json.dumps(authored).encode()}
+    _, _, expected = _read(redundant, tmp_path, None)
+    with pytest.raises(AssertionError, match="repeats a default"):
+        _verify_essential_keys(redundant, tmp_path, None, expected)

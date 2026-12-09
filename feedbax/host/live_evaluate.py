@@ -64,6 +64,8 @@ def choose_evaluation(db: sqlite3.Connection, producer: sqlite3.Row) -> sqlite3.
     payload = launch.pop("payload")
     resume = payload.pop("resume", None)
     parent_payload.pop("resume", None)
+    payload.pop("attempt", None)
+    parent_payload.pop("attempt", None)
     if (
         resume is None or previous["checkpoint"] is None or resume != json.loads(previous["checkpoint"])
         or launch != parent or payload != parent_payload

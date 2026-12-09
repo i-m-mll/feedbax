@@ -283,7 +283,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -488,3 +488,61 @@ def test_check_advises_on_sibling_steps_that_differ_in_one_place(tmp_path, capsy
         frozenset({"fast", "slow", "slow-copy", "noisy"}), frozenset({"fast-states", "slow-states"}),
     }
     assert ("/inputs/model", frozenset({"fast-states", "slow-states"})) in found
+
+
+def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inline_host, tmp_path, backend_at):
+    from feedbax.host import HostClient
+    from tests.support.host import job_row, wait_until
+
+    projects = tmp_path / "projects"
+    declaration = projects / "managed" / "managed.feedbax"
+    for relative, data in dump_text_project(
+        managed_train_project(batches=15), ProjectConfiguration(project="managed", store="results"),
+    ).items():
+        path = declaration.parent / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args)
+        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+
+    def settled(job_id):
+        return wait_until(lambda: (row if (row := job_row(inline_host, job_id)) and row["outcome"] is not None else None))
+
+    def attempt():
+        code, out, _ = call("status", declaration, "--json")
+        (row,) = StudioSavedTrainRuns.model_validate_json(out).rows
+        return row.attempts[-1]
+
+    code, out, problems = call("run", declaration, "train", "--until", "3", "--json")
+    assert code == 1 and [problem.code for problem in problems] == ["admission_rejected"]
+    assert "/until" in StudioJobSubmission.model_validate_json(out).items[0].reason
+    code, _, problems = call("run", declaration, "train", "--until", "0", "--json")
+    assert code == 2 and problems[0].code == "invalid_arguments"
+
+    code, out, _ = call("run", declaration, "train", "--until", "5", "--json")
+    assert code == 0
+    first = StudioJobSubmission.model_validate_json(out).items[0].job_id
+    assert settled(first)["state"] == "stopped"
+    stopped = attempt()
+    assert (stopped.job_id, stopped.status.value, stopped.progress.completed) == (first, "stopped", 5)
+
+    code, _, problems = call("resume", declaration, "train", "--until", "5", "--json")
+    assert code == 1 and [(problem.code, problem.address) for problem in problems] == [("cannot_resume", "train")]
+    code, _, problems = call("resume", declaration, "train", "--until", "11", "--json")
+    assert code == 1 and "update 10 or earlier" in problems[0].detail
+    code, _, problems = call("resume", declaration, "missing", "--json")
+    assert code == 2 and problems[0].code == "unknown_run"
+
+    code, out, _ = call("resume", declaration, "train", "--until", "10")
+    assert code == 0
+    second = out.split()[-1]
+    assert settled(second)["checkpoint"]["completed_updates"] == 10
+    code, out, _ = call("resume", declaration, "train")
+    assert code == 0
+    assert settled(out.split()[-1])["state"] == "succeeded"
+    assert attempt().status.value == "succeeded"
+    code, _, problems = call("resume", declaration, "train", "--json")
+    assert code == 1 and problems[0].code == "cannot_resume"
