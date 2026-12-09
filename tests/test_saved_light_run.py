@@ -471,7 +471,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
         def run(*steps):
             response = client.post(path, json={
                 "revision": snapshot.revision, "token": token("-".join(steps)), "run_keys": [key(step) for step in steps],
-                "start_trains": [key("broken-train"), key("train")],
+                "confirmed": [key("broken-train"), key("train")],
             })
             assert response.status_code == 202, response.text
             return response.json()["items"]
@@ -576,10 +576,10 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
         def plan():
             return {row["key"]["step"]: row for row in whole_train_runs(client, "reaching", revision)["window_map"]["rows"]}
 
-        def run(name, step, *, start_trains=()):
+        def run(name, step, *, confirmed=()):
             response = client.post(path, json={
                 "revision": revision, "token": token(name), "run_keys": [key(step)],
-                "start_trains": [key(train) for train in start_trains],
+                "confirmed": [key(train) for train in confirmed],
             })
             assert response.status_code == 202, response.text
             return response.json()["items"]
@@ -613,7 +613,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
         rows = plan()
         assert (rows["train"]["status"], rows["train"]["on_run"]) == ("failed", "submit")
         assert (rows["baseline"]["status"], rows["baseline"]["on_run"]) == ("blocked", "submit")
-        retry = run("retry-evaluate", "baseline", start_trains=("train",))
+        retry = run("retry-evaluate", "baseline", confirmed=("train",))
         assert [item["disposition"] for item in retry] == ["admitted", "admitted"]
         assert {item["job_id"] for item in retry}.isdisjoint({train["job_id"], evaluate["job_id"]})
         for item in retry:
@@ -719,7 +719,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
 
         monkeypatch.setattr(host, "admit", admit_after_live_binding)
         ran = (run(target), run("independent"))
-        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, start_trains=(run("train"),))
+        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, confirmed=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
 
@@ -904,14 +904,14 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
         refused = expect(client.post(runs, json=body), 409)
-        assert refused.json()["detail"] == {"code": "trains_unconfirmed", "run_keys": [key("train")]}
+        assert refused.json()["detail"] == {"code": "runs_unconfirmed", "run_keys": [key("train")]}
         problem = cli_json("analyze", code=2)
-        assert problem["code"] == "trains_unconfirmed"
-        assert "train" in problem["detail"] and "--start-trains" in problem["detail"]
+        assert problem["code"] == "runs_unconfirmed"
+        assert "train" in problem["detail"] and "--start-long" in problem["detail"]
         assert not host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
 
-        started = cli_json("report", "--start-trains")
+        started = cli_json("report", "--start-long")
         assert [item["disposition"] for item in started] == ["admitted"] * 6, started
         assert_actions(cold, started)
         jobs = terminal(6)

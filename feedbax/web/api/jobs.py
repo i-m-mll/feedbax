@@ -70,7 +70,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.host import HostError
-from feedbax.jobs import JobConflict, JobNotFound, JobService, TrainsUnconfirmed
+from feedbax.jobs import JobConflict, JobNotFound, JobService, RunsUnconfirmed
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
@@ -215,13 +215,14 @@ def run_saved_train(
         reviewed = request.app.state.project_plan.read(project_id, revision=body.revision)
         ran = [RunKey(key.variant, key.step, key.row) for key in body.run_keys]
         return admit_run_selection(
-            reviewed, ran, folders, _jobs(request), token=body.token, named=ran, start_trains={RunKey(key.variant, key.step, key.row) for key in body.start_trains},
-            until=body.until,
+            reviewed, ran, folders, _jobs(request), token=body.token, named=ran,
+            confirmed={RunKey(key.variant, key.step, key.row) for key in body.confirmed},
+            again=ran if body.again else (), until=body.until,
         )
 
     try:
         submission = _project_response(response, admit)
-    except TrainsUnconfirmed as exc:
+    except RunsUnconfirmed as exc:
         raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
     except JobConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
@@ -238,7 +239,7 @@ def _side_run_response[Result](response: Response, request: Request, operation: 
     except SideRunRefused as exc:
         refusal = StudioSideRunRefusal(code=exc.code, path=exc.path, detail=exc.detail)
         raise HTTPException(409, detail=refusal.model_dump(mode="json")) from exc
-    except TrainsUnconfirmed as exc:
+    except RunsUnconfirmed as exc:
         raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
     except JobConflict as exc:
         raise HTTPException(409, detail=str(exc)) from exc
@@ -264,7 +265,7 @@ def launch_side_run(
     key = RunKey(body.run.variant, body.run.step, body.run.row)
     record, submission = _side_run_response(response, request, lambda runs: runs.launch(
         project_id, key, body.patches, note=body.note, revision=body.revision, token=body.token, until=body.until,
-        start_trains={RunKey(item.variant, item.step, item.row) for item in body.start_trains},
+        confirmed={RunKey(item.variant, item.step, item.row) for item in body.confirmed},
     ))
     return _launched(request, record, submission)
 
@@ -275,7 +276,7 @@ def rerun_side_run(
 ) -> StudioSideRunLaunched:
     record, submission = _side_run_response(response, request, lambda runs: runs.rerun(
         project_id, side_run, token=body.token, until=body.until,
-        start_trains={RunKey(item.variant, item.step, item.row) for item in body.start_trains},
+        confirmed={RunKey(item.variant, item.step, item.row) for item in body.confirmed},
     ))
     return _launched(request, record, submission)
 

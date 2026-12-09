@@ -107,16 +107,16 @@ class SideRuns:
 
     def launch(
         self, project_id: str, key: RunKey, patches: Mapping[str, PatchValue], *, note: str | None = None,
-        revision: str | None = None, token: str, until: int | None = None, start_trains: Collection[RunKey] = (),
+        revision: str | None = None, token: str, until: int | None = None, confirmed: Collection[RunKey] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> tuple[SideRunRecord, StudioJobSubmission]:
         """Record and admit a side run of ``key``; a result of its request that the Store already holds is reused."""
         launch = self._prepare(project_id, key, patches, note=note, revision=revision)
-        return launch.record, self._admit(launch, key, token=token, until=until, start_trains=start_trains, actor=actor, rerun=False)
+        return launch.record, self._admit(launch, key, token=token, until=until, confirmed=confirmed, actor=actor, again=False)
 
     def rerun(
         self, project_id: str, record_id: str, *, token: str, until: int | None = None,
-        start_trains: Collection[RunKey] = (), actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
+        confirmed: Collection[RunKey] = (), actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
     ) -> tuple[SideRunRecord, StudioJobSubmission]:
         """Run a side run's request again, refused when its edit of the step as saved now gives another request."""
         record = self.record(project_id, record_id)
@@ -126,7 +126,7 @@ class SideRuns:
         if launch.record.request_id != record.request_id:
             raise SideRunRefused("step_changed", f"/side-runs/{record.id}", "The step changed since this was launched.")
         launch = _Launch(launch.settled, launch.edited, launch.admission, record)
-        return record, self._admit(launch, key, token=token, until=until, start_trains=start_trains, actor=actor, rerun=True)
+        return record, self._admit(launch, key, token=token, until=until, confirmed=confirmed, actor=actor, again=True)
 
     def _prepare(
         self, project_id: str, key: RunKey, patches: Mapping[str, PatchValue], *, note: str | None,
@@ -177,8 +177,8 @@ class SideRuns:
         return _Launch(settled, edited, admission, record)
 
     def _admit(
-        self, launch: _Launch, key: RunKey, *, token: str, until: int | None, start_trains: Collection[RunKey],
-        actor: StudioSubmissionActor, rerun: bool,
+        self, launch: _Launch, key: RunKey, *, token: str, until: int | None, confirmed: Collection[RunKey],
+        actor: StudioSubmissionActor, again: bool,
     ) -> StudioJobSubmission:
         settled = launch.settled
         store = ImmutableArtifactBlobProvider(settled.store_path)
@@ -193,8 +193,8 @@ class SideRuns:
                 steps=settled.plan.closure((key.variant, key.step)),
             )
             submission = admit_run_selection(
-                read, (key,), self.folders, self.jobs, token=token, named=(key,), start_trains=start_trains,
-                rerun_targets=rerun,
+                read, (key,), self.folders, self.jobs, token=token, named=(key,), confirmed=confirmed,
+                again=(key,) if again else (),
                 actor=actor, until=until, side_run=(launch.edited, launch.admission),
             )
         except BaseException:

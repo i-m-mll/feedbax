@@ -88,7 +88,7 @@ def test_bounds_reject_resumes_that_lose_optimizer_schedule_or_progress(host, tm
         rows = [studio.row(project, step) for step in ("control", "prefix", "exact", "optimizer-reset", "schedule-restart", "from-zero")]
         response = studio.windows[project].client.post(f"/api/projects/{project}/train-runs", json={
             "revision": rows[0]["revision"], "run_keys": [row["key"] for row in rows], "token": "discrimination",
-            "start_trains": [row["key"] for row in rows],
+            "confirmed": [row["key"] for row in rows],
         })
         assert response.status_code == 202, response.text
         assert all(item["job_id"] for item in response.json()["items"]), response.text

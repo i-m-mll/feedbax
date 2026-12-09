@@ -510,7 +510,8 @@ export interface StudioSavedTrainRunRequest {
   continues?: string | null;
   until?: number | null;
   token: string;
-  start_trains?: StudioSavedTrainKey[];
+  confirmed?: StudioSavedTrainKey[];
+  again?: boolean;
 }
 
 export interface StudioSavedMachineQuoteRequest {
@@ -522,7 +523,7 @@ export interface StudioSavedMachineQuoteRequest {
 }
 
 export interface StudioRunRefusal {
-  code: "trains_unconfirmed";
+  code: "runs_unconfirmed";
   run_keys: StudioSavedTrainKey[];
 }
 
@@ -557,7 +558,7 @@ export interface StudioSideRunLaunch {
   note?: string | null;
   token: string;
   until?: number | null;
-  start_trains?: StudioSavedTrainKey[];
+  confirmed?: StudioSavedTrainKey[];
 }
 
 export interface StudioSideRunLaunched {
@@ -581,7 +582,7 @@ export interface StudioSideRunRefusal {
 export interface StudioSideRunRerun {
   token: string;
   until?: number | null;
-  start_trains?: StudioSavedTrainKey[];
+  confirmed?: StudioSavedTrainKey[];
 }
 
 export interface StudioSideRuns {
@@ -8777,7 +8778,8 @@ export const StudioSavedTrainRunRequestSchema: z.ZodType<StudioSavedTrainRunRequ
       "continues": z.string().nullable().optional(),
       "until": z.number().int().safe().gte(1).nullable().optional(),
       "token": z.string().min(1).max(128),
-      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+      "confirmed": z.array(StudioSavedTrainKeySchema).optional(),
+      "again": z.boolean().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedTrainRunRequest>;
@@ -8797,7 +8799,7 @@ export const StudioSavedMachineQuoteRequestSchema: z.ZodType<StudioSavedMachineQ
 export const StudioRunRefusalSchema: z.ZodType<StudioRunRefusal> = z.lazy(() =>
   z
     .object({
-      "code": z.literal("trains_unconfirmed"),
+      "code": z.literal("runs_unconfirmed"),
       "run_keys": z.array(StudioSavedTrainKeySchema),
     })
     .strict()
@@ -8844,7 +8846,7 @@ export const StudioSideRunLaunchSchema: z.ZodType<StudioSideRunLaunch> = z.lazy(
       "note": z.string().min(1).nullable().optional(),
       "token": z.string().min(1).max(128),
       "until": z.number().int().safe().gte(1).nullable().optional(),
-      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+      "confirmed": z.array(StudioSavedTrainKeySchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSideRunLaunch>;
@@ -8884,7 +8886,7 @@ export const StudioSideRunRerunSchema: z.ZodType<StudioSideRunRerun> = z.lazy(()
     .object({
       "token": z.string().min(1).max(128),
       "until": z.number().int().safe().gte(1).nullable().optional(),
-      "start_trains": z.array(StudioSavedTrainKeySchema).optional(),
+      "confirmed": z.array(StudioSavedTrainKeySchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSideRunRerun>;

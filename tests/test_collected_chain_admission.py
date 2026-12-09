@@ -98,7 +98,7 @@ def _collected(host, tmp_path, monkeypatch, checkpoint, *, resumed):
 def _evaluate(jobs, folders, plan):
     keys = {run.kind: run.key for run in plan.plan.runs}
     items = jobs.admit_plan(
-        folders, plan, run_keys=(keys["train"], keys["evaluate"]), token=token("evaluate"), reuse_completed=True,
+        folders, plan, run_keys=(keys["train"], keys["evaluate"]), token=token("evaluate"),
     ).items
     train, evaluate = sorted(items, key=lambda item: '"train"' not in item.run_key)
     assert train.disposition == "reused", train.reason

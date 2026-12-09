@@ -21,7 +21,7 @@ from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.studio_training import PublishedTrainingCheckpoint
 from feedbax.host.evaluate_success import publish_evaluate_success
-from feedbax.jobs import JobConflict, JobService, TrainsUnconfirmed
+from feedbax.jobs import JobConflict, JobService, RunsUnconfirmed
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -188,10 +188,10 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert selector.disposition == "rejected"
     assert selector.reason.startswith("cannot_run /inputs/subject/checkpoint")
     view = read_settled_project_plan(plan, jobs)
-    with pytest.raises(TrainsUnconfirmed) as unconfirmed:
+    with pytest.raises(RunsUnconfirmed) as unconfirmed:
         admit_run_selection(view, (baseline,), folders, jobs, token=token("unconfirmed-train"), named=(baseline,))
     assert unconfirmed.value.refusal.model_dump() == {
-        "code": "trains_unconfirmed", "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
+        "code": "runs_unconfirmed", "run_keys": [{"variant": "default", "step": "train", "row": "default"}],
     }
     assert not host.jobs(project=plan.project_id)
 

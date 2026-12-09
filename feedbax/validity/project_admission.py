@@ -15,7 +15,7 @@ from feedbax.contracts.code_validity import CodeTrace, ReceiptEvidence
 from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_product
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
-from feedbax.validity.admission import QUICK_RECEIPT_DURATION, decide_validity, observe_differences
+from feedbax.validity.admission import decide_validity, observe_differences
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.environment import InstalledInventory, read_environment
 from feedbax.persistence.evidence import walk_evidence
@@ -29,12 +29,12 @@ if TYPE_CHECKING:
 
 
 def reuse_disposition(
-    validity: ReceiptValidity, policy: ReusePolicy, *, quick: Callable[[], bool],
-) -> Literal["reuse", "execute", "explicit_run", "unconfirmed_train"]:
+    validity: ReceiptValidity, policy: ReusePolicy, *, quick: Callable[[], bool], long: Callable[[], bool],
+) -> Literal["reuse", "execute", "explicit_run", "unconfirmed"]:
     if validity.state == "current":
         return "reuse"
-    if policy == "unconfirmed_train":
-        return "unconfirmed_train"
+    if policy == "unconfirmed" and long():
+        return "unconfirmed"
     if policy == "automatic" and not quick():
         return "explicit_run"
     return "execute"
@@ -43,16 +43,12 @@ def reuse_disposition(
 class ProjectValidity:
     """One lock and registry observation, shared across a saved Plan or admission."""
 
-    def __init__(
-        self, root: Path, registries: ApplicationRegistryBundle | AdmissionProjection, *,
-        quick_duration: timedelta = QUICK_RECEIPT_DURATION,
-    ):
+    def __init__(self, root: Path, registries: ApplicationRegistryBundle | AdmissionProjection):
         self.root = root
         self.registries = registries
-        self.quick_duration = quick_duration
 
     def refresh(self) -> ProjectValidity:
-        return type(self)(self.root, self.registries, quick_duration=self.quick_duration)
+        return type(self)(self.root, self.registries)
 
     @cached_property
     def projection(self) -> AdmissionProjection:
@@ -135,15 +131,30 @@ def _receipt_evidence(view: SuccessView, receipt: Success) -> Iterator[ReceiptEv
         )
 
 
-def is_quick(receipt: Success, duration: timedelta, view: SuccessView) -> bool:
-    if receipt.evidence is None:
-        return False
+def _took_longer(receipt: Success, duration: timedelta, view: SuccessView) -> bool:
     elapsed = timedelta()
     for evidence in _receipt_evidence(view, receipt):
         elapsed += evidence.provenance.ended_at - evidence.provenance.started_at
         if elapsed > duration:
-            return False
-    return True
+            return True
+    return False
+
+
+def is_quick(receipt: Success, duration: timedelta, view: SuccessView) -> bool:
+    """Whether the attempt of ``receipt`` is known to have taken at most ``duration``."""
+    return receipt.evidence is not None and not _took_longer(receipt, duration, view)
+
+
+def request_kind(request: str) -> str:
+    """The kind of step a request id was made for: ``train``, ``evaluate``, ``analyze``, ..."""
+    return request.partition(":")[0]
+
+
+def is_long(kind: str, receipt: Success | None, duration: timedelta, view: SuccessView) -> bool:
+    """Whether a run of ``kind`` whose last success is ``receipt`` starts only when named or confirmed: a Train, or a
+    run whose last successful attempt took more than ``duration``. A run with no known duration is not long."""
+    return kind == "train" or (receipt is not None and receipt.evidence is not None
+                               and _took_longer(receipt, duration, view))
 
 
 def current_input_differences(

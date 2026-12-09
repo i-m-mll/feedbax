@@ -38,7 +38,7 @@ export interface RunReadiness {
   readonly leftOut: readonly PlannedRun[];
   /** The other runs Run would start, producers first. */
   readonly start: readonly PlannedRun[];
-  /** The Trains Run would start that are not targets, which the user confirms first. */
+  /** The Trains Run would start that are not targets, which the user confirms first; the Service names other long runs. */
   readonly confirm: readonly PlannedRun[];
   readonly block?: RunBlock;
 }
@@ -102,6 +102,11 @@ export function runReadiness({ planned, rented, quoted, unreadyMachine, machineL
     if (first) return { kind: 'elsewhere', step: stepName(first.step), machine: live === undefined ? undefined : machineLabel(live) };
     return { kind: 'settled', run: planned.find(({ run, target }) => target && run.onRun === 'live')?.run };
   }
+}
+
+/** What keeps Run Again from running its targets: what keeps Run, except that every target is Done. */
+export function againBlock(block: RunBlock | undefined): RunBlock | undefined {
+  return block?.kind === 'settled' && !block.run ? undefined : block;
 }
 
 export function runBlockReason(block: RunBlock) {
