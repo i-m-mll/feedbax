@@ -116,6 +116,7 @@ _ANALYSIS = {
 _REPORT = {
     "title": "Report", "blocks": [
         {"markdown": "## Summary"}, {"figure": "velocity", "caption": None}, {"table": "values", "caption": None},
+        {"figure": "gains", "caption": None, "repeat": {"axis": "ensemble", "layout": "stacked"}},
     ],
     "completeness": "complete",
 }

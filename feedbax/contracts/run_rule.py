@@ -181,6 +181,20 @@ def rule_names(rule: str) -> frozenset[str]:
     return frozenset(name for term in parse(rule) for name in (*_term_names(term), *getattr(term, "per", ())))
 
 
+def swept_values(rows: Sequence[Mapping[str, SweepCoordinate]]) -> dict[str, list[SweepCoordinate]]:
+    """The values the rows carry on each name a rule can choose by, in row order."""
+    axes: dict[str, list[SweepCoordinate]] = {}
+    for row in rows:
+        for axis, coordinate in row.items():
+            axes.setdefault(axis, []).append(coordinate)
+    return axes
+
+
+def not_swept(names: Sequence[str], producer: str) -> str:
+    """The refusal of names that ``producer``'s runs do not carry."""
+    return f"{', '.join(names)} is not swept in {producer}"
+
+
 def choose[Row](
     rule: str,
     rows: Sequence[Row],
@@ -199,10 +213,7 @@ def choose[Row](
     if not terms:
         return Chosen(tuple(rows))
     by_row = tuple(map(coordinates, rows))
-    axes: dict[str, list[SweepCoordinate]] = {}
-    for row in by_row:
-        for axis, coordinate in row.items():
-            axes.setdefault(axis, []).append(coordinate)
+    axes = swept_values(by_row)
     best: list[RuleBest] = []
     conditions: list[RuleCondition] = []
     static = []
@@ -216,7 +227,7 @@ def choose[Row](
         else:
             names = _term_names(term)
         if unswept := sorted(names - axes.keys()):
-            reason = f"{text}: {', '.join(unswept)} is not swept in {producer}"
+            reason = f"{text}: {not_swept(unswept, producer)}"
             if ranked and final_metrics is not None and isinstance(term, RuleCondition):
                 conditions.append(term)
                 continue

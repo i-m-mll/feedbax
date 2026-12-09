@@ -132,7 +132,7 @@ _TABLE_STYLE = (
 )
 
 
-def _table_html(table: TableContent, caption: str | None) -> list[str]:
+def _table_html(table: TableContent, caption: str | None, *, cell: bool = False) -> list[str]:
     def cells(tag: str, values: tuple[str, ...]) -> str:
         entries = []
         for value, column in zip(values, table.columns, strict=True):
@@ -141,7 +141,7 @@ def _table_html(table: TableContent, caption: str | None) -> list[str]:
         return "<tr>" + "".join(entries) + "</tr>"
 
     return [
-        "<figure><table>",
+        '<figure style="min-width:0;margin:0"><table>' if cell else "<figure><table>",
         "<thead>" + cells("th", tuple(column.header for column in table.columns)) + "</thead>",
         "<tbody>", *(cells("td", row) for row in table.rows), "</tbody>",
         "</table>",
@@ -161,41 +161,71 @@ def _table_markdown(table: TableContent) -> str:
     ))
 
 
+@dataclass(frozen=True)
+class FigureView:
+    """One saved figure a block draws, the height to keep for it, and its value name when its block repeats."""
+
+    figure: PlotlyFigureProduct
+    height: float
+    name: str | None = None
+
+
+@dataclass(frozen=True)
+class TableView:
+    """One formatted table a block shows, and its value name when its block repeats."""
+
+    table: TableContent
+    name: str | None = None
+
+
+_SIDE_BY_SIDE = "display:grid;grid-template-columns:repeat(auto-fit,minmax(20rem,1fr));gap:1rem"
+
+
+def _omissions(view: FigureView) -> list[str]:
+    return [f"Omitted layer {item.layer}: {item.reason}" for item in view.figure.omitted_layers]
+
+
 def render(
-    document: ReportDocument, figures: Mapping[str, PlotlyFigureProduct],
-    tables: Mapping[str, TableContent] = MappingProxyType({}), *,
-    figure_heights: Mapping[str, float], plotly_script_sha256: str | None,
+    document: ReportDocument, figures: Mapping[str, tuple[FigureView, ...]],
+    tables: Mapping[str, tuple[TableView, ...]] = MappingProxyType({}), *, plotly_script_sha256: str | None,
 ) -> ReportRender:
-    """Render using exact figure references, the height to keep for each, and already formatted table contents."""
+    """Render each role's views in order: one for a block that does not repeat, one per run for one that does."""
     roles = [role for role, kind in document.product_roles.items() if kind == "figure"]
     table_roles = [role for role, kind in document.product_roles.items() if kind == "table"]
-    if missing := [role for role in table_roles if role not in tables]:
+    if missing := [role for role in table_roles if not tables.get(role)]:
         raise ValueError(f"Missing saved report tables: {', '.join(missing)}")
-    missing = [role for role in roles if role not in figures]
+    missing = [role for role in roles if not figures.get(role)]
     if missing:
         raise ValueError(f"Missing saved report figures: {', '.join(missing)}")
+    repeats = document.repeats
+    if several := [role for role in (*roles, *table_roles) if role not in repeats and len(
+        figures[role] if role in figures else tables[role]
+    ) != 1]:
+        raise ValueError(f"Report views that do not repeat have one run: {', '.join(several)}")
     if roles and plotly_script_sha256 is None:
         raise ValueError("A Report with figures requires its exact Plotly script digest")
     if document.completeness == "complete":
         omissions = [
             f"{role}/{item.layer}: {item.reason}"
             for role in roles
-            for item in figures[role].omitted_layers
+            for view in figures[role]
+            for item in view.figure.omitted_layers
         ]
         if omissions:
             raise ValueError("Complete report has omitted figure layers: " + "; ".join(omissions))
 
     assets: dict[str, ContentRef] = {}
     indexes: dict[str, int] = {}
-    source_by_role: dict[str, int] = {}
+    sources: dict[tuple[str, int], int] = {}
     for role in roles:
-        content = figures[role].content
-        path = f"figures/{content.sha256}.json"
-        if path in assets and assets[path] != content:
-            raise ValueError(f"Conflicting saved figure identities for {path}.")
-        indexes.setdefault(path, len(indexes))
-        assets[path] = content
-        source_by_role[role] = indexes[path]
+        for number, view in enumerate(figures[role]):
+            content = view.figure.content
+            path = f"figures/{content.sha256}.json"
+            if path in assets and assets[path] != content:
+                raise ValueError(f"Conflicting saved figure identities for {path}.")
+            indexes.setdefault(path, len(indexes))
+            assets[path] = content
+            sources[role, number] = indexes[path]
 
     markdown = [f"# {_literal_markdown(document.title)}"]
     title = escape(document.title)
@@ -214,28 +244,57 @@ def render(
             markdown.append(block.markdown)
             html.append(parser.render(block.markdown).rstrip())
             continue
+        if block.repeat is not None:
+            anchor = f"report-figure-{index}"
+            grid = f' style="{_SIDE_BY_SIDE}"' if block.repeat.layout == "side_by_side" else ""
+            html.append(f'<figure id="{anchor}"><div{grid}>')
+            if block.caption is not None:
+                markdown.append(_literal_markdown(block.caption))
+            if isinstance(block, ReportTable):
+                for view in tables[block.table]:
+                    html.extend(_table_html(view.table, view.name, cell=bool(grid)))
+                    markdown.extend((_literal_markdown(view.name or ""), _table_markdown(view.table)))
+            else:
+                for number, view in enumerate(figures[block.figure], start=1):
+                    inner = f"{anchor}-{number}"
+                    name = view.name or ""
+                    markdown.append(f"[{_literal_markdown(name)}]({REPORT_HTML_NAME}#{inner})")
+                    html.extend([
+                        f'<figure id="{inner}"' + (' style="min-width:0;margin:0"' if grid else "") + ">",
+                        f'<div data-report-source="{sources[block.figure, number - 1]}" '
+                        f'style="min-height:{view.height}px"></div>',
+                        f"<figcaption>{escape(name)}</figcaption>",
+                    ])
+                    if reasons := _omissions(view):
+                        markdown.append("\n".join(f"- {_literal_markdown(reason)}" for reason in reasons))
+                        html.extend(["<ul>", *(f"<li>{escape(reason)}</li>" for reason in reasons), "</ul>"])
+                    html.append("</figure>")
+            html.append("</div>")
+            if block.caption is not None:
+                html.append(f"<figcaption>{escape(block.caption)}</figcaption>")
+            html.append("</figure>")
+            continue
         if isinstance(block, ReportTable):
-            table = tables[block.table]
-            html.extend(_table_html(table, block.caption))
-            markdown.append(_table_markdown(table))
+            (view,) = tables[block.table]
+            html.extend(_table_html(view.table, block.caption))
+            markdown.append(_table_markdown(view.table))
             if block.caption is not None:
                 markdown.append(_literal_markdown(block.caption))
             continue
 
         caption = block.caption or block.figure
         anchor = f"report-figure-{index}"
-        source = source_by_role[block.figure]
+        (view,) = figures[block.figure]
+        source = sources[block.figure, 0]
         markdown.append(f"[{_literal_markdown(caption)}]({REPORT_HTML_NAME}#{anchor})")
         html.extend(
             [
                 f'<figure id="{anchor}">',
-                f'<div data-report-source="{source}" style="min-height:{figure_heights[block.figure]}px"></div>',
+                f'<div data-report-source="{source}" style="min-height:{view.height}px"></div>',
                 f"<figcaption>{escape(caption)}</figcaption>",
             ]
         )
-        omitted = figures[block.figure].omitted_layers
-        if omitted:
-            reasons = [f"Omitted layer {item.layer}: {item.reason}" for item in omitted]
+        if reasons := _omissions(view):
             markdown.append("\n".join(f"- {_literal_markdown(reason)}" for reason in reasons))
             html.extend(["<ul>", *(f"<li>{escape(reason)}</li>" for reason in reasons), "</ul>"])
         html.append("</figure>")

@@ -161,3 +161,5 @@ class ReportRequestSpec(RequestSpec):
     document: ReportDocument
     printed_names: ReportPrintedNames = Field(default_factory=dict, exclude_if=lambda names: not names)
     """Printed headings and member names by Report input role and view dataset role."""
+    repeat_names: dict[Name, dict[str, str]] = Field(default_factory=dict, exclude_if=lambda names: not names)
+    """Each member's printed value name on its block's repeat axis, by Report input role and member key."""

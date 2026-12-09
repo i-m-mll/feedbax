@@ -4549,11 +4549,18 @@ export type ReportDocument = {
 export type ReportFigure = {
   "figure": string;
   "caption"?: string | null;
+  "repeat"?: ReportRepeat | null;
+};
+
+export type ReportRepeat = {
+  "axis": string;
+  "layout"?: "stacked" | "side_by_side";
 };
 
 export type ReportTable = {
   "table": string;
   "caption"?: string | null;
+  "repeat"?: ReportRepeat | null;
 };
 
 export type ReportText = {
@@ -15245,13 +15252,22 @@ export const ReportFigureSchema: z.ZodType<ReportFigure> = z.lazy(() =>
   z.object({
     "figure": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "caption": z.union([z.string().min(1), z.null()]).optional(),
+    "repeat": z.union([ReportRepeatSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportFigure>;
+
+export const ReportRepeatSchema: z.ZodType<ReportRepeat> = z.lazy(() =>
+  z.object({
+    "axis": z.string().min(1),
+    "layout": z.union([z.literal("stacked"), z.literal("side_by_side")]).optional(),
+  }).strict()
+) as unknown as z.ZodType<ReportRepeat>;
 
 export const ReportTableSchema: z.ZodType<ReportTable> = z.lazy(() =>
   z.object({
     "table": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "caption": z.union([z.string().min(1), z.null()]).optional(),
+    "repeat": z.union([ReportRepeatSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReportTable>;
 

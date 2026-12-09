@@ -1651,10 +1651,15 @@
     "completeness": "complete"
   },
   "feedbax.contracts.report_document.ReportFigure": {
-    "caption": null
+    "caption": null,
+    "repeat": null
+  },
+  "feedbax.contracts.report_document.ReportRepeat": {
+    "layout": "stacked"
   },
   "feedbax.contracts.report_document.ReportTable": {
-    "caption": null
+    "caption": null,
+    "repeat": null
   },
   "feedbax.contracts.report_document.ReportText": {},
   "feedbax.contracts.request_refs.CheckpointBatches": {},
@@ -1693,7 +1698,8 @@
       "matmul_precision": null,
       "deterministic": null
     },
-    "printed_names": {}
+    "printed_names": {},
+    "repeat_names": {}
   },
   "feedbax.contracts.request_specs.TrainContinuation": {
     "mode": "continue_from"
