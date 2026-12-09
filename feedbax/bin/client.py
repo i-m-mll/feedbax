@@ -35,8 +35,12 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
         if not json:
             print(f"feedbax {name}: Studio is {state} the project's backend.", file=sys.stderr)
 
+    def busy() -> None:
+        if not json:
+            print(f"feedbax {name}: Studio is busy; waiting.", file=sys.stderr)
+
     try:
-        with service_at(addressed_home(home)) as control:
+        with service_at(addressed_home(home), on_busy=busy) as control:
             protocol = call_control(control, "health")["protocol"]
             if protocol != SERVICE_PROTOCOL:
                 return refuse(

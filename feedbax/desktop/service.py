@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,26 +27,28 @@ class ServiceFailed(RuntimeError):
         super().__init__(f"The Studio Service at {home} exited before it was ready; see {log}")
 
 
-def _answers(control: Path) -> bool:
+def _answers(control: Path, on_busy: Callable[[], None]) -> bool:
+    """Whether a Service listens at ``control``, waiting for one that is busy however long it takes."""
     try:
-        call_control(control, "health", timeout=5)
-    except (OSError, TimeoutError):
+        call_control(control, "health", timeout=None, on_wait=on_busy)
+    except (FileNotFoundError, ConnectionRefusedError):
         return False
     return True
 
 
 @contextmanager
-def service_at(home: AddressedHome) -> Iterator[Path]:
+def service_at(home: AddressedHome, *, on_busy: Callable[[], None] = lambda: None) -> Iterator[Path]:
     """The control socket of the Service at ``home``.
 
-    A Service that answers is used and left running. At a home other than the installed one, a Service is otherwise
-    started with this interpreter, owned by this process, and ended when the context exits; the Host it starts is not
-    ended with it, and finishes its jobs. At the installed home only launchd starts the Service, so a silent one raises
-    `StudioNotRunning`.
+    A Service that answers is used and left running; one that accepts the connection is waited for, and ``on_busy``
+    runs once it has been slow to answer. At a home other than the installed one, a Service is otherwise started
+    with this interpreter, owned by this process, and ended when the context exits; the Host it starts is not ended
+    with it, and finishes its jobs. At the installed home only launchd starts the Service, so a missing socket or a
+    refused connection raises `StudioNotRunning`.
     """
     paths = home.paths
     control = paths.service_socket
-    if _answers(control):
+    if _answers(control, on_busy):
         yield control
         return
     if home.installed:

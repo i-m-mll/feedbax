@@ -1,17 +1,21 @@
 """Only the installed Studio starts a process or writes state in the owner's home; a process that names no home
 reaches none, and a Host a backend starts ends with it."""
 
+import io
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
+import threading
 
 import pytest
 
 from feedbax.application.project_writer import dump_text_project
 from feedbax.cli import main
 from feedbax.contracts.project_io import ProjectConfiguration
+from feedbax.desktop import control
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
 from feedbax.desktop.service import StudioNotRunning, service_at
@@ -56,11 +60,84 @@ def test_commands_without_a_home_address_the_installed_studio_and_start_nothing(
     assert not (owner / ".feedbax").exists()
 
 
-def test_a_silent_installed_service_is_reported_and_nothing_is_started(tmp_path, monkeypatch):
+def _owner_home(tmp_path, monkeypatch) -> Path:
     owner = tmp_path / "owner"
     owner.mkdir()
     monkeypatch.setenv("HOME", str(owner))
     monkeypatch.delenv(HOME_VARIABLE)
+    return owner
+
+
+def test_a_refused_installed_service_socket_is_reported_as_not_running(tmp_path, monkeypatch, capsys):
+    _owner_home(tmp_path, monkeypatch)
+    declaration = _write_project(tmp_path / "project")
+    address = addressed_home(None).paths.service_socket
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as unlistened:
+        unlistened.bind(str(address))
+        try:
+            assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+        finally:
+            address.unlink()
+    assert "Studio is not running at" in capsys.readouterr().err
+
+
+class _Stderr(io.StringIO):
+    def __init__(self, busy: threading.Event) -> None:
+        super().__init__()
+        self.busy = busy
+
+    def write(self, text: str) -> int:
+        if "busy" in text:
+            self.busy.set()
+        return super().write(text)
+
+
+def test_a_busy_installed_service_is_waited_for_and_reported_once(tmp_path, monkeypatch):
+    _owner_home(tmp_path, monkeypatch)
+    declaration = _write_project(tmp_path / "project")
+    address = addressed_home(None).paths.service_socket
+    busy, done = threading.Event(), threading.Event()
+    stderr = _Stderr(busy)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    monkeypatch.setattr(control, "WAIT_NOTICE_SECONDS", 0)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(address))
+    listener.listen()
+
+    def answer_once_told_busy() -> None:
+        while True:
+            connection, _ = listener.accept()
+            if done.is_set():
+                connection.close()
+                return
+            with connection:
+                connection.recv(65536)
+                busy.wait()
+                body = b'{"protocol": -1}'
+                connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                    + str(len(body)).encode() + b"\r\n\r\n" + body,
+                )
+
+    service = threading.Thread(target=answer_once_told_busy, daemon=True)
+    service.start()
+    try:
+        assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+    finally:
+        busy.set()
+        done.set()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+            wake.connect(str(address))
+        service.join()
+        listener.close()
+        address.unlink()
+    errors = stderr.getvalue()
+    assert errors.count("Studio is busy; waiting") == 1, errors
+    assert "speaks protocol -1" in errors, errors
+
+
+def test_a_missing_installed_service_is_reported_and_nothing_is_started(tmp_path, monkeypatch):
+    owner = _owner_home(tmp_path, monkeypatch)
     with pytest.raises(StudioNotRunning, match="Studio is not running at"), service_at(addressed_home(None)):
         pass
     assert not (owner / ".feedbax").exists()
