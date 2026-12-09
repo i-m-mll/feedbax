@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
+from weakref import WeakKeyDictionary
 
 from feedbax.contracts.expression_values import SignalSpace
 
@@ -103,6 +104,29 @@ def model_owner_class(node: ComponentSpec, components: ComponentRegistry) -> typ
 def component_model_facts(node: ComponentSpec, components: ComponentRegistry) -> ModelFacts | None:
     owner = model_owner_class(node, components)
     return None if owner is None else owner.model_facts
+
+
+_registered_owners: WeakKeyDictionary[type, str] = WeakKeyDictionary()
+
+
+def register_owner_type(owner: type[ComponentOwner], type_id: str) -> None:
+    """Record the type a registry gives an owner class, so a subclass's inherited values name their declarer."""
+    _registered_owners.setdefault(owner, type_id)
+
+
+def model_value_schema(owner: type[ComponentOwner], type_id: str, value: ModelValue) -> str:
+    """The schema of a Model value: that of the most basic registered class that declares it unchanged.
+
+    A subclass that inherits a value shares its base's schema, so a checkpoint value can cross between them; a value
+    the subclass adds or redeclares has the subclass's.
+    """
+    declarer = type_id
+    for base in reversed(owner.__mro__[1:]):
+        facts = getattr(base, "model_facts", None)
+        if base in _registered_owners and facts is not None and value in facts.values:
+            declarer = _registered_owners[base]
+            break
+    return f"{declarer}/{value.symbol}/v1"
 
 
 def is_finite_source_scalar(value: object) -> bool:

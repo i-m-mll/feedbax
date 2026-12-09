@@ -282,6 +282,7 @@ class _PreparedTrain:
     templates: tuple[Graph, ...]
     starting_validity: ContentTreeRef | None
     starting_metrics: ContentObjectRef | None
+    initialized_fresh: tuple[str, ...] = ()
 
 
 def bind_train_datasets(
@@ -327,7 +328,8 @@ def _prepare_train(
     from feedbax.host.model_input import ImportedModelWeights, reconstruct_model
     from feedbax.host.method_checkpoint import read_method_checkpoint, validate_method_extra
     from feedbax.training.method_runtime import TrainingLoop, initialize_method, stack_replicas
-    from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter
+    from feedbax.compiler.checkpoint_fit import CheckpointTransfer, Misfit, checkpoint_transfer
+    from feedbax.host.model_checkpoint import SemanticModelSlot, SemanticModelWriter, initialized_fresh
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.canonical_train import _resolve_trial, train_input_driver
     from feedbax.training.train_driver import TrainSchedule, carries_method_state, train_start_clock
@@ -343,6 +345,7 @@ def _prepare_train(
     imported = None
     imported_model = None
     synthesized = None
+    fresh: tuple[str, ...] = ()
     if producer is None and (reference := launch.canonical_request.model) is not None:
         from feedbax.persistence.model_input import read_synthesized_model
 
@@ -425,6 +428,11 @@ def _prepare_train(
             with numerical_work():
                 source_graph = _resolve_trial(documents, registries, input_driver=source_driver).graph
         variant = trial.graph if source_graph.graph != trial.graph.graph else None
+        transfer = CheckpointTransfer()
+        if variant is not None:
+            transfer = checkpoint_transfer(source_graph.graph, trial.graph.graph, registries.components)
+            if isinstance(transfer, Misfit):
+                raise ValueError("/inputs/checkpoint: " + transfer.reason)
         model_source = CheckpointModelSource(
             tree=restored.model.tree,
             encoding=restored.model.encoding,
@@ -434,12 +442,13 @@ def _prepare_train(
             reconstructed = reconstruct_model(
                 model_source, registry=registries, artifacts=model_assets,
                 template=source_graph, variant=variant, variant_seed=spec.seed if variant is not None else None,
-                slot=restored.model,
+                slot=restored.model, fresh=transfer.fresh,
             )
         if isinstance(reconstructed, tuple):
             problem = reconstructed[0]
             raise ValueError("/inputs/checkpoint/" + "/".join(map(str, problem.path)) + ": " + problem.reason)
         models = reconstructed.graphs
+        fresh = initialized_fresh(trial.graph.graph, models[0], transfer.fresh, transfer.added)
     elif synthesized is not None:
         variant = trial.graph if synthesis_graph.graph != trial.graph.graph else None
         with numerical_work():
@@ -511,6 +520,7 @@ def _prepare_train(
         loop=loop, execution=execution, model_writer=writer, templates=templates,
         starting_validity=restored.manifest.validity if restored is not None else None,
         starting_metrics=restored.manifest.metrics_prefix if restored is not None else None,
+        initialized_fresh=fresh,
     )
 
 
@@ -725,6 +735,8 @@ def _run(
             producer_model_store=store if collected is None else None,
             datasets=bind_train_datasets(launch, recovery_views, ports=method.inputs),
         )
+        if prepared.initialized_fresh:
+            provenance["initialized_fresh"] = list(prepared.initialized_fresh)
         state, loop = prepared.state, prepared.loop
         execution, writer, templates = prepared.execution, prepared.model_writer, prepared.templates
         provenance["trained"] = list(model_trainability(templates[0])[0])

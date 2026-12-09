@@ -88,8 +88,12 @@ def reconstruct_model(
     variant_seed: int | None = None,
     source_overrides: Mapping[str, float] | None = None,
     slot: SemanticModelSlot | None = None,
+    fresh: frozenset[str] = frozenset(),
 ) -> ReconstructedModel | tuple[Problem, ...]:
-    """Build an initial model or restore parameter values onto a compiled template."""
+    """Build an initial model or restore parameter values onto a compiled template.
+
+    `fresh` names the variant's values that the checkpoint lacks and that keep the variant's own initialisation.
+    """
     if variant_seed is not None and not isinstance(variant, GraphResolution):
         return (Problem(
             code=ProblemCode.STRUCTURE, path=("model",),
@@ -171,7 +175,7 @@ def reconstruct_model(
             tuple(source.graph for source in sources),
             precision=precision, decoded=decoded,
             targets=None if variant is None and not overrides else tuple(
-                ModelRestoreTarget(target.resolved.graph, target.graph, overrides) for target in targets
+                ModelRestoreTarget(target.resolved.graph, target.graph, overrides, fresh) for target in targets
             ),
         )
         return ReconstructedModel(

@@ -55,7 +55,7 @@ from feedbax.persistence.model_tree import (
     read_model_tree,
 )
 from feedbax.runtime.graph import Graph
-from feedbax.contracts.model_values import model_owner_problem
+from feedbax.contracts.model_values import model_owner_problem, model_value_schema
 from feedbax.persistence.checkpoint_errors import CheckpointCustodyError
 
 if TYPE_CHECKING:
@@ -214,11 +214,13 @@ def _refuse_projected_values(graph: GraphSpec, model: Graph, removed: Set[tuple[
 
 @dataclass(frozen=True)
 class ModelRestoreTarget:
-    """A resolved variant and its authorized scalar source-value overrides."""
+    """A resolved variant, its authorized scalar source-value overrides, and the values it initialises itself."""
 
     graph: GraphSpec
     template: Graph
     source_overrides: Mapping[str, float]
+    fresh: frozenset[str] = frozenset()
+    """Semantic addresses of values the checkpoint lacks; they keep the template's own initialisation."""
 
 
 @dataclass(frozen=True)
@@ -338,7 +340,10 @@ def _restore_model(
         destination, destination_declarations = _describe(
             target.graph, target.template, retained=retained,
         )
-        _verify_values(destination, destination_declarations, tensors, actual)
+        _verify_values(
+            {address: value for address, value in destination.items() if address not in target.fresh},
+            _value_schemas(destination_declarations), tensors, _value_schemas(actual),
+        )
         expected = destination
         template, overrides = target.template, target.source_overrides
 
@@ -384,6 +389,21 @@ def _restore_model(
     if unexpected := overrides.keys() - applied:
         raise ModelCheckpointError(min(unexpected), "override has no declared scalar source destination")
     return restored.prepare()
+
+
+def _value_schemas(declarations: Mapping[str, object]) -> dict[str, object]:
+    """Declarations as a value crosses owners: the owner is the source's, the schema and representation must agree."""
+    return {
+        address: {field: declaration.get(field) for field in ("value_schema", "representation")}
+        if isinstance(declaration, Mapping) else declaration
+        for address, declaration in declarations.items()
+    }
+
+
+def initialized_fresh(graph: GraphSpec, model: Graph, fresh: Set[str], added: Set[tuple[str, ...]]) -> tuple[str, ...]:
+    """The sorted addresses of a restored Model's values that kept its own initialisation."""
+    arrays, _ = _describe(graph, model, retained=added) if added else ({}, {})
+    return tuple(sorted(fresh | arrays.keys()))
 
 
 def _synthesized_precision(expected, tensors, declarations):
@@ -626,7 +646,7 @@ def _describe(
             declarations[address] = {
                 "owner_type": binding.type_id,
                 "owner_revision": binding.revision,
-                "value_schema": f"{binding.type_id}/{value.symbol}/v1",
+                "value_schema": model_value_schema(binding.owner_class, binding.type_id, value),
                 "representation": representation,
             }
     return arrays, declarations
