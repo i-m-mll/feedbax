@@ -327,9 +327,14 @@ export function studioProblemName({ place, document_path }: StudioProjectWindowM
   return field ? humanizeLabel(field) : studioPlaceName(place);
 }
 
+/** What a problem says, in Studio's words where the plan states it by code. */
+export function studioProblemDetail({ code, detail, missing_subject }: StudioProjectWindowMapProblem) {
+  return code === 'unknown_row' && missing_subject ? studioReason('noBaseRow', missing_subject) : detail;
+}
+
 /** A problem as one line of text: the name of what it is about, then what it says. */
 export function studioProblemReason(problem: StudioProjectWindowMapProblem) {
-  return studioMentionReason(studioProblemName(problem), problem.detail);
+  return studioMentionReason(studioProblemName(problem), studioProblemDetail(problem));
 }
 
 /** What a definition change says: the values it changed, or the field it changed when it carries none. */

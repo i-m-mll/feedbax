@@ -697,6 +697,8 @@ class PlannedStep:
     can_sweep_checkpoint: bool = False
     unexpanded_axis_titles: Mapping[str, str] = field(default_factory=dict)
     exception_field_labels: Mapping[str, str] = field(default_factory=dict)
+    base_runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...] | None = None
+    """When the step has a base rule, the runs it has without that rule, by row id, with the values a rule reads."""
     definition_roles: frozenset[str] = frozenset()
     """The roles its Analysis document declares read only for their definitions."""
 
@@ -2642,6 +2644,7 @@ class _ExpandedSweep:
     exceptions: dict[str, tuple[str, ...]] = field(default_factory=dict)
     axis_titles: dict[str, str] = field(default_factory=dict)
     exception_field_labels: dict[str, str] = field(default_factory=dict)
+    base_runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...] | None = None
 
 
 @dataclass
@@ -3241,6 +3244,12 @@ class _Compiler:
         number = next(i for i, candidate in enumerate(rows, 1) if candidate.key == row.key)
         return replace(row, number=number).name
 
+    def report_sweep_problem(self, problem: ProjectDiagnostic) -> None:
+        """Report a refusal to expand a step's runs once, on the step that wrote it: a base rule's refusal is the
+        author's, and the steps based on it read it there."""
+        if problem not in self.diagnostics:
+            self.diagnostics.append(problem)
+
     def expand_rows(
         self,
         variant: str,
@@ -3503,11 +3512,13 @@ class _Compiler:
                             f"{axis_name!r} is the name of a member label",
                         )
                 exception_matches: dict[str, tuple[str, ...]] = {}
+                own_rule = sweep is not None and bool(sweep.base_rules) and sweep.base_rules[-1].author == name
+                unruled: list[ExpandedRow] | None = [] if own_rule else None
                 rows = expand_sweep(
                     sweep, inputs=fanout,
                     integer_site=capture_site if self.source_sweeps is not None else integer_site,
                     checkpoint_subject=kind == "evaluate",
-                    exception_matches=exception_matches, sets=sets,
+                    exception_matches=exception_matches, sets=sets, unruled=unruled,
                 )
                 rows = tuple(with_field_presentation(row) for row in rows)
                 if self.source_sweeps is not None:
@@ -3524,11 +3535,15 @@ class _Compiler:
                     }, sites, sets)
                     if source.inputs or source.integer_sites or source.sets:
                         self.source_sweeps[variant, name] = source
-                return _ExpandedSweep(rows, exception_matches, unexpanded_titles(rows), exception_field_labels())
+                return _ExpandedSweep(
+                    rows, exception_matches, unexpanded_titles(rows), exception_field_labels(),
+                    tuple((row.id, axis_coordinates(row.coordinates, row.input_axes, row.kept_axes)) for row in unruled)
+                    if unruled is not None else None,
+                )
             except SweepExpansionError as error:
                 document = site_documents.get(error.target) if error.target is not None else None
                 return _ExpandedSweep(
-                    _sweep_problem(error, step=name, variant=variant, document=document),
+                    _sweep_problem(error, step=error.author or name, variant=variant, document=document),
                     axis_titles=unexpanded_titles(()),
                 )
 
@@ -3557,10 +3572,10 @@ class _Compiler:
         at = variant, name
         if expanded.exceptions:
             self.exception_matches[at] = MappingProxyType(expanded.exceptions)
-        if expanded.axis_titles or expanded.exception_field_labels:
+        if expanded.axis_titles or expanded.exception_field_labels or expanded.base_runs is not None:
             self.steps[at] = replace(
                 self.steps[at], unexpanded_axis_titles=MappingProxyType(expanded.axis_titles),
-                exception_field_labels=MappingProxyType(expanded.exception_field_labels),
+                exception_field_labels=MappingProxyType(expanded.exception_field_labels), base_runs=expanded.base_runs,
             )
         return expanded.rows
 
@@ -5146,7 +5161,7 @@ class _Compiler:
                 self.swept_step_axes[variant, name] = tuple(sweep.axes)
         rows = self.expand_rows(variant, name, template, {role.name: members, **datasets}, sweep=sweep)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
 
         basis = template.row_basis if self.previous is not None else None
@@ -5563,7 +5578,7 @@ class _Compiler:
             self.record_subsets(variant, name, subsets)
         rows = self.expand_rows(variant, name, template, selected)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
         by_role = {
             role: {binding.member.key: binding for binding, _ in members}
@@ -5715,7 +5730,7 @@ class _Compiler:
             return ()
         rows = self.expand_rows(variant, name, template, selected)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
         result = []
         axis_roles = {
@@ -5908,7 +5923,7 @@ class _Compiler:
         static_problems = {(problem.path, problem.detail) for problem in static.problems}
         rows = self.expand_rows(variant, name, template, static.members)
         if isinstance(rows, ProjectDiagnostic):
-            self.diagnostics.append(rows)
+            self.report_sweep_problem(rows)
             return ()
         axis_roles = {
             axis.input for axis in (template.sweep.axes.values() if template.sweep is not None else ())
@@ -7252,7 +7267,7 @@ def compile_project(
         project, operations=operations, components=components, functions=functions, python_tasks=python_tasks,
         training_methods=training_methods, figure_templates=figure_templates, synthesis_methods=synthesis_methods,
     )
-    if capture_sources or memo is None or readers.run is not None or readers.row is not None:
+    if capture_sources or memo is None or readers.run is not None:
         return _Compiler(
             project, replace(readers, **{kind: cache(reader) for kind, reader in readers.inputs().items()}),
             source_runs, operations=registries.operations, components=components,

@@ -1462,6 +1462,7 @@
     "tau_activation": 0.015,
     "tau_deactivation": 0.05
   },
+  "feedbax.contracts.project.BaseRuns": {},
   "feedbax.contracts.project.BasedDocument": {
     "differences": {}
   },
@@ -1496,6 +1497,7 @@
   },
   "feedbax.contracts.project.StepBase": {
     "row": null,
+    "where": null,
     "unresolved": null
   },
   "feedbax.contracts.project.StepNote": {

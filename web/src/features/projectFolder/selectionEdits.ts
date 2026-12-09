@@ -124,6 +124,15 @@ export function selectionProblems(
   return placed;
 }
 
+/** The problem the plan reports on the rule by which `step` keeps runs of its base. */
+export function baseRuleProblem(
+  problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null,
+): RuleProblem | undefined {
+  const problem = problems.find((problem) => problem.step === step && (problem.variant === null || problem.variant === variant)
+    && (dotted(problem.path) === 'base.where' || dotted(problem.path).startsWith('base.where.')));
+  return problem && ruleProblem(problem);
+}
+
 /** The problem the plan reports on the rule of `step`'s sweep exception `id`. */
 export function exceptionRuleProblem(
   problems: readonly StudioProjectWindowMapProblem[], step: string, variant: string | null, id: string,

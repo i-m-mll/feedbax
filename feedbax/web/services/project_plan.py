@@ -137,7 +137,7 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.result_address import parse_labels
 from feedbax.contracts.project_sweep import (
     Axis, CheckpointRuleAxis, GeneratedAxis, InputAxis, NamedAxis, SetAxis, authored_sweep_axis_name, axis_kind, axis_coordinates, model_field_target,
-    patched_bindings, sweep_value_name,
+    SweepCoordinate, patched_bindings, sweep_value_name,
 )
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.run_rule import (
@@ -1389,6 +1389,17 @@ def _labelled_operation_descriptor(
     return descriptor.model_copy(update={"coords": coords})
 
 
+def _check_base_rule(rule: str, runs: tuple[tuple[str, Mapping[str, SweepCoordinate]], ...]) -> StudioRunRuleCheck:
+    """What a base rule chooses among the runs its step has without it, as expansion chooses them."""
+    try:
+        chosen = choose(rule, runs, coordinates=lambda run: run[1], producer="this step", ranked=False)
+    except RuleRefusal as refusal:
+        return StudioRunRuleCheck(total=len(runs), result=StudioRunRuleRefused(reason=refusal.detail, span=refusal.span))
+    return StudioRunRuleCheck(
+        total=len(runs), result=StudioRunRuleChosen(runs=[row for row, _ in chosen.rows], count=len(chosen.rows)),
+    )
+
+
 class ProjectPlanService:
     def __init__(
         self, folders: ProjectFolderService, jobs: JobService,
@@ -1913,6 +1924,10 @@ class ProjectPlanService:
         if step is None:
             raise ProjectFolderInvalid(f"{body.step} is not a step of {body.variant}.")
         rows = [row for row in plan.rows if (row.key.variant, row.key.step) == (body.variant, body.step)]
+        if body.base:
+            return _check_base_rule(body.rule, step.base_runs if step.base_runs is not None else tuple(
+                (row.key.row, row.selection_coordinates) for row in rows
+            ))
         coordinates = {id(row): row.selection_coordinates for row in rows}
         metrics = sorted(common_train_metrics(rows)) if body.ranked else []
         try:

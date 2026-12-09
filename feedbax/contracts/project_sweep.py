@@ -36,7 +36,7 @@ from feedbax.contracts.project_inputs import (
     read_stored_checkpoint_rule,
     select_sweep_exception_rows,
 )
-from feedbax.contracts.run_rule import RuleRefusal, rule_names
+from feedbax.contracts.run_rule import RuleRefusal, choose, rule_names
 from feedbax.contracts.task_document import StoredTaskAdditions, TaskAdditions
 type PatchPath = Annotated[str, Field(pattern=r"^[^.]+(?:\.[^.]+)*$")]
 type IntegerSite = Callable[[str], bool]
@@ -330,12 +330,37 @@ class GroupCombination(StrictModel):
 type Combination = Literal["cross", "zip"] | ManualCombination | GroupCombination
 
 
+@dataclass(frozen=True)
+class BaseRule:
+    """A based step's rule on the runs it inherits (``base.where.rule``), with the explicit rows it inherited.
+
+    The rule keeps the inherited generated rows it chooses and drops the explicit rows in ``inherited_rows``, which
+    have no axis values to choose by.
+    """
+
+    author: str
+    rule: str
+    inherited_rows: frozenset[str] = frozenset()
+
+
 class Sweep(StrictModel):
     axes: dict[ProjectName, Axis | None] = Field(default_factory=dict)
     rows: dict[ProjectName, Row | None] = Field(default_factory=dict)
     exceptions: dict[ProjectName, SweepException | None] = Field(default_factory=dict)
     combination: Combination | None = None
     inherit_rows: bool = True
+    _base_rules: tuple[BaseRule, ...] = PrivateAttr(default=())
+    """The base rules of the step chain that resolved this sweep, base-most first; never authored."""
+
+    @property
+    def base_rules(self) -> tuple[BaseRule, ...]:
+        return self._base_rules
+
+    def with_base_rule(self, rule: BaseRule) -> Sweep:
+        """This sweep, keeping only the inherited runs ``rule`` also chooses."""
+        narrowed = self.model_copy()
+        narrowed._base_rules = (*self._base_rules, rule)
+        return narrowed
 
 
 _INPUT_BINDING: TypeAdapter[InputBinding] = TypeAdapter(InputBinding)
@@ -536,7 +561,7 @@ def inherit_sweep(
                     setattr(merged, field_name, getattr(prior, field_name))
         exceptions[name] = merged
 
-    return Sweep(
+    resolved = Sweep(
         axes=axes,
         rows=rows,
         exceptions=exceptions,
@@ -544,6 +569,8 @@ def inherit_sweep(
             child.combination if "combination" in child.model_fields_set else previous.combination
         ),
     )
+    resolved._base_rules = (*previous._base_rules, *child._base_rules)
+    return resolved
 
 
 class SweepExpansionCode(StrEnum):
@@ -563,6 +590,7 @@ class SweepExpansionCode(StrEnum):
     ROW_BUDGET = "row_budget"
     AXIS_BUDGET = "axis_budget"
     INVALID_SET = "invalid_set"
+    INVALID_BASE_RULE = "invalid_base_rule"
 
 
 class SweepExpansionError(ValueError):
@@ -570,13 +598,15 @@ class SweepExpansionError(ValueError):
 
     def __init__(
         self, code: SweepExpansionCode, path: str, detail: str, *,
-        target: str | None = None, span: TextSpan | None = None,
+        target: str | None = None, span: TextSpan | None = None, author: str | None = None,
     ):
         self.code = code
         self.path = path
         self.detail = detail
         self.target = target
         self.span = span
+        self.author = author
+        """The step that wrote ``path`` when it is not the step being expanded's own."""
         super().__init__(f"{path}: {detail}")
 
 
@@ -683,6 +713,7 @@ class _SweepPlan:
     manual: tuple[Mapping[str, str], ...] | None = None
     conditional: tuple[str, ...] = ()
     """The axes with a condition, each after the axes it is conditioned on. The combination is of the others."""
+    base_rules: tuple[BaseRule, ...] = ()
 
     @property
     def generated_count(self) -> int:
@@ -938,7 +969,7 @@ def _plan(sweep: Sweep | None, inputs: SweepInputs, sets: SweepSets | None = Non
     if not isinstance(combination, ManualCombination):
         return _SweepPlan(
             axes, rows, every, exceptions, sets or {}, dimensions=_dimensions(sizes, combination, axes, inputs),
-            conditional=conditional,
+            conditional=conditional, base_rules=resolved.base_rules,
         )
     if not sizes:
         raise SweepExpansionError(
@@ -955,6 +986,7 @@ def _plan(sweep: Sweep | None, inputs: SweepInputs, sets: SweepSets | None = Non
             )
     return _SweepPlan(
         axes, rows, every, exceptions, sets or {}, manual=tuple(combination.manual), conditional=conditional,
+        base_rules=resolved.base_rules,
     )
 
 
@@ -970,7 +1002,7 @@ def count_sweep(
     """Count final rows, using bounded expansion when exceptions select rows."""
     known_inputs = inputs or {}
     plan = _plan(sweep, known_inputs, sets)
-    if plan.exceptions or plan.conditional:
+    if plan.exceptions or plan.conditional or plan.base_rules:
         return len(_expand_plan(plan, known_inputs, max_rows, max_axis_values, integer_site))
     return plan.row_count
 
@@ -1323,18 +1355,48 @@ def _select_exception_rows(
         ) from error
 
 
+def _apply_base_rules(
+    rows: tuple[ExpandedRow, ...], rules: Sequence[BaseRule], unruled: list[ExpandedRow] | None = None,
+) -> tuple[ExpandedRow, ...]:
+    """The rows every base rule keeps: each chooses among the inherited rows the rules before it kept.
+
+    ``unruled`` receives the rows the last rule chooses among: the step's runs without it.
+    """
+    for rule in rules:
+        if unruled is not None:
+            unruled[:] = rows
+        candidates = tuple(row for row in rows if row.axis_value_ids or row.id in rule.inherited_rows)
+        try:
+            chosen = choose(
+                rule.rule, candidates, ranked=False, producer="this step",
+                coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes),
+            )
+        except RuleRefusal as error:
+            raise SweepExpansionError(
+                SweepExpansionCode.INVALID_BASE_RULE, "base.where.rule", error.detail, span=error.span,
+                author=rule.author,
+            ) from error
+        kept = set(map(id, chosen.rows))
+        rows = tuple(row for row in rows if id(row) in kept or not (row.axis_value_ids or row.id in rule.inherited_rows))
+    return rows
+
+
 def _apply_exceptions(
     rows: tuple[ExpandedRow, ...], exceptions: Mapping[str, SweepException],
     matches: dict[str, tuple[str, ...]] | None = None,
+    kept_rows: tuple[ExpandedRow, ...] | None = None,
 ) -> tuple[ExpandedRow, ...]:
+    """Apply ``exceptions``, each selecting among ``rows`` and changing those of ``kept_rows`` (by default, all)."""
+    kept_rows = rows if kept_rows is None else kept_rows
     if not exceptions:
-        return rows
-    kept = {row.id: row for row in rows}
+        return kept_rows
+    kept = {row.id: row for row in kept_rows}
+    inherited = frozenset(kept)
     for name, exception in exceptions.items():
         path = f"sweep.exceptions.{name}"
         selected = _select_exception_rows(name, exception, rows)
         if matches is not None:
-            matches[name] = tuple(row.id for row in selected)
+            matches[name] = tuple(row.id for row in selected if row.id in inherited)
         writes = _patches(exception)
         for original in selected:
             row = kept.get(original.id)
@@ -1483,13 +1545,16 @@ def _expand_plan(
     plan: _SweepPlan, inputs: SweepInputs, max_rows: int, max_axis_values: int,
     integer_site: IntegerSite | None = None,
     exception_matches: dict[str, tuple[str, ...]] | None = None,
+    unruled: list[ExpandedRow] | None = None,
 ) -> tuple[ExpandedRow, ...]:
     _check_row_budget(plan, max_rows)
     rows = list(_explicit_rows(plan.rows))
     if not plan.axes and not plan.rows:
         rows.append(ExpandedRow(DEFAULT_SWEEP_ROW, None, {}, {}, {}))
     rows.extend(row for _, row in _generated_rows(plan, inputs, max_axis_values, integer_site, max_rows))
-    return _apply_exceptions(tuple(rows), plan.exceptions, exception_matches)
+    generated = tuple(rows)
+    kept = _apply_base_rules(generated, plan.base_rules, unruled)
+    return _apply_exceptions(generated, plan.exceptions, exception_matches, kept)
 
 
 def expand_sweep(
@@ -1502,11 +1567,13 @@ def expand_sweep(
     checkpoint_subject: bool = False,
     exception_matches: dict[str, tuple[str, ...]] | None = None,
     sets: SweepSets | None = None,
+    unruled: list[ExpandedRow] | None = None,
 ) -> tuple[ExpandedRow, ...]:
     """Expand the declared sweep using recorded draws, known input members and resolved sets.
 
     None has an unknown input member count. An empty sequence is a known count
-    of zero. Expansion never draws new samples or mutates an authored rule.
+    of zero. Expansion never draws new samples or mutates an authored rule. ``unruled`` receives the rows the last
+    base rule chooses among.
     """
     known_inputs = inputs or {}
     if checkpoint_subject and sweep is not None:
@@ -1520,10 +1587,11 @@ def expand_sweep(
             (name, axis), = checkpoints
             return _expand_checkpoint_axis(
                 resolved, name, axis, known_inputs, max_rows, max_axis_values, integer_site, exception_matches,
-                sets,
+                sets, unruled,
             )
     return _expand_plan(
         _plan(sweep, known_inputs, sets), known_inputs, max_rows, max_axis_values, integer_site, exception_matches,
+        unruled,
     )
 
 
@@ -1531,6 +1599,7 @@ def _expand_checkpoint_axis(
     sweep: Sweep, name: str, axis: CheckpointRuleAxis, inputs: SweepInputs,
     max_rows: int, max_axis_values: int, integer_site: IntegerSite | None,
     exception_matches: dict[str, tuple[str, ...]] | None, sets: SweepSets | None,
+    unruled: list[ExpandedRow] | None = None,
 ) -> tuple[ExpandedRow, ...]:
     path = f"sweep.axes.{name}"
     if sweep.combination not in (None, "cross") or any(sweep.rows.values()):
@@ -1540,7 +1609,7 @@ def _expand_checkpoint_axis(
     base = sweep.model_copy(update={
         "axes": {key: value for key, value in sweep.axes.items() if key != name}, "exceptions": {},
     })
-    rows = _expand_plan(_plan(base, inputs, sets), inputs, max_rows, max_axis_values, integer_site)
+    rows = _expand_plan(_plan(base, inputs, sets), inputs, max_rows, max_axis_values, integer_site, unruled=unruled)
     subjects = {member.key: member for member in inputs.get("subject") or ()}
     only_subject = next(iter(subjects.values())) if len(subjects) == 1 else None
     choices = {}
@@ -1600,7 +1669,7 @@ def authored_row(sweep: Sweep | None, row_id: str) -> ExpandedRow | None:
     """Select one explicitly authored row, applying the enclosing sweep's exceptions."""
     resolved = _resolved_sweep(sweep)
     rows = {name: row for name, row in resolved.rows.items() if row is not None}
-    if row_id not in rows:
+    if row_id not in rows or any(row_id in rule.inherited_rows for rule in resolved.base_rules):
         return None
     exceptions = {name: item for name, item in resolved.exceptions.items() if item is not None}
     needs_generated = any(

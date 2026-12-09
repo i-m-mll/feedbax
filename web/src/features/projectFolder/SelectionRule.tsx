@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { checkRunRule } from '@/api/studioAuthoring';
 import { studioName } from '@/components/activity/studioVocabulary';
 import { RuleField, type RuleFieldCommand, type RuleFieldProblem } from '@/components/values/RuleField';
@@ -17,10 +17,10 @@ export interface RuleScope {
   readonly variant: string;
 }
 
-const check = (scope: RuleScope, step: string, rule: string, ranked: boolean, results: readonly string[]) => ({
-  queryKey: ['run-rule', scope.project, scope.revision, scope.variant, step, rule, ranked, results] as const,
+const check = (scope: RuleScope, step: string, rule: string, ranked: boolean, base: boolean, results: readonly string[]) => ({
+  queryKey: ['run-rule', scope.project, scope.revision, scope.variant, step, rule, ranked, base, results] as const,
   queryFn: ({ signal }: { signal: AbortSignal }) => checkRunRule(scope.project, {
-    revision: scope.revision, variant: scope.variant, step, rule, ranked,
+    revision: scope.revision, variant: scope.variant, step, rule, ranked, ...base && { base },
   } satisfies StudioRunRuleRequest, signal),
   staleTime: Infinity,
 });
@@ -31,8 +31,8 @@ const check = (scope: RuleScope, step: string, rule: string, ranked: boolean, re
  * `source`'s card. Enter saves the rule as written, whether or not it chooses runs, and the plan's problem with it is
  * shown on the saved rule. Pick Runs starts from none; each press on `source`'s card toggles runs, and the field shows the axes that distinguish the picked runs.
  */
-export function SelectionRule({ scope, source, terms, planned, ranked = true, label = studioName('runs'), picking,
-  disabled, problem, onToRows, pick, onCommit }: {
+export function SelectionRule({ scope, source, terms, planned, ranked = true, base = false, label = studioName('runs'),
+  actions, picking, disabled, problem, onToRows, pick, onCommit }: {
   scope: RuleScope;
   source: PlanStepView;
   /** The saved selection: its rule, and the rows or axis values pinned beside it. */
@@ -40,7 +40,10 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
   /** The plan's count of the saved rule; an empty rule counts every run of `source`. */
   planned?: Pick<NonNullable<PlanInputView['subset']>, 'count'>;
   ranked?: boolean;
+  /** Whether the rule is `source`'s base rule, checked against the runs `source` has without it. */
+  base?: boolean;
   label?: string;
+  actions?: ReactNode;
   picking?: ElementSelectionStore;
   disabled: boolean;
   /** The plan's problem on the saved rule, or why the last edit of it was refused. */
@@ -58,7 +61,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
     ? [run.id, ...run.results.map(({ jobId }) => jobId)]
     : []) : [];
   const checked = useQuery({
-    ...check(scope, source.id, draft?.trim() ?? '', ranked, results),
+    ...check(scope, source.id, draft?.trim() ?? '', ranked, base, results),
     enabled: draft !== null, placeholderData: keepPreviousData,
   });
   const result = checked.data?.result;
@@ -121,7 +124,7 @@ export function SelectionRule({ scope, source, terms, planned, ranked = true, la
     ...pick ? [{ ...studioLabel('pickRuns'), disabled: disabled || !source.runs.length, run: () => setPicked(new Set()) }] : [],
     ...onToRows ? [{ ...studioLabel('toRows'), disabled: disabled || writing, run: onToRows }] : [],
   ];
-  return <RuleField label={label} value={rule} disabled={disabled} count={count} pinned={pinned} clauses={lines}
+  return <RuleField label={label} actions={actions} value={rule} disabled={disabled} count={count} pinned={pinned} clauses={lines}
     vocabulary={{ axes: Object.fromEntries(Object.entries(source.ruleAxes ?? {}).map(([axis, values]) => [axis, Object.values(values)])),
       metrics: ranked ? checked.data?.metric_names ?? [] : undefined }}
     problem={shownProblem} picked={shownPicks}
