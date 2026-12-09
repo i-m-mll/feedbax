@@ -17,7 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
-from threading import Event
+from threading import Event, Timer
 from typing import TYPE_CHECKING
 
 from feedbax.backends import stop_process
@@ -117,7 +117,13 @@ def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:
         factory, factory=True, access_log=False, proxy_headers=False, timeout_graceful_shutdown=_GRACE_SECONDS,
     )
     server = uvicorn.Server(config)
-    server.run(sockets=listeners)
+    try:
+        server.run(sockets=listeners)
+    finally:
+        # Interpreter exit joins every ThreadPoolExecutor thread, and one may be in a download or a lock wait.
+        deadline = Timer(_GRACE_SECONDS, os._exit, (0 if server.started else 3,))
+        deadline.daemon = True
+        deadline.start()
     if not server.started:
         raise SystemExit(3)
 

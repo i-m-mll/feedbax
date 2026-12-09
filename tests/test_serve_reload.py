@@ -140,10 +140,15 @@ def test_an_edit_made_while_a_worker_starts_restarts_it(supervise, package):
     supervise(during_start=during_start, workers=3)
 
 
-@pytest.mark.real_process("A backend worker told to stop with a request in flight must really exit, within a bound.")
-def test_a_worker_told_to_stop_ends_a_request_that_never_ends():
-    """Caught: a backend sent SIGTERM while a request hangs waits for it forever, so every new window's ticket times
-    out until someone kills the process."""
+@pytest.mark.real_process("A backend worker told to stop with unfinished work must really exit, within a bound.")
+@pytest.mark.parametrize(("factory", "stop"), [
+    ("tests.support.held_request:app", "SIGTERM"),
+    # uvicorn re-raises the signal it stopped for; only an interrupt ends the process through interpreter exit.
+    ("tests.support.held_request:executor_app", "SIGINT"),
+])
+def test_a_worker_told_to_stop_ends_work_that_never_ends(factory, stop):
+    """Caught: a backend sent SIGTERM while a request hangs, or while a thread pool task waits on a download or the
+    Store lock, waits for it forever, so every new window's ticket times out until someone kills the process."""
     from contextlib import closing
     import signal
     import socket
@@ -157,7 +162,7 @@ def test_a_worker_told_to_stop_ends_a_request_that_never_ends():
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         worker = subprocess.Popen(
-            [sys.executable, "-m", "feedbax.web.serve", "--worker", "tests.support.held_request:app", str(listener.fileno())],
+            [sys.executable, "-m", "feedbax.web.serve", "--worker", factory, str(listener.fileno())],
             pass_fds=(listener.fileno(), held), env=os.environ | {HELD_VARIABLE: str(held)}, cwd=Path(__file__).parents[1],
         )
         os.close(held)
@@ -165,7 +170,7 @@ def test_a_worker_told_to_stop_ends_a_request_that_never_ends():
             with socket.create_connection(listener.getsockname()) as client, closing(ProcessExit(worker.pid)) as exited:
                 client.sendall(b"GET /held HTTP/1.1\r\nHost: test\r\n\r\n")
                 assert serve._any_ready([entered_file, exited], HANG_SECONDS) and entered_file.read(1) == b"\0"
-                worker.send_signal(signal.SIGTERM)
+                worker.send_signal(getattr(signal, stop))
                 worker.wait(timeout=HANG_SECONDS)
         finally:
             worker.kill()
