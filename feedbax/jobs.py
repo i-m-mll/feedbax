@@ -108,6 +108,7 @@ from feedbax.persistence.train_start import store_train_start
 if TYPE_CHECKING:
     from feedbax.contracts.artifact_custody import ContentObjectRef
     from feedbax.contracts.effective_success import RequestObject, Success
+    from feedbax.persistence.train_job import TrainJobEntry
     from feedbax.persistence.train_metric_intervals import TrainMetricIntervalHistory
     from feedbax.persistence.effective_success import PublishedSuccess
     from feedbax.result_accounts import ResultAccount
@@ -723,6 +724,7 @@ class JobService(PlanJobReader):
             current_catalogs = _planned_checkpoint_catalogs(current.plan) if train else {}
             view = ResultView(current.store_path)
             store = view.store
+            pins = _HeldPins(store)
             free = None
             heavy_selection = {
                 name: key for name, key in selected.items()
@@ -770,22 +772,28 @@ class JobService(PlanJobReader):
 
                             terminal = terminal_train_subject(store, checkpoint.request_id)
                         from feedbax.persistence.canonical_evaluate import evaluation_checkpoint_coordinates
-                        from feedbax.persistence.train_job import held_train_subject
 
                         held = None
-                        if (
-                            terminal is None and isinstance(checkpoint, ProductRef)
+                        exact = (
+                            _HeldInput("subject", checkpoint.request_id, coordinates)
+                            if terminal is None and isinstance(checkpoint, ProductRef)
                             and not isinstance(checkpoint, ConditionalProduct)
                             and not is_synthesized_model_product(checkpoint)
                             and (coordinates := evaluation_checkpoint_coordinates(checkpoint)) is not None
-                            and planned.producer not in names_by_key
-                            and self._checkpoint_producer(project, current.store_path, checkpoint.request_id) is None
+                            else None
+                        )
+                        if (
+                            exact is not None and planned.producer not in names_by_key
+                            and self._checkpoint_producer(project, current.store_path, exact.request) is None
                         ):
-                            held = held_train_subject(store, checkpoint.request_id, coordinates)
+                            held = pins.pin(exact)
                         item = self._evaluation_item(
                             project, run.request_id, current.plan.requests[run.request_id], data, store,
                             checkpoint, params, terminal=terminal, held=held, documents=current.plan.documents,
                         )
+                        if exact is not None and held is None and planned.producer in names_by_key:
+                            assert item.job is not None
+                            pins.deferred[item.job.id] = exact
                     except (ValueError, KeyError, OSError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
@@ -924,7 +932,7 @@ class JobService(PlanJobReader):
                         items[name] = _rejected(name, f"cannot_run {problem.path}: {problem.detail}")
                         continue
                     try:
-                        item = self._light_item(project, current.plan, view, row, node, items)
+                        item = self._light_item(project, current.plan, view, row, node, items, pins)
                     except (ValueError, KeyError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
@@ -1011,7 +1019,7 @@ class JobService(PlanJobReader):
             admitted = (
                 self._admit_with_reuse(
                     token, candidates, record, reuse_completed=reuse_completed,
-                    current=current, automatic=automatic, directly_selected=directly_selected,
+                    current=current, automatic=automatic, directly_selected=directly_selected, pins=pins,
                     unconfirmed_trains={
                         name: key for name, key in heavy_selection.items()
                         if key not in expanded.targets and key not in expanded.confirmed_trains
@@ -1046,7 +1054,7 @@ class JobService(PlanJobReader):
 
     def _light_item(
         self, project: str, plan: ProjectPlan, view: ResultView,
-        row: PlannedRow, node: PlannedRun | PlannedElement, items: Mapping[str, AdmissionItem],
+        row: PlannedRow, node: PlannedRun | PlannedElement, items: Mapping[str, AdmissionItem], pins: _HeldPins,
     ) -> AdmissionItem:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
         from feedbax.contracts.model_input import decode_document_input
@@ -1064,6 +1072,7 @@ class JobService(PlanJobReader):
         encoded = encode_request(decoded.spec, decoded.inputs)
         if encoded.id != node.request_id or encoded.data != raw:
             raise ValueError("The saved request bytes do not match the Plan identity.")
+        job_id = uuid4().hex
         parents = {}
         excluded = {}
         retained = {}
@@ -1075,9 +1084,15 @@ class JobService(PlanJobReader):
                     continue
                 source = binding.element or binding.producer
                 candidate = items.get(plan_attempt_key(source)) if source is not None else None
-                exact_checkpoint = reference.role == "checkpoint" and isinstance(
-                    reference.select, (BatchMember, UpdateSeriesMember),
+                exact = (
+                    _HeldInput(role, reference.request_id, (
+                        reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
+                        else (reference.select.batch,)
+                    ))
+                    if reference.role == "checkpoint" and isinstance(reference.select, (BatchMember, UpdateSeriesMember))
+                    else None
                 )
+                exact_checkpoint = exact is not None
                 if candidate is None and exact_checkpoint:
                     anchor = self._checkpoint_producer(project, store.root, reference.request_id)
                 else:
@@ -1086,17 +1101,8 @@ class JobService(PlanJobReader):
                     if not exact_checkpoint and candidate is None and (ref := view.authored_ref(reference.request_id)) is not None:
                         retained[reference.request_id] = ref
                         continue
-                    if exact_checkpoint and candidate is None:
-                        from feedbax.persistence.train_job import held_train_subject
-
-                        updates = (
-                            reference.select.updates if isinstance(reference.select, UpdateSeriesMember)
-                            else (reference.select.batch,)
-                        )
-                        try:
-                            held = held_train_subject(store, reference.request_id, updates)
-                        except OSError as error:
-                            raise ValueError(f"/inputs/{role}: {error}") from error
+                    if exact is not None and candidate is None:
+                        held = pins.pin(exact)
                         continue
                     absent = excluded.get(reference.request_id)
                     if absent is None and not exact_checkpoint:
@@ -1106,6 +1112,8 @@ class JobService(PlanJobReader):
                     excluded[reference.request_id] = absent
                     continue
                 parents.setdefault(reference.request_id, Edge(anchor, authenticated_completion=exact_checkpoint))
+                if exact is not None and candidate is not None:
+                    pins.deferred[job_id] = exact
 
         name = plan_attempt_key(node.key)
         data = _plan_run_data(name, plan, row)
@@ -1127,7 +1135,7 @@ class JobService(PlanJobReader):
                 slot = "compute"
         launch = replace(profile, payload=payload.model_dump(mode="json"))
         return AdmissionItem(run_key=name, job=Job(
-            id=uuid4().hex, project=project, request=node.request_id, launch=launch, slot=slot,
+            id=job_id, project=project, request=node.request_id, launch=launch, slot=slot,
             edges=tuple(parents.values()),
             data=data | {"manifest_root": str(store.root), "runtime": launch.argv[0]},
         ))
@@ -1434,7 +1442,7 @@ class JobService(PlanJobReader):
         candidates: list[AdmissionItem],
         record: dict[str, Any],
         *, reuse_completed: bool, current: SettledProjectPlan, automatic: bool,
-        directly_selected: Collection[RequestId],
+        directly_selected: Collection[RequestId], pins: _HeldPins,
         unconfirmed_trains: Mapping[str, RunKey] | None = None,
     ) -> Admission:
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
@@ -1451,6 +1459,7 @@ class JobService(PlanJobReader):
         terminal_train = (record["command"]["store"], native_requests) if native_requests else None
 
         requested = sorted({item.job.request for item in candidates if item.job is not None})
+        native_producers: dict[RequestId, str | None] = {}
         for attempt in range(3):
             reads = self.open_store(current.store_path, current.project_root)
             view, observer = reads.view, reads.validity
@@ -1508,6 +1517,30 @@ class JobService(PlanJobReader):
                         }),
                         edges=tuple(edge for edge in job.edges if edge.authenticated_completion or edge.job_id not in reused),
                     )
+                if (wanted := pins.deferred.get(job.id)) is not None and (held_edge := next((
+                    edge for edge in job.edges
+                    if edge.authenticated_completion and edge.job_id in reused
+                    and reused[edge.job_id].receipt.request.id == wanted.request
+                ), None)) is not None:
+                    if wanted.request not in native_producers:
+                        native_producers[wanted.request] = self._checkpoint_producer(
+                            record["project"], current.store_path, wanted.request,
+                        )
+                    if native_producers[wanted.request] is None:
+                        try:
+                            pin = pins.pin(wanted).model_dump(mode="json")
+                        except ValueError as error:
+                            chosen.append(_rejected(item.run_key, f"cannot_run {error}"))
+                            continue
+                        payload = job.launch.payload
+                        payload = payload | (
+                            {"canonical_request": payload["canonical_request"] | {"held": pin}}
+                            if job.request.startswith("evaluate:") else {"held": pin}
+                        )
+                        job = replace(
+                            job, launch=replace(job.launch, payload=payload),
+                            edges=tuple(edge for edge in job.edges if edge is not held_edge),
+                        )
                 foreign = any(
                     not edge.authenticated_completion and edge.job_id in reused
                     and reused[edge.job_id].receipt.attempt not in attempts
@@ -2349,6 +2382,39 @@ def _too_large(expected: int, free: int) -> str:
 
 def _rejected(run_key: str, reason: str) -> AdmissionItem:
     return AdmissionItem(run_key=run_key, disposition="rejected", reason=reason)
+
+
+@dataclass(frozen=True)
+class _HeldInput:
+    """An exact-checkpoint input on ``role`` that selects ``updates`` of the Train request ``request``."""
+
+    role: str
+    request: RequestId
+    updates: tuple[int, ...]
+
+
+@dataclass
+class _HeldPins:
+    """One submission's pins of exact checkpoints from Trains' held lineages in the Store.
+
+    ``deferred`` names, by consumer job, the input that reads a Train in the submission; the admission loop pins it
+    once it knows that Train was reused and this Host has no native producer of its checkpoints.
+    """
+
+    store: ImmutableArtifactBlobProvider
+    deferred: dict[str, _HeldInput] = field(default_factory=dict)
+    _lineages: dict[RequestId, tuple[TrainJobEntry, ...]] = field(default_factory=dict)
+
+    def pin(self, wanted: _HeldInput) -> HeldTrainSubject:
+        """The held checkpoints ``wanted`` selects; a ``ValueError`` names the input when one is not held."""
+        from feedbax.persistence.train_job import held_train_subject, read_held_lineage
+
+        try:
+            if (lineage := self._lineages.get(wanted.request)) is None:
+                lineage = self._lineages[wanted.request] = read_held_lineage(self.store, wanted.request)
+            return held_train_subject(self.store, wanted.request, lineage, wanted.updates)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"/inputs/{wanted.role}: {error}") from error
 
 
 def can_resume_job(job: dict[str, Any]) -> bool:

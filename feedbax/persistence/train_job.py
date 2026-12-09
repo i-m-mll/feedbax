@@ -281,13 +281,12 @@ def read_held_lineage(store: ImmutableArtifactBlobProvider, request: str) -> tup
 
 
 def held_train_subject(
-    store: ImmutableArtifactBlobProvider, request: str, coordinates: tuple[int, ...],
+    store: ImmutableArtifactBlobProvider, request: str, lineage: tuple[TrainJobEntry, ...], coordinates: tuple[int, ...],
 ) -> HeldTrainSubject:
-    """Pin the requested updates of a request's held progress as retained checkpoint occurrences."""
+    """Pin the requested updates of a request's held lineage (from ``read_held_lineage``) as retained checkpoints."""
     from feedbax.persistence.checkpoint_publication import read_retained_checkpoint
     from feedbax.persistence.method_checkpoint import verify_method_checkpoint_content
 
-    lineage = read_held_lineage(store, request)
     if not lineage:
         raise FileNotFoundError(f"No held checkpoint for Train request {request!r}")
     held = {
