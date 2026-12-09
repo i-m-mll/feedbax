@@ -11,7 +11,7 @@ from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.project import BasedDocument, InlineBase, RootDocument, Step
 from feedbax.contracts.project_resolution import compose_document
 from feedbax.contracts.project_sources import pointer
-from feedbax.contracts.project_io import TextProject, parse_text_project_file
+from feedbax.contracts.project_io import TextProject, dump_text_project, parse_text_project_file
 from feedbax.contracts.project_storage import StoredPath, validated_stored_payload
 from feedbax.contracts.project_storage_dependencies import protected_project_fields
 from feedbax.contracts.project_sweep import AxisValue, NamedAxis, Row, Sweep, SweepException, sweep_refines_parent
@@ -118,6 +118,29 @@ def authored_key_paths(value: object, prefix: AuthoredKeyPath = ()) -> Iterator[
             yield from authored_key_paths(child, (*prefix, index))
 
 
+def unwritten_key_paths(
+    authored: object, written: object, prefix: AuthoredKeyPath = (),
+) -> Iterator[AuthoredKeyPath]:
+    """Authored key paths the writer leaves out, in `authored_key_paths` order.
+
+    Every key under a list whose length the writer changed counts as left out, since its items no longer align.
+    """
+    if isinstance(authored, dict):
+        for key, child in authored.items():
+            path = (*prefix, key)
+            if isinstance(written, dict) and key in written:
+                yield from unwritten_key_paths(child, written[key], path)
+            else:
+                yield path
+                yield from authored_key_paths(child, path)
+    elif isinstance(authored, list):
+        if isinstance(written, list) and len(written) == len(authored):
+            for index, (child, written_child) in enumerate(zip(authored, written, strict=True)):
+                yield from unwritten_key_paths(child, written_child, (*prefix, index))
+        else:
+            yield from authored_key_paths(authored, prefix)
+
+
 def without_authored_key(value: dict, path: AuthoredKeyPath) -> dict:
     edited = deepcopy(value)
     parent = edited
@@ -128,13 +151,24 @@ def without_authored_key(value: dict, path: AuthoredKeyPath) -> dict:
 
 
 def restated_default_advice(project: TextProject) -> tuple[RestatedDefaultAdvice, ...]:
-    """Report each removable field at its file and pointer using the normal file reader."""
+    """Report each removable field at its file and pointer using the normal file reader.
+
+    The writer omits every value equal to its default, so only a key it leaves out can be removable; each such key is
+    confirmed by reading the file without it.
+    """
     regions = StoredRegionRegistries()
     protected = protected_project_fields(project.project, registries=regions)
+    written = dump_text_project(project.project, project.configuration, registries=regions)
     advice = []
     for name, data in project.files.items():
+        if written.get(name) == data:
+            continue
         source = Path(name)
         raw = strict_json_loads(data, ref=name)
+        candidates = (
+            authored_key_paths(raw) if name not in written
+            else unwritten_key_paths(raw, strict_json_loads(written[name], ref=name))
+        )
         protected_paths: set[StoredPath] = {
             path[:length]
             for path in protected.get((source.parent.name, source.stem), ())
@@ -158,7 +192,7 @@ def restated_default_advice(project: TextProject) -> tuple[RestatedDefaultAdvice
         except ValueError:
             continue
         removable = set()
-        for path in authored_key_paths(raw):
+        for path in candidates:
             parts = tuple(map(str, path))
             if parts in protected_paths or any(path[:length] in removable for length in range(1, len(path))):
                 continue
