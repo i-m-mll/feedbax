@@ -66,7 +66,8 @@ from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
 from feedbax.persistence.store_damage import (
-    ObjectVerificationError, clear_damage, observe_failure, occurrence, read_damage, record_damage, require_sound,
+    ObjectVerificationError, clear_damage, inspect_without_recording, observe_failure, occurrence, read_damage,
+    record_damage, require_sound,
 )
 
 if TYPE_CHECKING:
@@ -818,9 +819,28 @@ class ImmutableArtifactBlobProvider:
         """Return the one store lock shared by references and retention state."""
         return _exclusive_store_lock(self.root, create=create)
 
+    def read_section[T](self, section: Callable[[], T], *, create: bool = False) -> T:
+        """Run a section that writes nothing without the Store lock, as git reads refs.
+
+        A ref is replaced whole by rename and an object is immutable and hash-checked, so a section that
+        succeeds unlocked returns what it would have returned under the lock. A Store read error may instead
+        come from a ref replaced or an object retired during the section: that attempt records no damage, and
+        the section runs again under the lock, where it alone records damage.
+        """
+        if str(self.root) in getattr(_store_lock_state, "held", {}):
+            return section()
+        try:
+            with inspect_without_recording():
+                return section()
+        except (ArtifactBlobCustodyError, OSError):
+            with self._exclusive_lock(create=create):
+                return section()
+
     @property
     def store_id(self) -> str:
         """Return the persistent ID, initializing it on first use."""
+        if (store_id := self.read_section(self.read_store_id)) is not None:
+            return store_id
         with self._exclusive_lock():
             return self._ensure_store_id_locked()
 
@@ -867,8 +887,7 @@ class ImmutableArtifactBlobProvider:
         inside a component is allowed for request IDs.
         """
         path = self._ref_path(name)
-        with self._exclusive_lock():
-            record = _read_store_document(path)
+        record = self.read_section(partial(_read_store_document, path), create=True)
         return record[1] if record is not None else None
 
     def compare_and_swap_ref(

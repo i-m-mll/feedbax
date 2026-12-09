@@ -223,20 +223,50 @@ def _verify_source(store: ImmutableArtifactBlobProvider, inventory: _Inventory) 
         store.verify_observed_object(ref, verifier="SSH Store transfer source")
 
 
+def _unchecked(_: _Inventory) -> None:
+    return None
+
+
 @contextmanager
-def _transfer_inventory(
+def _transfer[T](
     source: StoreEndpoint, destination: ImmutableArtifactBlobProvider, selection: _Selection,
-) -> Iterator[_Inventory]:
-    remote = (
-        _Inventory.model_validate_json(source.call("inventory", selection))
-        if isinstance(source, RemoteStore) else None
-    )
+    check: Callable[[_Inventory], T] = _unchecked,
+    *, progress: Callable[[StoreTransferProgress], None] | None = None,
+) -> Iterator[tuple[_Inventory, T, int]]:
+    """Bring a selection's objects into ``destination`` and hold its lock for admission.
+
+    Yields the inventory, ``check``'s answer under the admission lock, and how many objects were transferred.
+    A download from another machine runs without the lock: what is missing is found under it, the bytes go to
+    ``.incoming``, and admission takes the lock again, asks ``check`` again, and verifies what arrived.
+    """
+    if not isinstance(source, RemoteStore):
+        with _locked_stores(source, destination):
+            inventory = _inventory(source, selection)
+            checked = check(inventory)
+            yield inventory, checked, sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
+        return
+    inventory = _Inventory.model_validate_json(source.call("inventory", selection))
     with _locked_stores(source, destination):
-        if isinstance(source, RemoteStore):
-            assert remote is not None
-            yield remote
-        else:
-            yield _inventory(source, selection)
+        check(inventory)
+        missing = _receive(inventory, destination, prepare=True)
+    total_bytes = sum(ref.size_bytes for ref in inventory.objects)
+    received = total_bytes - sum(ref.size_bytes for ref in missing)
+    remaining = {ref.sha256 for ref in missing}
+
+    def verified(ref: ContentObjectRef) -> None:
+        nonlocal received
+        if progress is not None and ref.sha256 in remaining:
+            remaining.remove(ref.sha256)
+            received += ref.size_bytes
+            progress(StoreTransferProgress(verified_bytes=received, total_bytes=total_bytes))
+
+    if progress is not None:
+        progress(StoreTransferProgress(verified_bytes=received, total_bytes=total_bytes))
+    source.connection.copy_objects(source.root, Path(destination.root) / _INCOMING, missing, pull=True)
+    with _locked_stores(source, destination):
+        checked = check(inventory)
+        _receive(inventory, destination, prepare=False, verified=verified if progress is not None else None)
+        yield inventory, checked, len(missing)
 
 
 def _incoming_path(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> Path:
@@ -250,12 +280,13 @@ def _receive(
     """Adopt completed staged files, returning only objects still needed."""
     missing = []
     for ref in inventory.objects:
+        staged = _incoming_path(store, ref)
         if store._reuse_object(ref, store._replacement_validator(ref)):
             store._settle_install(ref)
+            _remove_incoming(staged)
             if verified is not None:
                 verified(ref)
             continue
-        staged = _incoming_path(store, ref)
         try:
             store._store_file(staged, sha256=ref.sha256, size_bytes=ref.size_bytes)
         except FileNotFoundError:
@@ -274,38 +305,16 @@ def _receive(
 
 
 def _remove_incoming(staged: Path) -> None:
-    records = _open_directory(staged.parent, create=False)
+    try:
+        records = _open_directory(staged.parent, create=False)
+    except FileNotFoundError:
+        return
     try:
         os.unlink(staged.name, dir_fd=records[-1][1])
     except FileNotFoundError:
         pass
     finally:
         close_directory_chain(records)
-
-
-def _bring_objects(
-    source: StoreEndpoint, destination: ImmutableArtifactBlobProvider, inventory: _Inventory,
-    *, progress: Callable[[StoreTransferProgress], None] | None = None,
-) -> int:
-    if isinstance(source, RemoteStore):
-        missing = _receive(inventory, destination, prepare=True)
-        total_bytes = sum(ref.size_bytes for ref in inventory.objects)
-        received = total_bytes - sum(ref.size_bytes for ref in missing)
-        remaining = {ref.sha256 for ref in missing}
-
-        def verified(ref: ContentObjectRef) -> None:
-            nonlocal received
-            if progress is not None and ref.sha256 in remaining:
-                remaining.remove(ref.sha256)
-                received += ref.size_bytes
-                progress(StoreTransferProgress(verified_bytes=received, total_bytes=total_bytes))
-
-        if progress is not None:
-            progress(StoreTransferProgress(verified_bytes=received, total_bytes=total_bytes))
-        source.connection.copy_objects(source.root, Path(destination.root) / _INCOMING, missing, pull=True)
-        _receive(inventory, destination, prepare=False, verified=verified if progress is not None else None)
-        return len(missing)
-    return sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
 
 
 def _ref_before(
@@ -351,9 +360,9 @@ def sync_store(
             raise ValueError("Store transfer requires one local endpoint")
         inventory, transferred = _push(source, destination, selected, update)
     else:
-        with _transfer_inventory(source, destination, selected) as inventory:
-            current = _ref_before(destination, inventory.closure, update)
-            transferred = _bring_objects(source, destination, inventory)
+        with _transfer(
+            source, destination, selected, lambda inventory: _ref_before(destination, inventory.closure, update),
+        ) as (inventory, current, transferred):
             if isinstance(source, RemoteStore):
                 _verify_closure(destination, inventory)
             _publish(destination, inventory, update, current)
@@ -376,8 +385,7 @@ def _push(
         object_refs.get(ref.sha256) != ref for ref in missing
     ):
         raise ValueError("Destination asked for objects outside the exact Store closure")
-    with _locked_store(source, create=False):
-        destination.connection.copy_objects(Path(source.root), destination.root / _INCOMING, missing, pull=False)
+    destination.connection.copy_objects(Path(source.root), destination.root / _INCOMING, missing, pull=False)
     destination.call("publish", request)
     return inventory, len(missing)
 
@@ -410,13 +418,13 @@ def import_packet(
     """Transfer and admit one exact receipt selection without a Host job."""
     selection = _ClosureSource(selection=packet_ref)
     update = _RefUpdate(name=f"packets/{name}")
-    with _transfer_inventory(packet, destination, selection) as inventory:
+    with _transfer(
+        packet, destination, selection, lambda inventory: _ref_before(destination, inventory.closure, update),
+    ) as (inventory, current, transferred):
         (root,) = inventory.closure.roots
         if not isinstance(root, ReceiptRoot):
             raise ValueError("A receipt packet must name an exact receipt")
         receipt = ReceiptClosure(packet).receipt_at(root.receipt)
-        current = _ref_before(destination, inventory.closure, update)
-        transferred = _bring_objects(packet, destination, inventory)
         SuccessView(destination).admit_collected(
             root.receipt, attempt=receipt.attempt, request_id=receipt.request.id,
             supersession_times={}, promote=True, selection=inventory.closure,
@@ -471,8 +479,7 @@ def _collect_success(
     selection = _SuccessSource(
         receipt=receipt, attempt=attempt, request_id=request_id, expected_target=expected_target,
     )
-    with _transfer_inventory(source, destination, selection) as inventory:
-        _bring_objects(source, destination, inventory, progress=progress)
+    with _transfer(source, destination, selection, progress=progress) as (inventory, _, _):
         if verify is not None:
             verify(ReceiptClosure(destination).receipt_at(receipt))
         return SuccessView(destination).admit_collected(
@@ -490,11 +497,14 @@ def _collect_train_job(
     """Advance a Train attempt's Resume custody from the entry ``destination`` holds."""
     held = held_train_job_ref(destination, attempt)
     selection = _TrainSource(attempt=attempt, request_id=request_id, expected=expected, held=held)
-    with _transfer_inventory(source, destination, selection) as inventory:
+
+    def already_held(inventory: _Inventory) -> bool:
+        return _entry_ref(inventory.closure, selection.expected) == held_train_job_ref(destination, attempt)
+
+    with _transfer(source, destination, selection, already_held, progress=progress) as (inventory, held_now, _):
         ref = _entry_ref(inventory.closure, selection.expected)
-        if ref == held_train_job_ref(destination, attempt):
+        if held_now:
             return _selected_train(destination, inventory.closure, selection)[0]
-        _bring_objects(source, destination, inventory, progress=progress)
         entry = _admit_train_entry(destination, inventory, selection)
         if entry.object_ref != ref:
             raise ValueError("Collected Train entry differs from its source closure")

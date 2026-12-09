@@ -1,9 +1,11 @@
 """Verify project store identity and ref visibility across process boundaries."""
 
 import json
+import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import pytest
@@ -109,6 +111,7 @@ def test_a_store_with_refs_refuses_a_missing_or_corrupt_id(tmp_path):
 def test_competing_processes_mint_one_identity_and_only_one_ref_wins(tmp_path):
     code = """
 import json
+import os
 import sys
 from pathlib import Path
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -191,3 +194,102 @@ store.compare_and_swap_ref(
     assert store.read_ref("plan") == visible
     assert store.compare_and_swap_ref("plan", expected=visible, replacement={"attempt": 3})
     assert store.read_ref("plan") == {"attempt": 3}
+
+
+_HOLD_LOCK = """
+import fcntl
+import sys
+with open(sys.argv[1], "rb") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    sys.stdout.write("held\\n")
+    sys.stdout.flush()
+    sys.stdin.read()
+"""
+
+
+@contextmanager
+def lock_held_elsewhere(store: ImmutableArtifactBlobProvider):
+    """Another process holds the Store lock while the block runs."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_LOCK, str(store.root / ".content-store.lock")],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline() == "held\n"
+        yield
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=HANG_SECONDS)
+
+
+def test_reads_return_while_another_process_holds_the_store_lock(tmp_path):
+    """Caught: every reader queued behind a collection that held the lock across a 60 s download."""
+    from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+    from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
+    from feedbax.persistence.train_job import read_held_lineage, read_train_job
+
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    run = "train:" + "a" * 64
+    receipt = store.store_object(b"receipt")
+    closure = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt),)).model_dump(mode="json")
+    assert store.compare_and_swap_ref(run_ref_name(run), expected=None, replacement=closure)
+
+    def reads():
+        assert store.read_ref(run_ref_name(run)) == closure
+        assert store.store_id
+        assert SuccessView(store)._expected is None
+        assert terminal_train_subject(store, run, read=lambda found, _run, _product: found) == receipt
+        with pytest.raises(FileNotFoundError, match="No collected checkpoint"):
+            read_train_job(store, "attempt")
+        assert read_held_lineage(store, "train:" + "b" * 64) == ()
+
+    with lock_held_elsewhere(store), ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(reads).result(timeout=HANG_SECONDS)
+
+
+def test_a_ref_replaced_during_an_unlocked_read_yields_the_old_or_new_value(tmp_path, monkeypatch):
+    import feedbax.persistence.artifact_custody as custody
+    from feedbax.persistence.store_damage import damage_records
+
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    old, new = {"attempt": 1}, {"attempt": 2}
+    assert store.compare_and_swap_ref("plan", expected=None, replacement=old)
+    read = custody._read_file_descriptor
+    replaced = []
+
+    def replace_during_read(descriptor):
+        data = read(descriptor)
+        if not replaced:
+            replaced.append(None)
+            replaced[0] = store.compare_and_swap_ref("plan", expected=old, replacement=new)
+        return data
+
+    monkeypatch.setattr(custody, "_read_file_descriptor", replace_during_read)
+    assert store.read_ref("plan") in (old, new)
+    assert replaced == [True]
+    assert damage_records(store) == ()
+
+
+def test_a_run_retired_between_its_ref_and_object_reads_is_absent_and_not_damage(tmp_path):
+    from feedbax.persistence.store_damage import damage_records
+
+    store = ImmutableArtifactBlobProvider(tmp_path)
+    payload = store.store_object(b"result")
+    value = {"object": payload.object_id}
+    assert store.compare_and_swap_ref("runs/x", expected=None, replacement=value)
+    attempts = []
+
+    def section():
+        ref = store.read_ref("runs/x")
+        if ref is None:
+            return None
+        if not attempts:
+            assert store.compare_and_swap_ref("runs/x", expected=value, replacement=None)
+            os.chmod(store.object_path(payload).parent, 0o755)
+            store.object_path(payload).unlink()
+        attempts.append(ref)
+        return store.get_object(payload)
+
+    assert store.read_section(section) is None
+    assert len(attempts) == 1
+    assert damage_records(store) == ()

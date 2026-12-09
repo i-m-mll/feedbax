@@ -157,3 +157,74 @@ def test_a_copy_still_moving_at_its_deadline_fails_as_out_of_time(tmp_path, rsyn
     with pytest.raises(TimeoutError):
         connection.send(source, PurePosixPath(destination), limit_seconds=3)
     assert time.monotonic() - started < 3 * connection.timeout_seconds  # real clock: the deadline ends the copy
+
+
+def _lock_is_free(store: ImmutableArtifactBlobProvider) -> bool:
+    import fcntl
+
+    with open(Path(store.root) / ".content-store.lock", "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        return True
+
+
+def test_collections_download_at_once_without_the_store_lock(tmp_path, monkeypatch):
+    """Caught: each collection held the project Store's lock across its download, so collections ran in turn and
+    every reader waited for them."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    venue = ImmutableArtifactBlobProvider(tmp_path / "venue")
+    connection = loopback_store(venue.root, tmp_path / "connection")
+    local = ImmutableArtifactBlobProvider(tmp_path / "local")
+    _ = local.store_id
+    product = document_product(venue, "report", b'{"kind":"report"}')
+    published = []
+    for name in ("left", "right"):
+        request = store_request(venue, encode_request(report_request(name), {}))
+        published.append((request, SuccessView(venue).publish(request, attempt=name, products={"reports": (product,)})))
+    together = Barrier(len(published), timeout=HANG_SECONDS)
+    copy = SSHStoreConnection.copy_objects
+    free = []
+
+    def copy_beside_the_other(self, *args, **kwargs):
+        together.wait()
+        free.append(_lock_is_free(local))
+        together.wait()
+        copy(self, *args, **kwargs)
+
+    monkeypatch.setattr(SSHStoreConnection, "copy_objects", copy_beside_the_other)
+
+    def collect(item):
+        request, success = item
+        return collect_success(connection.endpoint, local, success.ref, attempt=success.receipt.attempt,
+                               request_id=request.id)
+
+    with ThreadPoolExecutor(max_workers=len(published)) as executor:
+        collected = list(executor.map(collect, published))
+    assert collected == [success for _, success in published]
+    assert free == [True, True]
+    assert [SuccessView(local).authored(request.id) for request, _ in published] == collected
+    assert not [path for path in (Path(local.root) / ".incoming").rglob("*") if path.is_file()]
+
+
+def test_a_ref_changed_during_a_download_is_refused_at_admission(tmp_path, monkeypatch):
+    venue = ImmutableArtifactBlobProvider(tmp_path / "venue")
+    connection = loopback_store(venue.root, tmp_path / "connection")
+    local = ImmutableArtifactBlobProvider(tmp_path / "local")
+    closure = StoreClosureRef(roots=(venue.store_object(b"transferred"),))
+    assert venue.compare_and_swap_ref("packets/x", expected=None, replacement=closure.model_dump(mode="json"))
+    elsewhere = StoreClosureRef(roots=(local.store_object(b"written meanwhile"),)).model_dump(mode="json")
+    copy = SSHStoreConnection.copy_objects
+
+    def copy_while_the_ref_changes(self, *args, **kwargs):
+        assert local.compare_and_swap_ref("packets/x", expected=None, replacement=elsewhere)
+        copy(self, *args, **kwargs)
+
+    monkeypatch.setattr(SSHStoreConnection, "copy_objects", copy_while_the_ref_changes)
+    with pytest.raises(ValueError, match="Destination closure ref changed"):
+        sync_store(connection.endpoint, local, "packets/x", destination_ref="packets/x")
+    assert local.read_ref("packets/x") == elsewhere

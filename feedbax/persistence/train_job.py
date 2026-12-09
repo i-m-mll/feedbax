@@ -218,13 +218,18 @@ def read_train_job(
     store: ImmutableArtifactBlobProvider, attempt: str, *, expected: ContentObjectRef | None = None,
 ) -> TrainJobEntry:
     """Read a committed job entry and authenticate the custody needed for Resume."""
-    with store._exclusive_lock(create=False):
+
+    def section() -> TrainJobEntry | None:
         raw = store.read_ref(_job_ref(attempt))
         if raw is None:
-            raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
+            return None
         entry = _read_entry(store, read_store_closure_ref(raw), attempt, expected=expected)
         _verify_entry(store, entry)
         return entry
+
+    if (entry := store.read_section(section)) is None:
+        raise FileNotFoundError(f"No collected checkpoint for Train attempt {attempt!r}")
+    return entry
 
 
 def _held_ref(request: str) -> str:
@@ -264,17 +269,24 @@ def read_held_lineage(store: ImmutableArtifactBlobProvider, request: str) -> tup
     """
     from feedbax.persistence.canonical_train import StoredTrainBinding
 
-    with store._exclusive_lock(create=False):
-        raw = store.read_ref(_held_ref(request))
+    def section() -> tuple[dict[str, dict | None], list[TrainJobEntry]]:
+        refs = {_held_ref(request): (raw := store.read_ref(_held_ref(request)))}
         if raw is None:
-            return ()
+            return refs, []
         lineage = [_closure_entry(store, raw)]
         while (prior := StoredTrainBinding.model_validate_json(
             store.get_object(lineage[-1].binding),
         ).collected_resume) is not None:
-            if (raw := store.read_ref(_job_ref(prior))) is None:
+            refs[_job_ref(prior)] = raw = store.read_ref(_job_ref(prior))
+            if raw is None:
                 break
             lineage.append(_closure_entry(store, raw))
+        return refs, lineage
+
+    while True:
+        refs, lineage = store.read_section(section)
+        if all(store.read_ref(name) == value for name, value in refs.items()):
+            break
     if any(entry.request.id != request for entry in lineage):
         raise ValueError("Held Train progress names a different request")
     return tuple(lineage)
