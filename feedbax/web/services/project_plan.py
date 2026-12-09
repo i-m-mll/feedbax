@@ -1036,7 +1036,7 @@ def row_problems(
             continue
         if steps is not None and (row.key.variant, row.key.step) not in steps:
             continue
-        fields = plan.variant_projects[row.key.variant].steps[row.key.step].set_fields
+        fields = plan.set_fields(row.key.variant, row.key.step)
         documents = row.document_ids.get
 
         def document(slot: str, fields=fields, documents=documents) -> str | None:

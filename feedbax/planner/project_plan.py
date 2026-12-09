@@ -58,7 +58,7 @@ from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_p
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
-    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base,
+    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions
 from feedbax.contracts.project_storage import (
@@ -134,6 +134,7 @@ from feedbax.contracts.project_sweep import (
     SweepExpansionCode,
     SweepExpansionError,
     SweepInputMember,
+    TrialSetField,
     axis_coordinates,
     checkpoint_rule_write,
     checkpoint_sweep_refusal,
@@ -956,6 +957,10 @@ class ProjectPlan:
 
     def row(self, key: RunKey) -> PlannedRow | None:
         return self._rows_by_key.get(key)
+
+    def set_fields(self, variant: str, step: str) -> Mapping[str, TrialSetField]:
+        """The Sets the step uses in trials in ``variant``, its base step's included."""
+        return self.once(("set fields", variant, step), lambda: step_set_fields(self.variant_projects[variant].steps, step))
 
     def closure(self, at: tuple[str, str]) -> tuple[tuple[str, str], ...]:
         """``at`` and the steps it reads, each after the steps it reads: the steps compiling ``at`` compiles."""
@@ -2643,6 +2648,7 @@ class _Compiler:
         self.definitions: dict[RunKey, SelectedRunDefinition | None] = {}
         self.definition_templates: dict[tuple[str, str], StepComposition | ProjectDiagnostic] = {}
         self.variants: dict[str, Project] = {}
+        self._set_fields: dict[tuple[str, str], Mapping[str, TrialSetField]] = {}
         self.variant_order: tuple[str, ...] = ()
         self.variant_sources: dict[str, Any] = {}
         self.variant_rows: dict[str, ExpandedRow] = {}
@@ -3055,6 +3061,13 @@ class _Compiler:
             self.previous.compositions, self.work.compositions, (variant, name), (inputs.step_chain(name),),
             inputs, compose,
         )
+
+    def set_fields(self, variant: str, step: str) -> Mapping[str, TrialSetField]:
+        """The Sets the step uses in trials in ``variant``, its base step's included."""
+        at = variant, step
+        if (fields := self._set_fields.get(at)) is None:
+            fields = self._set_fields[at] = step_set_fields(self.variants[variant].steps, step)
+        return fields
 
     def definition_template(self, variant: str, step: str) -> StepComposition | ProjectDiagnostic:
         at = (variant, step)
@@ -3544,7 +3557,7 @@ class _Compiler:
         basis: str | None,
         train_rows: _TrainRows | None = None,
     ) -> _LoweredRow:
-        fields = self.variants[key.variant].steps[key.step].set_fields
+        fields = self.set_fields(key.variant, key.step)
         member = to_json(tuple(
             (role, binding.member.model_dump(mode="json")) for role, binding in sorted(inputs.items())
         ))
@@ -4069,7 +4082,7 @@ class _Compiler:
         read: Callable[[str], Document | None], *, task_origins: Mapping[tuple[str, ...], str],
         authored_task: StoredTaskDocument | None, objective: _EvaluationObjective | None, task_labels: TaskFieldLabels,
     ) -> Payload | ProjectDiagnostic | _EvaluatePayload:
-        fields = self.variants[key.variant].steps[key.step].set_fields
+        fields = self.set_fields(key.variant, key.step)
         if not has_differences and model is None and not fields:
             return self.lower_evaluate_trials(
                 key, payload, reference, model_source, task_origins=task_origins, authored_task=authored_task, read=read,
@@ -4137,7 +4150,7 @@ class _Compiler:
                         tuple(row.coordinates.items()),
                         tuple(entry.model_dump(mode="json") for entry in row.task_additions),
                         {name: value.model_dump(mode="json")
-                         for name, value in self.variants[key.variant].steps[key.step].set_fields.items()},
+                         for name, value in self.set_fields(key.variant, key.step).items()},
                     )),
                 ),
                 self.authored_inputs[key.variant],
@@ -4162,8 +4175,7 @@ class _Compiler:
         if isinstance(resolved, ProjectDiagnostic):
             return _LoweredRow(None, (replace(resolved, variant=key.variant),), resolved=False), {}
         path = "inputs.subject"
-        project = self.variants[key.variant]
-        fields = project.steps[key.step].set_fields
+        fields = self.set_fields(key.variant, key.step)
         document_ids = resolved.document_ids
         document_uses = resolved.document_uses | frozenset(field.axis.set for field in fields.values())
         components = self.components or _builtin_model_registry()
@@ -4606,7 +4618,7 @@ class _Compiler:
             labels = _task_variable_labels(variables, authored_task) | task_labels.variables
             task_document = variant.task if isinstance(variant.task, TaskDocument) else None
             if task_document is not None:
-                set_fields = self.variants[key.variant].steps[key.step].set_fields
+                set_fields = self.set_fields(key.variant, key.step)
                 axis_labels, trial_names, value_names = self.share(
                     ("trial names", key.variant, content_key(authored_task), content_key(task_document),
                      content_key(set_fields)),
@@ -4687,7 +4699,7 @@ class _Compiler:
         prior = settings.variation
         edits = tuple(prior[name] for name in sorted(prior)) if isinstance(prior, dict) else prior
         chosen_task = resolve_evaluation_task(task, edits)
-        fields = self.variants[key.variant].steps[key.step].set_fields
+        fields = self.set_fields(key.variant, key.step)
         if fields and not isinstance(chosen_task, TaskDocument):
             axis, field = next(iter(fields.items()))
             raise SetFieldProblem(axis, field.axis.set, None, "A Set field needs a Task document.")
@@ -5492,7 +5504,7 @@ class _Compiler:
                 ResolutionCode.BAD_REFERENCE, path, detail, name, variant=variant, row=row,
             ))
 
-        if fields := self.variants[variant].steps[name].set_fields:
+        if fields := self.set_fields(variant, name):
             self.diagnostics.extend(ProjectDiagnostic(
                 ResolutionCode.UNSUPPORTED_PLAN, pointer(("set_fields", axis)),
                 "An Analyze step cannot use a Set in trials.", name, variant=variant,

@@ -9,7 +9,7 @@ from typing import Any
 from feedbax.contracts.base import diagnostic_detail
 from feedbax.contracts.expression_storage import lower_expression
 from feedbax.contracts.jobs import StudioProjectWindowMapProblem
-from feedbax.contracts.project import Project, RootDocument, RunBase, StepBase, member_name
+from feedbax.contracts.project import Project, RootDocument, RunBase, StepBase, member_name, step_set_fields
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
 from feedbax.planner.project_plan import RunKey, _sweep_problem
@@ -45,7 +45,7 @@ from feedbax.web.services.store_choice import EditStore
 from feedbax.web.services.set_entries import add_named_entry, entry_edit, rename_variable
 from feedbax.web.services.trial_scope import (
     StoredEdit, SweepValuesRuns, _composed, content_edits, file_value, selected_value, selection_scope,
-    preview_stored, reached_steps, set_document_write, set_readers,
+    preview_stored, reached_steps, set_document_write, set_fields_file, set_readers,
 )
 
 
@@ -61,7 +61,7 @@ def set_entry_member_count(id: str, entry: SetEntry) -> int | None:
 def trial_set_fields(project: Project, step: str, set_name: str | None = None) -> list[StudioSetField]:
     """The step's uses of Sets in trials, of ``set_name`` alone when it is given, with each entry's weight and chance."""
     fields = []
-    for axis, field in project.steps[step].set_fields.items():
+    for axis, field in step_set_fields(project.steps, step).items():
         if set_name is not None and field.axis.set != set_name:
             continue
         try:
@@ -104,7 +104,7 @@ def trial_set_choices(project: Project, step: str) -> list[SetChoice]:
     """Each entry and member a trial of the step can get of each Set it uses in trials, as the trial lowering draws
     it: one choice of the axis numbered from 1 in expanded order, or for co-occurring entries one switch each."""
     choices = []
-    for axis, field in project.steps[step].set_fields.items():
+    for axis, field in step_set_fields(project.steps, step).items():
         try:
             expanded = list(expand_members(read_set(project.documents.get, field.axis.set).entries, unique_labels=True))
         except (FamilyProblem, ValueError):
@@ -451,7 +451,7 @@ def _set_entry_task(project: Project, command: SetEntryTask) -> StoredEdit:
     if command.set is not None:
         return prepare_set_entry_task(project, command.set, command)
     assert command.axis is not None
-    field = project.steps[command.step].set_fields.get(command.axis)
+    field = step_set_fields(project.steps, command.step).get(command.axis)
     axis = field.axis if field is not None else _authored_axis(project, command.step, command.axis)
     if not isinstance(axis, SetAxis):
         raise ProjectFolderInvalid(f"{command.axis} reads no Set.")
@@ -549,13 +549,11 @@ def _use_set(project: Project, step: str, name: str, use: str, components) -> St
     if project.steps[step].kind not in {"train", "evaluate"}:
         raise ProjectFolderInvalid("Only a Train or Evaluate step uses a Set in its trials.")
     _refuse_between_runs(project, step, name, components)
-    fields = raw.get("set_fields", {})
+    fields = step_set_fields(project.steps, step)
     axes = (raw.get("sweep") or {}).get("axes", {})
     axis = generated_name(name, lambda key: key in fields or key in axes)
     field = TrialSetField(axis=SetAxis(set=name), sampling=WeightedSetTrials(kind="weighted"))
-    return StoredEdit([file_value(address, raw, ("set_fields",), fields | {
-        axis: field.model_dump(mode="json", exclude_unset=True),
-    })])
+    return StoredEdit([set_fields_file(project, step, fields | {axis: field})])
 
 
 def _refuse_between_runs(project: Project, step: str, name: str, components) -> None:
@@ -586,7 +584,7 @@ def _weights_dropped(project: Project) -> list[StudioProjectFilePatch]:
     for step, authored in project.steps.items():
         patches = []
         for axis, field in authored.set_fields.items():
-            weights = getattr(field.sampling, "weights", None)
+            weights = getattr(field.sampling, "weights", None) if field is not None else None
             if not weights:
                 continue
             try:
@@ -605,7 +603,7 @@ def _weights_dropped(project: Project) -> list[StudioProjectFilePatch]:
 def _move_set(project: Project, command: SetToField | SetToSweep, components) -> StoredEdit:
     step = project.steps[command.step]
     address, raw = _step_raw(project, command.step)
-    field_sets = dict(raw.get("set_fields", {}))
+    field_sets = step_set_fields(project.steps, command.step)
     axes = dict((raw.get("sweep") or {}).get("axes", {}))
     if isinstance(command, SetToField):
         axis = _authored_axis(project, command.step, command.axis)
@@ -631,7 +629,7 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
         ):
             raise ProjectFolderInvalid("Some of the Set's runs have changes of their own, which cannot move into trials.")
         field = TrialSetField(axis=axis, sampling=WeightedSetTrials(kind="weighted"))
-        field_sets[command.axis] = field.model_dump(mode="json", exclude_unset=True)
+        field_sets[command.axis] = field
         if isinstance(step.base, StepBase | RunBase):
             axes[command.axis] = None
         else:
@@ -641,25 +639,25 @@ def _move_set(project: Project, command: SetToField | SetToSweep, components) ->
             raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} does not use this Set in its trials.")
         if axes.get(command.axis) is not None:
             raise ProjectFolderInvalid("This step's runs already vary along an axis of this name.")
-        axes[command.axis] = field_sets.pop(command.axis)["axis"]
-    fields = file_value(address, raw, ("set_fields",), field_sets)
+        axes[command.axis] = field_sets.pop(command.axis).axis.model_dump(mode="json", exclude_unset=True)
+    fields = set_fields_file(project, command.step, field_sets)
     sweep_file = _with_axes(address, raw, axes)
     return StoredEdit([fields.model_copy(update={"patches": [*fields.patches, *sweep_file.patches]})])
 
 
-def _authored_set_field(project: Project, step: str, axis: str) -> tuple[TrialSetField, AuthoredFileAddress, dict[str, Any]]:
-    """The use ``axis`` of a Set in the step's trials, as the step's own file writes it."""
-    authored = project.steps[step]
-    field = authored.set_fields.get(axis)
-    if authored.kind not in {"train", "evaluate"} or field is None:
+def _used_set_field(project: Project, step: str, axis: str) -> tuple[TrialSetField, dict[str, TrialSetField]]:
+    """The use ``axis`` of a Set in the step's trials, and all the step's uses, its base step's included."""
+    fields = step_set_fields(project.steps, step)
+    field = fields.get(axis)
+    if project.steps[step].kind not in {"train", "evaluate"} or field is None:
         raise ProjectFolderInvalid(f"{member_name(project.steps, step)} does not use this Set in its trials.")
-    address, raw = _step_raw(project, step)
-    if axis not in raw.get("set_fields", {}):
-        raise ProjectFolderInvalid(
-            f"{member_name(project.steps, step)} uses this Set in its trials through the step it is based on; "
-            "change it there.",
-        )
-    return field, address, raw
+    return field, fields
+
+
+def _with_sampling(project: Project, step: str, axis: str, sampling: dict[str, Any]) -> StoredEdit:
+    field, fields = _used_set_field(project, step, axis)
+    changed = TrialSetField.model_validate(field.model_dump(mode="json", exclude_unset=True) | {"sampling": sampling})
+    return StoredEdit([set_fields_file(project, step, fields | {axis: changed})])
 
 
 def _set_entries(project: Project, field: TrialSetField):
@@ -676,7 +674,7 @@ def _set_field_sampling(project: Project, command: SetFieldSampling) -> StoredEd
     chance as the entry's part and the rest as None's; where the chances sum past one, None gets no part and the
     entries keep their proportions. Listed has no weights or Condition, and leaving it starts from equal parts.
     """
-    field, address, raw = _authored_set_field(project, command.step, command.axis)
+    field, _ = _used_set_field(project, command.step, command.axis)
     old = field.sampling
     if old.kind == command.sampling:
         return StoredEdit([])
@@ -707,20 +705,17 @@ def _set_field_sampling(project: Project, command: SetFieldSampling) -> StoredEd
             sampling["weights"] = weights
         if none != 1.0:
             sampling["none"] = none
-    return StoredEdit([file_value(address, raw, ("set_fields", command.axis, "sampling"), sampling)])
+    return _with_sampling(project, command.step, command.axis, sampling)
 
 
 def _remove_set_field(project: Project, command: RemoveSetField) -> StoredEdit:
-    _, address, raw = _authored_set_field(project, command.step, command.axis)
-    fields = {axis: field for axis, field in raw["set_fields"].items() if axis != command.axis}
-    return StoredEdit([file_value(address, raw, ("set_fields",), fields)])
+    _, fields = _used_set_field(project, command.step, command.axis)
+    kept = {axis: field for axis, field in fields.items() if axis != command.axis}
+    return StoredEdit([set_fields_file(project, command.step, kept)])
 
 
 def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
-    step = project.steps[command.step]
-    field = step.set_fields.get(command.axis)
-    if step.kind not in {"train", "evaluate"} or field is None:
-        raise ProjectFolderInvalid(f"{member_name(project.steps, command.step)} does not use this Set in its trials.")
+    field, _ = _used_set_field(project, command.step, command.axis)
     entry, part, weight = command.entry, command.part, command.weight
     if entry is not None:
         try:
@@ -730,15 +725,13 @@ def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
         if entry not in entries:
             raise ProjectFolderInvalid("That Set entry is no longer available.")
 
-    address, raw = _step_raw(project, command.step)
-    path = ("set_fields", command.axis, "sampling")
-    sampling = raw["set_fields"][command.axis]["sampling"]
+    sampling = field.sampling.model_dump(mode="json", exclude_unset=True)
     weights = sampling.get("weights", {})
     if isinstance(field.sampling, WeightedSetTrials) and part is None:
         if field.sampling.weight_for(entry) == weight:
             return StoredEdit([])
         if entry is None:
-            return StoredEdit([file_value(address, raw, (*path, "none"), weight)])
+            return _with_sampling(project, command.step, command.axis, sampling | {"none": weight})
         weights = weights | {entry: weight}
     elif isinstance(field.sampling, CooccurringSetTrials) and entry is not None and part is not None:
         if getattr(field.sampling.weight_for(entry), part) == weight:
@@ -746,7 +739,7 @@ def _set_field_weight(project: Project, command: SetFieldWeight) -> StoredEdit:
         weights = weights | {entry: weights.get(entry, {}) | {part: weight}}
     else:
         raise ProjectFolderInvalid("This Set sampling has no weight at that entry and part.")
-    return StoredEdit([file_value(address, raw, (*path, "weights"), weights)])
+    return _with_sampling(project, command.step, command.axis, sampling | {"weights": weights})
 
 
 def _remove_value(project: Project, command: RemoveAxisValue) -> StoredEdit:

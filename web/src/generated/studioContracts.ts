@@ -4934,7 +4934,7 @@ export type Step = {
   "base": Base;
   "deltas"?: Array<MatrixCompositionDelta>;
   "sweep"?: Sweep | null;
-  "set_fields"?: Record<string, TrialSetField>;
+  "set_fields"?: Record<string, TrialSetField | null>;
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
@@ -5421,7 +5421,7 @@ export type StudioAnalyzeStep = {
   "base": Base;
   "deltas"?: Array<MatrixCompositionDelta>;
   "sweep"?: Sweep | null;
-  "set_fields"?: Record<string, TrialSetField>;
+  "set_fields"?: Record<string, TrialSetField | null>;
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
@@ -5702,7 +5702,7 @@ export type StudioEvaluateStep = {
   "base": Base;
   "deltas"?: Array<MatrixCompositionDelta>;
   "sweep"?: Sweep | null;
-  "set_fields"?: Record<string, TrialSetField>;
+  "set_fields"?: Record<string, TrialSetField | null>;
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
@@ -6408,7 +6408,7 @@ export type StudioReportStep = {
   "base": Base;
   "deltas"?: Array<MatrixCompositionDelta>;
   "sweep"?: Sweep | null;
-  "set_fields"?: Record<string, TrialSetField>;
+  "set_fields"?: Record<string, TrialSetField | null>;
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
@@ -6664,7 +6664,7 @@ export type StudioSynthesizeStep = {
   "base": Base;
   "deltas"?: Array<MatrixCompositionDelta>;
   "sweep"?: Sweep | null;
-  "set_fields"?: Record<string, TrialSetField>;
+  "set_fields"?: Record<string, TrialSetField | null>;
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
@@ -6747,7 +6747,7 @@ export type StudioTrainStep = {
   "base": Base;
   "deltas"?: Array<MatrixCompositionDelta>;
   "sweep"?: Sweep | null;
-  "set_fields"?: Record<string, TrialSetField>;
+  "set_fields"?: Record<string, TrialSetField | null>;
   "inputs"?: Record<string, InputBinding | null>;
   "requires"?: Array<PatchPath>;
   "note"?: StepNote | null;
@@ -15678,7 +15678,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "base": BaseSchema,
     "deltas": z.array(MatrixCompositionDeltaSchema).optional(),
     "sweep": z.union([SweepSchema, z.null()]).optional(),
-    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), TrialSetFieldSchema).optional(),
+    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([TrialSetFieldSchema, z.null()])).optional(),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
@@ -16355,7 +16355,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "base": BaseSchema,
     "deltas": z.array(MatrixCompositionDeltaSchema).optional(),
     "sweep": z.union([SweepSchema, z.null()]).optional(),
-    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), TrialSetFieldSchema).optional(),
+    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([TrialSetFieldSchema, z.null()])).optional(),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
@@ -16730,7 +16730,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "base": BaseSchema,
     "deltas": z.array(MatrixCompositionDeltaSchema).optional(),
     "sweep": z.union([SweepSchema, z.null()]).optional(),
-    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), TrialSetFieldSchema).optional(),
+    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([TrialSetFieldSchema, z.null()])).optional(),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
@@ -17634,7 +17634,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "base": BaseSchema,
     "deltas": z.array(MatrixCompositionDeltaSchema).optional(),
     "sweep": z.union([SweepSchema, z.null()]).optional(),
-    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), TrialSetFieldSchema).optional(),
+    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([TrialSetFieldSchema, z.null()])).optional(),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
@@ -17964,7 +17964,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "base": BaseSchema,
     "deltas": z.array(MatrixCompositionDeltaSchema).optional(),
     "sweep": z.union([SweepSchema, z.null()]).optional(),
-    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), TrialSetFieldSchema).optional(),
+    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([TrialSetFieldSchema, z.null()])).optional(),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),
@@ -18067,7 +18067,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "base": BaseSchema,
     "deltas": z.array(MatrixCompositionDeltaSchema).optional(),
     "sweep": z.union([SweepSchema, z.null()]).optional(),
-    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), TrialSetFieldSchema).optional(),
+    "set_fields": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([TrialSetFieldSchema, z.null()])).optional(),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([InputBindingSchema, z.null()])).optional(),
     "requires": z.array(PatchPathSchema).optional(),
     "note": z.union([StepNoteSchema, z.null()]).optional(),

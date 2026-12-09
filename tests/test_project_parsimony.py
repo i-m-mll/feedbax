@@ -28,7 +28,7 @@ from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import (
-    BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts,
+    BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_set_fields,
 )
 from feedbax.contracts.project_io import (
     STUDIO_PRESENTATION_FILENAME,
@@ -465,6 +465,33 @@ def test_set_fields_deltas_and_variant_refinements_are_parsimonious(tmp_path):
     assert train["base"]["inline"]["seed"] == 0
     assert train["set_fields"]["perturbation"]["condition"] is True
     assert json.loads(files["variants/longer.json"])["patches"]
+
+
+def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
+    field = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}}
+    project = Project.model_validate({
+        "documents": {"perturbations": {
+            "schema": "feedbax.set_document.v2", "label": "Perturbations",
+            "payload": _DOCUMENT_FIXTURES["feedbax.set_document.v2"],
+        }},
+        "steps": {
+            "train": {
+                "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]},
+                "set_fields": {"kept": field, "replaced": field, "removed": field},
+            },
+            "derived": {
+                "kind": "train", "label": "Derived", "base": {"step": "train"},
+                "set_fields": {"replaced": field | {"condition": True}, "removed": None},
+            },
+        },
+    })
+    observe = lambda project: {  # noqa: E731
+        name: {axis: field.model_dump(mode="json") for axis, field in step_set_fields(project.steps, name).items()}
+        for name in project.steps
+    }
+    files = _verify_parsimony(tmp_path, project, observe=observe)
+    assert json.loads(files["steps/derived.json"])["set_fields"]["removed"] is None
+    assert list(observe(project)["derived"]) == ["kept", "replaced"]
 
 
 def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path):

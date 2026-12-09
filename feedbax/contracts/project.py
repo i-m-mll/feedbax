@@ -18,7 +18,7 @@ from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_inputs import (
     DocumentReference as DocumentReference, InputBinding, NonemptyText, Pointer as Pointer, ProjectName, RowKey,
 )
-from feedbax.contracts.project_sweep import PatchPath, Sweep, TrialSetField
+from feedbax.contracts.project_sweep import PatchPath, Sweep, TrialSetField, merge_named
 from feedbax.contracts.run_matrix import MatrixCompositionDelta
 
 type Payload = dict[str, JsonValue]
@@ -442,7 +442,9 @@ class Step(StrictModel):
     base: Base
     deltas: list[MatrixCompositionDelta] = Field(default_factory=list)
     sweep: Sweep | None = None
-    set_fields: dict[ProjectName, TrialSetField] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    set_fields: dict[ProjectName, TrialSetField | None] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    """The Sets the step uses in trials, as changes to those of the step it is based on: a field replaces the base's
+    field of its name or adds one, and None removes it."""
     inputs: dict[ProjectName, InputBinding | None] = Field(default_factory=dict)
     requires: list[PatchPath] = Field(default_factory=list)
     note: StepNote | None = None
@@ -458,7 +460,41 @@ class Step(StrictModel):
             for delta in self.deltas for patch in delta.patches
         ):
             raise ValueError(f"A step's deltas write no {MODEL_ATTACHMENTS}; a Model change is a document based on the Model")
+        if not isinstance(self.base, StepBase) and None in self.set_fields.values():
+            raise ValueError("Only a step based on another step removes a Set field")
         return self
+
+
+def _step_chain(steps: Mapping[str, Step], name: str) -> tuple[str, ...]:
+    """``name`` followed by the step it is based on, that step's base, and so on; a cycle or a missing step ends it."""
+    chain: list[str] = []
+    current = name
+    while current not in chain and (step := steps.get(current)) is not None:
+        chain.append(current)
+        if not isinstance(step.base, StepBase) or step.base.unresolved:
+            break
+        current = step.base.step
+    return tuple(chain)
+
+
+def step_set_fields(steps: Mapping[str, Step], name: str) -> dict[str, TrialSetField]:
+    """The Sets step ``name`` uses in trials: those of its base step, changed by its own."""
+    fields: dict[str, TrialSetField] = {}
+    for member in reversed(_step_chain(steps, name)):
+        fields = merge_named(fields, steps[member].set_fields)
+    return fields
+
+
+def set_field_changes(
+    steps: Mapping[str, Step], name: str, fields: Mapping[str, TrialSetField],
+) -> dict[str, TrialSetField | None]:
+    """What step ``name`` stores so that it uses ``fields`` in trials: each field its base lacks or holds otherwise,
+    and None for each one of the base's it does not use."""
+    base = steps[name].base
+    inherited = step_set_fields(steps, base.step) if isinstance(base, StepBase) and not base.unresolved else {}
+    return {axis: field for axis, field in fields.items() if inherited.get(axis) != field} | {
+        axis: None for axis in inherited if axis not in fields
+    }
 
 
 class Project(StrictModel):

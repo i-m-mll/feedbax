@@ -1,4 +1,4 @@
-import { setDocumentSchemaId, type Project, type SetTrialSampling } from '@/generated/studioContracts';
+import { setDocumentSchemaId, type Project, type SetTrialSampling, type TrialSetField } from '@/generated/studioContracts';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import { selectedRuns, type PipelineSelection } from '@/features/pipeline/selection';
 import { unvalued } from '../projectWindowPlan';
@@ -14,9 +14,23 @@ export function stepSetUses(project: Project, step: string): SetUse[] {
   if (!authored) return [];
   const across = Object.entries(authored.sweep?.axes ?? {}).flatMap(([axis, read]): SetUse[] =>
     read && 'set' in read ? [{ set: read.set, axis, use: 'across_runs' }] : []);
-  const trials = Object.entries(authored.set_fields ?? {}).map(([axis, field]): SetUse =>
+  const trials = Object.entries(stepSetFields(project, step)).map(([axis, field]): SetUse =>
     ({ set: field.axis.set, axis, use: 'in_trials', sampling: field.sampling.kind }));
   return [...across, ...trials];
+}
+
+/** The Sets `step` uses in trials: its base step's, with its own replacing or removing them by name. */
+function stepSetFields(project: Project, step: string, seen: ReadonlySet<string> = new Set()): Record<string, TrialSetField> {
+  const authored = project.steps?.[step];
+  if (!authored || seen.has(step)) return {};
+  const base = 'step' in authored.base && !authored.base.unresolved
+    ? stepSetFields(project, authored.base.step, new Set([...seen, step])) : {};
+  const fields = { ...base };
+  for (const [axis, field] of Object.entries(authored.set_fields ?? {})) {
+    if (field) fields[axis] = field;
+    else delete fields[axis];
+  }
+  return fields;
 }
 
 /** The steps that use `set`, in either way. */
