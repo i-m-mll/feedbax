@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+from pydantic import ValidationError
 
 from feedbax.contracts.expression_values import (
     CallValue, Level, LiteralValue, NameValue, Problem, Site, ValueBase, ValueType,
@@ -190,3 +191,13 @@ def test_without_chooses_the_runs_a_conditioned_axis_left_in_an_exception() -> N
     })
     patched = sorted(row.id for row in expand_sweep(sweep) if "x.other" in row.patches)
     assert patched == ["mode=b"]
+
+
+@pytest.mark.parametrize("binding", [{"query": {"run_ids": ["a"]}}, {"subset": "chosen"}])
+def test_a_store_query_or_a_named_subset_alone_is_refused_on_the_input_when_read(binding: dict) -> None:
+    """A form no role binds is refused on the input when the project is read, not later at plan."""
+    raw = _swept(range(2), "")
+    raw["steps"]["baseline"]["inputs"]["subject"] = binding
+    with pytest.raises(ValidationError) as refused:
+        Project.model_validate(raw)
+    assert all(error["loc"][:4] == ("steps", "baseline", "inputs", "subject") for error in refused.value.errors())
