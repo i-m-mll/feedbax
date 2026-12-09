@@ -45,3 +45,32 @@ test('Edit Base Runs keeps the base runs a rule chooses, and a value the base la
   await expect(mapCard(page, 'train').locator('[data-app-tip*="has no value 9"]')).toHaveCount(0);
   await expect(mapCard(page, 'train').getByRole('button', { name: "Can't run", exact: true })).toHaveCount(0);
 });
+
+// Catches a based step that takes its base's copies of a run without asking, Include Optional Runs not adding them, and
+// the command not reaching the step from the palette.
+test("Include Optional Runs takes the base step's copies of a run, and Exclude Optional Runs leaves its own runs", async ({ page, request }) => {
+  const { snapshot, projectPath } = await seedManagedProject(request, await keptRuns());
+  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const runs = page.locator('[data-studio-focus-region="primary"]').getByRole('table', { name: 'Runs', exact: true }).getByRole('rowheader');
+  const saving = () => page.waitForResponse((response) => response.request().method() === 'PATCH'
+    && new URL(response.url()).pathname === projectPath);
+
+  await page.goto(`/?project=${snapshot.project_id}`);
+  await mapStep(page, 'kept').click();
+  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Edit Base Runs Kept\b/ }).click();
+  await expect(runs).toHaveCount(4);
+
+  const included = saving();
+  await inspector.getByRole('button', { name: /^Include Optional Runs\b/ }).click();
+  expect((await included).ok()).toBe(true);
+  await expect(runs).toHaveCount(8);
+  await expect(inspector.getByRole('button', { name: /^Exclude Optional Runs\b/ })).toBeVisible();
+
+  const excluded = saving();
+  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Exclude Optional Runs Kept\b/ }).click();
+  expect((await excluded).ok()).toBe(true);
+  await expect(runs).toHaveCount(4);
+  await expect(inspector.getByRole('button', { name: /^Include Optional Runs\b/ })).toBeVisible();
+});

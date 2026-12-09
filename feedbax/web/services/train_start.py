@@ -26,8 +26,9 @@ class _Definition:
     sweep: dict[str, Any] | None
     inputs: dict[str, Any]
     requires: tuple[str, ...]
-    base_rules: tuple[tuple[str, str], ...] = ()
-    """Each rule by which the step and its bases keep runs of theirs, with the step that wrote it."""
+    base_rules: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    """Each rule by which the step and its bases keep runs of theirs, with the step that wrote it and the optional
+    axes it did not take."""
 
 
 def _definition(project: Project, step_id: str) -> _Definition | ProjectDiagnostic:
@@ -40,7 +41,7 @@ def _definition(project: Project, step_id: str) -> _Definition | ProjectDiagnost
         template.sweep.model_dump(mode="json", by_alias=True) if template.sweep is not None else None,
         {name: binding.model_dump(mode="json", by_alias=True) for name, binding in template.inputs.items()},
         template.requires,
-        tuple((rule.author, rule.rule) for rule in template.sweep.base_rules) if template.sweep is not None else (),
+        tuple((rule.author, rule.rule, tuple(sorted(rule.untaken))) for rule in template.sweep.base_rules) if template.sweep is not None else (),
     )
 
 
@@ -87,7 +88,9 @@ def _started(
 ):
     """The step's authored fields that give it ``payload``, its sweep, inputs and requirements from ``source``.
 
-    A step that starts from the step it is based on keeps the rule by which it keeps that step's runs.
+    A step that starts from the step it is based on keeps how it takes that step's runs, as written. A step that
+    starts from another step takes every run of it, its optional runs included, so that each run it continues is
+    there.
     """
     inputs = {name: binding for name, binding in own.inputs.items() if name != "checkpoint"}
     if parent is None:
@@ -103,7 +106,10 @@ def _started(
         layer_id=_LAYER, patches=patches, acknowledges_ancestor_paths=[patch.path for patch in patches],
     )
     return {
-        "base": {"step": source.step} | ({"where": base["where"]} if base.get("step") == source.step and "where" in base else {}),
+        "base": {"step": source.step} | (
+            {key: base[key] for key in ("where", "optional") if key in base} if base.get("step") == source.step
+            else {"optional": True}
+        ),
         "deltas": [layer.model_dump(mode="json", exclude_unset=True)] if patches else None,
         "sweep": _sweep_difference(parent.sweep, own.sweep),
         "inputs": _named(

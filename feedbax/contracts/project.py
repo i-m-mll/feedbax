@@ -422,17 +422,23 @@ class BaseRuns(StrictModel):
 
 
 class StepBase(StrictModel):
-    """Another step this step is based on: one explicit row of it, or the runs a rule chooses, or every run."""
+    """Another step this step is based on: one explicit row of it, or the runs a rule chooses, or every run.
+
+    Without ``optional`` the step takes the base's own runs only: none with a value on an optional axis of the base.
+    """
 
     step: ProjectName
     row: ProjectName | None = None
     where: BaseRuns | None = Field(default=None, exclude_if=lambda value: value is None)
+    optional: bool = Field(default=False, exclude_if=lambda optional: not optional)
     unresolved: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def _row_or_where(self) -> StepBase:
+    def _row_or_runs(self) -> StepBase:
         if self.row is not None and self.where is not None:
             raise ValueError("A base names one row or a rule on its runs, not both")
+        if self.row is not None and self.optional:
+            raise ValueError("A base names one row or takes its optional runs, not both")
         return self
 
 

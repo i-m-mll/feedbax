@@ -508,6 +508,7 @@ export function projectWindowPlan(
       statusCounts: resultCounts(runs),
       ruleAxes: projected.axes && Object.fromEntries(projected.axes.map(({ id, values }) =>
         [id, Object.fromEntries(values.map((value) => [value.id, value.rule]))])),
+      ...projected.axes?.some(({ optional }) => optional) && { optionalRuns: true as const },
     };
   });
   const edges = (map?.edges ?? []).filter(({ from_key, to_key }) => from_key.variant === scope && to_key.variant === scope)

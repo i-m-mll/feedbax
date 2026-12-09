@@ -332,15 +332,18 @@ type Combination = Literal["cross", "zip"] | ManualCombination | GroupCombinatio
 
 @dataclass(frozen=True)
 class BaseRule:
-    """A based step's rule on the runs it inherits (``base.where.rule``), with the explicit rows it inherited.
+    """What a based step does to the runs it inherits: the base's optional axes it does not take (``untaken``), then
+    its rule on the rest (``base.where.rule``, empty for none), with the explicit rows it inherited.
 
-    The rule keeps the inherited generated rows it chooses and drops the explicit rows in ``inherited_rows``, which
-    have no axis values to choose by.
+    An untaken axis is not an axis of the step: its runs with a value on it are dropped, and the others no longer
+    mention it. The rule keeps the inherited generated rows it chooses and drops the explicit rows in
+    ``inherited_rows``, which have no axis values to choose by.
     """
 
     author: str
-    rule: str
+    rule: str = ""
     inherited_rows: frozenset[str] = frozenset()
+    untaken: frozenset[str] = frozenset()
 
 
 class Sweep(StrictModel):
@@ -355,6 +358,11 @@ class Sweep(StrictModel):
     @property
     def base_rules(self) -> tuple[BaseRule, ...]:
         return self._base_rules
+
+    @property
+    def untaken_axes(self) -> frozenset[str]:
+        """The optional axes a step of the chain did not take from its base: none of them is an axis of this step."""
+        return frozenset().union(*(rule.untaken for rule in self._base_rules))
 
     def with_base_rule(self, rule: BaseRule) -> Sweep:
         """This sweep, keeping only the inherited runs ``rule`` also chooses."""
@@ -569,7 +577,10 @@ def inherit_sweep(
             child.combination if "combination" in child.model_fields_set else previous.combination
         ),
     )
-    resolved._base_rules = (*previous._base_rules, *child._base_rules)
+    resolved._base_rules = (
+        *(replace(rule, untaken=rule.untaken - child.axes.keys()) for rule in previous._base_rules),
+        *child._base_rules,
+    )
     return resolved
 
 
@@ -1356,15 +1367,21 @@ def _select_exception_rows(
 
 
 def _apply_base_rules(
-    rows: tuple[ExpandedRow, ...], rules: Sequence[BaseRule], unruled: list[ExpandedRow] | None = None,
+    rows: tuple[ExpandedRow, ...], rules: Sequence[BaseRule], axes: Mapping[str, Axis],
+    unruled: list[ExpandedRow] | None = None,
 ) -> tuple[ExpandedRow, ...]:
-    """The rows every base rule keeps: each chooses among the inherited rows the rules before it kept.
+    """The rows every base entry keeps: each drops the runs of its untaken axes, then its rule chooses among the
+    inherited rows the entries before it kept.
 
     ``unruled`` receives the rows the last rule chooses among: the step's runs without it.
     """
     for rule in rules:
+        if rule.untaken:
+            rows = tuple(_untaken(row, rule.untaken, axes) for row in rows if rule.untaken.isdisjoint(row.axis_value_ids))
         if unruled is not None:
             unruled[:] = rows
+        if not rule.rule:
+            continue
         candidates = tuple(row for row in rows if row.axis_value_ids or row.id in rule.inherited_rows)
         try:
             chosen = choose(
@@ -1379,6 +1396,15 @@ def _apply_base_rules(
         kept = set(map(id, chosen.rows))
         rows = tuple(row for row in rows if id(row) in kept or not (row.axis_value_ids or row.id in rule.inherited_rows))
     return rows
+
+
+def _untaken(row: ExpandedRow, untaken: frozenset[str], axes: Mapping[str, Axis]) -> ExpandedRow:
+    """``row`` without mention of the ``untaken`` axes it was kept on, as if the step never had them."""
+    if untaken.isdisjoint(row.kept_axes):
+        return row
+    kept_axes = tuple(name for name in row.kept_axes if name not in untaken)
+    values = axis_coordinates(row.coordinates, row.input_axes, kept_axes)
+    return replace(row, kept_axes=kept_axes, label=sweep_row_name(values[name] for name in axes if name in values))
 
 
 def _apply_exceptions(
@@ -1553,7 +1579,7 @@ def _expand_plan(
         rows.append(ExpandedRow(DEFAULT_SWEEP_ROW, None, {}, {}, {}))
     rows.extend(row for _, row in _generated_rows(plan, inputs, max_axis_values, integer_site, max_rows))
     generated = tuple(rows)
-    kept = _apply_base_rules(generated, plan.base_rules, unruled)
+    kept = _apply_base_rules(generated, plan.base_rules, plan.axes, unruled)
     return _apply_exceptions(generated, plan.exceptions, exception_matches, kept)
 
 

@@ -873,7 +873,7 @@ def plan_map(
             sweep = project.steps[step_id].sweep
         if sweep is not None:
             for number, (key, axis) in enumerate(sweep.axes.items(), 1):
-                if axis is None:
+                if axis is None or key in sweep.untaken_axes:
                     continue
                 if key not in projected:
                     title = step.unexpanded_axis_titles.get(key)
@@ -886,7 +886,9 @@ def plan_map(
                     )
                 elif axis.label is not None:
                     projected[key] = projected[key].model_copy(update={"name": axis.label})
-                projected[key] = projected[key].model_copy(update={"kind": axis_kind(axis)})
+                projected[key] = projected[key].model_copy(update={
+                    "kind": axis_kind(axis), "optional": isinstance(axis, NamedAxis | SetAxis) and axis.optional,
+                })
         return list(projected.values())
 
     def view_reference(

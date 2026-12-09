@@ -479,6 +479,8 @@ class StudioProjectWindowMapAxis(StrictModel):
     kind: Literal["sweep", "set", "copies"] | None = None
     """What the step's runs vary along on an axis the step authors: a sweep, a Set used across runs, or copies of a
     run. None for an axis it does not author, such as an input's members."""
+    optional: bool = Field(default=False, exclude_if=lambda optional: not optional)
+    """Whether the axis adds runs beside the step's own runs, which a step based on it takes only when it asks."""
 
 
 StudioStepEditor = Literal["trials", "subject_runs", "objective"]

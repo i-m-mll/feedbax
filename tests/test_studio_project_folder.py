@@ -1663,7 +1663,7 @@ def _shared_training(tmp_path, *, continuations=0, other=True, third=False, chec
     for number in range(2, continuations + 2):
         raw["steps"][f"train-{number}"] = {
             "label": "Train",
-            "kind": "train", "base": {"step": parent},
+            "kind": "train", "base": {"step": parent, "optional": True},
             "inputs": {"checkpoint": {"step": parent, "checkpoint": "last"}},
             "deltas": [] if number > 2 else [{"layer_id": "initialize", "patches": [
                 {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
@@ -2087,7 +2087,7 @@ def test_a_step_based_on_a_step_without_its_checkpoint_opens_in_the_train_editor
                                          "patches": [{"op": "remove", "path": "/deltas"}, {"op": "remove", "path": "/inputs"}]})
         assert saved.status_code == 200, saved.text
         step = load_text_project(root).project.steps["train-2"]
-        assert step.base == StepBase(step="train") and not step.inputs and not step.deltas
+        assert step.base == StepBase(step="train", optional=True) and not step.inputs and not step.deltas
 
         def fields(step):
             response = client.post(f"{_URL}/authoring/train/{step}", json={"revision": train.revision})
