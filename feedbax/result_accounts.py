@@ -41,7 +41,9 @@ from feedbax.persistence.effective_success import SuccessView, run_ref_name, ter
 from feedbax.persistence.evidence import (
     EvidenceSegment, execution_evidence_identity, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
-from feedbax.persistence.store_damage import READ_FAILURES, observe_unreadable, require_sound
+from feedbax.persistence.store_damage import (
+    READ_FAILURES, checking_explicitly, damaged_digests, observe_unreadable, require_sound,
+)
 
 if TYPE_CHECKING:
     from feedbax.planner.project_plan import ProjectPlan
@@ -76,10 +78,13 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
     _states: dict[Path, _FileState]
     _sound: set[str]
     _damage: list[Hashable]
+    _damaged: list[frozenset[str]]
 
     def __init__(self, root: Path) -> None:
         super().__init__(root)
-        for name, value in (("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set()), ("_damage", [])):
+        for name, value in (
+            ("_computing", []), ("_bytes", {}), ("_states", {}), ("_sound", set()), ("_damage", []), ("_damaged", []),
+        ):
             object.__setattr__(self, name, value)
 
     @contextmanager
@@ -122,6 +127,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         """Forget the damage records read in this request, after it has recorded one."""
         folder = self.root / "integrity"
         self._damage.clear()
+        self._damaged.clear()
         self._sound.clear()
         for path in [path for path in self._states if path.is_relative_to(folder)]:
             del self._states[path]
@@ -139,6 +145,12 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
                 state = None
             self._damage.append(state)
         return self._damage[0]
+
+    def damaged_digests(self) -> frozenset[str]:
+        """The digests the damage records name, listed once per request."""
+        if not self._damaged:
+            self._damaged.append(frozenset(damaged_digests(self)))
+        return self._damaged[0]
 
     def path_state(self, path: Path) -> _FileState:
         if path not in self._states:
@@ -455,6 +467,9 @@ class ResultView(SuccessView):
 
     def require_sound(self, ref: ContentObjectRef) -> None:
         self.store.check_sound(ref)
+
+    def damaged(self) -> frozenset[str]:
+        return frozenset() if checking_explicitly(self.store) else self.store.damaged_digests()
 
     def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         """Read a result's standing, or say why something it owns cannot be read: a function of the Store alone.

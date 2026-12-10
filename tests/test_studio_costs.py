@@ -2525,3 +2525,92 @@ def test_a_cold_run_of_trains_and_their_evaluates_reads_and_derives_each_asked_t
         assert len(found["terminal"]) == len(asked) and set(found["terminal"].values()) == {1}, (name, found)
     later = {name: sum(found["reads"][1:]) for name, found in counts.items()}
     assert later["one asked"] == later["rest of the project"] == later["history"] <= later["two asked"], counts
+
+
+def _cold_status(root: Path, asked: list[int] | None, monkeypatch) -> tuple[dict[str, dict], Counter[str]]:
+    """The rows of `feedbax status` for the trained pairs ``asked`` (every row when None) in a backend that has read
+    nothing, by step, with what its standings read of the results' owned objects: listings of a result's objects,
+    model tree documents, metric chunks and lookups of an object's damage record."""
+    from feedbax import result_accounts
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.persistence import receipt_closure, train_metrics
+    from tests.support import trained_pairs
+
+    counts: Counter[str] = Counter()
+    with TemporaryDirectory(dir=root.parent) as home, monkeypatch.context() as patch:
+        patch.setenv(WEB_DATA_VARIABLE, home)
+        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+            result_accounts._store_accounts.cache_clear()
+            for owner, name, kind in (
+                (receipt_closure, "result_objects", "owned"),
+                (ImmutableArtifactBlobProvider, "get_tree", "tree"),
+                (train_metrics, "_read_node", "chunk"),
+                (result_accounts._ObservedStore, "check_sound", "lookup"),
+            ):
+                def counted(*args, _original=getattr(owner, name), _kind=kind, **kwargs):
+                    if not in_host_process():
+                        counts[_kind] += 1
+                    return _original(*args, **kwargs)
+                patch.setattr(owner, name, counted)
+            selection = [] if asked is None else [f"{kind}-{index}" for index in asked for kind in ("train", "evaluate")]
+            out = io.StringIO()
+            code = run_project_command(
+                client.app.state, ["status", ".", *selection, "--json"], cwd=root / trained_pairs.NAME,
+                environment={}, stdout=out, stderr=io.StringIO(),
+            )
+            reply = json.loads(out.getvalue())
+            assert code == 0, reply
+    return {row["key"]["step"]: row for row in reply["window_map"]["rows"]}, counts
+
+
+def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_records_damage(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: a result's standing lists and looks up every object the result owns though the Store records no
+    damage, so a Train's status costs time per checkpoint; or a damage record on one checkpoint is missed, or makes
+    another row corrupt.
+
+    Varies the checkpoints per Train (3 and 60), the pairs asked, the rest of the project and history."""
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.persistence.receipt_content import success_content_objects
+    from feedbax.persistence.store_damage import read_damage, record_damage
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    short, long = tmp_path / "short", tmp_path / "long"
+    trained_pairs(short, inline_host, pairs=2, history=False, updates=3, every=1)
+    trained_pairs(long, inline_host, pairs=3, history=True, updates=60, every=1)
+    variants = {
+        "one asked": (short, [0]),
+        "two asked": (short, [0, 1]),
+        "rest of the project": (long, [1]),
+        "history": (long, [0]),
+    }
+    for name, (root, asked) in variants.items():
+        rows, counts = _cold_status(root, asked, monkeypatch)
+        assert {row["status"] for row in rows.values()} == {"succeeded"}, (name, rows)
+        assert not counts, (name, counts)
+
+    before, _ = _cold_status(short, None, monkeypatch)
+    (train,) = (
+        run.request_id for run in ProjectFolderService(short).read_plan(PAIRS, revision=None).plan.runs
+        if run.key.step == "train-0"
+    )
+    store = ImmutableArtifactBlobProvider(short / PAIRS / "results")
+    view = SuccessView(store)
+    (receipt,) = (
+        receipt for receipt in map(view.read_receipt, view._index.attempts.values()) if receipt.request.id == train
+    )
+    (checkpoint,) = receipt.products["checkpoint"]
+    damaged = success_content_objects(store, checkpoint)[-1]
+    with store._exclusive_lock(create=False):
+        record_damage(store, damaged, ValueError("The checkpoint's bytes differ."), verifier="object verification")
+    after, counts = _cold_status(short, None, monkeypatch)
+    record = read_damage(store, damaged.sha256)
+    assert record is not None
+    assert (after["train-0"]["status"], after["train-0"]["reason"]) == ("corrupt", record.reason), after["train-0"]
+    assert {step: row["status"] for step, row in after.items() if step != "train-0"} == {
+        step: row["status"] for step, row in before.items() if step != "train-0"
+    }
+    assert counts["owned"], counts
