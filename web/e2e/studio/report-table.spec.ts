@@ -128,8 +128,10 @@ test('tabulates an Analyze output and places the table in a Report', { tag: '@jo
 
   await document.getByRole('button', { name: 'Add Table', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add Table', exact: true });
-  const [names] = Object.values((await snapshot()).variant_names);
-  await pick(dialog.getByRole('combobox', { name: 'Tables' }), `${names.steps.peaks} · ${names.elements.peaks[name]}`);
+  const saved = await snapshot();
+  const [names] = Object.values(saved.variant_names);
+  const element = (await windowMap(saved.revision)).analysis_elements?.find((item) => item.key.step === 'peaks' && item.name === name);
+  await pick(dialog.getByRole('combobox', { name: 'Tables' }), `${names.steps.peaks} · ${element?.label}`);
   const placed = await edit(() => dialog.getByRole('button', { name: 'Add Table', exact: true }).click());
   const [, block] = payloadOf(placed, 'report', 'feedbax.report_document.v1').blocks;
   if (!('table' in block)) throw new Error('The Report has no table block');

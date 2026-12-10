@@ -451,7 +451,7 @@ def test_an_input_bound_for_selected_runs_binds_only_those_runs(budget_bundle, t
         "rows": [high.row], "role": "budget",
         "binding": {"step": "calibration-low", "element": "crossing", "product": "budget"},
     }))
-    snapshot = folders.patch("budgets", StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
+    snapshot = folders.patch_snapshot("budgets", StudioProjectPatchBatch(revision=edit.revision, files=edit.files))
     assert snapshot.project.steps["replay"].inputs["budget"].model_dump(exclude_none=True) == {"of": "adversary", "input": "budget"}
     plan = folders.read_plan("budgets", revision=snapshot.revision).plan
     assert not _problems(plan), _problems(plan)

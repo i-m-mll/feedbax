@@ -433,7 +433,7 @@ def patch_project(
     background: BackgroundTasks,
 ) -> StudioProjectSnapshot:
     folders = request.app.state.project_folders
-    snapshot = _project_response(response, lambda: folders.patch(project_id, body))
+    snapshot = _project_response(response, lambda: folders.patch_snapshot(project_id, body))
     background.add_task(_compile_saved_revision, folders, project_id, snapshot.revision)
     return snapshot
 

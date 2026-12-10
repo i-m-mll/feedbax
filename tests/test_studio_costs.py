@@ -34,6 +34,7 @@ from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
+from feedbax.contracts.studio_project import StudioProjectFilePatch, StudioProjectPatchBatch
 from feedbax.contracts.train_guard import Guard
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
@@ -718,6 +719,39 @@ def test_moving_a_group_composes_no_step(tmp_path):
     with counting(compose_step) as counts:
         plan = folders.read_plan(project, revision=revision).plan
     assert plan.steps["default", "wide"].group == ("Other study", "Responses")
+    assert counts["compose_step"].calls == 0
+
+
+def _relabelled(revision: str, documents: list[str], label: str) -> StudioProjectPatchBatch:
+    """A save of ``label`` as the label of each of ``documents``."""
+    return StudioProjectPatchBatch(revision=revision, files=[
+        StudioProjectFilePatch.model_validate({"address": {"kind": "document", "id": name}, "patches": [
+            {"op": "replace", "path": "/label", "value": label},
+        ]}) for name in documents
+    ])
+
+
+@pytest.mark.parametrize(("written", "analyzes", "saved"), [(1, 2, 1), (3, 2, 1), (1, 8, 1), (1, 2, 10)])
+def test_a_save_composes_no_step_and_a_commands_save_builds_no_snapshot(written, analyzes, saved, tmp_path):
+    """Caught: a save composes every Analyze step of the project to name its elements, or builds a snapshot for a
+    command that reads only the saved revision, so every save's cost grows with the project."""
+    from tests.support.compile_projects import branching
+
+    grown = branching()
+    for number in range(analyzes - 2):
+        grown.steps[f"analysis-{number}"] = grown.steps["wide"].model_copy(update={"label": f"Analysis {number}"})
+    save_project(tmp_path / "branching", grown)
+    folders, project = ProjectFolder(tmp_path), "branching"
+    documents = ["velocity-analysis", "wide-analysis", "simple-reaches-task"][:written]
+    revision = folders.read(project).revision
+    for number in range(saved):
+        revision = folders.patch(project, _relabelled(revision, documents[:1], f"Earlier {number}")).revision
+    with counting(compose_step, ProjectFolder._snapshot) as counts:
+        revision = folders.patch(project, _relabelled(revision, documents, "By a command")).revision
+    assert (counts["compose_step"].calls, counts["ProjectFolder._snapshot"].calls) == (0, 0)
+    with counting(compose_step) as counts:
+        snapshot = folders.patch_snapshot(project, _relabelled(revision, documents, "By a window"))
+    assert {snapshot.project.documents[name].label for name in documents} == {"By a window"}
     assert counts["compose_step"].calls == 0
 
 

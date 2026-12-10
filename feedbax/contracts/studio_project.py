@@ -16,7 +16,6 @@ from feedbax.contracts.project import SetProjectValue as SetProjectValue
 from feedbax.contracts.project_inputs import NonemptyText, ProjectName
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.report_document import ReportCompleteness
-from feedbax.contracts.result_address import analysis_elements, analyze_cards, authored_analysis_payload
 
 
 class PresentationPosition(StrictModel):
@@ -101,21 +100,12 @@ class StudioAuthoredDeclaration(StrictModel):
 class StudioProjectMemberNames(StrictModel):
     documents: dict[str, str]
     steps: dict[str, str]
-    elements: dict[str, dict[str, str]]
 
     @classmethod
     def from_project(cls, project: Project) -> StudioProjectMemberNames:
-        elements = {}
-        for card in analyze_cards(project):
-            elements[card] = {
-                key: member["label"]
-                for key, member in analysis_elements(authored_analysis_payload(project, card)).items()
-                if isinstance(member, dict) and isinstance(member.get("label"), str)
-            }
         return cls(
             documents={key: document.label for key, document in project.documents.items()},
             steps={key: step.label for key, step in project.steps.items()},
-            elements=elements,
         )
 
 

@@ -53,9 +53,11 @@ test('authors an ordered shared Report from a planned Analyze figure', { tag: '@
   async function addFigure(name: string) {
     await document.getByRole('button', { name: 'Add Figure', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Add Figure', exact: true });
-    // The picker names a figure by its step and its own name, as the snapshot names them.
-    const [names] = Object.values((await snapshot()).variant_names);
-    await pick(dialog.getByRole('combobox', { name: 'Figures' }), `${names.steps.analyze} · ${names.elements.analyze[name]}`);
+    // The picker names a figure by its step, as the snapshot names it, and its own name, as the plan names it.
+    const saved = await snapshot();
+    const [names] = Object.values(saved.variant_names);
+    const element = (await windowMap(saved.revision)).analysis_elements?.find((item) => item.key.step === 'analyze' && item.name === name);
+    await pick(dialog.getByRole('combobox', { name: 'Figures' }), `${names.steps.analyze} · ${element?.label}`);
     return edit(() => dialog.getByRole('button', { name: 'Add Figure', exact: true }).click());
   }
 

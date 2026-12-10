@@ -22,7 +22,7 @@ it('counts a step\'s chosen runs only, so a step whose chosen runs all succeeded
       problems: [],
     },
   };
-  const names = { documents: {}, steps: { evaluate: 'Evaluate' }, elements: {} };
+  const names = { documents: {}, steps: { evaluate: 'Evaluate' } };
   const [step] = projectWindowPlan(project, { base: names }, saved, 'base').steps;
   expect(step.runs.map(({ state }) => state)).toEqual(['succeeded', 'not_chosen', 'succeeded']);
   expect(step.statusCounts).toEqual({ succeeded: 2 });
@@ -48,7 +48,7 @@ it('records an Evaluate run\'s size and attempt times from its standing, and its
       } }],
     },
   };
-  const names = { documents: {}, steps: { evaluate: 'Evaluate' }, elements: {} };
+  const names = { documents: {}, steps: { evaluate: 'Evaluate' } };
   const standing = projectWindowPlan(project, { base: names }, saved, 'base').steps[0].runs[0];
   expect(standing.record).toMatchObject({ trials: undefined, replicates: undefined, sizeBytes: 2048 });
   const detailed = withRunDetails(saved, new Map([[savedRunId(key), { key, result: { trials, replicates: 4, checkpoint_source: null } }]]));
@@ -108,7 +108,7 @@ it('gives a reader one row per source step and subset, named by labels, and list
       rows: [], edges: [], problems: [],
     },
   };
-  const names = { documents: {}, steps: { pca: 'Hidden-state PCA', report: 'Conditioning' }, elements: {} };
+  const names = { documents: {}, steps: { pca: 'Hidden-state PCA', report: 'Conditioning' } };
   const { steps } = projectWindowPlan(project, { base: names }, saved, 'base');
   expect(steps.map(({ id }) => id)).toEqual(['pca', 'report']);
   expect(mapInputRows(steps[1]).map(({ sourceLabel, subset }) => [sourceLabel, ...subset.terms])).toEqual([

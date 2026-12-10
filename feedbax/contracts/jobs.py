@@ -707,6 +707,8 @@ class StudioPlanElement(StrictModel):
 
     key: StudioSavedTrainKey
     name: str
+    label: NonemptyText
+    """The operation's or figure's label, as its step's share of the plan gives it."""
     kind: Literal["analyze", "render"]
     view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioPlanElementRequest] = Field(min_length=1)

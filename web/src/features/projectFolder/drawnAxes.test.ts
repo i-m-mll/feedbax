@@ -7,7 +7,7 @@ import { projectWindowPlan, withAuthoredSteps } from './projectWindowPlan';
 
 /** The labels the base variant gives the steps `ids`. */
 function named(ids: readonly string[]): VariantNames {
-  return { base: { documents: {}, steps: Object.fromEntries(ids.map((id) => [id, id])), elements: {} } };
+  return { base: { documents: {}, steps: Object.fromEntries(ids.map((id) => [id, id])) } };
 }
 
 type Row = StudioProjectWindowMapRow;
