@@ -1,6 +1,7 @@
 """Only the installed Studio starts a process or writes state in the owner's home; a process that names no home
 reaches none, and a Host a backend starts ends with it."""
 
+import fcntl
 import io
 import os
 from pathlib import Path
@@ -134,6 +135,75 @@ def test_a_busy_installed_service_is_waited_for_and_reported_once(tmp_path, monk
     errors = stderr.getvalue()
     assert errors.count("Studio is busy; waiting") == 1, errors
     assert "speaks protocol -1" in errors, errors
+
+
+class _Notices(io.StringIO):
+    """Standard error that sets ``seen`` once a line containing ``marker`` is written."""
+
+    def __init__(self, marker: str) -> None:
+        super().__init__()
+        self.marker, self.seen = marker, threading.Event()
+
+    def write(self, text: str) -> int:
+        if self.marker in text:
+            self.seen.set()
+        return super().write(text)
+
+
+def _answer_health_once(listener: socket.socket) -> None:
+    connection, _ = listener.accept()
+    with connection:
+        connection.recv(65536)
+        body = b'{"protocol": -1}'
+        connection.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+            + str(len(body)).encode() + b"\r\n\r\n" + body,
+        )
+
+
+def test_a_command_that_finds_studio_installing_waits_for_the_new_service(tmp_path, monkeypatch):
+    """Mistake: a command sent while an install has the installed Service down fails as not running, instead of waiting
+    for the installer to release ``installing.lock`` and then reaching the new Service."""
+    _owner_home(tmp_path, monkeypatch)
+    declaration = _write_project(tmp_path / "project")
+    paths = addressed_home(None).paths
+    paths.control.mkdir(parents=True)
+    stderr = _Notices("installing an update")
+    monkeypatch.setattr(sys, "stderr", stderr)
+    installer = os.open(paths.control / "installing.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(installer, fcntl.LOCK_EX)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listening = threading.Event()
+
+    def finish_install() -> None:
+        stderr.seen.wait()
+        listener.bind(str(paths.service_socket))
+        listener.listen()
+        listening.set()
+        os.close(installer)
+        _answer_health_once(listener)
+
+    service = threading.Thread(target=finish_install, daemon=True)
+    service.start()
+    try:
+        assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+    finally:
+        stderr.seen.set()
+        listening.wait()
+        if service.is_alive():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as wake:
+                wake.connect(str(paths.service_socket))
+        service.join()
+        listener.close()
+        paths.service_socket.unlink()
+    errors = stderr.getvalue()
+    assert errors.count("Studio is installing an update; waiting.") == 1, errors
+    assert "speaks protocol -1" in errors, "the command reached the Service started by the install"
+
+    fcntl.flock(os.open(paths.control / "installing.lock", os.O_RDONLY), fcntl.LOCK_SH | fcntl.LOCK_NB)
+    stderr.truncate(0)
+    assert main(["store", "gc", "--dry-run", str(declaration)]) == 2
+    assert "Studio is not running at" in stderr.getvalue() and "installing" not in stderr.getvalue()
 
 
 def test_a_missing_installed_service_is_reported_and_nothing_is_started(tmp_path, monkeypatch):
