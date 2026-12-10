@@ -63,15 +63,23 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
                     return f"the project's backend answered HTTP {response.status_code}: {response.read().decode()}"
                 return _relayed(response.iter_lines())
 
+    def settled() -> int | str | _Protocol:
+        """What `send` returns, reading the Service's state again when the Service it reached stopped before giving
+        it a window, and once more when an installer was replacing the installed one."""
+        while True:
+            try:
+                return send()
+            except TicketRefused as refused:
+                if refused.fault != TicketFault.STOPPING:
+                    raise
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass
+            except StudioNotRunning:
+                if not await_install(addressed.paths, lambda: notice("Studio is installing an update; waiting.")):
+                    raise
+
     try:
-        try:
-            response = send()
-        except (StudioNotRunning, TicketRefused) as stopped:
-            if isinstance(stopped, TicketRefused) and stopped.fault != TicketFault.STOPPING:
-                raise
-            if not await_install(addressed.paths, lambda: notice("Studio is installing an update; waiting.")):
-                raise
-            response = send()
+        response = settled()
     except StudioNotRunning as error:
         return refuse("studio_not_running", str(error))
     except ServiceFailed as error:
