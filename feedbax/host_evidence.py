@@ -117,7 +117,7 @@ class _Evidence:
         ids = [job for request in sorted(wanted) for job in self.own.get(request, ())]
         parents = {edge["job_id"] for job in ids for edge in self.rows[job]["edges"]} - set(ids)
         jobs = [self.rows[job] for job in (*ids, *sorted(parents)) if job in self.rows]
-        trains = {row["request"] for row in jobs if row["request"].startswith("train:")}
+        trains = {request for request in (*wanted, *(row["request"] for row in jobs)) if request.startswith("train:")}
         named: dict[str, list[str]] = {}
         for address in addresses:
             for job in self.addresses[address]:
