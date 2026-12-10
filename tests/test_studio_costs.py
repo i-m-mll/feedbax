@@ -441,6 +441,34 @@ def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_
     assert work(SMALL, copies=LARGE) == small
 
 
+def test_an_update_axis_on_some_subjects_selects_once_per_update_whatever_their_runs(first_compile):
+    """Caught: a run that reads another checkpoint selects its role's members again for each run, rather than once
+    for each update its axis writes, or the axis compiles its step more than once."""
+    from tests.test_list_inputs import _checkpointed, _two_model_definition
+
+    def work(rates: int) -> Counter[str]:
+        definition = _checkpointed(_two_model_definition())
+        definition["steps"]["train_b"]["sweep"]["axes"]["rate"] = {
+            "path": "settings.optimizer.learning_rate.value", "values": [0.001 * (1 + rate) for rate in range(rates)],
+        }
+        del definition["steps"]["conditions"]["inputs"]["subject"][1]["where"]
+        definition["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions", "where": {"rule": "without update"}}]
+        definition["steps"]["conditions"]["sweep"]["axes"]["update"] = {
+            "optional": True, "where": {"rule": "model=train_b"}, "checkpoint_rule": [{"at": 2}, {"at": 4}],
+        }
+        counts = _compile_cold(
+            Project.model_validate(definition), first_compile, _STEP_COMPILES,
+            Derivation("feedbax.planner.project_plan:_Compiler.select_input", key=lambda arguments: arguments["name"]),
+        )
+        return Counter({
+            name: counts[name].inputs["conditions"] for name in ("_Compiler.compile_step", "_Compiler.select_input")
+        })
+
+    one, four = work(1), work(4)
+    assert one == four, (one, four)
+    assert one == Counter({"_Compiler.compile_step": 1, "_Compiler.select_input": 3}), one
+
+
 def test_a_repeated_report_block_is_one_request_however_many_runs_it_draws(first_compile):
     """Caught: a repeated block that selects its role once per run, or makes a Report request per value."""
     def report(arguments) -> bool:

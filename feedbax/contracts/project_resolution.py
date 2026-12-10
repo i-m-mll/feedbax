@@ -69,10 +69,9 @@ from feedbax.contracts.project_sources import (
 )
 from feedbax.contracts.project_sweep import (
     BaseRule,
-    CHECKPOINT_RULE_TARGET,
+    CheckpointRuleAxis,
     NamedAxis,
     SetAxis,
-    checkpoint_rule_write,
     ExpandedRow,
     ListedAxis,
     RangeAxis,
@@ -83,6 +82,7 @@ from feedbax.contracts.project_sweep import (
     authored_row,
     inherit_sweep,
     input_binding_write,
+    input_member_write,
     input_target,
     merge_named,
     PatchValue,
@@ -1235,6 +1235,7 @@ class _Resolver:
         if row is None:
             raise _Problem(ResolutionCode.UNKNOWN_ROW, "base.row", base.row, step=child, missing_subject=base.row)
         state = self.apply_row(base.step, parent, row)
+        state = replace(state, inputs=_member_writes(state.inputs, row, base.step))
         documents = self.row_documents(base.step, state)
         selected = self.finish(base.step, state, documents=documents)
         origins = (
@@ -1274,6 +1275,8 @@ class _Resolver:
                         target = (*axis_path, "draws", value)
                     case RangeAxis():
                         target = (*axis_path, "range")
+                    case CheckpointRuleAxis():
+                        target = (*axis_path, "checkpoint_rule")
                     case _:
                         target = (*axis_path, "values", value, "patches", path, "value")
                 source = ValueSource(
@@ -1324,13 +1327,10 @@ class _Resolver:
             for path, write in row.patches.items():
                 address = None
                 model_document = None
-                if path == CHECKPOINT_RULE_TARGET:
-                    if self.project.steps[name].kind != "evaluate":
-                        raise ValueError("A checkpoint rule target requires an Evaluate subject")
-                    inputs = {**inputs, "subject": checkpoint_rule_write(inputs.get("subject"), write)}
-                    continue
-                if (role := input_target(path)) is not None:
-                    inputs = {**inputs, role: input_binding_write(role, write)}
+                if (target := input_target(path)) is not None:
+                    # A write to a member reaches the selection the run reads, which planning makes.
+                    if target.member is None:
+                        inputs = {**inputs, target.role: input_binding_write(target.role, write)}
                     continue
                 if (use := set_field_target(path)) is not None:
                     set_fields = self.write_set_field(name, state, set_fields, use, write)
@@ -1591,6 +1591,19 @@ class _Resolver:
             input_documents,
             state.set_fields,
         )
+
+
+def _member_writes(inputs: dict[str, InputBinding], row: ExpandedRow, step: str) -> dict[str, InputBinding]:
+    """The bindings an authored row reads, with its writes to their members, as a step based on the row inherits
+    them. Planning a row writes its members into the selection the run reads instead."""
+    written = dict(inputs)
+    for path, write in row.patches.items():
+        if (target := input_target(path)) is not None and target.member is not None:
+            try:
+                written[target.role] = input_member_write(written.get(target.role), target.member, write)
+            except ValueError as error:
+                raise _Problem(ResolutionCode.INVALID_SWEEP, path, str(error), step=step) from error
+    return written
 
 
 def _row_bindings(inputs: dict[str, InputBinding], row: ExpandedRow) -> dict[str, InputBinding]:

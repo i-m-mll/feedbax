@@ -8,6 +8,7 @@ from enum import StrEnum
 from fractions import Fraction
 from graphlib import CycleError, TopologicalSorter
 import math
+from types import MappingProxyType
 from typing import Annotated, Literal, TypeVar
 
 from pydantic import AfterValidator, Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError, model_validator
@@ -31,6 +32,7 @@ from feedbax.contracts.project_inputs import (
     NonemptyText,
     ProjectName,
     RowKey,
+    RunReference,
     StepReference,
     SweepExceptionTerms,
     read_stored_checkpoint_rule,
@@ -54,16 +56,9 @@ class RemoveValue(StrictModel):
 type PatchValue = SetValue | RemoveValue
 
 
-type CheckpointRulePath = Literal["{@subject.checkpoint}"]
-CHECKPOINT_RULE_TARGET: CheckpointRulePath = "{@subject.checkpoint}"
-
-
-def checkpoint_rule_write(subject: object, write: PatchValue) -> StepReference:
-    if not isinstance(subject, StepReference):
-        raise ValueError("A checkpoint rule edit requires a Train step reference")
-    if not isinstance(write, SetValue):
-        raise ValueError("A checkpoint rule edit requires a rule")
-    return subject.model_copy(update={"checkpoint": read_stored_checkpoint_rule(write.value)})
+SUBJECT_CHECKPOINT = "inputs.subject.checkpoint"
+"""The checkpoint of the subject a run reads: where an update axis writes unless it names another role."""
+type InputCheckpointPath = Annotated[str, Field(pattern=r"^inputs\.[A-Za-z0-9_][A-Za-z0-9_-]*\.checkpoint$")]
 
 
 def checkpoint_sweep_refusal(subject: object, sweep: Sweep | None, *, project_swept: bool) -> str | None:
@@ -81,7 +76,7 @@ def checkpoint_sweep_refusal(subject: object, sweep: Sweep | None, *, project_sw
 
 
 def model_field_target(path: str) -> ModelFieldTarget | None:
-    if path == CHECKPOINT_RULE_TARGET or path.startswith(("steps.?", "documents.?")):
+    if path.startswith(("steps.?", "documents.?")):
         return None
     return authored_model_field_target(path)
 
@@ -135,8 +130,6 @@ def _paths_overlap(left: str, right: str) -> bool:
 def sweep_patch(path: str, patch: PatchValue) -> OverridePatch | SetField:
     if path.startswith(("steps.?", "documents.?")):
         raise ValueError(f"Unresolved target {path.replace('.?', '.', 1)!r}.")
-    if path == CHECKPOINT_RULE_TARGET:
-        raise ValueError("Checkpoint rule writes require a step-level Evaluate subject")
     target = model_field_target(path)
     if target is not None:
         if not isinstance(patch, SetValue):
@@ -203,21 +196,23 @@ class _NamedSweepAxis(StrictModel):
     label: NonemptyText | None = Field(default=None, exclude_if=lambda label: label is None)
 
 
-class NamedAxis(_NamedSweepAxis):
-    values: dict[ProjectName, AxisValue | None]
+class _DividingAxis(_NamedSweepAxis):
     where: AxisCondition | None = None
     optional: bool = Field(default=False, exclude_if=lambda optional: not optional)
     """A row an optional axis applies to is kept as it is, with no value on the axis, and one row per value is added
-    beside it."""
+    beside it: the kept row is the run at the field's own value."""
+
+
+class NamedAxis(_DividingAxis):
+    values: dict[ProjectName, AxisValue | None]
 
 
 class InputAxis(_NamedSweepAxis):
     input: ProjectName
 
 
-class GeneratedAxis(_NamedSweepAxis):
+class GeneratedAxis(_DividingAxis):
     path: SweepTarget
-    where: AxisCondition | None = None
     _author: str | None = PrivateAttr(default=None)
 
 
@@ -253,18 +248,23 @@ class SampledAxis(GeneratedAxis):
     draws: dict[ProjectName, JsonValue] | None = None
 
 
-class CheckpointRuleAxis(_NamedSweepAxis):
-    path: CheckpointRulePath = CHECKPOINT_RULE_TARGET
+class CheckpointRuleAxis(_DividingAxis):
+    """One run per update of ``checkpoint_rule``, which each run's own member of the role expands: the updates of its
+    producer's Train."""
+
+    path: InputCheckpointPath = Field(default=SUBJECT_CHECKPOINT, exclude_if=lambda path: path == SUBJECT_CHECKPOINT)
     checkpoint_rule: UpdateRule
     _author: str | None = PrivateAttr(default=None)
 
+    @property
+    def role(self) -> str:
+        return self.path.split(".")[1]
 
-class SetAxis(_NamedSweepAxis):
+
+class SetAxis(_DividingAxis):
     """One value per entry of the named Set document, applied to the Model document the step reads."""
 
     set: ProjectName
-    where: AxisCondition | None = None
-    optional: bool = Field(default=False, exclude_if=lambda optional: not optional)
 
 
 class ListedSetTrials(StrictModel):
@@ -374,22 +374,54 @@ class Sweep(StrictModel):
 _INPUT_BINDING: TypeAdapter[InputBinding] = TypeAdapter(InputBinding)
 
 
-def input_target(path: str) -> str | None:
-    """The role whose binding a sweep patch at ``path`` sets, when it sets one."""
-    head, dot, role = path.partition(".")
-    return role if head == "inputs" and dot else None
+@dataclass(frozen=True)
+class InputTarget:
+    """What a sweep patch at ``inputs.<role>`` or ``inputs.<role>.<member>`` writes of a run's binding."""
+
+    role: str
+    member: str | None = None
+
+
+def input_target(path: str) -> InputTarget | None:
+    """What of a run's input binding a sweep patch at ``path`` sets, when it sets one."""
+    head, dot, rest = path.partition(".")
+    if head != "inputs" or not dot:
+        return None
+    role, _, member = rest.partition(".")
+    return InputTarget(role, member or None)
 
 
 def input_binding_write(role: str, write: PatchValue) -> InputBinding:
     """The binding a sweep patch sets for ``role``: a step, a document, or what another role's run used."""
-    if "." in role:
-        raise ValueError("A sweep sets an input's whole binding, not a part of it.")
     if isinstance(write, SetValue) and not isinstance(write.value, FollowedValue):
         try:
             return _INPUT_BINDING.validate_python(write.value)
         except ValidationError:
             pass
     raise ValueError("Bind the input to a step, a document, or what another role's run used.")
+
+
+def input_member_write(binding: InputBinding | None, member: str, write: PatchValue) -> InputBinding:
+    """``binding`` with a sweep patch to one of its members applied to each step it selects.
+
+    A run an input axis fans out reads one member of the binding, so the write reaches the selection that member
+    comes from. Only ``checkpoint`` is written: it does not change which producer run is read.
+    """
+    if member != "checkpoint":
+        raise ValueError("A sweep sets an input's checkpoint or its whole binding.")
+    if not isinstance(write, SetValue) or isinstance(write.value, FollowedValue):
+        raise ValueError("Write a checkpoint rule.")
+    rule = read_stored_checkpoint_rule(write.value)
+    if isinstance(binding, RunReference):
+        raise ValueError("An existing Train run supplies only its terminal model; checkpoint sweeps need a Train step.")
+    selections = binding if isinstance(binding, list) else [binding]
+    if not any(isinstance(selection, StepReference) for selection in selections):
+        raise ValueError("A checkpoint write requires a Train step reference.")
+    written = [
+        selection.model_copy(update={"checkpoint": rule}) if isinstance(selection, StepReference) else selection
+        for selection in selections
+    ]
+    return written if isinstance(binding, list) else written[0]
 
 
 def _patch_sets(sweep: Sweep) -> Iterator[PatchSet]:
@@ -411,10 +443,10 @@ def patched_bindings(sweep: Sweep | None) -> Iterator[tuple[str, InputBinding]]:
         if isinstance(axis, ListedAxis):
             writes.extend((axis.path, SetValue(value=value)) for value in axis.values)
     for path, write in writes:
-        if (role := input_target(path)) is None:
+        if (target := input_target(path)) is None or target.member is not None:
             continue
         try:
-            yield role, input_binding_write(role, write)
+            yield target.role, input_binding_write(target.role, write)
         except ValueError:
             continue
 
@@ -729,6 +761,8 @@ class SweepCoordinate:
     unit: str | None = field(default=None, kw_only=True)
     explicit_null: bool = field(default=False, kw_only=True)
     number: int = field(default=1, kw_only=True)
+    step: str | None = field(default=None, kw_only=True)
+    """The step an input axis's member comes from, by which a rule can name every member it supplies."""
 
 
 @dataclass(frozen=True)
@@ -746,6 +780,11 @@ class SweepInputMember:
     coordinates: Mapping[str, SweepCoordinate] = field(default_factory=dict)
     label: str | None = None
     checkpoint_horizon: int | None = None
+    step: str | None = field(default=None, kw_only=True)
+    """The step whose run the member is, when it is one."""
+    document: bool = field(default=False, kw_only=True)
+    checkpoint: JsonValue = field(default=None, kw_only=True)
+    """The member's own checkpoint as a rule reads it (``last`` or an update), when it is one."""
 
 
 def differing_labels(outer: Mapping[str, SweepCoordinate], inner: Mapping[str, SweepCoordinate]) -> list[str]:
@@ -783,6 +822,9 @@ class ExpandedRow:
     set_entries: Mapping[str, str] = field(default_factory=dict)
     """The authored Set entry on each selected axis, including generated family members."""
     set_variable_labels: Mapping[str, str] = field(default_factory=dict)
+    own_values: Mapping[str, SweepCoordinate] = field(default_factory=dict)
+    """The row's own value of the field of each update axis that gives it no value, which a rule reads as it reads
+    the axis's values. It is not one of the row's coordinates: nothing the row is about changes."""
 
     def inherited_id(self, axes: tuple[str, ...]) -> str | None:
         """Project generated choices onto the inherited axes, or keep an authored row ID.
@@ -824,6 +866,11 @@ class _SweepPlan:
     conditional: tuple[str, ...] = ()
     """The axes with a condition, each after the axes it is conditioned on. The combination is of the others."""
     base_rules: tuple[BaseRule, ...] = ()
+
+    @property
+    def untaken(self) -> frozenset[str]:
+        """The optional axes of the base this step does not take: a row with a value on one is dropped."""
+        return frozenset().union(*(rule.untaken for rule in self.base_rules))
 
     @property
     def generated_count(self) -> int:
@@ -894,10 +941,7 @@ def _axis_size(name: str, axis: Axis, inputs: SweepInputs, sets: SweepSets) -> i
         case SampledAxis():
             return len(_recorded_draws(name, axis))
         case CheckpointRuleAxis():
-            raise SweepExpansionError(
-                SweepExpansionCode.INVALID_GENERATION, f"sweep.axes.{name}",
-                "checkpoint rule axes require a selected Evaluate subject",
-            )
+            raise AssertionError("an update axis has the values of each run's member")
 
 
 def _label_pairs(path: str, names: Sequence[str], members: Sequence[Sequence[SweepInputMember]]) -> tuple[tuple[int, ...], ...]:
@@ -1000,16 +1044,17 @@ def _resolved_sweep(sweep: Sweep | None) -> Sweep:
 
 
 def _condition(axis: Axis) -> AxisCondition | None:
-    return axis.where if isinstance(axis, NamedAxis | GeneratedAxis | SetAxis) else None
+    return axis.where if isinstance(axis, _DividingAxis) else None
 
 
 def _optional(axis: Axis) -> bool:
-    return isinstance(axis, NamedAxis | SetAxis) and axis.optional
+    return isinstance(axis, _DividingAxis) and axis.optional
 
 
 def _divides(axis: Axis) -> bool:
-    """Whether the axis adds rows to the combination of the others, rather than being one of its factors."""
-    return _condition(axis) is not None or _optional(axis)
+    """Whether the axis adds rows to the combination of the others, rather than being one of its factors. An update
+    axis always divides: its values are those of each run's own member."""
+    return isinstance(axis, CheckpointRuleAxis) or _condition(axis) is not None or _optional(axis)
 
 
 def _conditional_order(axes: Mapping[str, Axis]) -> tuple[str, ...]:
@@ -1061,7 +1106,7 @@ def _plan(sweep: Sweep | None, inputs: SweepInputs, sets: SweepSets | None = Non
     conditional = _conditional_order(axes)
     every = {
         name: 0 if empty_manual and isinstance(axis, InputAxis) else _axis_size(name, axis, inputs, sets or {})
-        for name, axis in axes.items()
+        for name, axis in axes.items() if not isinstance(axis, CheckpointRuleAxis)
     }
     sizes = {name: size for name, size in every.items() if name not in conditional}
     exceptions = {name: item for name, item in resolved.exceptions.items() if item is not None}
@@ -1234,7 +1279,10 @@ def _choices(
                 choices = tuple(
                     _AxisChoice(
                         member.key,
-                        SweepInputCoordinate(member.key, member.label, carries=tuple(member.coordinates), axis_label=axis.label),
+                        SweepInputCoordinate(
+                            member.key, member.label, carries=tuple(member.coordinates), axis_label=axis.label,
+                            step=member.step,
+                        ),
                         member=member,
                     )
                     for member in members
@@ -1280,10 +1328,17 @@ def _choices(
 
 def axis_coordinates(
     coordinates: Mapping[str, SweepCoordinate], input_axes: Mapping[str, SweepCoordinate],
-    kept_axes: Sequence[str] = (),
+    kept_axes: Sequence[str] = (), own_values: Mapping[str, SweepCoordinate] = MappingProxyType({}),
 ) -> dict[str, SweepCoordinate]:
-    """Each axis a row is chosen by: its coordinates, and its input axes' members."""
-    return {**coordinates, **input_axes, **dict.fromkeys(kept_axes, _KEPT_VALUE)}
+    """Each axis a row is chosen by: its coordinates, its input axes' members, and the axes it has no value on, by
+    its own value of the field where it is known."""
+    return {**coordinates, **input_axes, **dict.fromkeys(kept_axes, _KEPT_VALUE), **own_values}
+
+
+def names_kept_run(axis: Axis) -> bool:
+    """Whether a run kept beside an optional axis is named by it: a copy of a run or a Set is; a run at its field's
+    own value is the run that existed before the sweep, and keeps its name."""
+    return isinstance(axis, NamedAxis | SetAxis)
 
 
 def numbered_run_name(number: int) -> str:
@@ -1372,8 +1427,13 @@ def sweep_row_name(values: Iterable[SweepCoordinate]) -> str | None:
 
 def _expanded(
     axes: Mapping[str, Axis], selection: Mapping[str, _AxisChoice], kept_axes: tuple[str, ...] = (),
+    untaken: frozenset[str] = frozenset(),
 ) -> ExpandedRow:
-    """The row of one value per axis in ``selection``; an axis it has no value on is absent from its ID and label."""
+    """The row of one value per axis in ``selection``; an axis it has no value on is absent from its ID and label.
+
+    A row with a value on an ``untaken`` axis is dropped by the base rule, so its patches may overlap: the step's own
+    axes were never written against an optional axis of its base it does not take."""
+    dropped = not untaken.isdisjoint(selection)
     axis_value_ids = {name: choice.key for name, choice in selection.items()}
     row_id = axis_values_id(axis_value_ids) if axis_value_ids else DEFAULT_SWEEP_ROW
     coordinates: dict[str, SweepCoordinate] = {}
@@ -1385,7 +1445,7 @@ def _expanded(
     selected_values = {}
     for number, (name, axis) in enumerate(axes.items(), 1):
         if (choice := selection.get(name)) is None:
-            if name in kept_axes:
+            if name in kept_axes and names_kept_run(axis):
                 selected_values[name] = _KEPT_VALUE
             continue
         coordinate = choice.coordinate
@@ -1418,7 +1478,7 @@ def _expanded(
         for path, patch in choice.patches.items():
             for prior_path, origin in origins.items():
                 prior_axis = origin[1]
-                if prior_axis != name and _paths_overlap(path, prior_path):
+                if prior_axis != name and not dropped and _paths_overlap(path, prior_path):
                     raise SweepExpansionError(
                         SweepExpansionCode.PATCH_CONFLICT,
                         f"sweep.axes.{name}",
@@ -1456,7 +1516,7 @@ def _select_exception_rows(
             exception.where,
             rows,
             key=lambda row: row.id,
-            coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes), producer="this step",
+            coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes, row.own_values), producer="this step",
         )
     except RuleRefusal as error:
         term = f".{error.path}" if error.path else ""
@@ -1485,7 +1545,7 @@ def _apply_base_rules(
         try:
             chosen = choose(
                 rule.rule, candidates, ranked=False, producer="this step",
-                coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes),
+                coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes, row.own_values),
             )
         except RuleRefusal as error:
             raise SweepExpansionError(
@@ -1498,12 +1558,20 @@ def _apply_base_rules(
 
 
 def _untaken(row: ExpandedRow, untaken: frozenset[str], axes: Mapping[str, Axis]) -> ExpandedRow:
-    """``row`` without mention of the ``untaken`` axes it was kept on, as if the step never had them."""
-    if untaken.isdisjoint(row.kept_axes):
+    """``row`` without mention of the ``untaken`` axes it was kept on or has its own value of, as if the step never
+    had them."""
+    if untaken.isdisjoint(row.kept_axes) and untaken.isdisjoint(row.own_values):
         return row
     kept_axes = tuple(name for name in row.kept_axes if name not in untaken)
-    values = axis_coordinates(row.coordinates, row.input_axes, kept_axes)
-    return replace(row, kept_axes=kept_axes, label=sweep_row_name(values[name] for name in axes if name in values))
+    own_values = {name: value for name, value in row.own_values.items() if name not in untaken}
+    values = axis_coordinates(row.coordinates, row.input_axes, kept_axes, own_values)
+    return replace(
+        row, kept_axes=kept_axes, own_values=own_values,
+        label=sweep_row_name(
+            values[name] for name, axis in axes.items() if name in values
+            and (name in row.axis_value_ids or name in kept_axes and names_kept_run(axis))
+        ),
+    )
 
 
 def _apply_exceptions(
@@ -1580,7 +1648,10 @@ def _planned_choices(
 ) -> dict[str, tuple[_AxisChoice, ...]]:
     for name, size in plan.sizes.items():
         _check_axis_budget(name, size, max_axis_values)
-    return {name: _choices(name, axis, inputs, integer_site, plan.sets) for name, axis in plan.axes.items()}
+    return {
+        name: _choices(name, axis, inputs, integer_site, plan.sets) for name, axis in plan.axes.items()
+        if not isinstance(axis, CheckpointRuleAxis)
+    }
 
 
 def _task_additions(value: AxisValue) -> TaskAdditions | None:
@@ -1607,7 +1678,7 @@ def _condition_picks(name: str, where: AxisCondition, rows: Sequence[ExpandedRow
         picked = {
             id(row) for row in select_sweep_exception_rows(
                 SweepExceptionTerms.model_validate(where.model_dump(exclude_none=True)), rows, key=lambda row: row.id,
-                coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes), producer="this step",
+                coordinates=lambda row: axis_coordinates(row.coordinates, row.input_axes, row.kept_axes, row.own_values), producer="this step",
             )
         }
     except RuleRefusal as error:
@@ -1618,35 +1689,103 @@ def _condition_picks(name: str, where: AxisCondition, rows: Sequence[ExpandedRow
     return tuple(id(row) in picked for row in rows)
 
 
+def _role_member(role: str, selection: Mapping[str, _AxisChoice], axes: Mapping[str, Axis], inputs: SweepInputs) -> SweepInputMember | None:
+    """The member of ``role`` a row reads: its input axis's value, or the role's one member."""
+    for name, choice in selection.items():
+        if isinstance(axis := axes[name], InputAxis) and axis.input == role:
+            return choice.member
+    members = inputs.get(role) or ()
+    return members[0] if len(members) == 1 else None
+
+
+def _update_choices(
+    name: str, axis: CheckpointRuleAxis, member: SweepInputMember | None, row: ExpandedRow, max_axis_values: int,
+) -> tuple[_AxisChoice, ...]:
+    """The update axis's values on ``row``: the updates its rule states of the run's own member."""
+    path = f"sweep.axes.{name}"
+    if member is None:
+        raise SweepExpansionError(
+            SweepExpansionCode.INPUT_CONFLICT, path, f"select one row of {axis.role!r} or bind its input axis",
+        )
+    if member.document:
+        raise SweepExpansionError(
+            SweepExpansionCode.INVALID_GENERATION, path, f"run {row.id!r} reads a document, which has no checkpoints",
+        )
+    try:
+        updates = series_updates(axis.checkpoint_rule, horizon=member.checkpoint_horizon)
+    except ValueError as error:
+        raise SweepExpansionError(SweepExpansionCode.INVALID_GENERATION, path, str(error)) from error
+    _check_axis_budget(name, len(updates), max_axis_values)
+    authors = {axis.path: axis._author} if axis._author is not None else {}
+    return tuple(
+        _AxisChoice(
+            str(update), SweepCoordinate(str(update), value=update, number=number),
+            {axis.path: SetValue(value=[{"at": update}])}, patch_authors=authors,
+        )
+        for number, update in enumerate(updates, 1)
+    )
+
+
+def _own_values(
+    plan: _SweepPlan, inputs: SweepInputs, selection: Mapping[str, _AxisChoice], row: ExpandedRow,
+) -> ExpandedRow:
+    """``row`` with its own value on each update axis that gives it none: its member's own checkpoint, which a rule
+    reads as it reads the axis's values."""
+    own = {}
+    for number, (name, axis) in enumerate(plan.axes.items(), 1):
+        if not isinstance(axis, CheckpointRuleAxis) or name in row.axis_value_ids:
+            continue
+        member = _role_member(axis.role, selection, plan.axes, inputs)
+        if member is not None and member.checkpoint is not None:
+            own[name] = SweepCoordinate(
+                KEPT_VALUE_ID, value=member.checkpoint, axis_label=authored_sweep_axis_name(axis, number),
+            )
+    return replace(row, own_values=own) if own else row
+
+
 def _conditioned(
-    plan: _SweepPlan, choices: Mapping[str, Sequence[_AxisChoice]], max_rows: int,
+    plan: _SweepPlan, choices: Mapping[str, Sequence[_AxisChoice]], max_rows: int, inputs: SweepInputs,
+    max_axis_values: int,
 ) -> list[tuple[dict[str, _AxisChoice], ExpandedRow]]:
     """The combination's rows, each row a conditional axis picks divided into one row per value of the axis.
 
-    A row an optional axis picks is kept, and one row per value of the axis is added after it.
+    A row an optional axis picks is kept, and one row per value of the axis is added after it; a value equal to the
+    row's own value of the field is that kept row.
     """
-    pairs = [(selection, _expanded(plan.axes, selection)) for selection in plan.selections(choices)]
+    pairs = [(selection, _expanded(plan.axes, selection, untaken=plan.untaken)) for selection in plan.selections(choices)]
     for name in plan.conditional:
         axis = plan.axes[name]
         where = _condition(axis)
         picks = (True,) * len(pairs) if where is None else _condition_picks(name, where, [row for _, row in pairs])
+        updates: dict[str, tuple[_AxisChoice, ...]] = {}
         divided = []
         for (selection, row), picked in zip(pairs, picks, strict=True):
             if not picked:
                 divided.append((selection, row))
                 continue
+            values = choices.get(name, ())
+            own = None
+            if isinstance(axis, CheckpointRuleAxis):
+                member = _role_member(axis.role, selection, plan.axes, inputs)
+                key = member.key if member is not None else ""
+                if key not in updates:
+                    updates[key] = _update_choices(name, axis, member, row, max_axis_values)
+                values = updates[key]
+                own = member.checkpoint if member is not None else None
             if _optional(axis):
-                divided.append((selection, _expanded(plan.axes, selection, (*row.kept_axes, name))))
-            for choice in choices[name]:
+                divided.append((selection, _expanded(plan.axes, selection, (*row.kept_axes, name), plan.untaken)))
+            for choice in values:
+                if _optional(axis) and own is not None and choice.coordinate.value == own:
+                    continue
                 chosen = selection | {name: choice}
-                divided.append((chosen, _expanded(plan.axes, chosen, row.kept_axes)))
+                divided.append((chosen, _expanded(plan.axes, chosen, row.kept_axes, plan.untaken)))
         if len(plan.rows) + len(divided) > max_rows:
             raise SweepExpansionError(
                 SweepExpansionCode.ROW_BUDGET, "sweep",
                 f"{len(plan.rows) + len(divided)} rows exceeds the limit of {max_rows}",
             )
         pairs = divided
-    return pairs
+    return [(selection, _own_values(plan, inputs, selection, row)) for selection, row in pairs]
 
 
 def _generated_rows(
@@ -1657,7 +1796,7 @@ def _generated_rows(
         return
     choices = _planned_choices(plan, inputs, max_axis_values, integer_site)
     ids = set(plan.rows)
-    for selection, row in _conditioned(plan, choices, max_rows):
+    for selection, row in _conditioned(plan, choices, max_rows, inputs, max_axis_values):
         if row.id in ids:
             raise SweepExpansionError(
                 SweepExpansionCode.DUPLICATE_ROW, "sweep", f"duplicate row id {row.id!r}"
@@ -1689,7 +1828,6 @@ def expand_sweep(
     max_rows: int = DEFAULT_SWEEP_LIMIT,
     max_axis_values: int = DEFAULT_SWEEP_LIMIT,
     integer_site: IntegerSite | None = None,
-    checkpoint_subject: bool = False,
     exception_matches: dict[str, tuple[str, ...]] | None = None,
     sets: SweepSets | None = None,
     unruled: list[ExpandedRow] | None = None,
@@ -1701,93 +1839,10 @@ def expand_sweep(
     base rule chooses among.
     """
     known_inputs = inputs or {}
-    if checkpoint_subject and sweep is not None:
-        resolved = _resolved_sweep(sweep)
-        checkpoints = [(name, axis) for name, axis in resolved.axes.items() if isinstance(axis, CheckpointRuleAxis)]
-        if checkpoints:
-            if len(checkpoints) != 1:
-                raise SweepExpansionError(
-                    SweepExpansionCode.INVALID_GENERATION, "sweep.axes", "an Evaluate step has one checkpoint rule",
-                )
-            (name, axis), = checkpoints
-            return _expand_checkpoint_axis(
-                resolved, name, axis, known_inputs, max_rows, max_axis_values, integer_site, exception_matches,
-                sets, unruled,
-            )
     return _expand_plan(
         _plan(sweep, known_inputs, sets), known_inputs, max_rows, max_axis_values, integer_site, exception_matches,
         unruled,
     )
-
-
-def _expand_checkpoint_axis(
-    sweep: Sweep, name: str, axis: CheckpointRuleAxis, inputs: SweepInputs,
-    max_rows: int, max_axis_values: int, integer_site: IntegerSite | None,
-    exception_matches: dict[str, tuple[str, ...]] | None, sets: SweepSets | None,
-    unruled: list[ExpandedRow] | None = None,
-) -> tuple[ExpandedRow, ...]:
-    path = f"sweep.axes.{name}"
-    if sweep.combination not in (None, "cross") or any(sweep.rows.values()):
-        raise SweepExpansionError(
-            SweepExpansionCode.INVALID_COMBINATION, path, "checkpoint rules cross generated rows",
-        )
-    base = sweep.model_copy(update={
-        "axes": {key: value for key, value in sweep.axes.items() if key != name}, "exceptions": {},
-    })
-    rows = _expand_plan(_plan(base, inputs, sets), inputs, max_rows, max_axis_values, integer_site, unruled=unruled)
-    subjects = {member.key: member for member in inputs.get("subject") or ()}
-    only_subject = next(iter(subjects.values())) if len(subjects) == 1 else None
-    choices = {}
-    rows_and_updates = []
-    count = 0
-    for row in rows:
-        subject = subjects.get(row.input_keys.get("subject")) if "subject" in row.input_keys else only_subject
-        if subject is None:
-            raise SweepExpansionError(
-                SweepExpansionCode.INPUT_CONFLICT, path, "select one Train row or bind the subject axis",
-            )
-        if subject.key not in choices:
-            rule = axis.checkpoint_rule
-            try:
-                updates = series_updates(rule, horizon=subject.checkpoint_horizon)
-            except ValueError as error:
-                raise SweepExpansionError(SweepExpansionCode.INVALID_GENERATION, path, str(error)) from error
-            _check_axis_budget(name, len(updates), max_axis_values)
-            choices[subject.key] = updates
-        updates = choices[subject.key]
-        if name in row.coordinates:
-            raise SweepExpansionError(
-                SweepExpansionCode.COORDINATE_CONFLICT, path, "the subject already carries this axis name",
-            )
-        if axis.path in row.patches:
-            raise SweepExpansionError(
-                SweepExpansionCode.PATCH_CONFLICT, path, "another axis writes the checkpoint rule",
-            )
-        count += len(updates)
-        rows_and_updates.append((row, updates))
-    if count > max_rows:
-        raise SweepExpansionError(
-            SweepExpansionCode.ROW_BUDGET, path, f"{count} rows exceeds the limit of {max_rows}",
-        )
-    result = []
-    for row, updates in rows_and_updates:
-        for update in updates:
-            key = str(update)
-            coordinate = SweepCoordinate(key, value=update, axis_label=authored_sweep_axis_name(axis, 1))
-            keys = {**row.axis_value_ids, name: key}
-            authors = dict(row.patch_authors)
-            if axis._author is not None:
-                authors[axis.path] = axis._author
-            result.append(replace(
-                row, id=axis_values_id(keys), axis_value_ids=keys,
-                label=" · ".join(part for part in (row.label, sweep_value_name(coordinate)) if part),
-                coordinates={**row.coordinates, name: coordinate},
-                patches={**row.patches, axis.path: SetValue(value=[{"at": update}])},
-                patch_origins={**row.patch_origins, axis.path: ("sweep_value", name, key)},
-                patch_authors=authors,
-            ))
-    return _apply_exceptions(tuple(result), {key: value for key, value in sweep.exceptions.items() if value is not None},
-                             exception_matches)
 
 
 def authored_row(sweep: Sweep | None, row_id: str) -> ExpandedRow | None:
@@ -1825,7 +1880,7 @@ def axis_to_list(
         )
         value._patch_authors = dict(choice.patch_authors)
         values[choice.key] = value
-    return NamedAxis(values=values, label=axis.label, where=axis.where)
+    return NamedAxis(values=values, label=axis.label, where=axis.where, optional=axis.optional)
 
 
 def sweep_to_rows(
