@@ -105,7 +105,7 @@ def export_loaded_model(
     attempt = next((item for item in attempts if item.job_id == body.job_id), None)
     if attempt is None:
         raise ProjectFolderNotFound("The selected attempt does not belong to this Train row.")
-    if attempt.successful_receipt is not None:
+    if attempt.read().successful_receipt is not None:
         store = ImmutableArtifactBlobProvider(view.settled.store_path)
         published = SuccessView(store).read_attempt(attempt.job_id)
         if (

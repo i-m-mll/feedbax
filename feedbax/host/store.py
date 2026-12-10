@@ -2231,15 +2231,15 @@ class Store:
         if terminal_train is not None:
             root, requests = terminal_train
             requested = frozenset(requests)
-            receipts = {}
+            subjects = {}
             for job in snapshot["jobs"]:
                 if (
                     job["request"] in requested and job["continues"] is None
                     and job["data"].get("manifest_root") == root
                     and (pin := self._terminal_train_for_anchor(job["id"])) is not None
                 ):
-                    receipts[job["id"]] = pin.receipt.model_dump(mode="json")
-            snapshot["terminal_train_receipts"] = receipts
+                    subjects[job["id"]] = pin.model_dump(mode="json")
+            snapshot["terminal_train_subjects"] = subjects
         if checkpoint_admission is not None:
             project = filters.get("project")
             if project is None:

@@ -292,7 +292,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     for key, item in zip((*keys, copy), together.items, strict=True):
         (attempt,) = joined.attempts_by_run[key]
         assert attempt.job_id == item.job_id and attempt.successful_receipt == outcomes[key].receipt
-        assert attempt.checkpoint_source.job_id == source.job_id
+        assert attempt.detail is not None and attempt.detail.read().checkpoint_source.job_id == source.job_id
         assert attempt.output_size_bytes == outcomes[key].size_bytes
     position = "/v1/model/state/plant/effector~1position"
     command_origin = ModelAddress.model_validate({
