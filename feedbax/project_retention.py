@@ -306,9 +306,10 @@ class ProjectObservations:
     def retirement_errors(self) -> tuple[str, ...]:
         return self.errors if self.host_error is None else (*self.errors, self.host_error)
 
-    def live_reads(self) -> dict[str, str]:
-        """The requests whose outputs a live job reads, each with the label (else the id) of one such job: by an edge
-        to a job of the request, or by the request's receipt pinned in its delivery's ``retained``."""
+    def live_reads(self) -> dict[str, tuple[str, str]]:
+        """The requests whose outputs a live job (queued, assigned, running or stopping) reads, each with the label
+        (else the id) and state of one such job: by an edge to a job of the request, or by the request's receipt pinned
+        in its delivery's ``retained``."""
         if self.snapshot is None:
             return {}
         jobs: dict[str, dict[str, Any]] = {job["id"]: job for job in cast(list[dict[str, Any]], self.snapshot["jobs"])}
@@ -321,7 +322,7 @@ class ProjectObservations:
             }
             requests.update(job.get("launch", {}).get("payload", {}).get("retained", {}))
             for request in requests:
-                found.setdefault(request, job["data"].get("label") or job["id"])
+                found.setdefault(request, (job["data"].get("label") or job["id"], job["state"]))
         return found
 
 

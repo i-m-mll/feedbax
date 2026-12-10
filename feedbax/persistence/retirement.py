@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from stat import S_ISDIR
 from typing import Literal
 
 from pydantic import AwareDatetime, Field, JsonValue, ValidationError, model_validator
@@ -287,15 +288,9 @@ class _Roots:
         """Bring the summaries of the Store's job, checkpoint and execution refs up to date, reading only refs whose
         file is new or replaced; the key the summaries keep them under."""
         key = str(self.store.root)
-        root = self.store.root / "refs"
         on_disk: dict[str, str] = {}
         for family in _ATTEMPT_FAMILIES:
-            for path in _files(root / family):
-                try:
-                    stat = path.lstat()
-                except FileNotFoundError:
-                    continue
-                on_disk[path.relative_to(root).as_posix()] = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+            _ref_identities(self.store.root / "refs" / family, family, on_disk)
         known = self.summaries.ref_signatures(key)
         made = []
         for name in sorted(name for name, signature in on_disk.items() if known.get(name) != signature):
@@ -387,6 +382,27 @@ class _Holds:
         if (current := self.roots.index.authored.get(request)) is not None:
             held |= self.receipt(current)
         return frozenset(held)
+
+
+def _ref_identities(directory: Path, prefix: str, found: dict[str, str]) -> None:
+    """Add each ref file under ``directory`` to ``found``, by name, with its identity on disk (inode, size and
+    modification time): one stat of each entry."""
+    try:
+        entries = list(os.scandir(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for entry in entries:
+        if entry.name.startswith("."):
+            continue
+        try:
+            stat = entry.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        name = f"{prefix}/{entry.name}"
+        if S_ISDIR(stat.st_mode):
+            _ref_identities(Path(entry.path), name, found)
+        else:
+            found[name] = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
 
 
 def _ref_parts(roots: _Roots, name: str, value: dict) -> tuple[frozenset[str], tuple[ContentObjectRef, ...]]:
@@ -1098,7 +1114,7 @@ def plan_release(
     *,
     observations: tuple[RootObservation, ...] = (),
     observation_errors: tuple[str, ...] = (),
-    live_reads: Mapping[str, str] | None = None,
+    live_reads: Mapping[str, tuple[str, str]] | None = None,
     summaries: ReceiptSummaries | None = None,
 ) -> Planned:
     """Plan the release of the kept output of ``selection.releases``, without the Store lock.
@@ -1106,7 +1122,7 @@ def plan_release(
     A release covers each committed attempt of a selected request whose newest receipt keeps its output, found by
     following ``supersedes`` from the request's current result: each such receipt is superseded by the same result
     not kept. The plan removes the output's objects that no root holds once they are. ``live_reads`` names, by
-    request, a live job that reads that request's output from the Store; its release is refused. ``summaries`` keeps
+    request, a live job that reads that request's output from the Store, with its state; its release is refused. ``summaries`` keeps
     receipt summaries for later plans."""
     summaries = summaries if summaries is not None else ReceiptSummaries(None)
 
@@ -1121,7 +1137,7 @@ def plan_release(
 
 def _plan_release(
     roots: _Roots, selection: Selection, observations: tuple[RootObservation, ...],
-    observation_errors: tuple[str, ...], live_reads: Mapping[str, str], again: Callable[[], Planned],
+    observation_errors: tuple[str, ...], live_reads: Mapping[str, tuple[str, str]], again: Callable[[], Planned],
 ) -> Planned:
     store = roots.store
     refusals = [Refusal("project", error) for error in observation_errors]
@@ -1134,7 +1150,8 @@ def _plan_release(
     releases: list[Release] = []
     for request, label in (selection.releases or {}).items():
         if (reader := live_reads.get(request)) is not None:
-            refusals.append(Refusal(request, f"{reader} is running and reads this output from the Store"))
+            job, state = reader
+            refusals.append(Refusal(request, f"{job} is {state} and reads this output from the Store"))
             continue
         try:
             releases.extend(_releases(roots, request, label))
@@ -1148,8 +1165,9 @@ def _plan_release(
     held = _held(
         roots, set(outputs), retired=frozenset(), retired_receipts={}, labels={}, remaining=remaining,
         owned_refs={entry.name for release in releases for entry in release.refs}, named_refs=(),
-        skipped_retention=set(), owned_manifest_rows=set(), observations=observations,
-        after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
+        skipped_retention=set(),
+        owned_manifest_rows={row for release in releases for row in _manifest_ids(release.attempt)},
+        observations=observations, after={release.attempt: frozenset(ref.sha256 for ref in release.descriptors) for release in releases},
     )
     refusals.extend(held.refusals)
     objects, shared = [], []

@@ -360,7 +360,10 @@ def test_a_release_on_a_store_that_imported_a_kept_result_advances_its_entry(tmp
     assert check_store(destination).findings == ()
 
 
-def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path):
+@pytest.mark.parametrize("state", ("queued", "assigned", "running", "stopping"))
+def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path, state):
+    """Caught: a reader that has not started yet, or is ending, not counted as live, so that the release removes the
+    output it will read."""
     from feedbax.persistence.reachability import Size
     from feedbax.project_retention import ProjectObservations
 
@@ -378,7 +381,7 @@ def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path):
 
     snapshot = {"jobs": [
         job("producer-01", requests[0], "succeeded"), job("idle-01", requests[2], "succeeded"),
-        job("reading", "analyze:gain", "running", edges=("producer-01",)),
+        job("reading", "analyze:gain", state, edges=("producer-01",)),
         job("pinning", "analyze:pinned-gain", "queued", retained={requests[1]: {}}),
         job("done", "analyze:old-gain", "succeeded", edges=("idle-01",)),
     ]}
@@ -387,8 +390,8 @@ def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path):
         store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests)), live_reads=observed.live_reads(),
     )
     assert {refusal.subject: refusal.detail for refusal in planned.refusals} == {
-        requests[0]: "Gain · reading is running and reads this output from the Store",
-        requests[1]: "Gain · pinning is running and reads this output from the Store",
+        requests[0]: f"Gain · reading is {state} and reads this output from the Store",
+        requests[1]: "Gain · pinning is queued and reads this output from the Store",
     }
     assert [release.request for release in planned.plan.releases] == [requests[2]]
 
@@ -413,14 +416,20 @@ def _counted_store(tmp_path, *, selected: int, rest: int, history: int):
 
 
 def _counted(monkeypatch, store: ImmutableArtifactBlobProvider, plan) -> tuple[Counter[str], Counter[str]]:
-    """What ``plan()``, then applying the plan it returns, read: Store objects by kind (receipt, other) and ref
-    files."""
+    """What ``plan()``, then applying the plan it returns, read: Store objects by kind (receipt, other) and ref files
+    opened. Each also stats every entry under the job, checkpoint and execution refs once: asserted here, and left out
+    of the counts, since that floor grows by one per ref by design."""
+    import os
+    from pathlib import Path
+
     from feedbax.persistence import retirement
 
     receipts = {ref.sha256 for ref in decode_success_index(store.read_ref(INDEX_REF)).attempts.values()}
+    families = [store.root / "refs" / family for family in ("jobs", "checkpoints", "execution")]
     reads: Counter[str] = Counter()
     original_object = ImmutableArtifactBlobProvider.get_object
     original_ref = retirement.read_ref_file
+    original_scandir = os.scandir
 
     def get_object(self, ref):
         reads["receipt" if ref.sha256 in receipts else "object"] += 1
@@ -430,15 +439,48 @@ def _counted(monkeypatch, store: ImmutableArtifactBlobProvider, plan) -> tuple[C
         reads["ref"] += 1
         return original_ref(*args, **kwargs)
 
+    class Entry:
+        def __init__(self, entry):
+            self._entry, self.name, self.path = entry, entry.name, entry.path
+
+        def stat(self, **kwargs):
+            reads["attempt ref stat"] += 1
+            return self._entry.stat(**kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._entry, name)
+
+    class Entries(list):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    def scandir(path):
+        if any(Path(path).is_relative_to(family) for family in families):
+            with original_scandir(path) as found:
+                return Entries(Entry(entry) for entry in found)
+        return original_scandir(path)
+
+    def floor(counted: Counter[str]) -> Counter[str]:
+        entries = sum(1 for family in families if family.exists() for _ in family.rglob("*"))
+        assert counted.pop("attempt ref stat", 0) == entries, (counted, entries)
+        return counted
+
     monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
     monkeypatch.setattr(retirement, "read_ref_file", read_ref_file)
+    monkeypatch.setattr(retirement.os, "scandir", scandir)
     try:
         planned = plan()
         assert planned.refusals == (), planned.refusals
-        counted = Counter(reads)
+        counted = floor(Counter(reads))
         reads.clear()
+        entries = sum(1 for family in families if family.exists() for _ in family.rglob("*"))
         apply_retirement(planned, planned.plan.id, reason="counted", source="test")
-        return counted, Counter(reads)
+        applied = Counter(reads)
+        assert applied.pop("attempt ref stat", 0) == entries, (applied, entries)
+        return counted, applied
     finally:
         monkeypatch.undo()
 
@@ -468,8 +510,9 @@ def _plan_reads(tmp_path, monkeypatch, kind: str, **sizes: int) -> tuple[Counter
 @pytest.mark.parametrize("varied", ("rest", "history"))
 def test_a_plan_and_its_apply_read_only_what_the_selected_results_need(tmp_path, monkeypatch, kind, varied):
     """Caught: planning or applying the release or retirement of results reading, for each other result, ref or
-    earlier attempt or retirement of the Store, its receipt or its objects. Its reads may grow with the number of
-    selected results only."""
+    earlier attempt or retirement of the Store, its receipt, its objects or its ref file. Its reads may grow with the
+    number of selected results only. The floor that grows with the rest: one check of each job, checkpoint and
+    execution ref's identity on disk, which `_counted` asserts."""
     small = dict(selected=1, rest=1, history=1)
     one = _plan_reads(tmp_path, monkeypatch, kind, **small)
     larger = _plan_reads(tmp_path, monkeypatch, kind, **(small | {varied: 6}))
@@ -533,9 +576,6 @@ def test_the_summary_lookup_keeps_exactly_what_a_forward_walk_reaches(tmp_path, 
     read the rerun and the twin, a packet imported into the Store holds the first reader, and the first reader's job
     ref names the unique result's request. A copy of the Store applies each plan; a forward walk of the copy's roots
     must reach every object the plan kept and none it removed."""
-    import shutil
-
-    from feedbax.persistence.receipt_summaries import ReceiptSummaries
     from feedbax.persistence.store_sync import import_packet, sync_store
 
     kind, names = chosen
@@ -554,22 +594,109 @@ def test_the_summary_lookup_keeps_exactly_what_a_forward_walk_reaches(tmp_path, 
     job = StoreClosureRef(roots=(unique.receipt.request.object,)).model_dump(mode="json")
     assert store.compare_and_swap_ref("jobs/reader-01", expected=None, replacement=job)
     titles = {"linearisation": rerun, "twin": twin, "unique": unique}
-    summaries = ReceiptSummaries(tmp_path / "cache")
     if kind == "release":
-        selection = Selection(selectors=("test",), attempts=(), releases={titles[name].receipt.request.id: None for name in names})
-        planned = plan_release(store, selection, summaries=summaries)
+        _matches_walk(tmp_path, store, releases=[titles[name].receipt.request.id for name in names])
     else:
-        planned = plan_retirement(store, select_attempts(store, attempts=list(names), selectors=("test",)), summaries=summaries)
+        _matches_walk(tmp_path, store, attempts=list(names))
+
+
+def _matches_walk(
+    tmp_path, store: ImmutableArtifactBlobProvider, *, releases: list[str] = (), attempts: list[str] = (),
+) -> tuple[set[str], set[str]]:
+    """Plan the release of ``releases`` or the retirement of ``attempts`` and apply it to a copy of the Store; assert
+    that a forward walk of the copy's roots reaches every object the plan kept and none it removed. The objects
+    removed and kept."""
+    import shutil
+
+    from feedbax.persistence.receipt_summaries import ReceiptSummaries
+
+    summaries = ReceiptSummaries(tmp_path / "cache")
+
+    def plan(at: ImmutableArtifactBlobProvider):
+        if releases:
+            selection = Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(releases))
+            return plan_release(at, selection, summaries=summaries)
+        return plan_retirement(at, select_attempts(at, attempts=list(attempts), selectors=("test",)), summaries=summaries)
+
+    planned = plan(store)
     assert planned.refusals == (), planned.refusals
     copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
-    record = apply_retirement(
-        plan_release(copy, selection, summaries=summaries) if kind == "release"
-        else plan_retirement(copy, select_attempts(copy, attempts=list(names), selectors=("test",)), summaries=summaries),
-        planned.plan.id, reason="test", source="test",
-    )
+    record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test")
     reached = _walked(copy)
     removed = {ref.sha256 for ref in record.plan.objects}
     kept = {ref.sha256 for ref in record.shared}
     assert removed | kept and not removed & reached, removed & reached
     assert kept == (removed | kept) & reached, kept ^ ((removed | kept) & reached)
     assert check_store(copy).findings == ()
+    return removed, kept
+
+
+def test_a_retired_result_leaves_the_content_input_and_evidence_another_result_shares(tmp_path):
+    """Caught: a summary that indexes a receipt's products but not what it holds itself (a content input that no
+    producer holds, or execution evidence such as its source list), so that retiring one of two results that share
+    them removes them from under the other."""
+    from datetime import timedelta
+
+    from feedbax.contracts.code_validity import AttemptProvenance, CodeTrace, ReceiptEvidence, SourcePath, SourceSnapshot
+    from feedbax.persistence.evidence import stage_evidence
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    source = store.store_object(b"def used(): return 1\n")
+    trace = CodeTrace(
+        sources=(SourceSnapshot(path=SourcePath(scope="project", path="used.py"), content=source, entered=("used",)),),
+        registry=(), files=(), environment={}, indeterminate=(),
+    )
+    shared = store.store_object(b"a content input both results read")
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def publish(title: str, attempt: str) -> PublishedSuccess:
+        reference = ContentRef(sha256=shared.sha256, size=shared.size_bytes)
+        request = store_request(store, encode_request(
+            report_request(title), {"data": (InputMember(key="data", reference=reference),)},
+        ))
+        _, bindings = SuccessView(store).bind(request)
+        staged = stage_evidence(store, ReceiptEvidence(attempt=attempt, trace=trace, provenance=AttemptProvenance(
+            feedbax_commit="witness", feedbax_dirty=False, lock_sha256=None, platform="cpu",
+            started_at=started, ended_at=started + timedelta(hours=1),
+        )))
+        summary = document_product(store, "summary", json.dumps({"kind": title}).encode())
+        return SuccessView(store).publish_bound(
+            request, attempt=attempt, bindings=bindings, execution_evidence=staged, products={"report": (summary,)},
+        )
+
+    first, second = publish("first", "first-01"), publish("second", "second-01")
+    both = {ref.sha256 for ref in ReceiptClosure(store).parts(first.ref).own} & {
+        ref.sha256 for ref in ReceiptClosure(store).parts(second.ref).own
+    }
+    assert {shared.sha256, source.sha256} <= both
+    removed, kept = _matches_walk(tmp_path, store, attempts=["first-01"])
+    assert {shared.sha256, source.sha256} <= kept and first.ref.sha256 in removed
+
+
+@pytest.mark.parametrize("manifest", ("own", "other"))
+def test_a_release_drops_an_output_its_own_manifest_row_names_and_keeps_one_another_row_names(tmp_path, manifest):
+    """Caught: the released result's own manifest row counted as a holder, so that no release of a result with one
+    drops anything; or another manifest's row not counted, so that a release drops what it names."""
+    import sqlite3
+    from contextlib import closing
+
+    from feedbax.contracts.manifest import training_run_manifest_id
+    from feedbax.persistence.manifest_index import connect_index
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    database = store.root / "index" / "feedbax.sqlite"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    connect_index(database).close()
+    row = training_run_manifest_id("producer-01" if manifest == "own" else "other-01")
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO artifacts VALUES (?, 'output', 'output', NULL, ?, 'application/octet-stream', ?, 'local', NULL)",
+            (row, output.content.sha256, output.content.size),
+        )
+
+    planned, record = _release(store, producer.receipt.request.id)
+
+    assert (_object(output) in record.plan.objects) is (manifest == "own")
+    assert (_object(output) in record.shared) is (manifest == "other")

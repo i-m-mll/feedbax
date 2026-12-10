@@ -159,9 +159,10 @@ def _success_roots(
         except (ValueError, OSError) as error:
             gaps.append(f"success {ref.sha256}: {error}")
 
-    predecessors: set[tuple[str, bool]] = set()
-    """Each superseded receipt, with whether its successor is of its own attempt: a receipt has at most one successor
-    of its own attempt (the next custody receipt) and one of another (a rerun of its request)."""
+    superseded: set[tuple[str, bool]] = set()
+    """Each superseded receipt, with the relation of the receipt that supersedes it. ``supersedes`` holds two
+    relations: a later custody receipt of the same attempt (True), and a later result of the same request from another
+    attempt (False). A receipt may be superseded once in each; twice in one is an error."""
     for ref, successor in receipts.values():
         previous = successor.supersedes
         when = index.supersession_times.get(ref.sha256)
@@ -173,10 +174,13 @@ def _success_roots(
             predecessor = receipt_at(previous)
             if predecessor.request.id != successor.request.id or previous == ref:
                 raise ContentRetentionError("supersession differs from the authored request")
-            succession = previous.sha256, predecessor.attempt == successor.attempt
-            if succession in predecessors:
-                raise ContentRetentionError("predecessor has more than one successor")
-            predecessors.add(succession)
+            custody = predecessor.attempt == successor.attempt
+            if (previous.sha256, custody) in superseded:
+                raise ContentRetentionError(
+                    "two later custody receipts of its attempt supersede one receipt" if custody
+                    else "two later results of its request from other attempts supersede one receipt"
+                )
+            superseded.add((previous.sha256, custody))
             if when is None and not include_history:
                 gaps.append(
                     f"success {successor.attempt}: authoritative supersession time unavailable"
