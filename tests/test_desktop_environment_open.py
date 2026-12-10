@@ -126,7 +126,7 @@ def test_the_native_open_uses_one_origin_per_environment_without_opening_a_refus
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_control", represented)
     monkeypatch.setattr(backends, "call_ticket", respond)
-    supervisor = Backends(paths, release, lambda _: None)
+    supervisor = Backends(paths, release)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects")
     endpoint = Endpoint.create(32111)
@@ -207,7 +207,7 @@ def test_a_ticket_waits_for_a_starting_backend_until_it_exits_and_then_names_its
     monkeypatch.setattr(backends, "require_matching_host", lambda host: None)
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_ticket", calling)
-    supervisor = Backends(paths, release, lambda _: None)
+    supervisor = Backends(paths, release)
     outcome = []
 
     def ticket():
@@ -276,7 +276,7 @@ def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_p
     monkeypatch.setattr(backends, "require_matching_host", check_host)
     monkeypatch.setattr(backends, "BackendProcess", Process)
     monkeypatch.setattr(backends, "call_ticket", respond)
-    supervisor = Backends(paths, release, lambda _: None)
+    supervisor = Backends(paths, release)
     app = FastAPI()
     app.state.project_folders = ProjectFolderService(tmp_path / "projects")
     transport = DesktopTransport(app, Endpoint.create(32111))

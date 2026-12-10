@@ -9,10 +9,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from functools import wraps
+import gc
 import io
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -41,7 +43,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.compile_counts import Derivation, Target, counting
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
-from feedbax.project_folder import ProjectFolder
+from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.checked_runs import whole_train_runs
@@ -676,6 +678,21 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     assert dict(counts["compose_step"].inputs) == {"alone": 1}
 
 
+def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_revisions_are_saved(tmp_path):
+    """Caught: each session held the one before it, so every session a backend made stayed alive."""
+    from feedbax.planner.compile_session import CompileSession
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    edited = branching()
+    for number in range(3 * _SAVED_PLAN_CACHE_SIZE):
+        edited.steps["alone"].label = f"Alone {number}"
+        _write_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+    gc.collect()
+    assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
+
+
 def test_moving_a_group_composes_no_step(tmp_path):
     """Caught: renaming or moving a group composes again every step beneath it, though no derivation reads a group."""
     from tests.support.compile_projects import branching
@@ -1093,6 +1110,244 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
     for name in expected["window_map"]:
         assert merged["window_map"][name] == expected["window_map"][name], name
     assert merged == expected and runs["host_answered"] == whole["host_answered"]
+
+
+def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monkeypatch):
+    """Caught: while each check is superseded before it ends, as when Host events start them faster than one ends, no
+    step's status is ever kept or sent."""
+    from threading import Event
+
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from feedbax.web.services import project_plan
+    from tests.support.host import wait_until
+
+    with _studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(_URL).json()["project_id"]
+        whole_train_runs(client, project, revision)
+        gates: list[Event] = []
+        read = project_plan.read_settled_project_plan
+
+        def held(*args, **kwargs):
+            gate = Event()
+            gates.append(gate)
+            assert gate.wait(HANG_SECONDS)
+            return read(*args, **kwargs)
+
+        monkeypatch.setattr(project_plan, "read_settled_project_plan", held)
+        checked = Event()
+        try:
+            with client.app.state.project_folders.step_events.subscribed([project], checked.set) as events:
+                started = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+                first = started["started_check"]
+                steps = {(step["variant"], step["step_id"]) for step in started["pending"]}
+                client.get(f"{_URL}/train-runs", params={"revision": revision})
+                wait_until(lambda: gates)
+                gates[0].set()
+                sent: set[tuple[str, str]] = set()
+                while sent != steps:
+                    assert checked.wait(HANG_SECONDS)
+                    checked.clear()
+                    sent |= {
+                        (event.step.variant, event.step.step_id) for event in events()
+                        if isinstance(event, StudioPlanStepChecked) and event.check == first
+                    }
+                reply = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+        finally:
+            for gate in gates:
+                gate.set()
+    assert steps
+    assert {check["check"] for check in reply["step_checks"]} == {first}
+
+
+def _rechecked(
+    root: Path, steps: int, step: str, monkeypatch, *, calls: tuple[tuple[int, bool], ...], edits: int = 0,
+) -> tuple[set[tuple[str, str]], int, set[str], tuple[int, ...], object]:
+    """What the event stream's calls of `recheck` for a run of `step` do, each a Host cursor and whether readers are
+    checked too, after `edits` saved edits each shown: the steps they check, the Store objects they open, the
+    revisions they read, the check number after each call, and the plan."""
+    from threading import Event
+
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from feedbax.web.services import project_plan
+    from tests.support.checked_runs import requested_train_runs
+    from tests.support.host import wait_until
+
+    with _studio(root, steps) as (client, store, revision):
+        project = client.get(_URL).json()["project_id"]
+        service = client.app.state.project_plan
+        requested_train_runs(client, project, revision)
+        for edit in range(edits):
+            edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": step},
+                                              "patches": [{"op": "replace", "path": "/label", "value": f"Edit {edit}"}]})
+            assert edited.status_code == 200, edited.text
+            revision = edited.json()["revision"]
+            requested_train_runs(client, project, revision)
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        request = next(run.request_id for run in settled.plan.runs if run.key.step == step)
+        sessions = [kept for kept in service._structures.values() if kept.check is not None]
+        wait_until(lambda: not any(kept.check.draining for kept in sessions))
+        (kept,) = (kept for kept in sessions if kept.settled.revision == revision)
+        read = project_plan.read_settled_project_plan
+        revisions: set[str] = set()
+
+        def recorded(settled, *args, **kwargs):
+            revisions.add(settled.revision)
+            return read(settled, *args, **kwargs)
+
+        monkeypatch.setattr(project_plan, "read_settled_project_plan", recorded)
+        arrived = Event()
+        with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
+            with _opened(store, monkeypatch) as opened:
+                numbers = []
+                for cursor, readers in calls:
+                    service.recheck(project, {request: cursor}, readers=readers)
+                    numbers.append(kept.check.number)
+                wait_until(lambda: not any(kept.check.draining for kept in sessions))
+            checked = {
+                (event.step.variant, event.step.step_id) for event in events()
+                if isinstance(event, StudioPlanStepChecked) and event.check in numbers
+            }
+    return checked, sum(opened.values()), revisions, tuple(numbers), settled.plan
+
+
+def test_a_runs_report_checks_again_only_the_step_that_holds_it_whatever_the_project(tmp_path, monkeypatch):
+    """Caught: a running job's progress or phase checks again steps that do not hold its request, opens results that
+    grow with the project, or is checked again once for each connection that saw it."""
+    once = ((7, False), (7, False))
+    small = _rechecked(tmp_path / "small", SMALL, "train-0", monkeypatch, calls=once)
+    large = _rechecked(tmp_path / "large", LARGE, "train-0", monkeypatch, calls=once)
+    assert small[0] == large[0] == {("default", "train-0")}
+    assert small[1] == large[1]
+    assert small[3][0] == small[3][1] and large[3][0] == large[3][1]
+
+
+def test_a_runs_report_reads_only_the_shown_revision_whatever_the_edits_before_it(tmp_path, monkeypatch):
+    """Caught: a running job's report checks again every revision of the project ever shown since the backend
+    started, so its cost grows with each saved edit."""
+    checked, _, revisions, _, _ = _rechecked(tmp_path, SMALL, "train-0", monkeypatch, calls=((7, False),), edits=2)
+    assert checked == {("default", "train-0")} and len(revisions) == 1
+
+
+def test_a_publication_checks_again_the_step_that_holds_it_and_the_steps_that_read_it(tmp_path, monkeypatch):
+    """Caught: a checkpoint's publication leaves a step that reads the Train, directly or through another step, with
+    the status it had before the checkpoint, or checks steps that do not read it; or, handed in after a later
+    report of the same run, is passed over."""
+    for calls in (((8, True),), ((9, False), (8, True))):
+        checked, _, _, _, plan = _rechecked(tmp_path / str(len(calls)), LARGE, "evaluate-0", monkeypatch, calls=calls)
+        assert checked == {at for at in plan.steps if ("default", "evaluate-0") in plan.closure(at)}
+        assert ("default", "report-0") in checked and len(checked) < len(plan.steps)
+
+
+@pytest.mark.parametrize("reports", [1, 16])
+def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_than_it_reads(
+    tmp_path, monkeypatch, reports,
+):
+    """Caught: while a running job reports faster than a whole check reads, as on a project whose whole check is
+    slower than a Train's report interval, some step's status is never sent or automatic runs are never admitted,
+    until the job stops reporting."""
+    from itertools import count
+
+    from feedbax.contracts.jobs import StudioPlanStepChecked
+    from feedbax.web.services import project_plan
+    from tests.support.host import wait_until
+
+    limit = 64
+    """The reads after which the job stops reporting if the whole check has not ended."""
+    with _studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(_URL).json()["project_id"]
+        service = client.app.state.project_plan
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+        request = next(run.request_id for run in settled.plan.runs if run.key.step == "train-0")
+        whole_train_runs(client, project, revision)
+        cursors = count(1)
+        sent: list[tuple[int, tuple[str, str]]] = []
+        admitted: list[int] = []
+        reads: list[bool] = []
+        """For each read, whether reports arrived during it."""
+        read = project_plan.read_settled_project_plan
+
+        with client.app.state.project_folders.step_events.subscribed([project]) as events:
+
+            def reported(*args, **kwargs):
+                sent.extend(
+                    (event.check, (event.step.variant, event.step.step_id)) for event in events()
+                    if isinstance(event, StudioPlanStepChecked)
+                )
+                ended = admitted and {at for _, at in sent} == set(settled.plan.steps)
+                reads.append(not ended and len(reads) < limit)
+                if reads[-1]:
+                    for _ in range(reports):
+                        service.recheck(project, {request: next(cursors)}, readers=False)
+                return read(*args, **kwargs)
+
+            monkeypatch.setattr(project_plan, "read_settled_project_plan", reported)
+            monkeypatch.setattr(service.jobs, "admit_automatic", lambda *args: admitted.append(len(reads)))
+            reply = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+            wait_until(lambda: reads and not reads[-1] and not service._shown[project].check.draining)
+    assert all(reads[:-1]) and len(reads) <= limit
+    assert {at for check, at in sent if check >= reply["started_check"]} == set(settled.plan.steps)
+    assert len(admitted) == 1
+
+
+@contextmanager
+def _python_calls() -> Iterator[list[int]]:
+    """Count the Python function calls every thread makes while the block runs, in the yielded list's one item."""
+    monitoring = sys.monitoring
+    tool = next(identifier for identifier in range(6) if monitoring.get_tool(identifier) is None)
+    calls = [0]
+
+    def started(code, offset):
+        calls[0] += 1
+
+    monitoring.use_tool_id(tool, __name__)
+    try:
+        monitoring.register_callback(tool, monitoring.events.PY_START, started)
+        monitoring.set_events(tool, monitoring.events.PY_START)
+        yield calls
+    finally:
+        monitoring.set_events(tool, 0)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+
+
+def _whole_check_calls(root: Path, steps: int, width: int) -> int:
+    """The Python calls of one whole check of the swept project of ``steps`` steps of ``width`` runs, compiled."""
+    from threading import Event
+
+    from tests.support.environment_project import write_project
+    from tests.support.populated_project import swept_project
+
+    write_project(root / NAME, swept_project(steps, width))
+    with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+        opened = client.get(_URL).json()
+        project, revision = opened["project_id"], opened["revision"]
+        folders = client.app.state.project_folders
+        folders.read_plan(project, revision=revision)
+        checked = Event()
+        with folders.step_events.subscribed([project], checked.set) as events, _python_calls() as calls:
+            reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+            assert reply.status_code == 200, reply.text
+            pending = {(step["variant"], step["step_id"]) for step in reply.json()["pending"]}
+            assert len(pending) == steps
+            while pending:
+                assert checked.wait(HANG_SECONDS)
+                checked.clear()
+                pending -= {
+                    (event.step.variant, event.step.step_id) for event in events()
+                    if event.__class__.__name__ == "StudioPlanStepChecked"
+                }
+    return calls[0]
+
+
+def test_a_whole_checks_calls_grow_with_its_rows_whether_steps_or_runs_per_step_grow(tmp_path, monkeypatch):
+    """Caught: a whole check rebuilds a plan-wide value for each row (rows squared), or walks the whole plan for each
+    step (steps times rows)."""
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    steps, width = 10, 3
+    base = _whole_check_calls(tmp_path / "base", steps, width)
+    more_steps = _whole_check_calls(tmp_path / "steps", 2 * steps, width)
+    wider = _whole_check_calls(tmp_path / "wider", steps, 2 * width)
+    assert more_steps < 2 * base and wider < 2 * base, (base, more_steps, wider)
 
 
 def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(tmp_path, monkeypatch):

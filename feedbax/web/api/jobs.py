@@ -75,7 +75,7 @@ from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.web.api.projects import ProjectRevisionWatch, _project_response
 from feedbax.web.services.job_activity import FollowerStopped, JobActivity
 from feedbax.web.services.plan_step_events import PlanStepEvent
-from feedbax.web.services.project_plan import ResultNotKept, admit_run_selection, saved_step_guards
+from feedbax.web.services.project_plan import ProjectPlanService, ResultNotKept, admit_run_selection, saved_step_guards
 from feedbax.web.services.remote_runs import ProjectRemoteRuns
 from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
 from feedbax.web.services.side_runs import SideRunRefused, SideRuns
@@ -94,9 +94,29 @@ router = APIRouter(prefix="/api", tags=["jobs"])
 _FOLDER_OBSERVATION_INTERVAL = 0.5
 _JOB_RETRY_INTERVAL = 0.5
 _PLAN_JOB_EVENTS = frozenset({
-    "activity", "queued", "assigned", "accepted", "phase", "progress", "publication",
-    "stopping", "blocked", "terminal", "reused",
+    "activity", "queued", "assigned", "accepted", "stopping", "blocked", "terminal", "reused",
 })
+"""The job events after which a project's whole plan is checked again."""
+_RUN_JOB_EVENTS = frozenset({"phase", "progress"})
+"""The job events after which the steps that hold their request are checked again."""
+_READ_JOB_EVENTS = frozenset({"publication"})
+"""The job events after which the steps that hold their request, and the steps that read those, are checked again."""
+
+
+class _Rechecks:
+    """The requests a page of job events changed, by project, and whether their readers are checked too."""
+
+    def __init__(self) -> None:
+        self.runs: dict[tuple[str, bool], dict[str, int | None]] = {}
+
+    def add(self, project: str, request: str, kind: str, cursor: int | None) -> None:
+        if kind in _RUN_JOB_EVENTS or kind in _READ_JOB_EVENTS:
+            changed = self.runs.setdefault((project, kind in _READ_JOB_EVENTS), {})
+            changed[request] = cursor if cursor is None else max(changed.get(request) or 0, cursor)
+
+    def run(self, plans: ProjectPlanService) -> None:
+        for (project, readers), requests in self.runs.items():
+            plans.recheck(project, requests, readers=readers)
 
 
 def _jobs(request: Request) -> JobService:
@@ -836,7 +856,10 @@ async def job_events(
                 await asyncio.sleep(_JOB_RETRY_INTERVAL)
                 continue
             except FollowerStopped:
-                return
+                if not folders:
+                    return
+                await asyncio.sleep(_JOB_RETRY_INTERVAL)
+                continue
             wait = 5 if remote is None else 0.75
             if boundary is None:
                 boundary = head
@@ -845,13 +868,17 @@ async def job_events(
                 yield f"event: reset\ndata: {reset.model_dump_json()}\n\n"
                 return
             changed_plans: set[str] = set()
+            rechecks = _Rechecks()
             for event in page.events:
                 if not replayed and event.cursor > boundary:
                     replayed = True
                     yield _watermark_event("replay_complete", boundary)
                 yield f"id: {event.cursor}\ndata: {event.model_dump_json()}\n\n"
-                if replayed and event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
-                    changed_plans.add(event.project_id)
+                if replayed and event.project_id in folders:
+                    if event.kind in _PLAN_JOB_EVENTS:
+                        changed_plans.add(event.project_id)
+                    else:
+                        rechecks.add(event.project_id, event.request_id, event.kind, event.cursor)
             cursor = page.cursor
             if not replayed and cursor >= boundary:
                 replayed = True
@@ -875,8 +902,13 @@ async def job_events(
                     venue_positions[key] = history.cursor
                     for event in history.events:
                         yield f"event: venue_event\ndata: {event.model_dump_json()}\n\n"
-                        if event.project_id in folders and event.kind in _PLAN_JOB_EVENTS:
-                            changed_plans.add(event.project_id)
+                        if event.project_id in folders:
+                            if event.kind in _PLAN_JOB_EVENTS:
+                                changed_plans.add(event.project_id)
+                            else:
+                                rechecks.add(event.project_id, event.request_id, event.kind, None)
+            if rechecks.runs:
+                await run_in_threadpool(rechecks.run, request.app.state.project_plan)
             for changed in sorted(changed_plans.union(resync())):
                 yield _plan_changed_event(changed)
 

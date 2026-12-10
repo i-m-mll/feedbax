@@ -108,12 +108,23 @@ def _revision(project_id, revision=1, presentation_revision=2):
     )
 
 
-def _app(job_events, folders=None):
+class _Rechecks:
+    """The project plan service, as far as the event stream asks it to check steps again."""
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    def recheck(self, project_id, requests, *, readers):
+        self.calls.append((project_id, dict(requests), readers))
+
+
+def _app(job_events, folders=None, plans=None):
     app = FastAPI()
     app.include_router(jobs.router)
     app.state.job_service = job_events
     app.state.job_activity = job_events
     app.state.remote_runs = None
+    app.state.project_plan = plans if plans is not None else _Rechecks()
     if folders is not None:
         app.state.project_folders = folders
     return app
@@ -186,7 +197,7 @@ def test_plan_changes_follow_subscribed_jobs_and_resync_after_replay():
 
     job_events = _JobEvents(
         _job_page(1, 1, 1, kind="terminal"),
-        _job_page(3, 3, 2, 3, kind="progress"),
+        _job_page(3, 3, 2, 3, kind="terminal"),
         _job_page(4, 4, 4, project="other", kind="terminal"),
         _job_page(5, 5, 5, kind="log"),
         _job_page(5, 5),
@@ -205,6 +216,33 @@ def test_plan_changes_follow_subscribed_jobs_and_resync_after_replay():
     assert notices == [{"project_id": "training-project"}] * 2
     first_notice = next(index for index, frame in enumerate(frames) if frame.event == "project_plan_changed")
     assert frames[first_notice - 1].event in {"replay_complete", "project_revision", "folders_ready"}
+
+
+def test_a_running_jobs_reports_check_its_steps_again_and_tell_no_window_to_read_its_plan():
+    """Caught: a job's progress, phase or publication makes every window read its whole plan again, or does not check
+    again the steps it changes: those that hold its request, and for a publication the steps that read them."""
+    folders = _FolderObservations({name: _revision(name) for name in ("training-project", "other")})
+    plans = _Rechecks()
+    job_events = _JobEvents(
+        _job_page(1, 1),
+        _job_page(3, 3, 2, 3, kind="progress"),
+        _job_page(4, 4, 4, kind="phase"),
+        _job_page(5, 5, 5, kind="publication"),
+        _job_page(6, 6, 6, project="other", kind="progress"),
+        _job_page(6, 6),
+        idle=True,
+    )
+    frames = asyncio.run(frames_until(
+        _app(job_events, folders, plans), "folder=training-project&project=training-project",
+        job_events.closing(lambda frames: ("heartbeat", "6") in _jobs_from(frames)),
+    ))
+    notices = [frame.data for frame in frames if frame.event == "project_plan_changed"]
+    assert notices == [{"project_id": "training-project"}]
+    assert plans.calls == [
+        ("training-project", {"request": 3}, False),
+        ("training-project", {"request": 4}, False),
+        ("training-project", {"request": 5}, True),
+    ]
 
 
 def test_plan_events_do_not_wait_for_the_hosts_job_log():
@@ -248,6 +286,24 @@ def test_plan_events_do_not_wait_for_the_hosts_job_log():
     assert _jobs_from(frames)[:5] == [
         ("message", "1"), ("message", "2"), ("replay_complete", "2"), ("message", "3"), ("heartbeat", "3"),
     ]
+
+
+def test_a_stopped_job_follower_does_not_end_a_windows_plan_events(monkeypatch):
+    """Caught: Activity's follower stopping (reloading after a failure) closes every window's whole event connection,
+    so no window hears that its plan changed; or job events do not resume once the follower is back."""
+    monkeypatch.setattr(jobs, "_JOB_RETRY_INTERVAL", 0.01)
+    folders = _FolderObservations({"training-project": _revision("training-project")})
+    job_events = _JobEvents(
+        FollowerStopped("Studio is reloading host jobs."), _job_page(1, 1, 1), _job_page(1, 1), idle=True,
+    )
+
+    def until(frames):
+        return "folders_ready" in [frame.event for frame in frames] and ("heartbeat", "1") in _jobs_from(frames)
+
+    frames = asyncio.run(frames_until(
+        _app(job_events, folders), "project=training-project&folder=training-project", job_events.closing(until),
+    ))
+    assert _jobs_from(frames)[:2] == [("message", "1"), ("replay_complete", "1")]
 
 
 def test_disconnecting_during_a_folder_notice_stops_the_observation():

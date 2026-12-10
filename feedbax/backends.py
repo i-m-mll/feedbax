@@ -108,9 +108,10 @@ class _ManagedBackend(Protocol):
 
 
 class BackendSupervisor[Backend: _ManagedBackend]:
-    """Keep a backend per environment until its owner exits."""
+    """Keep a backend per environment until it exits or its owner closes; the next ``serve`` after an exit starts
+    another."""
 
-    def __init__(self, exited: Callable[[int | Exception], None]) -> None:
+    def __init__(self, exited: Callable[[int | Exception], None] | None = None) -> None:
         self._exited = exited
         self._lock = Lock()
         self._gates: dict[Path | None, Lock] = {}
@@ -134,23 +135,29 @@ class BackendSupervisor[Backend: _ManagedBackend]:
             return tuple(self._active.values())
 
     def watch(
-        self, process: BackendProcess, name: str, *,
+        self, root: Path | None, process: BackendProcess, name: str, *,
         before_exit: Callable[[int | Exception], None] | None = None,
     ) -> None:
-        """When ``process`` exits on its own, give ``before_exit`` its exit code, or the error waiting for it raised,
-        then the owner's ``exited``."""
+        """When ``process``, the backend ``serve`` keeps for ``root``, exits on its own, stop keeping it, give
+        ``before_exit`` its exit status, or the error waiting for it raised, then tell the owner's ``exited``."""
         def run() -> None:
             result: int | Exception | None
             try:
                 result = process.wait()
             except Exception as error:
                 result = error
-            if result is not None:
-                try:
-                    if before_exit is not None:
-                        before_exit(result)
-                except Exception as error:
-                    result = error
+            if result is None:
+                return
+            with self._lock:
+                if not self._closed:
+                    del self._active[root]
+            _LOG.warning("Studio backend %s exited: %r.", name, result)
+            try:
+                if before_exit is not None:
+                    before_exit(result)
+            except Exception:
+                _LOG.exception("Studio backend %s did not close after it exited.", name)
+            if self._exited is not None:
                 self._exited(result)
 
         Thread(target=run, name=name, daemon=True).start()
