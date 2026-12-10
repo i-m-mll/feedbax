@@ -1496,7 +1496,7 @@
     "note": null,
     "group": [],
     "guards": [],
-    "keep": true
+    "keep": null
   },
   "feedbax.contracts.project.StepBase": {
     "row": null,

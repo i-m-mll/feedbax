@@ -60,7 +60,8 @@ from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_p
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
-    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields, step_text,
+    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep, step_set_fields,
+    step_text,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
@@ -762,7 +763,8 @@ class PlannedStep:
     guards: tuple[Guard, ...] = ()
     """A Train's guards, which apply to every run of the step."""
     keep: bool = True
-    """An Analyze step's setting for the operations that do not set whether their output is kept."""
+    """An Analyze step's effective setting for the operations that do not set whether their output is kept: its own,
+    else its base chain's."""
 
     @property
     def name(self) -> str:
@@ -5221,7 +5223,7 @@ class _Compiler:
         kind = authored.kind
         step = PlannedStep(
             kind, tuple(authored.group), MappingProxyType(dict(authored.inputs)), label=authored.label,
-            guards=authored.guards, keep=authored.keep,
+            guards=authored.guards, keep=step_keep(project.steps, name),
         )
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
@@ -6518,7 +6520,7 @@ class _Compiler:
         return _work(
             self.previous.analyze_rows, self.work.analyze_rows, key,
             (
-                self.rows[key], objective_bound, project.steps[key.step].keep, tuple(inputs.items()),
+                self.rows[key], objective_bound, step_keep(project.steps, key.step), tuple(inputs.items()),
                 tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
                 resolved.document_uses, resolved.document_problems, resolved.input_documents,
             ),
@@ -6661,7 +6663,7 @@ class _Compiler:
             self.operations,
             figure_templates=self.figure_templates,
             objective_bound=objective_bound,
-            keep=self.variants[key.variant].steps[key.step].keep,
+            keep=step_keep(self.variants[key.variant].steps, key.step),
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,
