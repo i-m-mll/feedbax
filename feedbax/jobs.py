@@ -1741,7 +1741,11 @@ class JobService(PlanJobReader):
 
         kind = request_kind(request)
         latest = None if kind == "train" else view.authored_ref(request)
-        return is_long(kind, view.read_receipt(latest) if latest is not None else None, self._long_duration, view)
+        try:
+            receipt = view.read_receipt(latest) if latest is not None else None
+        except (KeyError, OSError, ValueError):
+            receipt = None
+        return is_long(kind, receipt, self._long_duration, view)
 
     def _admit(self, token: str, items: list[AdmissionItem], record: dict[str, Any]) -> Admission:
         with self._launch_lock:

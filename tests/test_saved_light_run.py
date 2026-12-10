@@ -351,7 +351,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             name: (item["request_id"], item["result"]["job_id"]) for name, item in before.items()
         }
 
-        assert command(client.app.state, "run", tmp_path / "stack", "plot")[0] == 0
+        assert command(client.app.state, "run", tmp_path / "stack", "plot", "--again")[0] == 0
         started = {job["id"] for job in host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
         succeeded(started)
         _, _, rerun = current()
@@ -1031,7 +1031,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             assert historic.headers["Content-Security-Policy"] == policy
             assert expect(client.get(previous_report_url.replace("report.html", "plotly.min.js"))).content == script.content
 
-        named = cli_json("analyze")
+        named = cli_json("analyze", "--again")
         assert [item["disposition"] for item in named] == ["reused"] * 2 + ["admitted"] * 3, named
         assert {item["job_id"] for item in named[2:]}.isdisjoint(rerun_jobs)
         rerun_jobs = {job["id"]: job for job in terminal(12)}
@@ -1043,11 +1043,11 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert code == 0 and out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
 
-        code, out, _ = command(client.app.state, "run", folder, "train")
+        code, out, _ = command(client.app.state, "run", folder, "train", "--again")
         assert code == 0 and " admitted " in out
         (new_train,) = [job for job in terminal(13) if job["id"] not in rerun_jobs]
         assert new_train["request"] == by_kind["train"]["request"]
-        assert command(client.app.state, "run", folder, "baseline")[0] == 0
+        assert command(client.app.state, "run", folder, "baseline", "--again")[0] == 0
         (new_evaluate,) = [
             job for job in terminal(14)
             if job["request"] == by_kind["evaluate"]["request"] and job["id"] not in rerun_jobs

@@ -180,8 +180,8 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
     assert by_key[baseline].request_id != by_key[conditions["heavy"]].request_id
     assert all(by_key[key].request_id.startswith("evaluate:") for key in keys)
 
-    def launch(service, rows, name):
-        return service.admit_plan(folders, plan, run_keys=rows, token=token(name))
+    def launch(service, rows, name, *, again=False):
+        return service.admit_plan(folders, plan, run_keys=rows, token=token(name), again=rows if again else ())
 
     unsupported = RunKey("default", "unsupported", "default")
     (selector,) = launch(jobs, (unsupported,), "unsupported-selector").items
@@ -511,7 +511,7 @@ def test_saved_train_to_evaluate_with_paired_conditions(host, tmp_path, monkeypa
             data_path.write_bytes(raw)
         assert store.store_object(raw) == ref.object_ref
 
-    (rerun,) = launch(jobs, (baseline,), "evaluate-rerun").items
+    (rerun,) = launch(jobs, (baseline,), "evaluate-rerun", again=True).items
     assert rerun.disposition == "admitted" and rerun.job_id != submitted_items[0].job_id
     with original.open_states() as dataset:
         np.testing.assert_array_equal(dataset.select(position, labels={"trial": trial_ids[0]})[0, 0], base_pos[0])

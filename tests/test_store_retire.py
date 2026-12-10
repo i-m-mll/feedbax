@@ -73,7 +73,7 @@ def _copy(store: Path, to: Path) -> Path:
 def _run(jobs: JobService, host, folders, name: str, step: str, label: str) -> list[str]:
     plan = folders.read_plan(name, revision=None)
     row = next(row for row in plan.plan.rows if row.key.step == step)
-    items = jobs.admit_plan(folders, plan, run_keys=(row.key,), token=token(label)).items
+    items = jobs.admit_plan(folders, plan, run_keys=(row.key,), token=token(label), again=(row.key,)).items
     for item in items:
         assert item.disposition == "admitted", item
         wait_until(lambda job=item.job_id: job_row(host, job, "succeeded"))

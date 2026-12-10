@@ -120,10 +120,12 @@ def _saved_budgets(bundle, tmp_path):
     return folders, review
 
 
-def _run_budgets(host, folders, review, *steps: str) -> list[dict]:
-    """`feedbax run` of the saved project's `steps`, and the jobs it started once all have ended."""
+def _run_budgets(host, folders, review, *steps: str, again: bool = False) -> list[dict]:
+    """`feedbax run` of the saved project's `steps`, `--again` when ``again``, and the jobs it started once all have
+    ended."""
     before = {job["id"] for job in host.jobs(project=review.project_id)}
-    assert command_on(host, folders.root, "run", folders.root / "budgets", *steps, "--start-long")[0] == 0
+    flags = ("--start-long", *(("--again",) if again else ()))
+    assert command_on(host, folders.root, "run", folders.root / "budgets", *steps, *flags)[0] == 0
     return wait_until(lambda: (
         jobs if (jobs := [job for job in host.jobs(project=review.project_id) if job["id"] not in before])
         and all(job["outcome"] for job in jobs) else None
@@ -185,7 +187,9 @@ def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_produ
         'value = params.scale * np.asarray(source.data("level")) * (1.5 if params.scale > 1 else 1.0)',
     ))
 
-    recalibrated = _run_budgets(private_host, folders, review, *(f"calibration-{name}" for name in _ARMS.values()))
+    recalibrated = _run_budgets(
+        private_host, folders, review, *(f"calibration-{name}" for name in _ARMS.values()), again=True,
+    )
     assert all(job["state"] == "succeeded" for job in recalibrated), [job["outcome"] for job in recalibrated]
     view = SuccessView(ImmutableArtifactBlobProvider(review.store_path))
     stale = {
