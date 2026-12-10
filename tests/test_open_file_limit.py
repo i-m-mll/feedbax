@@ -26,6 +26,7 @@ from feedbax.host.protocol import LIGHT_ENTRYPOINT, MAX_RPC_BYTES
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
+from tests.support.hang import HANG_SECONDS
 
 _SOFT_LIMIT = 64
 _MEMBERS = 80
@@ -90,6 +91,6 @@ def test_an_analyze_over_more_members_than_the_inherited_open_file_limit_succeed
             reports.readline()
             status = json.loads(reports.readline())["status"]
         control.shutdown(socket.SHUT_RDWR)
-        assert worker.wait(timeout=30) == 0
+        assert worker.wait(timeout=HANG_SECONDS) == 0
     result = read_worker_result(Path(paths["event_log"]))
     assert (status, result["outcome"]) == (0, "succeeded"), result
