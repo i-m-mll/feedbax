@@ -244,14 +244,17 @@ class CompileSession:
             self._thread.start()
 
     def _next(self) -> StepAt | Held | None:
-        """The first step a waiting request needs, else the next step in order if compiling in the background, or
-        `HELD` while a request is being answered. Called holding ``_changed``."""
+        """The first unpublished step of the waiting request with the fewest unpublished steps (the first to arrive
+        among equals), else the next step in order if compiling in the background, or `HELD` while a request is being
+        answered. Called holding ``_changed``."""
         state = self._state
         order = self._order()
-        for demand in state.demands:
-            for at in order:
-                if (demand.steps is None or at in demand.steps) and at not in state.published:
-                    return at
+        pending = [
+            [at for at in order if (demand.steps is None or at in demand.steps) and at not in state.published]
+            for demand in state.demands
+        ]
+        if pending:
+            return min(pending, key=len)[0]
         if not state.background or (at := next((at for at in order if at not in state.published), None)) is None:
             return None
         with _requests.lock:
