@@ -6,10 +6,12 @@ another when a merge landed during it. Its state, lock, log and single checkout 
 does not wait for it.
 
 One call of `develop_run` tests one commit, its run's commit. A commit whose tree already has a green memo is
-skipped. Otherwise both groups run whole in the job's private checkout, so no merge moves the tree under it. When tests fail, each is rerun alone, first on the head (a test that then passes
+skipped. Otherwise both groups and Studio's `bun run check` run whole in the job's private checkout, so no merge moves the tree under it. When tests fail, each is rerun alone, first on the head (a test that then passes
 is reported as not reproduced), then on the first parent of each first-parent commit back to the last green one;
-the commit whose first parent passes introduced the failure. Each such commit gets one urgent issue, linked to
-the issues its merge request delivered, and its sessions get a message.
+the commit whose first parent passes introduced the failure. A failing test with no open issue of the develop
+run's gets one urgent issue per commit it blames, linked to the issues its merge request delivered, and that merge's
+sessions get a message; a test whose open issue blamed another commit gets a comment there instead. An issue of the
+develop run's is closed when all its tests pass on develop.
 
 Run it as `python -m scripts.develop_run trigger|serve` from the repository; see `main`.
 """
@@ -28,7 +30,7 @@ import shlex
 import subprocess
 import sys
 import time
-from typing import Protocol
+from typing import Literal, Protocol
 
 from ruamel.yaml import YAML
 
@@ -59,11 +61,13 @@ SERVE = ("/usr/bin/nice", "/bin/zsh", "-c", "exec uv run --offline python -m scr
 """`serve` from the root checkout, niced so a concurrent deploy slows less. zsh reads the host's shell
 environment, which admits each pytest run the develop run starts."""
 JOB = Job("Develop run", STATE, SERVE)
+CHECK = "web: bun run check"
+"""The test id of Studio's structural checks and type check, which the develop run runs as one test."""
 
 
 @dataclass(frozen=True, order=True)
 class Failure:
-    group: Group
+    group: Group | Literal["check"]
     nodeid: str
 
 
@@ -91,6 +95,8 @@ class Ledger(Protocol):
     def origin(self, commit: Commit) -> Origin | None: ...
     def file_issue(self, title: str, body: str, caused_by: Sequence[str]) -> str: ...
     def comment(self, issue: str, body: str) -> None: ...
+    def close(self, issue: str, body: str, commit: str) -> None: ...
+    def is_open(self, issue: str) -> bool: ...
     def message(self, agent_ref: str, text: str) -> None: ...
 
 
@@ -139,6 +145,13 @@ class MandibleLedger:
 
     def comment(self, issue: str, body: str) -> None:
         _mandible("issue", "comment", "add", issue, "--message", body)
+
+    def close(self, issue: str, body: str, commit: str) -> None:
+        self.comment(issue, body)
+        _mandible("issue", "close", issue, "--resolution", "delivered", "--commit", commit)
+
+    def is_open(self, issue: str) -> bool:
+        return json.loads(_mandible("issue", "show", issue, "--json"))["status"] == "open"
 
     def message(self, agent_ref: str, text: str) -> None:
         _mandible("message", "send", "--to", agent_ref, "--message", text)
@@ -236,10 +249,19 @@ class Checkout:
             failed = set(json.loads(report.read_text(encoding="utf-8"))) if report.exists() else set()
         return returncode, failed
 
+    def check(self) -> int:
+        """Run Studio's `bun run check` in the checkout; its exit code."""
+        with self.log.open("a", encoding="utf-8") as log:
+            log.write("\n$ bun run check\n")
+            log.flush()
+            return subprocess.run(
+                ["bun", "run", "check"], cwd=self.path / "web", stdout=log, stderr=subprocess.STDOUT, check=False, timeout=300,
+            ).returncode
+
     def failing(self, sha: str, failures: Iterable[Failure]) -> set[Failure]:
         """Which of `failures` fail at `sha`. A test absent at `sha` does not fail there."""
         python = self.at(sha)
-        still = set()
+        still = {failure for failure in failures if failure.group == "check" and self.check()}
         for group in GROUPS:
             wanted = {failure.nodeid for failure in failures if failure.group == group}
             roots = sorted({nodeid.split("::")[0] for nodeid in wanted if (self.path / nodeid.split("::")[0]).exists()})
@@ -257,7 +279,7 @@ class Culprit:
     subject: str
     failures: list[Failure]
     origin: Origin | None
-    issue: str | None = None
+    issues: list[str] = field(default_factory=list)
     messaged: list[str] = field(default_factory=list)
 
 
@@ -272,29 +294,62 @@ class RunRecord:
     not_reproduced: list[Failure] = field(default_factory=list)
     culprits: list[Culprit] = field(default_factory=list)
     unattributed: list[Failure] = field(default_factory=list)
-    unattributed_issue: str | None = None
+    unattributed_issues: list[str] = field(default_factory=list)
 
 
 def _test_lines(failures: Iterable[Failure]) -> str:
     return "\n".join(f"- `{failure.nodeid}` ({failure.group})" for failure in sorted(failures))
 
 
-def _report_culprit(culprit: Culprit, head: Commit, ledger: Ledger, filed_dir: Path) -> None:
-    """File the culprit's issue, or comment on the one already filed for it with any newly attributed tests,
-    and message the sessions that held its work units."""
-    record_path = filed_dir / f"{culprit.commit}.json"
-    filed = json.loads(record_path.read_text(encoding="utf-8")) if record_path.exists() else None
-    known = set(filed["tests"]) if filed else set()
-    new = [failure for failure in culprit.failures if failure.nodeid not in known]
-    if not new:
-        culprit.issue = filed["issue"]
-        return
+Filed = dict[str, dict[str, str]]
+"""Each failing test id with an open issue of the develop run's: the issue, the test's group, and the commit the
+issue blames for it (empty when no merge explains it)."""
+
+
+def _read_filed(path: Path, ledger: Ledger) -> Filed:
+    """The filed tests whose issues are still open; an issue someone else closed no longer receives failures."""
+    filed: Filed = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    open_issues = {issue for issue in {entry["issue"] for entry in filed.values()} if ledger.is_open(issue)}
+    return {nodeid: entry for nodeid, entry in filed.items() if entry["issue"] in open_issues}
+
+
+def _report_failures(
+    failures: Sequence[Failure],
+    blame: str,
+    where: str,
+    head: str,
+    ledger: Ledger,
+    filed: Filed,
+    describe: Callable[[list[Failure]], tuple[str, str, Sequence[str]]],
+) -> tuple[list[str], list[Failure]]:
+    """File one issue for the tests that have none, and comment on the open issue of each test it blamed on another
+    commit. Returns the issues that hold `failures` and the tests that are news: filed or newly blamed."""
+    new = [failure for failure in failures if failure.nodeid not in filed]
+    moved: dict[str, list[Failure]] = {}
+    for failure in failures:
+        entry = filed.get(failure.nodeid)
+        if entry is not None and entry["blame"] != blame:
+            moved.setdefault(entry["issue"], []).append(failure)
+            entry["blame"] = blame
+    issues = {filed[failure.nodeid]["issue"] for failure in failures if failure.nodeid in filed}
+    if new:
+        issue = ledger.file_issue(*describe(new))
+        issues.add(issue)
+        filed.update({failure.nodeid: {"issue": issue, "group": failure.group, "blame": blame} for failure in new})
+    for issue, tests in moved.items():
+        ledger.comment(issue, f"The develop run on {head[:9]} finds these tests failing again, {where}:\n\n{_test_lines(tests)}")
+    return sorted(issues), new + [failure for tests in moved.values() for failure in tests]
+
+
+def _report_culprit(culprit: Culprit, head: str, ledger: Ledger, filed: Filed) -> None:
+    """Report the culprit's failures, and message the sessions that held its work units when any is news."""
     origin = culprit.origin
     delivered = ", ".join(f"[issue:{issue}]" for issue in origin.issues) if origin else None
-    if filed is None:
+
+    def describe(new: list[Failure]) -> tuple[str, str, Sequence[str]]:
         title = f"Merge {culprit.commit[:9]} broke {len(new)} test{'s' if len(new) != 1 else ''} on develop"
         body = (
-            f"The develop run on {head.sha[:9]} found tests that fail on merge {culprit.commit} "
+            f"The develop run on {head[:9]} found tests that fail on merge {culprit.commit} "
             f"(\"{culprit.subject}\") and pass on its first parent.\n\n{_test_lines(new)}\n\n"
             + (
                 f"The merge delivered {delivered}. Its session repairs or reverts it before other work."
@@ -302,21 +357,31 @@ def _report_culprit(culprit: Culprit, head: Commit, ledger: Ledger, filed_dir: P
                 else "Mandible has no merge request for this commit, so no session was messaged."
             )
         )
-        culprit.issue = ledger.file_issue(title, body, origin.issues if origin else ())
-    else:
-        culprit.issue = filed["issue"]
-        ledger.comment(culprit.issue, f"The develop run on {head.sha[:9]} attributes more failures to this merge:\n\n{_test_lines(new)}")
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(
-        json.dumps({"issue": culprit.issue, "tests": sorted(known | {failure.nodeid for failure in new})}), encoding="utf-8"
-    )
+        return title, body, origin.issues if origin else ()
+
+    where = f"broken by merge {culprit.commit[:9]} (\"{culprit.subject}\")"
+    culprit.issues, news = _report_failures(culprit.failures, culprit.commit, where, head, ledger, filed, describe)
+    if not news:
+        return
     for session in origin.sessions if origin else ():
         ledger.message(
             session,
-            f"The develop run found that merge {culprit.commit[:9]} (\"{culprit.subject}\") broke {len(new)} test(s) "
-            f"on develop: issue {culprit.issue}. Repair or revert it before other work.",
+            f"The develop run found that merge {culprit.commit[:9]} (\"{culprit.subject}\") broke {len(news)} test(s) "
+            f"on develop: issue {', '.join(culprit.issues)}. Repair or revert it before other work.",
         )
         culprit.messaged.append(session)
+
+
+def _close_passing(filed: Filed, failures: set[Failure], finished: set[str], head: str, ledger: Ledger) -> None:
+    """Close each issue of the develop run's whose tests all ran and passed at `head`."""
+    failing = {failure.nodeid for failure in failures}
+    passing = {nodeid for nodeid, entry in filed.items() if entry["group"] in finished and nodeid not in failing}
+    still = {entry["issue"] for nodeid, entry in filed.items() if nodeid not in passing}
+    for issue in sorted({filed[nodeid]["issue"] for nodeid in passing} - still):
+        tests = sorted(nodeid for nodeid in passing if filed[nodeid]["issue"] == issue)
+        ledger.close(issue, f"The develop run on {head[:9]} passes {', '.join(f'`{test}`' for test in tests)}.", head)
+    for nodeid in passing:
+        del filed[nodeid]
 
 
 def develop_run(
@@ -328,7 +393,7 @@ def develop_run(
 ) -> RunRecord:
     """Test `run`'s commit whole, and on failure attribute, file and message as the module says.
 
-    State (the checkout, logs, run records, the issues filed per merge) lives in the job's state directory;
+    State (the checkout, logs, run records, the open issues it filed per test) lives in the job's state directory;
     green memos are full_suite's.
     """
     started = time.perf_counter()
@@ -342,31 +407,40 @@ def develop_run(
     checkout = Checkout(run, state_dir / "checkout", prepare, run_dir / "pytest.log")
     record = RunRecord(head=head_sha, outcome="green", started_at=stamp)
 
+    filed_path = state_dir / "filed.json"
+    filed = _read_filed(filed_path, ledger)
     python = checkout.at(head_sha)
     fingerprint = build_fingerprint(checkout.path, suite_profile="core", runner_args=xdist_args())
+    failures: set[Failure] = set()
     if has_green_memo(memo_dir, fingerprint):
         record.outcome = "skipped"
     else:
-        failures: set[Failure] = set()
         for group in GROUPS:
             returncode, failed = checkout.pytest(python, group, ["tests"], None)
             record.group_exit_codes[group] = returncode
             failures |= {Failure(group, nodeid) for nodeid in failed}
             if returncode not in PYTEST_FINISHED and not failed:
                 failures.add(Failure(group, f"<{group} session exited {returncode}>"))
+        record.group_exit_codes["check"] = 1 if checkout.check() else 0
+        if record.group_exit_codes["check"]:
+            failures.add(Failure("check", CHECK))
         if not failures:
             if fingerprint.memo_allowed:
                 write_green_memo(memo_dir, fingerprint, [])
         else:
             record.outcome = "red"
-            _attribute(record, repo, checkout, failures, memo_dir, state_dir / "filed", ledger)
+            _attribute(record, repo, checkout, failures, memo_dir, filed, ledger)
+    finished = {group for group in (*GROUPS, "check") if record.group_exit_codes.get(group, 0) in PYTEST_FINISHED}
+    _close_passing(filed, failures, finished, head_sha, ledger)
+    filed_path.parent.mkdir(parents=True, exist_ok=True)
+    filed_path.write_text(json.dumps(filed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     record.wall_seconds = round(time.perf_counter() - started, 1)
     (run_dir / "record.json").write_text(json.dumps(asdict(record), indent=2) + "\n", encoding="utf-8")
     return record
 
 
 def _attribute(
-    record: RunRecord, repo: Path, checkout: Checkout, failures: set[Failure], memo_dir: Path, filed_dir: Path, ledger: Ledger
+    record: RunRecord, repo: Path, checkout: Checkout, failures: set[Failure], memo_dir: Path, filed: Filed, ledger: Ledger
 ) -> None:
     history = first_parent_history(repo, record.head, WALK_LIMIT + 1)
     head = history[0]
@@ -396,17 +470,22 @@ def _attribute(
     for sha, blamed in blame.items():
         commit = by_sha[sha]
         culprit = Culprit(sha, commit.subject, blamed, ledger.origin(commit))
-        _report_culprit(culprit, head, ledger, filed_dir)
+        _report_culprit(culprit, head.sha, ledger, filed)
         record.culprits.append(culprit)
     record.unattributed = sorted(pending | ended)
     if record.unattributed:
         oldest = candidates[-1].sha[:9] if candidates else head.short
-        record.unattributed_issue = ledger.file_issue(
-            f"Develop fails {len(record.unattributed)} test(s) that no merge since {oldest} explains",
-            f"The develop run on {head.sha[:9]} found failures that still fail on every first-parent commit back "
-            f"to {oldest}, or a test session that ended without results.\n\n{_test_lines(record.unattributed)}",
-            (),
-        )
+
+        def describe(new: list[Failure]) -> tuple[str, str, Sequence[str]]:
+            return (
+                f"Develop fails {len(new)} test(s) that no merge since {oldest} explains",
+                f"The develop run on {head.sha[:9]} found failures that still fail on every first-parent commit back "
+                f"to {oldest}, or a test session that ended without results.\n\n{_test_lines(new)}",
+                (),
+            )
+
+        where = f"with no merge since {oldest} that explains them"
+        record.unattributed_issues, _ = _report_failures(record.unattributed, "", where, head.sha, ledger, filed, describe)
 
 
 def serve(
