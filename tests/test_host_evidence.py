@@ -16,11 +16,49 @@ class _Host:
         return {"cursor": 1, "requests": []}
 
 
-def test_kept_evidence_gives_the_checkpoints_of_an_asked_train_with_no_job_here():
+def test_kept_evidence_gives_the_checkpoints_of_an_asked_train_with_no_job_here(tmp_path):
     """Caught: an Evaluate of a checkpoint held from a Train running on a machine waits for the Train, as the kept
     evidence dropped the checkpoints of an asked Train that has no job on this Host."""
     kept = KeptHostEvidence()
     for _ in range(2):
-        snapshot = kept.read(_Host(), project="p", root="store", store_id=None, requests=[TRAIN])
+        snapshot = kept.read(_Host(), project="p", root=str(tmp_path), store_id=None, requests=[TRAIN])
         assert snapshot["checkpoint_catalogs"] == {TRAIN: [2, 4]}
         assert snapshot["retained_checkpoints"] == {TRAIN: [0, 2]}
+
+
+
+EVALUATE = "evaluate:of-a-checkpoint"
+
+
+class _DamagedHost:
+    """A Host whose one finished Evaluate's checkpoint input compares as ``differences``, which change with no event."""
+
+    def __init__(self):
+        self.differences = {}
+
+    def jobs_snapshot(self, **_):
+        return {
+            "cursor": 1, "oldest_cursor": 0, "requests": [EVALUATE],
+            "jobs": [{"id": "evaluated", "request": EVALUATE, "state": "succeeded", "edges": [], "data": {}}],
+            "checkpoint_differences": dict(self.differences),
+        }
+
+    def touched_requests(self, **_):
+        return {"cursor": 1, "requests": []}
+
+
+def test_kept_evidence_compares_checkpoints_again_after_the_store_records_damage(tmp_path):
+    """Caught: a result whose checkpoint was damaged after its evidence was kept was reused, as the kept evidence kept
+    its comparison with the Store's checkpoints, which changes with no Host event."""
+    host, kept = _DamagedHost(), KeptHostEvidence()
+    read = lambda: kept.read(host, project="p", root=str(tmp_path), store_id=None, requests=[EVALUATE])
+    assert read()["checkpoint_differences"] == {}
+    host.differences = {"evaluated": {"detail": "damaged"}}
+    assert read()["checkpoint_differences"] == {}, "no damage is recorded, so the kept comparison stands"
+    record = tmp_path / "integrity" / "ab" / ("ab" + "0" * 62)
+    record.parent.mkdir(parents=True)
+    record.write_text("{}")
+    assert read()["checkpoint_differences"] == {"evaluated": {"detail": "damaged"}}
+    host.differences = {}
+    record.unlink()
+    assert read()["checkpoint_differences"] == {}

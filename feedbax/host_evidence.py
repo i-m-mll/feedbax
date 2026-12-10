@@ -4,7 +4,10 @@ A read lists what it needs once, keeps it, and afterwards asks the Host only whi
 touched; it reads those again and nothing else (list, then watch from the cursor). A request an event touched that the
 read did not ask for is forgotten, to be read in full when it is asked for again. An address is read again after this
 backend admits at it, since an admission can give an address a job that no event names. What the Host holds for the
-Store changes without an event, so every read takes it from the Host call it makes, and none keeps it.
+Store changes without an event, so every read takes it from the Host call it makes, and none keeps it. How a finished
+Evaluate's or Analyze's checkpoint input compares with the Store's checkpoints also changes without an event, when a
+checkpoint is damaged in place; the Store's damage records say when, so a read whose Store records other damage than
+the kept evidence was compared with asks the Host to compare the asked results again and forgets the others.
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.host.client import HostClient
 from feedbax.host.protocol import LIVE_STATES
 from feedbax.host.records import HeldState, JobsSnapshot
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.store_damage import damaged_digests
 
 _LAUNCH_READ = (*LIVE_STATES, "stopped", "failed", "interrupted", "blocked")
 """States whose rows a reader of kept evidence reads the launch of; the Host returns no other launch."""
@@ -28,6 +33,8 @@ class _Evidence:
     """One project's kept evidence in one Store, valid as of ``cursor``."""
 
     cursor: int
+    damage: tuple[str, ...]
+    """The Store's damage records when the kept checkpoint differences were compared."""
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
     own: dict[RequestId, tuple[str, ...]] = field(default_factory=dict)
     """The jobs of each request read in full."""
@@ -107,6 +114,27 @@ class _Evidence:
                 if row["request"] in full and (row["id"] in ids or row["data"].get("run_key") == address)
             )
 
+    def compare(
+        self, host: HostClient, project: str, root: str, store_id: str | None, requests: Collection[RequestId],
+    ) -> None:
+        """Read again how the kept finished Evaluates and Analyzes of ``requests`` compare with the Store's
+        checkpoints."""
+        jobs = sorted(
+            job for request in requests if request.startswith(("analyze:", "evaluate:"))
+            for job in self.own.get(request, ()) if self.rows[job]["state"] == "succeeded"
+        )
+        if not jobs:
+            return
+        differences = host.jobs_snapshot(
+            project=project, start_host=False, include_launch=False, job_ids=jobs,
+            checkpoint_admission=(root, sorted(requests)), live_store_id=store_id,
+        ).get("checkpoint_differences", {})
+        for job in jobs:
+            if (difference := differences.get(job)) is None:
+                self.differences.pop(job, None)
+            else:
+                self.differences[job] = difference
+
     def snapshot(
         self, requests: Collection[RequestId], addresses: Collection[str], terminal: Collection[RequestId],
         held: HeldState | None,
@@ -157,8 +185,9 @@ class KeptHostEvidence:
         with self._lock:
             evidence = self._kept.get(key)
         if evidence is None:
+            damage = damaged_digests(ImmutableArtifactBlobProvider(root))
             snapshot = self._read(host, project, root, store_id, requests, addresses, terminal)
-            evidence = _Evidence(snapshot["cursor"])
+            evidence = _Evidence(snapshot["cursor"], damage)
             evidence.apply(snapshot, set(requests) | set(terminal), addresses, terminal)
             with self._lock:
                 self._kept.setdefault(key, evidence)
@@ -170,12 +199,17 @@ class KeptHostEvidence:
             )
             changed = set(touched["requests"])
             asked = set(requests) | set(terminal)
-            evidence.forget(changed - asked)
+            damage = damaged_digests(ImmutableArtifactBlobProvider(root))
+            damaged = damage != evidence.damage
+            evidence.forget((evidence.derived if damaged else changed) - asked)
             read = (set(requests) - evidence.derived) | (changed & asked) | (set(terminal) - evidence.terminal.keys())
             unread = [address for address in addresses if address not in evidence.addresses]
             if read or unread:
                 snapshot = self._read(host, project, root, store_id, read, unread, set(terminal) & read)
                 evidence.apply(snapshot, read, unread, set(terminal) & read)
+            if damaged:
+                evidence.compare(host, project, root, store_id, asked - read)
+                evidence.damage = damage
             evidence.cursor = touched["cursor"]
             return evidence.snapshot(requests, addresses, terminal, touched.get("held"))
 
