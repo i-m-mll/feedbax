@@ -175,7 +175,7 @@ def test_collections_download_at_once_without_the_store_lock(tmp_path, monkeypat
     """Caught: each collection held the project Store's lock across its download, so collections ran in turn and
     every reader waited for them."""
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
+    from threading import Barrier, Lock
 
     venue = ImmutableArtifactBlobProvider(tmp_path / "venue")
     connection = loopback_store(venue.root, tmp_path / "connection")
@@ -189,10 +189,12 @@ def test_collections_download_at_once_without_the_store_lock(tmp_path, monkeypat
     together = Barrier(len(published), timeout=HANG_SECONDS)
     copy = SSHStoreConnection.copy_objects
     free = []
+    probing = Lock()  # Two probes at once would each find the other's flock held.
 
     def copy_beside_the_other(self, *args, **kwargs):
         together.wait()
-        free.append(_lock_is_free(local))
+        with probing:
+            free.append(_lock_is_free(local))
         together.wait()
         copy(self, *args, **kwargs)
 

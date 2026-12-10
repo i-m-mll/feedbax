@@ -281,29 +281,60 @@ def _receive(
     """Adopt completed staged files, returning only objects still needed."""
     missing = []
     for ref in inventory.objects:
-        staged = _incoming_path(store, ref)
-        if store._reuse_object(ref, store._replacement_validator(ref)):
-            with store._exclusive_lock():
-                store._settle_install(ref)
-            _remove_incoming(staged)
+        if _adopt(store, ref, prepare=prepare):
             if verified is not None:
                 verified(ref)
-            continue
+        else:
+            missing.append(ref)
+    return tuple(missing)
+
+
+def _adopt(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, *, prepare: bool) -> bool:
+    """Install ``ref`` from its staged file unless it is installed already; False when nothing is staged.
+
+    Concurrent transfers share ``.incoming`` without the Store lock: another may install the same object and
+    remove its staged file, or download it again over the staged path, while this one reads it. Either is seen
+    as the staged file changing or vanishing; the object is then installed, or the path holds a new file to read.
+    """
+    staged = _incoming_path(store, ref)
+    while True:
+        if _installed(store, ref):
+            _remove_incoming(staged)
+            return True
+        opened = _file_identity(staged)
         try:
             store._store_file(staged, sha256=ref.sha256, size_bytes=ref.size_bytes)
-        except FileNotFoundError:
+        except (FileNotFoundError, ArtifactBlobIntegrityError) as error:
+            if _installed(store, ref):
+                _remove_incoming(staged)
+                return True
+            if (current := _file_identity(staged)) is not None and current != opened:
+                continue
+            if isinstance(error, ArtifactBlobIntegrityError):
+                _remove_incoming(staged)
+                raise
             if not prepare:
                 raise
             close_directory_chain(_open_directory(staged.parent, create=True, mode=0o700))
-            missing.append(ref)
-        except ArtifactBlobIntegrityError:
-            _remove_incoming(staged)
-            raise
-        else:
-            _remove_incoming(staged)
-            if verified is not None:
-                verified(ref)
-    return tuple(missing)
+            return False
+        _remove_incoming(staged)
+        return True
+
+
+def _installed(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> bool:
+    if not store._reuse_object(ref, store._replacement_validator(ref)):
+        return False
+    with store._exclusive_lock():
+        store._settle_install(ref)
+    return True
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        found = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    return found.st_dev, found.st_ino
 
 
 def _remove_incoming(staged: Path) -> None:
