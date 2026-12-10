@@ -15,13 +15,11 @@ its request is live.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-import errno
 import os
 from pathlib import Path
 import sqlite3
 import time
 
-from feedbax.host.records import KeptHeld
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, content_object_relative_path
 
 HELD_SCHEMA = """
@@ -143,9 +141,9 @@ class HeldOutputs:
             (store_id, request, job, sha256, size),
         )
 
-    def hold(self, store_id: str, request: str) -> None:
+    def hold(self, store_id: str, request: str) -> str | None:
         """Place or renew a viewer's hold on the output of `request` in the Store `store_id`, held or still to be
-        made."""
+        made; the held object's path, or None when none is held."""
         now = self.clock()
         with self.db:
             self.db.execute(
@@ -153,8 +151,12 @@ class HeldOutputs:
                    ON CONFLICT(store_id, request) DO UPDATE SET renewed=excluded.renewed""",
                 (store_id, request, now),
             )
+            row = self.db.execute(
+                "SELECT sha256 FROM held_outputs WHERE store_id=? AND request=?", (store_id, request),
+            ).fetchone()
         if self.deadline is not None:
             self.deadline = min(self.deadline, now + HOLD_SECONDS)
+        return None if row is None else str(self._path(row[0]))
 
     def due(self) -> bool:
         """Whether `release` has anything to do: a job ended, a run was dismissed, or a viewer hold may have lapsed."""
@@ -216,39 +218,6 @@ class HeldOutputs:
             return
         for prefix in objects.iterdir():
             yield from prefix.iterdir()
-
-    def keep(self, store_id: str, request: str, store_root: Path) -> KeptHeld:
-        """Give the held output of `request` to the Store at `store_root`, whose id is `store_id`.
-
-        The object is renamed into the Store, and its record deleted, when it is the only record of its digest, no
-        live job reads it, and the Store is on the Host root's volume. Otherwise its record stays for the release rule,
-        and a viewer hold keeps the file while the backend copies it."""
-        row = self.db.execute(
-            f"SELECT sha256, {_READ_LIVE} FROM held_outputs held WHERE store_id=? AND request=?", (store_id, request),
-        ).fetchone()
-        if row is None:
-            return {"state": "released", "path": ""}
-        digest, read_live = row
-        source = self._path(digest)
-        (records,) = self.db.execute("SELECT count(*) FROM held_outputs WHERE sha256=?", (digest,)).fetchone()
-        if records == 1 and not read_live:
-            target = store_root / content_object_relative_path(digest)
-            try:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists():
-                    source.unlink()
-                else:
-                    os.rename(source, target)
-                    _sync_directory(target.parent)
-            except OSError as error:
-                if error.errno != errno.EXDEV:
-                    raise
-            else:
-                with self.db:
-                    self.db.execute("DELETE FROM held_outputs WHERE store_id=? AND request=?", (store_id, request))
-                return {"state": "moved", "path": str(target)}
-        self.hold(store_id, request)
-        return {"state": "held", "path": str(source)}
 
     def held(self) -> dict[tuple[str, str], tuple[str, int]]:
         """Each held output's digest and size, by (Store id, producer request)."""

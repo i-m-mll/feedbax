@@ -120,8 +120,12 @@ def _success_roots(
                 visitors.object(index.attempts[attempt])
             ref, receipt = closure.receipt_for_attempt(attempt)
             receipts[ref.sha256] = ref, receipt
+            if (kept := closure.kept_predecessor(ref)) is not None:
+                receipts[kept.sha256] = kept, closure.receipt_at(kept)
         except (ValueError, OSError) as error:
             gaps.append(f"successful attempt {attempt}: {error}")
+    for digest in index.supersession_times.keys() - receipts.keys():
+        gaps.append(f"supersession time {digest}: names no committed receipt")
 
     def receipt_at(ref: ContentObjectRef) -> Success:
         found = receipts.get(ref.sha256)
@@ -151,7 +155,9 @@ def _success_roots(
     selected = (ref for ref, _ in receipts.values()) if include_history else current.values()
     for ref in selected:
         try:
-            yield RootObservation(f"success:{receipt_at(ref).attempt}", targets(ref))
+            attempt = receipt_at(ref).attempt
+            name = "success" if index.attempts.get(attempt) == ref else "not-kept-success"
+            yield RootObservation(f"{name}:{attempt}", targets(ref))
         except (ValueError, OSError) as error:
             gaps.append(f"success {ref.sha256}: {error}")
 

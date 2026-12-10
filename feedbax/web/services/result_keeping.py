@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import NotKeptProduct, Product, Products, Success
+from feedbax.contracts.effective_success import NotKeptProduct, Product, Success
 from feedbax.contracts.jobs import StudioJobSubmission, StudioSubmissionActor
 from feedbax.contracts.project import (
     DocumentReference, Project, RemoveProjectValue, SetProjectValue, StepBase, member_name, step_keep,
@@ -220,43 +220,32 @@ class ResultKeeping:
             if ref is None:
                 continue
             receipt = view.read_receipt(ref)
-            if _not_kept_products(receipt) and self._keep_receipt(store, receipt):
+            if _not_kept_products(receipt) and self._keep_receipt(store, ref, receipt):
                 kept.append(request)
         return tuple(kept)
 
-    def _keep_receipt(self, store: ImmutableArtifactBlobProvider, receipt: Success) -> bool:
-        """Put the receipt's not-kept outputs in the Store, from the Host's custody, and publish the kept receipt;
-        False when an output is no longer held."""
-        store_id = store.store_id
+    def _keep_receipt(self, store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success) -> bool:
+        """Copy the receipt's not-kept outputs from the Host's custody into the Store, verified, then publish the kept
+        receipt and name it as its job's success; False when an output is no longer held. The held objects stay for
+        the release rule, so a reader that bound the not-kept receipt goes on reading them."""
         for product in _not_kept_products(receipt):
             content = product.recorded
             if store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
                 continue
             try:
-                given = self.jobs.host.keep_held_output(store_id, receipt.request.id, store.root)
+                path = self.jobs.host.hold_output(store.store_id, receipt.request.id, start_host=False)
             except HostError as error:
                 if host_absent(error):
                     return False
                 raise
-            if given["state"] == "released":
+            if path is None:
                 return False
-            if given["state"] == "held":
-                try:
-                    store.store_file(Path(given["path"]), sha256=content.sha256, size_bytes=content.size)
-                except FileNotFoundError:
-                    return False
-        products: Products = {
-            name: tuple(
-                Product(name=product.name, content=product.recorded, descriptor=product.descriptor)
-                if isinstance(product, NotKeptProduct) else product
-                for product in members
-            )
-            for name, members in receipt.products.items()
-        }
-        SuccessView(store).publish_bound(
-            receipt.request, attempt=kept_attempt(receipt.attempt), products=products, bindings=receipt.inputs,
-            provider=receipt.provider, target=receipt.target, excluded=receipt.excluded,
-        )
+            try:
+                store.store_file(Path(path), sha256=content.sha256, size_bytes=content.size)
+            except FileNotFoundError:
+                return False
+        kept = SuccessView(store).keep(ref)
+        self.jobs.host.keep_success(receipt.attempt, kept.ref.model_dump(mode="json"))
         return True
 
     def hold(self, project_id: str, requests: Iterable[str], *, start_host: bool = False) -> None:
@@ -307,7 +296,3 @@ class ResultKeeping:
                 found.append((key, node.request_id, size))
         return found
 
-
-def kept_attempt(attempt: str) -> str:
-    """The attempt name of the kept receipt Keep Result publishes for the result of ``attempt``."""
-    return f"{attempt}-kept"
