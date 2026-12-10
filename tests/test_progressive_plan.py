@@ -367,9 +367,6 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
         raise HostError("unavailable", "The Host is not running.")
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
-    # The steps compile after the connection subscribes: a read ahead could compile them all before it, and their
-    # events would then reach no one; a window reads those steps from its structure reply.
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with TestClient(_open_in_place(tmp_path, folder)) as client:
         project, url = _project_id(client), _project_url(client)
         replies = []
