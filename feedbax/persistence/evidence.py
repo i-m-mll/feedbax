@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterator, Mapping
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter
@@ -40,7 +40,7 @@ def store_source_roster(
     return store.store_object(canonical_json_v2_bytes([source.model_dump(mode="json") for source in ordered]))
 
 
-def _read_sources(
+def read_sources(
     store: ImmutableArtifactBlobProvider, roster: ContentObjectRef | None,
 ) -> tuple[SourceSnapshot, ...]:
     if roster is None:
@@ -59,7 +59,7 @@ def _stored_evidence(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef
 def _materialize_evidence(store: ImmutableArtifactBlobProvider, record: StoredReceiptEvidence) -> ReceiptEvidence:
     return ReceiptEvidence(
         attempt=record.attempt, provenance=record.provenance,
-        trace=CodeTrace(**(dict(record.trace) | {"sources": _read_sources(store, record.trace.sources)})),
+        trace=CodeTrace(**(dict(record.trace) | {"sources": read_sources(store, record.trace.sources)})),
     )
 
 
@@ -143,17 +143,22 @@ class EvidenceSegment:
         return ReceiptEvidence(attempt=self.attempt, provenance=self.provenance, trace=CodeTrace(**self.trace))
 
 
+type SourceReader = Callable[[ContentObjectRef | None], tuple[SourceSnapshot, ...]]
+"""Decodes a source list; a reader that reads many executions passes one that decodes each list once."""
+
+
 def read_evidence_segment(
-    store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef,
+    store: ImmutableArtifactBlobProvider, ref: ExecutionEvidenceRef, *, sources: SourceReader | None = None,
 ) -> EvidenceSegment:
+    sources_of = sources or partial(read_sources, store)
     if isinstance(ref, ContentObjectRef):
-        return _record_segment(store, ref, _stored_evidence(store, ref))
+        return _record_segment(store, ref, _stored_evidence(store, ref), sources_of)
     endpoint, generations, computation = _resolve_checkpoint(store, ref)
     objects = [ref.evidence]
     rosters = []
     observations = {}
     for generation_ref, generation in generations:
-        roster = _read_sources(store, generation.sources)
+        roster = sources_of(generation.sources)
         rosters.append(roster)
         objects.extend((
             generation_ref, *((generation.sources,) if generation.sources is not None else ()),
@@ -177,9 +182,10 @@ def read_evidence_segment(
 
 def _record_segment(
     store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, record: StoredReceiptEvidence,
+    sources_of: SourceReader | None = None,
 ) -> EvidenceSegment:
     roster = record.trace.sources
-    sources = _read_sources(store, roster)
+    sources = (sources_of or partial(read_sources, store))(roster)
     return EvidenceSegment(
         record.attempt, record.provenance,
         (ref, *((roster,) if roster is not None else ()), *(source.content for source in sources)),

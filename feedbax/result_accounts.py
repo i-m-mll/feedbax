@@ -15,13 +15,13 @@ from functools import lru_cache
 from hashlib import sha256
 import os
 from pathlib import Path
-from threading import Lock
-from typing import Any, Literal, cast
+from threading import Lock, RLock
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.code_validity import AttemptProvenance, ExecutionEvidenceRef, ReceiptEvidence
-from feedbax.contracts.dataset import REPLICATE_DIM, DatasetProductRef
+from feedbax.contracts.code_validity import AttemptProvenance, ExecutionEvidenceRef, ReceiptEvidence, SourceSnapshot
+from feedbax.contracts.dataset import REPLICATE_DIM, DatasetDescriptor, DatasetProductRef
 from feedbax.contracts.effective_success import (
     BoundMember, EvaluationSubjectValue, RequestObject, Success, TerminalTrainSubject, UncommittedReceipt,
     read_success_object, read_success_request,
@@ -32,16 +32,19 @@ from feedbax.contracts.jobs import (
 )
 from feedbax.contracts.loaded_model import ImportedModelProvenance
 from feedbax.contracts.model_origin import ModelOrigin
-from feedbax.contracts.request_identity import DecodedRequest
+from feedbax.contracts.request_identity import DecodedRequest, restore_request
 from feedbax.contracts.request_refs import (
     BestCandidate, BestRank, ContentRef, ProductRef, RequestId, is_synthesized_model_product,
 )
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, _file_state
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, terminal_train_subject
 from feedbax.persistence.evidence import (
-    EvidenceSegment, execution_evidence_identity, read_evidence_segment, segment_objects, walk_evidence,
+    EvidenceSegment, execution_evidence_identity, read_evidence_segment, read_sources, segment_objects, walk_evidence,
 )
 from feedbax.persistence.store_damage import require_sound
+
+if TYPE_CHECKING:
+    from feedbax.planner.project_plan import ProjectPlan
 
 type _FileState = tuple[int, ...] | None
 type _Source = Path | tuple[Literal["authored", "attempt"], str]
@@ -218,29 +221,28 @@ def _store_accounts(_root: Path) -> _StoreAccounts:
 
 
 @dataclass(frozen=True)
-class EvaluationAccount:
-    receipt: JobReceipt
+class EvaluationDetail:
+    """What an Evaluate result shows beyond its standing: its trials, replicates, checkpoints and Model."""
+
     states: DatasetProductRef
     checkpoint_gaps: tuple[StudioEvaluationCheckpointGap, ...] | None
     placement: Literal["ordinary", "live"]
-    manifest_object: ContentObjectRef
-    subject_input: BoundMember
     checkpoint_source: StudioTrainCheckpointSource | None = None
     checkpoint_sources: tuple[StudioTrainCheckpointSource, ...] = ()
     bound_subject: StudioBoundBestSubject | None = None
     trials: tuple[str, ...] = ()
     loaded_model: ImportedModelProvenance | None = None
     model_origin: ModelOrigin | None = None
+    replicates: int | None = None
 
 
 @dataclass(frozen=True)
-class ResultAccount:
-    """One committed result, apart from whether it is current."""
+class ResultStanding:
+    """What a status, a reuse decision and an admission read of one committed result: its receipt, the evidence of
+    its execution, and that nothing it owns is known to be damaged. Not whether it is current."""
 
     ref: ContentObjectRef
     success: Success
-    evaluation: EvaluationAccount | None
-    replicates: int | None
     provenance: AttemptProvenance | None
     checkpoint_source: StudioTrainCheckpointSource | None
     evidence: EvidenceSegment | None = None
@@ -248,20 +250,37 @@ class ResultAccount:
 
     @property
     def receipt(self) -> JobReceipt:
-        if self.evaluation is not None:
-            return self.evaluation.receipt
+        if (manifest := self.success.evaluation_manifest) is not None:
+            from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
+
+            return JobReceipt(manifest_id=evaluation_manifest_id(self.success.attempt), manifest_sha256=manifest.sha256)
         return JobReceipt(manifest_id=self.success.attempt, manifest_sha256=self.ref.sha256)
+
+    @property
+    def evaluated_size(self) -> int | None:
+        """The size of an Evaluate's retained states, which its receipt records."""
+        if self.success.evaluation_manifest is None:
+            return None
+        (states,) = self.success.products["states"]
+        return states.recorded.size
 
 
 class ResultView(SuccessView):
-    """One request's view of a Store, whose parsed content outlives the request."""
+    """One request's view of a Store, whose parsed content outlives the request.
+
+    With ``plan``, a request the plan holds is read from the plan, not decoded from the Store: its ID is the digest of
+    its content.
+    """
 
     store: _ObservedStore
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, plan: ProjectPlan | None = None) -> None:
         super().__init__(_ObservedStore(root))
         self._accounts = _store_accounts(self.store.root)
         self._request = self._accounts.begin()
+        self.plan = plan
+        self.lock = RLock()
+        """Held while reading through this view, which reads in one thread at a time."""
 
     def keep[T](self, key: Hashable, compute: Callable[[], T], *, file: Path | None = None) -> T:
         """Return a function of Store content, computed again if anything it read has changed.
@@ -269,8 +288,8 @@ class ResultView(SuccessView):
         ``compute`` reads only through this view, and ``file`` outside it. A computation in which a
         read fails is not kept.
         """
-        kept = self._accounts.get(key)
-        if kept is None or not self.unchanged(kept.stamp):
+        kept = self._kept(key)
+        if kept is None:
             with self.recorded() as stamp:
                 if file is None:
                     value = compute()
@@ -284,6 +303,10 @@ class ResultView(SuccessView):
             self.store.reuse(kept.stamp.sources)
         self._accounts.publish(key, kept, self._request)
         return cast(T, kept.value)
+
+    def _kept(self, key: Hashable) -> _Kept | None:
+        kept = self._accounts.get(key)
+        return kept if kept is not None and self.unchanged(kept.stamp) else None
 
     @contextmanager
     def recorded(self) -> Iterator[_Stamped]:
@@ -329,12 +352,23 @@ class ResultView(SuccessView):
         return receipt
 
     def read_request(self, request: RequestObject) -> DecodedRequest:
+        if (plan := self.plan) is not None and (data := plan.requests.get(request.id)) is not None:
+            return plan.once(
+                ("restored request", request.id), lambda: restore_request(request.id, data, plan.documents.__getitem__),
+            )
         key = "request", request.id, request.object.root, tuple(ref.root for ref in request.documents)
         return self.keep(key, lambda: read_success_request(request, self.store.get_object))
 
+    def read_sources(self, roster: ContentObjectRef | None) -> tuple[SourceSnapshot, ...]:
+        """A source list, decoded once however many executions name it."""
+        if roster is None:
+            return ()
+        return self.keep(("sources", roster.root), lambda: read_sources(self.store, roster))
+
     def _segment(self, ref: ExecutionEvidenceRef) -> EvidenceSegment:
         return self.keep(
-            ("segment", execution_evidence_identity(ref)), lambda: read_evidence_segment(self.store, ref),
+            ("segment", execution_evidence_identity(ref)),
+            lambda: read_evidence_segment(self.store, ref, sources=self.read_sources),
         )
 
     def _receipt_segment(self, receipt: Success) -> EvidenceSegment | None:
@@ -400,20 +434,20 @@ class ResultView(SuccessView):
     def require_sound(self, ref: ContentObjectRef) -> None:
         self.store.check_sound(ref)
 
-    def read_current_format(self, ref: ContentObjectRef) -> Success:
-        self.keep(("format", ref.root), lambda: super(ResultView, self).read_current_format(ref))
-        return self.read_receipt(ref)
-
-    def account(self, request: RequestId, ref: ContentObjectRef) -> ResultAccount | str:
-        """Read a result, or say why something it owns cannot be read.
+    def standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
+        """Read a result's standing, or say why something it owns cannot be read, or why its detail could not be.
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
         """
-        return self.keep(("account", request, ref.root), lambda: self._account(request, ref))
+        standing = self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
+        if not isinstance(standing, str) and isinstance(known := self._kept(("detail", ref.root)), _Kept):
+            if isinstance(known.value, str):
+                return known.value
+        return standing
 
-    def _account(self, request: RequestId, ref: ContentObjectRef) -> ResultAccount | str:
+    def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         try:
-            success = self.read_current_format(ref)
+            success = self.read_receipt(ref)
         except (OSError, ArtifactBlobIntegrityError) as error:
             return str(error)
         if success.request.id != request:
@@ -421,47 +455,49 @@ class ResultView(SuccessView):
         if (damage := self.owned_damage(success.attempt, ref)) is not None:
             return damage
         try:
-            evaluation = self.keep(("evaluation", ref.root), lambda: _read_evaluation(self.store, success))
-            replicates = None
-            if evaluation is not None:
-                try:
-                    replicates = self.keep(
-                        ("replicates", ref.root), lambda: _evaluation_replicates(self.store, evaluation.states),
-                    )
-                except (OSError, ValueError) as error:
-                    return f"Cannot read the retained Evaluate state descriptor: {error}"
             segment = self._receipt_segment(success)
         except (OSError, TypeError, KeyError, ValueError) as error:
             return f"Cannot assess the committed result: {error}"
-        return ResultAccount(
-            ref, success, evaluation, replicates, segment.provenance if segment is not None else None,
-            evaluation.checkpoint_source if evaluation is not None else self._collected_checkpoint(success),
-            segment,
+        return ResultStanding(
+            ref, success, segment.provenance if segment is not None else None,
+            self._collected_checkpoint(success), segment,
         )
 
-    def job_account(self, job: dict[str, Any]) -> ResultAccount | str:
-        """Read the result a succeeded Host job published, or say why it is not that job's result."""
+    def detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
+        """Read what an Evaluate result shows beyond its standing, checking the format of the objects it reads, or say
+        why it cannot be read; None for a result of another kind."""
+        return self.keep(("detail", ref.root), lambda: self._detail(ref))
+
+    def _detail(self, ref: ContentObjectRef) -> EvaluationDetail | str | None:
+        success = self.read_receipt(ref)
+        try:
+            return _read_evaluation(self.store, success)
+        except (OSError, TypeError, KeyError, ValueError, ArtifactBlobIntegrityError) as error:
+            return f"Cannot assess the committed result: {error}"
+
+    def job_standing(self, job: dict[str, Any]) -> ResultStanding | str:
+        """Read the standing of the result a succeeded Host job published, or say why it is not that job's result."""
         kind = job["request"].partition(":")[0]
         try:
             outcome = job["outcome"]
             ref = ContentObjectRef.model_validate(outcome["store_success"])
-            account = self.account(job["request"], ref)
-            if isinstance(account, str):
-                return account
-            if account.success.attempt != job["id"]:
+            standing = self.standing(job["request"], ref)
+            if isinstance(standing, str):
+                return standing
+            if standing.success.attempt != job["id"]:
                 raise ValueError("its receipt names another attempt.")
             if kind == "train" and not is_collected_train(job):
-                return account
+                return standing
             if (
-                JobReceipt.model_validate(outcome["receipt"]) != account.receipt
-                or account.success.target != attempt_target(job["data"].get("target"))
-                or (kind == "train" and account.success.continuation is None)
+                JobReceipt.model_validate(outcome["receipt"]) != standing.receipt
+                or standing.success.target != attempt_target(job["data"].get("target"))
+                or (kind == "train" and standing.success.continuation is None)
             ):
                 label = {"train": "training", "evaluate": "evaluation"}.get(kind, kind)
                 return f"The {label} receipt is missing or has changed."
         except (TypeError, ValueError, KeyError) as error:
             return f"Cannot authenticate the committed result: {error}"
-        return account
+        return standing
 
     def final_train_metrics(self, ref: ContentObjectRef, request: RequestId) -> Callable[[str], float]:
         from feedbax.persistence.train_metrics import read_final_train_metrics
@@ -492,30 +528,32 @@ def is_collected_train(job: dict[str, Any]) -> bool:
     return job["request"].startswith("train:") and job["data"].get("collected_train") is True
 
 
-def _read_evaluation(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationAccount | None:
-    from feedbax.persistence.evaluation_subject import verify_evaluation_success_evidence
-    from feedbax.persistence.canonical_evaluate import (
-        decode_evaluation_manifest, evaluation_manifest_id, read_resolved_evaluation, recorded_rollout_trials, states_ref,
-    )
+def _read_evaluation(store: ImmutableArtifactBlobProvider, success: Success) -> EvaluationDetail | None:
+    """The detail of an Evaluate success, decoding its manifest, request, binding and states descriptor once each."""
     from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
+    from feedbax.persistence.canonical_evaluate import recorded_rollout_trials, states_ref
+    from feedbax.persistence.evaluation_subject import read_success_evaluation, verify_evaluation_success_evidence
+    from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
-    if (manifest_object := success.evaluation_manifest) is None:
+    if success.evaluation_manifest is None:
         if success.request.id.startswith("evaluate:"):
             raise ValueError("Evaluate result has no committed manifest.")
         return None
-    receipt = JobReceipt(
-        manifest_id=evaluation_manifest_id(success.attempt), manifest_sha256=manifest_object.sha256,
-    )
-    verify_evaluation_success_evidence(store, success, verify_bound_closure=False)
-    manifest, _, subject = decode_evaluation_manifest(
-        store, store.get_object(manifest_object), manifest_object, success.attempt, success.request.id, receipt,
-    )
+    read = read_success_evaluation(store, success)
+    manifest, subject = read.manifest, read.subject
+    states = states_ref(manifest)
+    descriptor = _states_descriptor(store, states)
+    verify_evaluation_success_evidence(store, success, verify_bound_closure=False, read=read, descriptor=descriptor)
+    if "trial" in descriptor.dimensions:
+        read_trial_layout(descriptor)
+    if (replicates := descriptor.dimensions.get(REPLICATE_DIM)) == 0:
+        raise ValueError("The retained Evaluate has no replicate members.")
     (bound,) = success.inputs["subject"]
-    trials = recorded_rollout_trials(read_resolved_evaluation(store, manifest))
+    trials = recorded_rollout_trials(read.binding)
     if isinstance(subject, ContentRef) or is_synthesized_model_product(subject):
-        return EvaluationAccount(
-            receipt, states_ref(manifest), None, "ordinary", manifest_object, bound,
-            trials=trials, loaded_model=manifest.loaded_model, model_origin=manifest.model_origin,
+        return EvaluationDetail(
+            states, None, "ordinary", trials=trials, loaded_model=manifest.loaded_model,
+            model_origin=manifest.model_origin, replicates=replicates,
         )
     source = bound.evaluation_subject
     assert source is not None
@@ -546,28 +584,22 @@ def _read_evaluation(store: ImmutableArtifactBlobProvider, success: Success) -> 
         if chosen.reference.request_id != checkpoint.request_id:
             raise ValueError("Collected Best result differs from its selected Train subject.")
         best = project_best_subject(subject, chosen, success.attempt, checkpoint, evidence)
-    return EvaluationAccount(
-        receipt=receipt, states=states_ref(manifest), checkpoint_gaps=gaps,
+    return EvaluationDetail(
+        states=states, checkpoint_gaps=gaps,
         placement="live" if manifest.metadata.get("placement") == "live" else "ordinary",
-        manifest_object=manifest_object, subject_input=bound,
         checkpoint_source=checkpoint_source,
         checkpoint_sources=() if single else checkpoints,
         bound_subject=best,
         trials=trials,
+        replicates=replicates,
     )
 
 
-def _evaluation_replicates(store: ImmutableArtifactBlobProvider, states: DatasetProductRef) -> int | None:
+def _states_descriptor(store: ImmutableArtifactBlobProvider, states: DatasetProductRef) -> DatasetDescriptor:
     from feedbax.persistence.dataset import open_stored_dataset
-    from feedbax.persistence.evaluation_trial_records import read_trial_layout
 
     with open_stored_dataset(store, states) as dataset:
-        if "trial" in dataset.descriptor.dimensions:
-            read_trial_layout(dataset.descriptor)
-        count = dataset.descriptor.dimensions.get(REPLICATE_DIM)
-        if count == 0:
-            raise ValueError("The retained Evaluate has no replicate members.")
-        return count
+        return dataset.descriptor
 
 
 def project_best_subject(

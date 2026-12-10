@@ -189,7 +189,7 @@ class SideRuns:
         )
         try:
             read = read_settled_project_plan(
-                settled, self.jobs, reads=self.jobs.open_store(settled.store_path, settled.project_root),
+                settled, self.jobs, reads=self.jobs.open_store(settled.store_path, settled.project_root, settled.plan),
                 steps=settled.plan.closure((key.variant, key.step)),
             )
             submission = admit_run_selection(

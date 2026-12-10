@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -12,7 +13,9 @@ from pydantic import Field, TypeAdapter, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.base import ParentRef, Provenance, StrictModel
-from feedbax.contracts.dataset import DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetProductRef
+from feedbax.contracts.dataset import (
+    DATASET_MEDIA_TYPE as STATES_MEDIA_TYPE, REPLICATE_DIM, DatasetDescriptor, DatasetProductRef,
+)
 from feedbax.contracts.effective_success import HeldTrainSubject, TerminalTrainSubject
 from feedbax.contracts.jobs import (
     JobReceipt, ReplayAggregate, ReplayMean, ReplaySelection, ReplayTrial,
@@ -208,18 +211,22 @@ def verify_rollout_selection(
 
 def verify_rollout_trial_axis(
     store: ImmutableArtifactBlobProvider, manifest: EvaluationRunManifest, binding: ResolvedRolloutBinding | None,
+    descriptor: DatasetDescriptor | None = None,
 ) -> None:
+    """Check the retained states' trial axis against the recorded trials: of ``descriptor`` when the caller has read
+    it, else of the descriptor read from the Store."""
     from feedbax.persistence.dataset import open_stored_dataset
 
+    if descriptor is None:
+        with open_stored_dataset(store, states_ref(manifest)) as dataset:
+            descriptor = dataset.descriptor
     trials = recorded_rollout_trials(binding)
-    with open_stored_dataset(store, states_ref(manifest)) as dataset:
-        descriptor = dataset.descriptor
-        if trials:
-            coordinate = descriptor.coords.get("trial")
-            if coordinate is None or coordinate.inline_values != trials:
-                raise ValueError("Evaluate dataset differs from its recorded trials.")
-        elif "trial" in descriptor.dimensions:
-            raise ValueError("Evaluate has a trial axis without an observed rollout.")
+    if trials:
+        coordinate = descriptor.coords.get("trial")
+        if coordinate is None or coordinate.inline_values != trials:
+            raise ValueError("Evaluate dataset differs from its recorded trials.")
+    elif "trial" in descriptor.dimensions:
+        raise ValueError("Evaluate has a trial axis without an observed rollout.")
 
 
 def verify_initial_rollout(
@@ -423,10 +430,23 @@ def held_train_provenance(pin: HeldTrainSubject) -> tuple[list[ParentRef], Prove
     )
 
 
-def decode_evaluation_manifest(
+@dataclass(frozen=True)
+class EvaluationManifestRead:
+    """One Evaluate attempt's manifest, its request and its resolved binding, each decoded once."""
+
+    manifest: EvaluationRunManifest
+    request: DecodedRequest
+    params: RolloutParameters
+    subject: EvaluationSubject
+    binding: ResolvedRolloutBinding | None
+
+
+def read_evaluation_manifest(
     store: ImmutableArtifactBlobProvider, raw: bytes, ref: ContentObjectRef,
-    job_id: str, request_id: str, receipt: JobReceipt,
-) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
+    job_id: str, request_id: str, receipt: JobReceipt, *, resolved: bool = True,
+) -> EvaluationManifestRead:
+    """Check an Evaluate attempt's manifest against its receipt and request. Its resolved binding is read when
+    ``resolved`` or when the request's Objective must be checked against it."""
     if receipt.manifest_id != evaluation_manifest_id(job_id):
         raise ValueError("Evaluation receipt names a different attempt.")
     if ref.sha256 != receipt.manifest_sha256:
@@ -442,15 +462,26 @@ def decode_evaluation_manifest(
         _LIVE_POINTS.validate_python(manifest.provenance.metadata["live_evaluation_points"])
     raw_request = store.get_object(manifest.request)
     _, params, subject = decode_rollout_request(request_id, raw_request)
+    decoded = decode_evaluation_request(raw_request)
     if (manifest.loaded_model is not None) != (
         isinstance(subject, ContentRef) and subject.media_type == IMPORTED_MODEL_MEDIA_TYPE
     ):
         raise ValueError("Evaluate result differs from its canonical request and declared inputs.")
-    if (objective := evaluation_objective_reference(decode_evaluation_request(raw_request).inputs)) is not None:
+    objective = evaluation_objective_reference(decoded.inputs)
+    binding = read_resolved_evaluation(store, manifest) if resolved or objective is not None else None
+    if objective is not None:
         store.verify_object(document_input_object(objective))
-        if (effective := read_resolved_evaluation(store, manifest)) is not None and effective.objective != objective.sha256:
+        if binding is not None and binding.objective != objective.sha256:
             raise ValueError("Evaluate result used a different Objective than the request.")
-    return manifest, params, subject
+    return EvaluationManifestRead(manifest, decoded, params, subject, binding)
+
+
+def decode_evaluation_manifest(
+    store: ImmutableArtifactBlobProvider, raw: bytes, ref: ContentObjectRef,
+    job_id: str, request_id: str, receipt: JobReceipt,
+) -> tuple[EvaluationRunManifest, RolloutParameters, EvaluationSubject]:
+    read = read_evaluation_manifest(store, raw, ref, job_id, request_id, receipt, resolved=False)
+    return read.manifest, read.params, read.subject
 
 
 def read_resolved_evaluation(

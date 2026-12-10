@@ -204,7 +204,7 @@ class KeptHostEvidence:
         asked = sorted(set(requests) | set(terminal))
         return host.jobs_snapshot(
             project=project, start_host=False, include_launch=True, launch_states=_LAUNCH_READ, requests=asked,
-            checkpoint_progress_root=root, checkpoint_admission=(root, asked),
+            standing_root=root, checkpoint_progress_root=root, checkpoint_admission=(root, asked),
             attempt_addresses=(root, sorted(addresses)) if addresses else None,
             terminal_train=(root, sorted(terminal)) if terminal else None,
             live_store_id=store_id, held_store=store_id,

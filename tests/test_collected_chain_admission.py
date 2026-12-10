@@ -143,6 +143,22 @@ def test_a_host_run_resumed_chain_keeps_its_edge_on_the_root(host, tmp_path, mon
     wait_until(lambda: job_row(host, row["id"], "succeeded"))
 
 
+# Catches a standing Host read that leaves out a resumed chain's root, so a new backend cannot read the chain's terminal
+# receipt and starts its Evaluate again (2839b77).
+def test_a_new_backend_reuses_the_evaluate_of_a_resumed_chain(host, tmp_path, monkeypatch):
+    folders = ProjectFolderService(tmp_path / "projects")
+    plan = _save(folders, _raw("last"), tmp_path / "results")
+    jobs = JobService(host, new_application_registry_bundle())
+    root = _first(host, jobs, folders, plan, tmp_path, monkeypatch, stop=True)
+    _row(host, jobs.resume(root["id"], token("resume"), guards=no_guards).job_id, "succeeded")
+    wait_until(lambda: job_row(host, _evaluate(jobs, folders, plan)["id"], "succeeded"))
+    keys = tuple(run.key for run in plan.plan.runs)
+    items = JobService(host, new_application_registry_bundle()).admit_plan(
+        folders, plan, run_keys=keys, token=token("new backend"),
+    ).items
+    assert {(item.disposition, item.reason) for item in items} == {("reused", None)}, items
+
+
 # Catches a defect in the Host's admission that reaches a client as raw exception text, naming no run (7e9cb83).
 def test_a_defect_in_admission_names_the_run_and_not_the_exception(host, tmp_path, monkeypatch):
     from feedbax.host import HostError

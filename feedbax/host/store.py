@@ -2198,8 +2198,8 @@ class Store:
         With ``requests``, reads the jobs of those requests, of the requests whose jobs were given an asked
         address, and the producers their edges name, and nothing else of the project. ``requests`` in the answer
         names the requests whose jobs it holds in full. With ``standing_root`` as well, the jobs of a request are only
-        its live jobs and the job of its current receipt in that Store; its earlier attempts are detail, read by job
-        id. With ``launch_states``, a returned job carries its launch
+        its live jobs, its last job and the job of its current receipt in that Store, with the attempts each of
+        those continues; its other attempts are detail, read by job id. With ``launch_states``, a returned job carries its launch
         only in one of those states; what is derived from the launches is the same.
         """
         addressed = None
@@ -2277,13 +2277,34 @@ class Store:
         if standing_root is None:
             rows = self.jobs(**filters, requests=sorted(wanted))
         else:
-            rows = self.jobs(**filters, requests=sorted(wanted), states=list(LIVE_STATES))
-            if current := self._current_attempts(standing_root, wanted) - {row["id"] for row in rows}:
-                rows += self.jobs(**{**filters, "job_ids": sorted(current)})
+            live = {row["id"] for row in self.jobs(**filters, requests=sorted(wanted), states=list(LIVE_STATES))}
+            standing = live | self._current_attempts(standing_root, wanted) | self._latest_attempts(wanted)
+            ids = sorted(standing | self._lineages(standing))
+            rows = self.jobs(**{**filters, "job_ids": ids}) if ids else []
         read = {row["id"] for row in rows}
         if producers := sorted({edge["job_id"] for row in rows for edge in row["edges"]} - read):
             rows += self.jobs(**{**filters, "job_ids": producers})
         return rows, wanted
+
+    def _latest_attempts(self, requests: set[str]) -> set[str]:
+        """The last job admitted for each of ``requests``, whose outcome is the request's status when it did not
+        succeed."""
+        return {job for (job,) in self.db.execute(
+            """SELECT (SELECT id FROM jobs WHERE request=asked.value ORDER BY seq DESC LIMIT 1)
+               FROM json_each(?) AS asked""",
+            (dump(sorted(requests)),),
+        ) if job is not None}
+
+    def _lineages(self, jobs: set[str]) -> set[str]:
+        """The attempts each continued job continues, back to its first, which a Train's terminal receipt and its
+        Resume are read from."""
+        return {anchor for (anchor,) in self.db.execute(
+            """WITH RECURSIVE lineage(id, continues) AS (
+                   SELECT id, continues FROM jobs WHERE id IN (SELECT value FROM json_each(?))
+                   UNION SELECT jobs.id, jobs.continues FROM jobs JOIN lineage ON jobs.id = lineage.continues
+               ) SELECT id FROM lineage""",
+            (dump(sorted(jobs)),),
+        )}
 
     def _current_attempts(self, root: str, requests: set[str]) -> set[str]:
         """The jobs of ``requests`` whose receipt is their request's current receipt in the Store at ``root``, found

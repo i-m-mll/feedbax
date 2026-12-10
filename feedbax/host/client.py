@@ -495,7 +495,7 @@ class HostClient:
         background: bool = False,
     ) -> JobsSnapshot:
         """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id. With
-        ``requests`` and ``standing_root``, a request's jobs are its live jobs and the job of its current receipt in
+        ``requests`` and ``standing_root``, a request's jobs are its live jobs, its last job and the job of its current receipt in
         the Store at ``standing_root`` (`feedbax.host.store.Store.jobs_snapshot`)."""
         snapshot = cast(
             JobsSnapshot,
