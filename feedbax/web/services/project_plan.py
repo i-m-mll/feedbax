@@ -689,9 +689,10 @@ _LIVE_ANALYSIS = frozenset({JobStatus.STARTING, JobStatus.RUNNING})
 
 
 def joined_structure(
-    header: StudioPlanStructure, parts: Iterable[StudioPlanStructure], pending: Iterable[tuple[str, str]],
+    header: StudioPlanStructure, parts: Iterable[StudioPlanStructure], pending: Iterable[StepAt],
+    order: Iterable[StepAt],
 ) -> StudioPlanStructure:
-    """``header`` with each step's share added, and ``pending`` the steps that have none yet."""
+    """``header`` with each step's share added in pipeline ``order``, and ``pending`` the steps that have none yet."""
     parts = tuple(parts)
     lists = {
         name: [*getattr(header.window_map, name), *(
@@ -703,8 +704,13 @@ def joined_structure(
         revision=header.revision,
         rows=[*header.rows, *(row for part in parts for row in part.rows)],
         window_map=StudioPlanMap(**lists),
-        pending=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in pending],
+        pending=_addresses(pending),
+        order=_addresses(order),
     )
+
+
+def _addresses(steps: Iterable[StepAt]) -> list[StudioPlanStepAddress]:
+    return [StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in steps]
 
 
 _checks = count(1)
@@ -811,10 +817,11 @@ _RUNS_HEADER_ONLY = frozenset({"variants", "regroup_refused"})
 
 def joined_runs(
     revision: str, header: StudioPlanMap, shares: Iterable[tuple[StepAt, int, StudioSavedTrainRuns]],
-    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt], started_check: int,
+    failed: Iterable[tuple[StepAt, int, str]], pending: Iterable[StepAt], started_check: int, order: Iterable[StepAt],
 ) -> StudioSavedTrainRuns:
-    """The variants of ``header`` with each step's checked share added, ``failed`` the steps whose latest check
-    failed, ``pending`` the steps that have neither, and ``started_check`` the check the request started."""
+    """The variants of ``header`` with each step's checked share added in pipeline ``order``, ``failed`` the steps
+    whose latest check failed, ``pending`` the steps that have neither, and ``started_check`` the check the request
+    started."""
     shares = tuple(shares)
     maps = [share.window_map for _, _, share in shares]
     assert all(map is not None for map in maps)
@@ -828,7 +835,7 @@ def joined_runs(
             ]
             for name in StudioProjectWindowMap.model_fields
         }),
-        pending=[StudioPlanStepAddress(variant=variant, step_id=step) for variant, step in pending],
+        pending=_addresses(pending),
         step_checks=[
             StudioPlanStepCheck(variant=variant, step_id=step, check=check) for (variant, step), check, _ in shares
         ],
@@ -837,6 +844,7 @@ def joined_runs(
             for (variant, step), check, code in failed
         ],
         started_check=started_check,
+        order=_addresses(order),
     )
 
 
@@ -1694,7 +1702,9 @@ class ProjectPlanService:
             self._shown[progress.prepared.project_id] = kept
         if start:
             self._start_drain(kept, check)
-        return joined_runs(progress.prepared.revision, header.window_map, shares, failed, pending, check.number)
+        return joined_runs(
+            progress.prepared.revision, header.window_map, shares, failed, pending, check.number, progress.order,
+        )
 
     def recheck(self, project_id: str, requests: Mapping[RequestId, int | None], *, readers: bool) -> None:
         """Check again, in the revision of ``project_id`` whose statuses were asked for last, the compiled steps that
@@ -1892,7 +1902,7 @@ class ProjectPlanService:
             parts = dict(kept.steps)
         return joined_structure(
             header, (parts[at] for at in progress.order if at in parts),
-            (at for at in progress.order if at not in parts),
+            (at for at in progress.order if at not in parts), progress.order,
         )
 
     def step_structure(self, project_id: str, *, revision: str, variant: str, step: str) -> StudioPlanStepCompiled:

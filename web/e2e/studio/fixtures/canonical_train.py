@@ -417,7 +417,7 @@ def run_saved_cli(home: str, folder_name: str, label: str) -> None:
     paths = AppPaths.resolve(instance_root=Path(home))
     paths.configure_studio()
     project = paths.web / "projects" / folder_name
-    os.execv(sys.executable, [sys.executable, "-m", "feedbax.cli", "run", str(project), "train", "--label", label])
+    os.execv(sys.executable, [sys.executable, "-m", "feedbax.cli", "run", str(project), "train", "--again", "--label", label])
 
 
 ACTIONS = {
@@ -434,7 +434,7 @@ ACTIONS = {
         ("simple-reaches", "start", "nowhere", "state", "effector/position"),
         ("simple-reaches", "ghost", "plant", "state", "effector/position"),
     )),
-    "run-saved-cli": NonSeed(run_saved_cli, "executes the CLI to submit a saved Train"),
+    "run-saved-cli": NonSeed(run_saved_cli, "executes the CLI to run a saved Train again"),
     "seed-variants": HomeSeed(seed_variants),
     "history-files": FileSeed(history_files),
     "guarded-files": FileSeed(guarded_files, cases=(("15", "train_loss < 0", "15"),)),

@@ -2,18 +2,53 @@ import type {
   StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioProjectWindowMap,
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
-import type { ShownMap, ShownPlan } from './shownPlan';
+import type { ShownMap, ShownPlan, ShownTrainRow } from './shownPlan';
 
 /** One value per step of a variant, the same for its address and for its runs' keys. */
 export const stepAddressId = (variant: string, step: string) => JSON.stringify([variant, step]);
 
 const addressId = ({ variant, step_id }: StudioPlanStepAddress) => stepAddressId(variant, step_id);
 
-/** `base` with every list of `more` appended to its own. */
-function extended<T extends object>(base: T, more: T): T {
+/** Each step's place in `order`, the revision's steps in pipeline order, by `stepAddressId`. */
+type Places = ReadonlyMap<string, number>;
+
+const places = (order: StudioPlanStepAddress[] | undefined): Places => new Map(order?.map((address, place) => [addressId(address), place]));
+
+type Stepped = { variant?: string | null; step?: string | null };
+
+/** The step an item of a plan list belongs to: its key's, an edge's reader's, a step's own; none for a revision's. */
+function itemStep(item: unknown): Stepped {
+  const held = item as { key?: Stepped; to_key?: Stepped; step_id?: string } & Stepped;
+  if (held.to_key) return held.to_key;
+  if (held.key) return held.key;
+  return held.step_id !== undefined ? { variant: held.variant, step: held.step_id } : held;
+}
+
+/** An item's place in pipeline order: before every step if it belongs to none, after them if `places` lacks its step. */
+function itemPlace(item: unknown, at: Places) {
+  const { variant, step } = itemStep(item);
+  if (variant == null || step == null) return -1;
+  return at.get(stepAddressId(variant, step)) ?? Infinity;
+}
+
+/** `held` and `more`, each in pipeline order, merged in that order; `held` first among items of one place. */
+function merged<T>(held: readonly T[], more: readonly T[], at: Places): T[] {
+  if (!more.length) return [...held];
+  const joined: T[] = [];
+  let next = 0;
+  for (const item of more) {
+    const place = itemPlace(item, at);
+    while (next < held.length && itemPlace(held[next], at) <= place) joined.push(held[next++]);
+    joined.push(item);
+  }
+  return [...joined, ...held.slice(next)];
+}
+
+/** `base` with every list of `more` merged into its own in pipeline order. */
+function extended<T extends object>(base: T, more: T, at: Places): T {
   const joined = { ...base } as Record<string, unknown>;
   for (const [name, value] of Object.entries(more)) {
-    if (Array.isArray(value)) joined[name] = [...(joined[name] as unknown[] | undefined) ?? [], ...value];
+    if (Array.isArray(value)) joined[name] = merged((joined[name] as unknown[] | undefined) ?? [], value, at);
   }
   return joined as T;
 }
@@ -26,10 +61,11 @@ export function withStepCompiled(structure: StudioPlanStructure, { step, structu
   const id = addressId(step);
   const pending = structure.pending ?? [];
   if (share.revision !== structure.revision || !pending.some((address) => addressId(address) === id)) return structure;
+  const at = places(structure.order);
   return {
     ...structure,
-    rows: [...structure.rows, ...share.rows],
-    window_map: extended(structure.window_map, share.window_map),
+    rows: merged(structure.rows, share.rows, at),
+    window_map: extended(structure.window_map, share.window_map, at),
     pending: pending.filter((address) => addressId(address) !== id),
   };
 }
@@ -75,11 +111,12 @@ export function withStepChecked(runs: StudioSavedTrainRuns, event: StudioPlanSte
   if (event.revision !== runs.revision || heldCheck(runs, id) >= event.check || !runs.window_map) return runs;
   const kept = withoutStep(runs, id);
   const share = event.runs;
+  const at = places(runs.order);
   return {
     ...kept,
     host_answered: runs.host_answered && share.host_answered,
-    rows: [...kept.rows, ...share.rows],
-    window_map: share.window_map ? extended(kept.window_map!, share.window_map) : kept.window_map,
+    rows: merged(kept.rows, share.rows, at),
+    window_map: share.window_map ? extended(kept.window_map!, share.window_map, at) : kept.window_map,
     step_checks: [...kept.step_checks ?? [], { variant: event.step.variant, step_id: event.step.step_id, check: event.check }],
   };
 }
@@ -120,9 +157,10 @@ export function withCheckedSteps(plan: ShownPlan, runs: StudioSavedTrainRuns): S
     analysis_elements: map.analysis_elements && others(map.analysis_elements),
     analysis_figures: map.analysis_figures && others(map.analysis_figures),
   };
+  const at = places(runs.order);
   return {
     revision: plan.revision,
-    rows: [...others(plan.rows), ...runs.rows],
-    window_map: extended(kept, shares as unknown as ShownMap),
+    rows: merged<ShownTrainRow>(others(plan.rows), runs.rows, at),
+    window_map: extended(kept, shares as unknown as ShownMap, at),
   };
 }
