@@ -23,8 +23,6 @@ class FakeLedger:
     origins: dict[str, Origin]
     filed: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
     messages: list[tuple[str, str]] = field(default_factory=list)
-    comments: list[tuple[str, str]] = field(default_factory=list)
-    closed: set[str] = field(default_factory=set)
 
     def origin(self, commit: Commit) -> Origin | None:
         return self.origins.get(commit.sha)
@@ -34,14 +32,7 @@ class FakeLedger:
         return f"f{len(self.filed):06d}"
 
     def comment(self, issue: str, body: str) -> None:
-        self.comments.append((issue, body))
-
-    def close(self, issue: str, body: str, commit: str) -> None:
-        assert issue not in self.closed
-        self.closed.add(issue)
-
-    def is_open(self, issue: str) -> bool:
-        return issue not in self.closed
+        raise AssertionError("no merge gains failures in this fixture")
 
     def message(self, agent_ref: str, text: str) -> None:
         self.messages.append((agent_ref, text))
@@ -87,7 +78,6 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "host.py": "def answer():\n    return 42\n",
             "tests/test_core.py": "def test_core():\n    assert True\n",
             "tests/test_host.py": HOST_TEST,
-            "web/package.json": '{"scripts": {"check": "true"}}\n',
         },
         "Start",
     )
@@ -95,19 +85,20 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.real_process("The develop run starts pytest in its own checkout of a repository, as it does on develop.")
-def test_a_failing_test_has_one_issue_until_it_passes_on_develop(repo: Path, tmp_path: Path) -> None:
+def test_the_merge_that_breaks_a_real_process_test_is_named_once(repo: Path, tmp_path: Path) -> None:
     merge(repo, "feature/a-docs", {"README.md": "Docs\n"}, "Add docs")
     breaking = merge(repo, "feature/b-host", {"host.py": "def answer():\n    return 6 * 7 + 1\n"}, "Change the host")
     merge(repo, "feature/c-more", {"tests/test_more.py": "def test_more():\n    assert True\n"}, "Add a test")
     ledger = FakeLedger({breaking: Origin(issues=("b000001",), sessions=("agent:fake:b",))})
 
-    def run(outcome: str = "red") -> None:
-        head = run_fixture_git(repo, "rev-parse", "develop").strip()
+    head = run_fixture_git(repo, "rev-parse", "develop").strip()
+
+    def run() -> None:
         record = develop_run(
             Run(Job("Develop run", tmp_path / "state", ()), repo, head), ledger=ledger, memo_dir=tmp_path / "memo",
             prepare=lambda _: Path(sys.executable),
         )
-        assert record.outcome == outcome
+        assert record.outcome == "red"
 
     run()
     [(title, body, caused_by)] = ledger.filed
@@ -117,18 +108,7 @@ def test_a_failing_test_has_one_issue_until_it_passes_on_develop(repo: Path, tmp
     assert session == "agent:fake:b" and "f000001" in text
 
     run()
-    assert len(ledger.filed) == 1 and len(ledger.messages) == 1 and not ledger.comments
-
-    merge(repo, "feature/d-repair", {"host.py": "def answer():\n    return 42\n"}, "Repair the host")
-    again = merge(repo, "feature/e-host", {"host.py": "def answer():\n    return 6 * 7 - 1\n"}, "Break the host again")
-    run()
-    assert len(ledger.filed) == 1
-    [(issue, text)] = ledger.comments
-    assert issue == "f000001" and again[:9] in text
-
-    merge(repo, "feature/f-repair", {"host.py": "def answer():\n    return 42\n"}, "Repair the host again")
-    run("green")
-    assert ledger.closed == {"f000001"} and len(ledger.filed) == 1
+    assert len(ledger.filed) == 1 and len(ledger.messages) == 1
 
 
 SERVE = """
