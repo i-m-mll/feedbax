@@ -214,10 +214,10 @@ class _FeedbackStateView:
 def _component_bindings(net: Component) -> dict[str, ComponentBinding]:
     if not isinstance(net, Graph):
         return {}
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.composition import load_application
     from feedbax.builtins.templates.subgraph import Subgraph
 
-    owner = ComponentRegistry().get(f"feedbax.{Subgraph.__name__}")
+    owner = load_application().bundle.components.get(f"feedbax.{Subgraph.__name__}")
     if owner is None:
         raise RuntimeError("The built-in Subgraph owner is unavailable")
     return {"net": ComponentBinding(owner.name, owner.revision)}

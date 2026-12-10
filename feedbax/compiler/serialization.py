@@ -62,6 +62,11 @@ from feedbax.compiler.prototypes import (
 from feedbax.component_registry import builtin_domain_registry
 from feedbax.contracts.domain import CAUSAL_DOMAIN_ID
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from feedbax.component_registry import ComponentRegistry
+
 
 __all__ = ["graph_to_spec", "prototypes_from_task_bindings"]
 
@@ -176,16 +181,12 @@ def _restore_authored_arrays(
                 container[key] = encoding.declaration.model_dump(mode="json")
 
 
-def graph_to_spec(graph: Any, component_registry: Any | None = None) -> GraphSpec:
+def graph_to_spec(graph: Any, component_registry: ComponentRegistry) -> GraphSpec:
     """Serialize a runtime graph through its component declarations."""
 
     if not isinstance(graph, Graph):
         raise TypeError("graph_to_spec requires feedbax.runtime.graph.Graph")
     registry = component_registry
-    if registry is None:
-        from feedbax.component_registry import ComponentRegistry
-
-        registry = ComponentRegistry()
 
     from feedbax.mechanics.authored_mechanics import AuthoredMechanics
 
@@ -290,7 +291,7 @@ def _subgraph_leaf_keys(
     return keys
 
 
-def refuse_unbuildable_leaves(spec: GraphSpec, component_registry: Any) -> None:
+def refuse_unbuildable_leaves(spec: GraphSpec, component_registry: ComponentRegistry) -> None:
     """Raise the registry refusal of the first causal leaf that `_instantiate_graph` could not build.
 
     It follows the same dispatch: interiors of other domains belong to their domain compilers, and causal
@@ -312,7 +313,7 @@ def refuse_unbuildable_leaves(spec: GraphSpec, component_registry: Any) -> None:
 
 def _instantiate_graph(
     spec: GraphSpec,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     resolution: GraphParameterResolution,
     *,
     construction_key: PRNGKeyArray,
@@ -587,7 +588,7 @@ def _instantiate_graph(
 
 def _split_lowering_metadata(
     node_spec: ComponentSpec,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Separate graph-level controls from the component's own parameters."""
     return split_lowering_metadata(node_spec.type, node_spec.params, component_registry.get(node_spec.type))
@@ -600,7 +601,7 @@ def _validate_dynamic_component_ports(
     input_ports: Sequence[str],
     output_ports: Sequence[str],
     *,
-    component_registry: Any,
+    component_registry: ComponentRegistry,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     meta = component_registry.get(node_type)
     if meta is None or meta.dynamic_port_policy is None:

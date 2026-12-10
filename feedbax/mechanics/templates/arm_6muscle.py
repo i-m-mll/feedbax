@@ -18,7 +18,7 @@ def Arm6MuscleRigidTendon(
     geometry: TwoLinkArmMuscleGeometry | None = None,
 ) -> Graph:
     """Compile the arm force generator with the supplied geometry and parameters."""
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.composition import load_application
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.builtins.templates.muscle_templates import arm_6muscle_rigid_tendon_graph
 
@@ -31,5 +31,5 @@ def Arm6MuscleRigidTendon(
     )
     return compile_graph(
         GraphDocument(graph=spec),
-        ComponentRegistry(),
+        load_application().bundle.components,
     ).graph

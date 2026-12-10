@@ -76,9 +76,9 @@ def migrate_component_definition_v3_to_v4_payload(
     if payload.get("schema_version") != COMPONENT_DEFINITION_SCHEMA_VERSION_V3:
         return dict(payload)
     if component_registry is None:
-        from feedbax.component_registry import ComponentRegistry
+        from feedbax.application.composition import load_application
 
-        component_registry = ComponentRegistry()
+        component_registry = load_application().bundle.components
     resolved = component_registry.resolve_component_spec(
         payload["name"],
         payload.get("default_params", {}),

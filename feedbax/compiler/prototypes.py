@@ -210,36 +210,16 @@ def _defer_or_raise(reason: str, *, strict: bool) -> dict[str, Any]:
     return {}
 
 
-def _lookup_registry_meta(component_registry: Any, name: str) -> Any | None:
-    if component_registry is None:
-        return None
-    if isinstance(component_registry, Mapping):
-        meta = component_registry.get(name)
-    elif hasattr(component_registry, "get"):
-        meta = component_registry.get(name)
-    elif isinstance(component_registry, (list, tuple)):
-        meta = next(
-            (item for item in component_registry if getattr(item, "name", None) == name), None
-        )
-    else:
-        meta = None
-    return meta
-
-
-def _lookup_output_prototype_fn(component_registry: Any, name: str) -> Any | None:
-    meta = _lookup_registry_meta(component_registry, name)
-    if meta is None:
-        return None
-    if isinstance(meta, Mapping):
-        return meta.get("output_prototype_fn")
-    return getattr(meta, "output_prototype_fn", None)
+def _lookup_output_prototype_fn(component_registry: ComponentRegistry, name: str) -> Any | None:
+    meta = component_registry.get(name)
+    return meta.output_prototype_fn if meta is not None else None
 
 
 def _registered_output_prototypes(
     node_name: str,
     node_spec: ComponentSpec,
     input_prototypes: Mapping[tuple[str, str], Any],
-    component_registry: Any,
+    component_registry: ComponentRegistry,
     *,
     strict: bool,
 ) -> dict[str, Any] | None:
@@ -269,12 +249,10 @@ def output_prototypes_for_node(
     node_spec: ComponentSpec,
     input_prototypes: Mapping[tuple[str, str], Any],
     subgraphs: Mapping[str, GraphSubgraphSpec],
-    component_registry: Any = None,
+    component_registry: ComponentRegistry,
     *,
     strict: bool = True,
 ) -> dict[str, Any]:
-    if component_registry is None:
-        component_registry = ComponentRegistry()
     node_type = node_spec.type
 
     required_domain = required_interior_domain(node_type, component_registry)
@@ -331,7 +309,7 @@ def infer_node_input_prototypes(
     spec: GraphSpec,
     external_input_prototypes: Mapping[tuple[str, str], Any],
     subgraphs: Mapping[str, GraphSubgraphSpec],
-    component_registry: Any = None,
+    component_registry: ComponentRegistry,
 ) -> dict[tuple[str, str], Any]:
     """Infer inputs through the same parameter completion authority as compilation."""
     from feedbax.compiler.resolution import resolve_graph_parameters
@@ -339,5 +317,5 @@ def infer_node_input_prototypes(
     return resolve_graph_parameters(
         spec.model_copy(update={"subgraphs": dict(subgraphs) or None}),
         external_input_prototypes,
-        component_registry or ComponentRegistry(),
+        component_registry,
     ).node_inputs

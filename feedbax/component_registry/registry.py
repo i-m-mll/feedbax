@@ -69,16 +69,12 @@ class TemplateBuilderIssue:
 
 class ComponentRegistry:
     def __init__(
-        self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]] | None = None,
+        self, declarations: Iterable[tuple[type[ComponentOwner], DistributionSource]],
     ) -> None:
         self._components = DeclarationRegistry[DeclaredComponent]("component")
         self._component_migrations: Dict[tuple[str, int | str | None], ComponentMigration] = {}
         self._migration_owners: Dict[str, set[str]] = {}
         self._history_names: dict[str, type] = {}
-        if declarations is None:
-            from feedbax.plugins.bootstrap import installed_declarations
-
-            declarations = installed_components(installed_declarations())
         self.register_declarations(declarations)
 
     def register_declarations(

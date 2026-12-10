@@ -19,7 +19,7 @@ import numpy as np
 
 from feedbax.contracts.artifact_custody import PortableContentObjectRef
 from feedbax.compiler import GraphDocument, compile_graph
-from feedbax.component_registry import ComponentRegistry
+from feedbax.application.composition import load_application
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.mechanics.body import default_3link_bounds, sample_preset
@@ -130,7 +130,7 @@ def executable(interior, provider, *, warp):
             output_bindings={"effector": ("physics", "effector")},
         )
     )
-    return compile_graph(document, ComponentRegistry(), artifact_provider=provider).graph
+    return compile_graph(document, load_application().bundle.components, artifact_provider=provider).graph
 
 
 def select_lane(tree, lane):

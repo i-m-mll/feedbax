@@ -86,7 +86,7 @@ class GraphParameterResolution:
 
 
 def _declaration(
-    type_id: str, registry: Any, declarations: dict[str, DeclaredComponent | None],
+    type_id: str, registry: ComponentRegistry, declarations: dict[str, DeclaredComponent | None],
 ) -> DeclaredComponent | None:
     if type_id not in declarations:
         declarations[type_id] = registry.get(type_id)
@@ -94,22 +94,13 @@ def _declaration(
 
 
 def resolve_component_node(
-    node: ComponentSpec, registry: Any, *, declarations: dict[str, DeclaredComponent | None] | None = None,
+    node: ComponentSpec, registry: ComponentRegistry, *, declarations: dict[str, DeclaredComponent | None] | None = None,
 ) -> ComponentSpec:
-    resolver = getattr(registry, "resolve_component_spec", None)
-    should_resolve = getattr(registry, "should_resolve_component_spec", None)
     declarations = {} if declarations is None else declarations
     declaration = _declaration(node.type, registry, declarations)
-    if (
-        callable(resolver)
-        and callable(should_resolve)
-        and should_resolve(
-            node.type,
-            revision=node.revision,
-        )
-    ):
+    if registry.should_resolve_component_spec(node.type, revision=node.revision):
         params, lowering_metadata = split_lowering_metadata(node.type, node.params, declaration)
-        resolution = resolver(
+        resolution = registry.resolve_component_spec(
             node.type,
             params,
             revision=node.revision,
@@ -189,7 +180,7 @@ class _Completion:
     def __init__(
         self,
         graph: GraphSpec,
-        registry: Any,
+        registry: ComponentRegistry,
         path: str,
         identities_resolved: bool,
         driven_boundary_ports: frozenset[str] = frozenset(),
@@ -692,7 +683,7 @@ def _token(value: str) -> str:
 def resolve_graph_parameters(
     graph: GraphSpec,
     input_prototypes: Mapping[tuple[str, str], Any],
-    component_registry: Any = None,
+    component_registry: ComponentRegistry,
     *,
     identities_resolved: bool = False,
     allow_incomplete: bool = False,
@@ -702,7 +693,7 @@ def resolve_graph_parameters(
     A resolution is shared by every call with the same registry, graph content, prototype shapes and dtypes, and
     precision; it is not changed by its readers.
     """
-    registry = component_registry or ComponentRegistry()
+    registry = component_registry
     key = (
         id(registry), content_key(graph), _prototype_key(input_prototypes), identities_resolved,
         jax.config.jax_enable_x64,

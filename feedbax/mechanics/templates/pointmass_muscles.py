@@ -17,7 +17,7 @@ def PointMass8MuscleRelu(
     tau_deactivation: float = 0.05,
 ) -> Graph:
     """Compile the radial force generator with the supplied actuator parameters."""
-    from feedbax.component_registry import ComponentRegistry
+    from feedbax.application.composition import load_application
     from feedbax.compiler import GraphDocument, compile_graph
     from feedbax.builtins.templates.muscle_templates import point_mass_8muscle_relu_graph
 
@@ -30,5 +30,5 @@ def PointMass8MuscleRelu(
     )
     return compile_graph(
         GraphDocument(graph=spec),
-        ComponentRegistry(),
+        load_application().bundle.components,
     ).graph
