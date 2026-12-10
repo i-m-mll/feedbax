@@ -28,13 +28,13 @@ def whole_train_runs(client: Any, project: str, revision: str | None) -> dict:
     return json.loads(sent_json(service.response(view, include_window_map=True)))
 
 
-def with_evaluation_details(client: Any, project: str, runs: dict) -> dict:
+def with_run_details(client: Any, project: str, runs: dict) -> dict:
     """``runs``, a `train-runs` reply, with the detail of every Evaluate run's results merged into its row, as a window
-    that shows every run reads it from `evaluation-details`."""
+    that shows every run reads it from `run-details`."""
     rows = runs["window_map"]["evaluations"]
     if not rows:
         return runs
-    response = client.post(f"/api/projects/{quote(project)}/evaluation-details", json={
+    response = client.post(f"/api/projects/{quote(project)}/run-details", json={
         "revision": runs["revision"], "keys": [row["key"] for row in rows],
     })
     assert response.status_code == 200, response.text

@@ -97,9 +97,10 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedEvaluationResult,
     StudioSavedEvaluationRow,
-    StudioEvaluationDetails,
+    StudioResultNotice,
+    StudioRunDetails,
     StudioEvaluationResultDetail,
-    StudioEvaluationRunDetail,
+    StudioRunDetail,
     StudioStepTrials,
     StudioSavedLightHistory,
     StudioSavedLightResult,
@@ -1975,29 +1976,57 @@ class ProjectPlanService:
         ) if evaluates else None
         return step_trials(settled.plan, rows, jobs, self.jobs.registries.python_tasks)
 
-    def evaluation_details(self, project_id: str, *, revision: str, keys: Sequence[RunKey]) -> StudioEvaluationDetails:
-        """What the saved results of the Evaluate runs ``keys`` recorded, which a window reads for the runs it shows.
+    def run_details(self, project_id: str, *, revision: str, keys: Sequence[RunKey]) -> StudioRunDetails:
+        """The detail of the saved results of the runs ``keys``, which a window reads for the runs it shows: each
+        result's notice, and what an Evaluate result recorded.
 
         Reads the attempts of those runs' requests and addresses and the detail of their results, and no other run's.
         """
         settled = self.folders.read_plan(project_id, revision=revision, steps={(key.variant, key.step) for key in keys})
-        runs = [
-            run for key in dict.fromkeys(keys)
-            if isinstance(run := settled.plan.row(key), PlannedRun) and run.kind == "evaluate"
+        rows = [
+            row for key in dict.fromkeys(keys)
+            if isinstance(row := settled.plan.row(key), (PlannedRun, PlannedAnalyzeRun))
         ]
-        if not runs:
-            return StudioEvaluationDetails(runs=[])
+        if not rows:
+            return StudioRunDetails(runs=[])
+        reads = self.jobs.open_store(settled.store_path, settled.project_root, settled.plan)
         jobs = self.jobs.read_plan_attempts(
-            project=settled.project_id, store=settled.store_path, requests={run.request_id for run in runs},
-            addresses={plan_attempt_key(run.key) for run in runs}, project_root=settled.project_root,
+            project=settled.project_id, store=settled.store_path,
+            requests={request for row in rows for request in _row_requests(row)},
+            addresses={plan_attempt_key(row.key) for row in rows if row.kind == "evaluate"},
+            project_root=settled.project_root, reads=reads,
         )
-        return StudioEvaluationDetails(runs=[
-            _evaluation_run_detail(
-                run.key, *_evaluation_successes(run, jobs),
-                attempts[-1] if (attempts := jobs.by_request.get(run.request_id)) else None, run.inputs.get("subject"),
-            )
-            for run in runs
-        ])
+        trains = _train_history(
+            settled, jobs, reads.view, [row for row in rows if isinstance(row, PlannedRun) and row.kind == "train"],
+        )
+
+        def detail(row: PlannedRun | PlannedAnalyzeRun) -> StudioRunDetail:
+            if isinstance(row, PlannedRun) and row.kind == "evaluate":
+                success, previous = _evaluation_successes(row, jobs)
+                attempts = jobs.by_request.get(row.request_id)
+                found = _evaluation_run_detail(
+                    row.key, success, previous, attempts[-1] if attempts else None, row.inputs.get("subject"),
+                )
+                shown = [success]
+            elif isinstance(row, PlannedRun) and row.kind == "train":
+                found = StudioRunDetail(key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True))
+                result = trains[row.key].result
+                shown = [next(
+                    attempt.read() for attempt in jobs.by_request[row.request_id] if attempt.job_id == result.job_id
+                ) if result is not None else None]
+            else:
+                found = StudioRunDetail(key=StudioSavedTrainKey.model_validate(row.key, from_attributes=True))
+                shown = [
+                    next((attempt for attempt in reversed(jobs.by_request.get(request, ())) if attempt.light_success), None)
+                    for request in _row_requests(row)
+                ]
+            notices = [
+                StudioResultNotice(job_id=attempt.job_id, notice=notice) for attempt in shown
+                if attempt is not None and attempt.notice is not None and (notice := attempt.notice.read()) is not None
+            ]
+            return found.model_copy(update={"notices": notices}) if notices else found
+
+        return StudioRunDetails(runs=[detail(row) for row in rows])
 
     def _saved_light_receipt(self, project: str, revision: str, job_id: str, role: str) -> _SavedLightReceipt:
         """Read a result the saved Plan shows, without reading the Plan's other results."""
@@ -3001,14 +3030,21 @@ def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
     )
 
 
+def _row_requests(row: PlannedRun | PlannedAnalyzeRun) -> tuple[RequestId, ...]:
+    """The requests whose results a run shows: its own, or its Analyze elements'."""
+    if isinstance(row, PlannedRun):
+        return (row.request_id,)
+    return tuple(element.request_id for element in row.elements.values())
+
+
 def _evaluation_run_detail(
     key: RunKey, success: PlanJobAttempt | None, previous: PlanJobAttempt | None, latest: PlanJobAttempt | None,
     subject: PlannedInput | None,
-) -> StudioEvaluationRunDetail:
+) -> StudioRunDetail:
     """The detail of a run's result and its address's previous one, each absent when it cannot be read, which the
     Store then records for the next status read; and the Best subject the run's latest attempt is bound to."""
     prior = previous.read() if previous is not None else None
-    return StudioEvaluationRunDetail(
+    return StudioRunDetail(
         key=StudioSavedTrainKey.model_validate(key, from_attributes=True),
         result=_result_detail(success, subject) if success is not None else None,
         previous=_result_detail(prior, None) if prior is not None and prior.successful_receipt is not None else None,
@@ -3035,7 +3071,7 @@ class EvaluationRows(Mapping[RunKey, StudioSavedEvaluationRow]):
     def __len__(self) -> int:
         return len(self.standings)
 
-    def detail(self, key: RunKey) -> StudioEvaluationRunDetail:
+    def detail(self, key: RunKey) -> StudioRunDetail:
         """The detail of run ``key``'s results, read now."""
         standing = self.standings[key]
         return _evaluation_run_detail(key, standing.success, standing.previous, standing.latest, standing.subject)

@@ -16,7 +16,7 @@ from feedbax.contracts.execution_target import (
 )
 from feedbax.contracts.expression_values import TextSpan
 from feedbax.contracts.loaded_model import ImportedModelProvenance
-from feedbax.contracts.receipt_validity import ReceiptValidity
+from feedbax.contracts.receipt_validity import ReceiptValidity, VersionNotice
 from feedbax.contracts.project import StepKind
 from feedbax.contracts.request_refs import RequestKind
 from feedbax.contracts.train_guard import GuardViolation
@@ -192,23 +192,33 @@ class StudioEvaluationResultDetail(StrictModel):
     bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioEvaluationRunDetail(StrictModel):
-    """The detail of one Evaluate run's results: its result's and its address's previous one's, each absent when
-    there is none or it cannot be read, and the Best subject its latest attempt is bound to."""
+class StudioResultNotice(StrictModel):
+    """What differs between the code and environment that made a shown result, the attempt ``job_id``, and the
+    present ones."""
+
+    job_id: str
+    notice: VersionNotice
+
+
+class StudioRunDetail(StrictModel):
+    """The detail of one run's results, read when a window shows the run: the notice of each of its results that was
+    made differently from now; and for an Evaluate run, what its result and its address's previous one recorded, each
+    absent when there is none or it cannot be read, and the Best subject its latest attempt is bound to."""
 
     key: StudioSavedTrainKey
+    notices: list[StudioResultNotice] = Field(default_factory=list, exclude_if=lambda value: not value)
     result: StudioEvaluationResultDetail | None = Field(default=None, exclude_if=lambda value: value is None)
     previous: StudioEvaluationResultDetail | None = Field(default=None, exclude_if=lambda value: value is None)
     bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class StudioEvaluationDetailsRead(StrictModel):
+class StudioRunDetailsRead(StrictModel):
     revision: str = Field(pattern=_DigestPattern)
     keys: list[StudioSavedTrainKey]
 
 
-class StudioEvaluationDetails(StrictModel):
-    runs: list[StudioEvaluationRunDetail]
+class StudioRunDetails(StrictModel):
+    runs: list[StudioRunDetail]
 
 
 class StudioPlanEvaluationRow(StrictModel):

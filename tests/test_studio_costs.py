@@ -251,7 +251,7 @@ def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read
             _plan(client, revision)
             if read == "analysis":
                 # The read opens its producer's result, whose detail checks re-encode its request; that is not compile.
-                shown = client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
+                shown = client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
                 assert shown.status_code == 200, shown.text
             with _compiled(composed[steps]) as work:
                 response = client.post(f"{_URL}/{path}", json={
@@ -2105,10 +2105,10 @@ def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_v
 
             def run() -> tuple[int, Counter[str]]:
                 calls: Counter[str] = Counter()
-                call, decide = HostClient._call, project_admission.observe_differences
+                call, decide = HostClient._call, project_admission.observe_files
                 with monkeypatch.context() as patch:
                     patch.setattr(HostClient, "_call", lambda self, op, **request: calls.update((op,)) or call(self, op, **request))
-                    patch.setattr(project_admission, "observe_differences", lambda *a, **k: calls.update(("decided",)) or decide(*a, **k))
+                    patch.setattr(project_admission, "observe_files", lambda *a, **k: calls.update(("decided",)) or decide(*a, **k))
                     out = io.StringIO()
                     code = run_project_command(
                         client.app.state, ["run", ".", *selectors, "--json"], cwd=tmp_path / str(steps) / NAME,
@@ -2346,6 +2346,7 @@ def _cold_run_decodes(
     from feedbax.host_evidence import KeptHostEvidence
     from feedbax.persistence import canonical_evaluate, evidence
     from feedbax.validity.kept import KeptValidity
+    from feedbax.validity.project_admission import ProjectValidity
 
     def run(*selection: str) -> None:
         out = io.StringIO()
@@ -2384,7 +2385,7 @@ def _cold_run_decodes(
                 ("binding", canonical_evaluate, "read_resolved_evaluation", lambda _, manifest: manifest.id),
                 ("sources", evidence, "read_sources", lambda _, roster: roster and roster.sha256),
                 ("standing", result_accounts.ResultView, "_standing", lambda _, request, ref: ref.sha256),
-                ("validity", KeptValidity, "inspect", lambda _, observer, view, published: published.ref.sha256),
+                ("validity", ProjectValidity, "inspect", lambda _, view, published: published.ref.sha256),
             ):
                 def counted(*args, _kind=kind, _digest=digest, _original=getattr(module, name), **kwargs):
                     if not in_host_process():
@@ -2560,7 +2561,7 @@ def _shown_detail_decodes(
         result_accounts._store_accounts.cache_clear()
         for phase, read in (
             ("map", lambda: _plan(client, revision)),
-            ("detail", lambda: client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [
+            ("detail", lambda: client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [
                 _row(f"evaluate-{index}") for index in range(shown)
             ]})),
         ):
@@ -2696,3 +2697,141 @@ def test_a_cold_check_of_trains_reads_none_of_their_objects_until_the_store_reco
         step: row["status"] for step, row in before.items() if step != "train-0"
     }
     assert counts["owned"], counts
+
+
+def _cold_validity(root: Path, command: str, asked: list[int] | None, monkeypatch) -> Counter[str]:
+    """What `feedbax <command>` of the trained pairs ``asked`` (every row when None) does toward validity in a
+    backend that has read nothing: the decisions it makes, by receipt, and the archived source files it reads, the
+    source contents it parses and the source comparisons it makes."""
+    from feedbax import result_accounts
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.validity import project_admission, source
+    from tests.support import trained_pairs
+
+    counts: Counter[str] = Counter()
+    with TemporaryDirectory(dir=root.parent) as home, monkeypatch.context() as patch:
+        patch.setenv(WEB_DATA_VARIABLE, home)
+        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
+            result_accounts._store_accounts.cache_clear()
+            source._comparisons.clear()
+            source._parse.cache_clear()
+            for owner, name, kind in (
+                (project_admission, "decide_validity", "decision"),
+                (result_accounts.ResultView, "read_source", "archived"),
+                (source, "_parsed", "parsed"),
+                (source, "_compare", "compared"),
+            ):
+                def counted(*args, _original=getattr(owner, name), _kind=kind, **kwargs):
+                    if not in_host_process():
+                        counts[_kind if _kind != "decision" else f"decision {args[0].sha256}"] += 1
+                    return _original(*args, **kwargs)
+                patch.setattr(owner, name, counted)
+            selection = [] if asked is None else [f"{kind}-{index}" for index in asked for kind in ("train", "evaluate")]
+            out = io.StringIO()
+            code = run_project_command(
+                client.app.state, [command, ".", *selection, "--json"], cwd=root / trained_pairs.NAME,
+                environment={}, stdout=out, stderr=io.StringIO(),
+            )
+            assert code == 0, out.getvalue()
+    return counts
+
+
+def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source_code(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: deciding whether a result is current also builds its notice, so a new backend's first command reads
+    each changed source file from the Store, parses both versions and compares them, per row and per Feedbax file
+    changed since the result was made; or admission decides each row again after the results read.
+
+    Varies the Feedbax files changed since the results were made (0, 2 and 8 of those their traces recorded), the
+    pairs asked, the rest of the project (pairs not asked) and history. `feedbax status --json` answers every row, so
+    its rows asked are the project's."""
+    from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    small, large = tmp_path / "small", tmp_path / "large"
+    trained_pairs(small, inline_host, pairs=2, history=False)
+    trained_pairs(large, inline_host, pairs=4, history=True)
+    traced = traced_feedbax_files(large / PAIRS / "results")
+    variants = {
+        ("run", "one asked"): (small, [0], 1),
+        ("run", "two asked"): (small, [1, 0], 2),
+        ("run", "rest of the project"): (large, [1], 1),
+        ("run", "history"): (large, [0], 1),
+        ("status", "two pairs"): (small, None, 2),
+        ("status", "four pairs and history"): (large, None, 4),
+    }
+    for changed in (0, 2, 8):
+        with changed_feedbax(tmp_path / f"changed-{changed}", traced[:changed]):
+            for (command, name), (root, asked, pairs) in variants.items():
+                counts = _cold_validity(root, command, asked, monkeypatch)
+                decisions = {kind: count for kind, count in counts.items() if kind.startswith("decision")}
+                work = {kind: count for kind, count in counts.items() if not kind.startswith("decision")}
+                assert not work, (changed, command, name, counts)
+                assert len(decisions) == 2 * pairs and set(decisions.values()) == {1}, (changed, command, name, counts)
+
+
+def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_whatever_the_runs(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: a shown run's notice parses a changed source file, or compares its archived and current versions for
+    the same entered functions, again for each result that recorded it, so the detail of more shown runs costs time
+    per run; or a shown result's notice is missing the Feedbax files changed since it was made.
+
+    Varies the Train runs shown (one and four) with 2 traced Feedbax files changed. Each changed file has one archived
+    and one current content, which every result recorded."""
+    from hashlib import sha256
+
+    from feedbax import result_accounts
+    from feedbax.validity import source
+    from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    trained_pairs(tmp_path, inline_host, pairs=4, history=False)
+    changed = traced_feedbax_files(tmp_path / PAIRS / "results")[:2]
+    url = f"/api/projects/{PAIRS}"
+
+    def details(pairs: int) -> tuple[list[dict], Counter, Counter]:
+        parsed: Counter[str] = Counter()
+        compared: Counter[tuple] = Counter()
+        with TemporaryDirectory(dir=tmp_path) as home, monkeypatch.context() as patch:
+            patch.setenv(WEB_DATA_VARIABLE, home)
+            with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+                result_accounts._store_accounts.cache_clear()
+                source._comparisons.clear()
+                source._parse.cache_clear()
+                parse, compare = source._parsed, source._compare
+
+                def parsing(data):
+                    parsed[sha256(data).hexdigest()] += 1
+                    return parse(data)
+
+                def comparing(archived, current, entered):
+                    compared[sha256(archived).hexdigest(), sha256(current).hexdigest(), entered] += 1
+                    return compare(archived, current, entered)
+
+                patch.setattr(source, "_parsed", parsing)
+                patch.setattr(source, "_compare", comparing)
+                revision = client.get(url).json()["revision"]
+                keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
+                response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
+                assert response.status_code == 200, response.text
+        return response.json()["runs"], parsed, compared
+
+    with changed_feedbax(tmp_path / "changed", changed):
+        one = details(1)
+        four = details(4)
+    for runs, parsed, compared in (one, four):
+        assert all(run.get("notices") for run in runs), runs
+        noticed = {
+            difference["path"]["path"] for run in runs for item in run["notices"]
+            for difference in (*item["notice"].get("code", ()), *item["notice"].get("outside_computation", ()))
+            if difference["kind"] == "source"
+        }
+        assert set(changed) <= noticed, (changed, noticed)
+        assert len(parsed) == 2 * len(changed) and set(parsed.values()) == {1}, parsed
+        assert set(compared.values()) == {1}, compared

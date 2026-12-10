@@ -71,7 +71,7 @@ def _shown(client: TestClient) -> dict:
 def _detail(client: TestClient) -> dict:
     """The detail of the Evaluate's results, as a window that shows its run reads it."""
     revision = client.get(_URL).json()["revision"]
-    response = client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [{
+    response = client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [{
         "variant": "default", "step": _EVALUATE, "row": "default",
     }]})
     assert response.status_code == 200, response.text

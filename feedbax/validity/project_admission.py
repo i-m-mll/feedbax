@@ -6,7 +6,7 @@ from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from datetime import timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeGuard
 
 from packaging.utils import canonicalize_name
 
@@ -14,9 +14,9 @@ from feedbax import phases
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import CodeTrace, ReceiptEvidence
 from feedbax.contracts.effective_success import ExcludedProduct, EvaluationSubjectValue, Success, select_bound_product
-from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
+from feedbax.contracts.receipt_validity import FileDifference, InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.request_refs import ContentRef, LastMember, ProductRef
-from feedbax.validity.admission import decide_validity, observe_differences
+from feedbax.validity.admission import decide_validity, observe_files, observe_notice
 from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.validity.environment import InstalledInventory, read_environment
 from feedbax.persistence.evidence import walk_evidence
@@ -24,6 +24,7 @@ from feedbax.validity.registry import snapshot_registry
 from feedbax.validity.source import RequestSources, SourceCatalog, admission_source_catalog
 
 if TYPE_CHECKING:
+    from feedbax.result_accounts import ResultView
     from feedbax.host.protocol import ReusePolicy
     from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
     from feedbax.application.bundle import ApplicationRegistryBundle
@@ -97,14 +98,20 @@ class ProjectValidity:
 
     @cached_property
     def environment_key(self) -> Hashable:
-        """What a decision reads of the registry and the environment."""
+        """What a notice reads of the registry and the environment."""
         return tuple(sorted(self._registry.items())), tuple(sorted(self._environment.items()))
 
     @cached_property
-    def kept_environment(self) -> int:
-        """Bring the kept decisions up to date with this observation, once, and name its registry and environment."""
+    def _kept(self) -> KeptValidity:
+        """The backend's kept values, brought up to date with this observation's files once."""
         assert self.kept is not None
-        return self.kept.begin(self)
+        self.kept.begin(self)
+        return self.kept
+
+    @cached_property
+    def kept_environment(self) -> int:
+        """The number that names this observation's registry and environment among the kept values'."""
+        return self._kept.environment(self)
 
     @cached_property
     def _environment(self):
@@ -114,29 +121,74 @@ class ProjectValidity:
         )
         return read_environment(self.root, installed=installed).versions
 
+    def _keeps(self, view: SuccessView) -> TypeGuard[ResultView]:
+        from feedbax.result_accounts import ResultView
+
+        return self.kept is not None and isinstance(view, ResultView)
+
     def inspect(
         self, view: SuccessView, published: PublishedSuccess, *,
         origins: Mapping[str, ContentObjectRef | ExcludedProduct] | None = None,
         checkpoint_differences: Sequence[InputDifference] = (),
     ) -> ReceiptValidity:
-        from feedbax.result_accounts import ResultView
+        """Whether ``published`` is current, and the evidence when it is not: its inputs against ``origins`` (by
+        default, the authored results) and the files outside Feedbax its traces read. Compares digests only; what
+        made it differently is its `notice`."""
 
         def decide(catalog: SourceCatalog) -> ReceiptValidity:
-            receipt = published.receipt
-            inputs = (*checkpoint_differences, *current_input_differences(view, receipt, origins=origins))
-            if receipt.evidence is None:
-                return decide_validity(published.ref, notice=VersionNotice(traced=False), input_differences=inputs)
-            notice, files = observe_differences(
-                receipt_traces(view, receipt), catalog=catalog, registry=self._registry,
-                environment=self._environment, read_object=view.read_source,
+            inputs = (*checkpoint_differences, *current_input_differences(view, published.receipt, origins=origins))
+            return decide_validity(
+                published.ref, input_differences=inputs, file_differences=self._files(view, published, catalog),
             )
-            return decide_validity(published.ref, notice=notice, input_differences=inputs, file_differences=files)
 
         with phases.attributed("validity"):
-            if self.kept is None or not isinstance(view, ResultView):
+            if not self._keeps(view):
                 return decide(self._sources)
-            return self.kept.inspect(
-                self, view, published, origins=origins, checkpoint_differences=checkpoint_differences, decide=decide,
+            if origins is not None and all(
+                isinstance(origin, ContentObjectRef) and (authored := view.authored_ref(request)) is not None
+                and authored.root == origin.root
+                for request, origin in origins.items()
+            ):
+                origins = None
+            key = (
+                "decision", view.store.root, self.root, published.ref.root,
+                tuple(sorted(origins.items())) if origins is not None else None, tuple(checkpoint_differences),
+            )
+            return self._kept.keep(view, key, decide, sources=self._sources, root=self.root)
+
+    def _files(
+        self, view: SuccessView, published: PublishedSuccess, catalog: SourceCatalog,
+    ) -> tuple[FileDifference, ...]:
+        """The observation of the files the traces of ``published`` read, which is a function of its receipt."""
+
+        def observe(sources: SourceCatalog) -> tuple[FileDifference, ...]:
+            if published.receipt.evidence is None:
+                return ()
+            return observe_files(receipt_traces(view, published.receipt), catalog=sources)
+
+        if not self._keeps(view):
+            return observe(catalog)
+        key = "files", view.store.root, self.root, published.ref.root
+        return self._kept.keep(view, key, observe, sources=catalog, root=self.root)
+
+    def notice(self, view: SuccessView, published: PublishedSuccess) -> VersionNotice | None:
+        """What differs between the code, registry and environment that made ``published`` and the present ones, or
+        None when nothing does. Detail: read only for a result a response shows."""
+
+        def observe(sources: SourceCatalog) -> VersionNotice | None:
+            if published.receipt.evidence is None:
+                return VersionNotice(traced=False)
+            return observe_notice(
+                receipt_traces(view, published.receipt), catalog=sources, registry=self._registry,
+                environment=self._environment, read_object=view.read_source,
+            )
+
+        with phases.attributed("notice"):
+            if not self._keeps(view):
+                return observe(self._sources)
+            key = "notice", view.store.root, self.root, published.ref.root
+            return self._kept.keep(
+                view, key, observe, sources=self._sources, root=self.root, environment=self.kept_environment,
             )
 
 

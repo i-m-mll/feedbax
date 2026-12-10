@@ -2,7 +2,7 @@ import type { StudioNameId, StudioResultState, StudioRunStatusId } from "@/compo
 import type { RegionPending } from "@/components/activity/StudioRegion";
 import type { SeenRun } from "@/components/ui/StatusMark";
 import type {
-  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange, StudioSetUse,
+  ReceiptValidity, RunAction, StepKind, StudioActivityJob, StudioDefinitionChange, StudioPlanFollowedInput, StudioProjectWindowMapProblem, StudioSavedTrainChange, StudioSetUse, VersionNotice,
 } from "@/generated/studioContracts";
 
 export interface RunAddress {
@@ -38,6 +38,8 @@ export interface PlanResultView {
   readonly requestId: string;
   readonly jobId: string;
   readonly validity: ReceiptValidity;
+  /** What differs between the code and environment that made it and the present ones, once a shown run's detail is read. */
+  readonly notice?: VersionNotice;
 }
 
 export interface PlanRunView {

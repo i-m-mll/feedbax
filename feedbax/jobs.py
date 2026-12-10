@@ -75,7 +75,7 @@ from feedbax.planner.project_plan import (
     planned_input_groups,
 )
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
-from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity
+from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity, VersionNotice
 from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
 )
@@ -292,6 +292,28 @@ class ResultDetail:
 
 
 @dataclass(frozen=True, eq=False)
+class ResultNotice:
+    """What differs between the code and environment that made an attempt's result and the present ones, read when a
+    response first shows the result."""
+
+    observer: ProjectValidity
+    view: ResultView
+    published: PublishedSuccess
+
+    def read(self) -> VersionNotice | None:
+        with self.view.lock:
+            return self.observer.notice(self.view, self.published)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ResultNotice) and (self.view.store.root, self.published.ref) == (
+            other.view.store.root, other.published.ref,
+        )
+
+    def __hash__(self) -> int:
+        return hash((self.view.store.root, self.published.ref.root))
+
+
+@dataclass(frozen=True, eq=False)
 class ShownResult:
     """What of an attempt's result only a response that shows it reads: the result of a superseded Train attempt, or
     the validity of a result that a run's address holds for a request the read did not ask for."""
@@ -333,6 +355,8 @@ class PlanJobAttempt:
     collected_evaluate: bool = False
     collection_progress: StoreTransferProgress | None = None
     validity: ReceiptValidity | None = None
+    notice: ResultNotice | None = None
+    """What made the result differently from now, which only a response that shows it reads."""
     provenance: AttemptProvenance | None = None
     metric_names: tuple[str, ...] = ()
     """The numeric summary metrics a successful Train attempt reports, which a lowest or highest term can rank by."""
@@ -536,7 +560,7 @@ class PlanJobReader:
             collected_evaluate = evaluate and job["data"].get("collected_evaluate") is True
             succeeded = job["state"] == "succeeded"
             checkpoint_source = None if collected_train else _train_checkpoint_source(job, by_id)
-            standing = damage = receipt = validity = provenance = None
+            standing = damage = receipt = validity = notice = provenance = None
             metric_names: tuple[str, ...] = ()
             if succeeded and reads_result:
                 with reading:
@@ -551,11 +575,12 @@ class PlanJobReader:
                         standing, receipt = found, found.receipt
                         checkpoint_source = found.checkpoint_source or checkpoint_source
                     if observer is not None and standing is not None and decides:
+                        published = PublishedSuccess(standing.ref, standing.success)
                         try:
                             validity = observer.inspect(
-                                view, PublishedSuccess(standing.ref, standing.success),
-                                checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
+                                view, published, checkpoint_differences=_checkpoint_differences(snapshot, job["id"]),
                             )
+                            notice = ResultNotice(observer, view, published)
                             provenance = standing.provenance
                         except (KeyError, OSError, ValueError) as error:
                             damage, receipt = f"Cannot assess the committed result: {error}", None
@@ -586,7 +611,7 @@ class PlanJobReader:
                 checkpoint_attempt=_evaluation_checkpoint_attempt(job) if evaluate else None,
                 light_success=standing.success if light and standing is not None else None,
                 train_request=standing.success.request if collected_train and standing is not None else None,
-                collected_evaluate=collected_evaluate, validity=validity, provenance=provenance,
+                collected_evaluate=collected_evaluate, validity=validity, notice=notice, provenance=provenance,
                 metric_names=metric_names if receipt is not None else (),
                 metric_problem=(job.get("progress") or {}).get("metric_problem"),
                 request_id=request_id, revision=job["data"].get("revision"),
@@ -3278,8 +3303,9 @@ def _retained_plan_attempt(
     progress = JobProgress(
         fraction=1, completed=clock.completed_updates, total=clock.completed_updates,
     ) if clock is not None else None
+    published = PublishedSuccess(ref, success)
     try:
-        validity = observer.inspect(view, PublishedSuccess(ref, success)) if observer is not None else None
+        validity = observer.inspect(view, published) if observer is not None else None
     except (OSError, KeyError, ValueError) as error:
         return corrupt(success.attempt, f"Cannot assess the committed result: {error}")
     evaluated = success.evaluation_manifest is not None
@@ -3290,7 +3316,8 @@ def _retained_plan_attempt(
         light_success=success if _is_light_request(request) else None,
         train_request=success.request if clock is not None else None,
         collected_evaluate=evaluated,
-        validity=validity, provenance=standing.provenance, request_id=request,
+        validity=validity, notice=ResultNotice(observer, view, published) if observer is not None else None,
+        provenance=standing.provenance, request_id=request,
         target=success.target,
         evidence=standing.evidence if _is_light_request(request) else None,
         detail=ResultDetail(view, ref) if evaluated else None,

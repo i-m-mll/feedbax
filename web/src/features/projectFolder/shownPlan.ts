@@ -1,9 +1,9 @@
 import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
-  StudioBoundBestSubject, StudioEvaluationResultDetail, StudioEvaluationRunDetail, StudioLastSeen, StudioSavedEvaluationResult, StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
+  StudioBoundBestSubject, StudioEvaluationResultDetail, StudioRunDetail, StudioLastSeen, StudioSavedEvaluationResult, StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
   StudioPlanStep, StudioPlanStructure, StudioPlanTrainRow, StudioProjectWindowMapElement, StudioProjectWindowMapRequest,
   StudioProjectWindowMapRow, StudioSavedEvaluationRow, StudioSavedTrainKey, StudioSavedTrainRow, StudioSavedTrainRuns,
-  StudioSeenRun,
+  StudioSeenRun, VersionNotice,
 } from '@/generated/studioContracts';
 
 /** What was planned, with its results or, while they are unread, with none of their members. */
@@ -40,6 +40,8 @@ export interface ShownPlan {
   revision: string;
   rows: ShownTrainRow[];
   window_map?: ShownMap | null;
+  /** The notices of the shown runs' results that were made differently from now, by job ID, once read. */
+  notices?: ReadonlyMap<string, VersionNotice>;
 }
 
 /** Whether the results of a planned row or request have been read. */
@@ -52,11 +54,15 @@ const resultProblems: ReadonlySet<string> = new Set(['undeclared_metric', 'canno
 
 const keyId = ({ variant, step, row }: StudioSavedTrainKey) => JSON.stringify([variant, step, row]);
 
-/** `plan` with the detail of each Evaluate run `details` holds, by run ID, merged into its row. */
-export function withEvaluationDetails(plan: ShownPlan, details: ReadonlyMap<string, StudioEvaluationRunDetail>): ShownPlan {
+/**
+ * `plan` with the detail of each run `details` holds, by run ID: its results' notices, and an Evaluate run's detail
+ * merged into its row.
+ */
+export function withRunDetails(plan: ShownPlan, details: ReadonlyMap<string, StudioRunDetail>): ShownPlan {
+  if (!details.size) return plan;
+  const notices = new Map([...details.values()].flatMap(({ notices = [] }) => notices.map(({ job_id, notice }) => [job_id, notice] as const)));
   const map = plan.window_map;
-  if (!map?.evaluations || !details.size) return plan;
-  return { ...plan, window_map: { ...map, evaluations: map.evaluations.map((row) => {
+  return { ...plan, notices, window_map: map?.evaluations ? { ...map, evaluations: map.evaluations.map((row) => {
     const detail = details.get(keyId(row.key));
     if (!detail || !resultsRead(row)) return row;
     return {
@@ -65,7 +71,7 @@ export function withEvaluationDetails(plan: ShownPlan, details: ReadonlyMap<stri
       previous: row.previous && detail.previous ? { ...row.previous, ...detail.previous } : row.previous,
       bound_subject: detail.bound_subject,
     };
-  }) } };
+  }) } : map };
 }
 
 type PlannedRequests = Pick<StudioPlanMap, 'requests'> | null | undefined;

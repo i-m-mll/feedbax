@@ -1,27 +1,24 @@
-"""Validity decisions a backend keeps under what they read.
+"""Validity values a backend keeps under what they read: a result's decision, the observation of its traces' files,
+and its notice.
 
-A decision reads three things: the Store, through a `ResultView` that records its index entries and files; the
-first-party files the receipt's traces name, through a catalog that records each file's digest; and the registry and
-environment. It is used again while all three read the same. A request looks at each file some decision read once,
-however many decisions read it, and a changed file drops only the decisions that read it.
+A value reads the Store, through a `ResultView` that records its index entries and files; the first-party files the
+receipt's traces name, through a catalog that records each file's digest; and, for a notice, the registry and
+environment. It is used again while what it read reads the same. A request looks at each file some value read once,
+however many values read it, and a changed file drops only the values that read it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.code_validity import SourcePath
-from feedbax.contracts.effective_success import ExcludedProduct
-from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity
 from feedbax.validity.source import SourceCatalog, SourceFile
 
 if TYPE_CHECKING:
-    from feedbax.persistence.effective_success import PublishedSuccess
     from feedbax.result_accounts import ResultView, StoreStamp
     from feedbax.validity.project_admission import ProjectValidity
 
@@ -33,10 +30,10 @@ type _Digest = str | None | type[OSError]
 
 @dataclass(frozen=True)
 class _Kept:
-    validity: ReceiptValidity
+    value: object
     store: StoreStamp
     files: Mapping[_File, _Digest]
-    environment: int
+    environment: int | None
 
 
 class _RecordingSources(SourceCatalog):
@@ -75,7 +72,7 @@ def _digest(catalog: SourceCatalog, scope: str, path: str) -> _Digest:
 
 
 class KeptValidity:
-    """One backend's validity decisions, shared by its checks, admissions and status reads."""
+    """One backend's validity values, shared by its checks, admissions, status reads and shown runs."""
 
     def __init__(self) -> None:
         self._lock = Lock()
@@ -84,17 +81,10 @@ class KeptValidity:
         self._digests: dict[_File, _Digest] = {}
         self._environments: dict[Hashable, int] = {}
 
-    def begin(self, observer: ProjectValidity) -> int:
-        """Drop the decisions that read a file of ``observer``'s project that has changed since it was last looked at,
-        and name what ``observer`` reads of the registry and environment by a number, equal for equal readings.
+    def begin(self, observer: ProjectValidity) -> None:
+        """Drop the values that read a file of ``observer``'s project that has changed since it was last looked at.
 
-        Called once per request, before its first decision."""
-        self._sweep(observer)
-        environment = observer.environment_key
-        with self._lock:
-            return self._environments.setdefault(environment, len(self._environments))
-
-    def _sweep(self, observer: ProjectValidity) -> None:
+        Called once per request, before its first value."""
         root = observer.root
         with self._lock:
             files = [(key, digest) for key, digest in self._digests.items() if key[0] == root]
@@ -105,40 +95,38 @@ class KeptValidity:
                 for key in changed:
                     self._forget(key)
 
+    def environment(self, observer: ProjectValidity) -> int:
+        """Name what ``observer`` reads of the registry and environment by a number, equal for equal readings."""
+        environment = observer.environment_key
+        with self._lock:
+            return self._environments.setdefault(environment, len(self._environments))
+
     def _forget(self, file: _File) -> None:
         for entry in self._readers.pop(file, ()):
             self._entries.pop(entry, None)
         self._digests.pop(file, None)
 
-    def inspect(
-        self, observer: ProjectValidity, view: ResultView, published: PublishedSuccess, *,
-        origins: Mapping[str, ContentObjectRef | ExcludedProduct] | None,
-        checkpoint_differences: Sequence[InputDifference],
-        decide: Callable[[SourceCatalog], ReceiptValidity],
-    ) -> ReceiptValidity:
-        """``decide``'s decision with the catalog it is to read, kept by receipt, origins and checkpoint differences."""
-        environment = observer.kept_environment
-        if origins and all(
-            isinstance(origin, ContentObjectRef) and (authored := view.authored_ref(request)) is not None
-            and authored.root == origin.root
-            for request, origin in origins.items()
-        ):
-            origins = None
-        key = (
-            view.store.root, observer.root, published.ref.root,
-            tuple(sorted(origins.items())) if origins is not None else None, tuple(checkpoint_differences),
-        )
+    def keep[T](
+        self, view: ResultView, key: Hashable, compute: Callable[[SourceCatalog], T], *,
+        sources: SourceCatalog, root: Path, environment: int | None = None,
+    ) -> T:
+        """``compute``'s value with the catalog it is to read, kept by ``key`` and, when it reads the registry and
+        environment, by their ``environment``. ``sources`` is the catalog of the caller, which is told every file the
+        value read whether it is computed or kept."""
         kept = self._entries.get(key)
         if kept is not None and kept.environment == environment and view.unchanged(kept.store):
             view.store.reuse(kept.store.sources)
-            return kept.validity
+            if isinstance(sources, _RecordingSources):
+                for file, digest in kept.files.items():
+                    sources.read_files.setdefault(file, digest)
+            return cast(T, kept.value)
         read: dict[_File, _Digest] = {}
-        catalog = _RecordingSources(observer.sources, observer.root, read)
+        catalog = _RecordingSources(sources, root, read)
         with view.recorded() as stamp:
-            validity = decide(catalog)
+            value = compute(catalog)
         if stamp.value is None:
-            return validity
-        kept = _Kept(validity, stamp.value, read, environment)
+            return value
+        kept = _Kept(value, stamp.value, read, environment)
         with self._lock:
             if (previous := self._entries.get(key)) is not None:
                 for file in previous.files:
@@ -149,4 +137,4 @@ class KeptValidity:
                     self._forget(file)
                 self._digests[file] = digest
                 self._readers.setdefault(file, set()).add(key)
-        return validity
+        return value

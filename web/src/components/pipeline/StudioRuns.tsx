@@ -270,7 +270,7 @@ export function StudioStepInspector({
     ];
     for (const mention of named) mentions.set(studioMentionReason(mention.name, mention.detail), { run, mention });
     if (run.reason && !named.length && !run.results.some(({ validity }) => validity.reasons?.length)) reasons.add(run.reason);
-    for (const { validity: { reasons: typed = [], notice } } of run.results) {
+    for (const { validity: { reasons: typed = [] }, notice } of run.results) {
       for (const reason of typed) {
         const rows = studioValidityReason(reason);
         validity.set(JSON.stringify(rows), { state: "stale", rows });
