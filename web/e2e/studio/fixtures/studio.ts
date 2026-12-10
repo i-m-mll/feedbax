@@ -15,6 +15,7 @@ import {
   type StudioActivityJob, type StudioJobSnapshot, type StudioProjectSnapshot,
   type ComponentListResponse, type StudioSavedTrainRuns, type StudioStepTrials,
 } from '../../../src/generated/studioContracts';
+import { studioName } from '../../../src/components/activity/studioVocabulary';
 
 export const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -324,7 +325,7 @@ async function leakedNames(page: Page, names: ShownNames) {
  * picker. Each is opened in turn and closed again.
  */
 const pickers = (page: Page) => [
-  page.getByRole('group', { name: 'Clock', exact: true }).getByRole('button', { name: /^Trial / }),
+  page.getByRole('group', { name: studioName('clock'), exact: true }).getByRole('button', { name: /^Trial / }),
   ...[0, 1].map((index) => page.locator('.studio-window-slot__header button[data-document]').nth(index)),
 ];
 

@@ -1,6 +1,5 @@
 import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Page } from '@playwright/test';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { chooseSweepValue, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { sweptWalkthrough } from './fixtures/seeds/ruleField';
 import { pythonSeeds } from './fixtures/seeds/registry';
@@ -8,13 +7,13 @@ import { mappedStep } from './fixtures/stored';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { hold } from './fixtures/heldRequest';
 import { pick } from './fixtures/controls';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, tab, windowInspector } from './fixtures/page';
 
 const primary = (page: Page) => page.locator('[data-studio-focus-region="primary"]');
 /** What step `step`'s input `role` reads at the saved revision, as the window map gives it. */
 async function reading(request: APIRequestContext, projectPath: string, step: string, role: string) {
-  const { revision } = await (await request.get(projectPath)).json() as StudioProjectSnapshot;
+  const { revision } = await readSaved(request, projectPath);
   const input = (await mappedStep(request, projectPath, revision, step)).inputs.find(({ id }) => id === role);
   if (!input) throw new Error(`Step ${step} reads no ${role}`);
   return input;
@@ -22,11 +21,11 @@ async function reading(request: APIRequestContext, projectPath: string, step: st
 /** The run rule step `step`'s input `role` saves, or undefined when it reads every run. */
 const savedRule = async (request: APIRequestContext, projectPath: string, step: string, role: string) =>
   (await reading(request, projectPath, step, role)).subset?.terms.rule;
-const runRows = (page: Page) => primary(page).getByRole('table', { name: 'Runs', exact: true }).getByRole('rowheader');
+const runRows = (page: Page) => primary(page).getByRole('table', { name: studioName('runs'), exact: true }).getByRole('rowheader');
 
 async function select(page: Page, step: string) {
   await mapStep(page, step).click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
 }
 
 // Catches a rule field that saves while it is written, a count or boxes drawn from the saved rule rather than the one
@@ -36,10 +35,10 @@ async function select(page: Page, step: string) {
 test('a run rule narrows an Evaluate subject and a Train Start, and a rule naming a name that is not swept is kept with its Problem', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await sweptWalkthrough({ seed: { path: 'seed', values: [0, 1, 2, 3] } }));
   const savedRuleOf = (step: string, role: string) => savedRule(request, projectPath, step, role);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
+  const inspector = windowInspector(page);
+  const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   const ruleRow = rule.locator('..');
-  const problem = ruleRow.getByRole('img', { name: 'Problem', exact: true });
+  const problem = ruleRow.getByRole('img', { name: studioName('problem'), exact: true });
   const card = mapCard(page, 'train');
   const saving = () => page.waitForResponse((response) => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname === projectPath);
@@ -88,16 +87,16 @@ test('a run rule narrows an Evaluate subject and a Train Start, and a rule namin
   await expect(ruleRow).toContainText('2/4');
   await expect(runRows(page)).toHaveCount(2);
 
-  const checkpoint = inspector.getByRole('region', { name: 'Checkpoint', exact: true });
-  const updates = checkpoint.getByRole('textbox', { name: 'Updates', exact: true });
-  await pick(checkpoint.getByRole('combobox', { name: 'Checkpoint', exact: true }), 'List');
+  const checkpoint = inspector.getByRole('region', { name: studioName('checkpoint'), exact: true });
+  const updates = checkpoint.getByRole('textbox', { name: studioName('updates'), exact: true });
+  await pick(checkpoint.getByRole('combobox', { name: studioName('checkpoint'), exact: true }), 'List');
   await updates.fill('2 x');
   const held = saving();
   await updates.press('Enter');
   expect((await held).ok()).toBe(true);
   await page.reload();
   await select(page, 'evaluate');
-  const toSweep = checkpoint.getByRole('button', { name: 'To Sweep', exact: true });
+  const toSweep = checkpoint.getByRole('button', { name: studioName('sweepCheckpoints'), exact: true });
   await expect(updates).toHaveValue('2 x');
   await expect(updates).toHaveAttribute('aria-invalid', 'true');
   await expect(toSweep).toHaveCount(0);
@@ -109,8 +108,8 @@ test('a run rule narrows an Evaluate subject and a Train Start, and a rule namin
   await expect(updates).not.toHaveAttribute('aria-invalid', 'true');
   await expect(toSweep).toBeEnabled();
   await rule.click({ button: 'right' });
-  await expect(page.getByRole('menuitem', { name: 'Pick Runs', exact: true })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'To Rows', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: studioName('pickRuns'), exact: true })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: studioName('toRows'), exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
   await rule.fill('');
@@ -142,8 +141,8 @@ test('a run rule narrows an Evaluate subject and a Train Start, and a rule namin
 test('a rule written before the new step\'s form lands keeps the keyboard and saves on Enter', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await sweptWalkthrough({ seed: { path: 'seed', values: [0, 1, 2, 3] } }));
   const savedRuleOf = (step: string, role: string) => savedRule(request, projectPath, step, role);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
+  const inspector = windowInspector(page);
+  const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   const card = mapCard(page, 'train');
   const form = `${projectPath}/authoring/train/train-2`;
 
@@ -158,7 +157,7 @@ test('a rule written before the new step\'s form lands keeps the keyboard and sa
   const landed = page.waitForResponse((response) => new URL(response.url()).pathname === form);
   held.release();
   await landed;
-  await expect(inspector.getByRole('combobox', { name: 'Method', exact: true })).toBeVisible();
+  await expect(inspector.getByRole('combobox', { name: studioName('method'), exact: true })).toBeVisible();
   await expect(rule).toBeFocused();
   await expect(rule).toHaveValue('seed=3');
   expect(await savedRuleOf('train-2', 'checkpoint')).toBeUndefined();
@@ -173,13 +172,13 @@ test('a rule written before the new step\'s form lands keeps the keyboard and sa
 // field, or its text replaced.
 test('a stored rule that asks for a run that does not exist keeps its text and is marked on the field', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await pythonSeeds('web.e2e.studio.fixtures.canonical_evaluate', 'missing-run-files'));
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const rule = inspector.getByRole('combobox', { name: 'Runs', exact: true });
+  const inspector = windowInspector(page);
+  const rule = inspector.getByRole('combobox', { name: studioName('runs'), exact: true });
   await page.goto(`/?project=${snapshot.project_id}`);
   await select(page, 'evaluate');
   await expect(rule).toHaveValue('seed=7');
   await expect(rule).toHaveAttribute('aria-invalid', 'true');
-  const mark = rule.locator('..').getByRole('img', { name: 'Problem', exact: true });
+  const mark = rule.locator('..').getByRole('img', { name: studioName('problem'), exact: true });
   await expect(mark).toHaveAttribute('data-app-tip', /seed=7/);
   await expect(rule).toHaveAccessibleDescription(/seed=7/);
   await expect(inspector.getByRole('alert')).toHaveCount(0);
@@ -188,7 +187,7 @@ test('a stored rule that asks for a run that does not exist keeps its text and i
 /** A Train swept over `axes`, with a new Evaluate reading it selected and its Runs field shown. */
 async function pickingProject(page: Page, request: APIRequestContext, axes: Record<string, { path: string; values: number[] }>) {
   const { snapshot, projectPath } = await seedManagedProject(request, await sweptWalkthrough(axes));
-  const rule = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('combobox', { name: 'Runs', exact: true });
+  const rule = windowInspector(page).getByRole('combobox', { name: studioName('runs'), exact: true });
   const card = mapCard(page, 'train');
   await page.goto(`/?project=${snapshot.project_id}`);
   await select(page, 'train');
@@ -196,7 +195,7 @@ async function pickingProject(page: Page, request: APIRequestContext, axes: Reco
   await chooseStepKind(page, 'Evaluate');
   await expect(mapStep(page, 'evaluate')).toHaveAttribute('aria-pressed', 'true');
   await rule.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Pick Runs', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('pickRuns'), exact: true }).click();
   /** The runs the Evaluate's subject reads: how many, and the rule and clauses that choose them. */
   const subject = async () => {
     const subset = (await reading(request, projectPath, 'evaluate', 'subject')).subset;
@@ -212,7 +211,7 @@ test('values picked on the producer\'s card pin their IDs on Enter', async ({ pa
   await chooseSweepValue(card, 'Seed', '0');
   await chooseSweepValue(card, 'Seed', '2');
   await expect(rule).toHaveValue('');
-  await expect(rule.locator('..')).toContainText('Rows');
+  await expect(rule.locator('..')).toContainText(studioName('rows'));
   await expect(rule.locator('..')).toContainText('2/4');
   await expect(card.locator('.studio-map-run-mark[data-boxed]')).toHaveCount(2);
   await expect(mapStep(page, 'evaluate')).toHaveAttribute('aria-pressed', 'true');
@@ -234,7 +233,7 @@ test('diagonal picks save two clauses, and Escape keeps the saved rule', async (
   expect(await subject()).toBeUndefined();
 
   await rule.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Pick Runs', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('pickRuns'), exact: true }).click();
   await mark(0, 2).click();
   await mark(1, 3).click();
   await expect(rule).toHaveValue('');

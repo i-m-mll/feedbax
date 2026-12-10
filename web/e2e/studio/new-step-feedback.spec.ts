@@ -1,8 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import type { Route } from '@playwright/test';
 import { seedManagedProject, mapCard } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 // Catches: a chosen step that appears only once the Service has saved it and the plan is read, so the click seems lost.
 test('a chosen step is drawn on the map before the Service has saved it', async ({ page, request }) => {
@@ -14,8 +13,8 @@ test('a chosen step is drawn on the map before the Service has saved it', async 
     if (route.request().method() !== 'POST') return route.fallback();
     held.push(route);
   });
-  await page.getByRole('button', { name: 'New Step', exact: true }).click();
-  await page.getByRole('menu').getByRole('menuitem', { name: 'Train', exact: true }).click();
+  await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name: studioName('train'), exact: true }).click();
   const adding = page.locator('[data-map-adding]');
   await expect(adding).toBeVisible();
   await expect.poll(() => held.length).toBeGreaterThan(0);

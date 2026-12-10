@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab, windowInspector } from './fixtures/page';
 
 /** The fixture's Train batch size, which bounds the count the clock samples. */
 const batchSize = 4;
@@ -15,21 +15,21 @@ const limit = 0.24;
 test('an End made Until in the Task view ends each trial at its condition or its limit, and the shelf says which', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('delayed-reaches-files'));
   const primary = page.locator('[data-slot="primary"]');
-  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: 'Clock', exact: true });
+  const clock = page.locator('footer.studio-window-bottom').getByRole('group', { name: studioName('clock'), exact: true });
   const picker = clock.getByRole('button', { name: /^Trial / });
-  const epochs = page.getByRole('region', { name: 'Shelf', exact: true }).getByRole('group', { name: 'Epochs', exact: true });
+  const epochs = page.getByRole('region', { name: studioName('shelf'), exact: true }).getByRole('group', { name: studioName('epochs'), exact: true });
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
 
   const cue = primary.getByRole('group', { name: 'End field', exact: true }).nth(1);
   await cue.getByRole('button', { name: /^End kind: / }).click();
-  await page.getByRole('menuitemradio', { name: 'Until', exact: true }).click();
-  const end = cue.getByRole('textbox', { name: 'End', exact: true });
+  await page.getByRole('menuitemradio', { name: studioName('until'), exact: true }).click();
+  const end = cue.getByRole('textbox', { name: studioName('end'), exact: true });
   await expect(end).toBeFocused();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const condition = inspector.getByRole('textbox', { name: 'Condition', exact: true });
-  const atMost = inspector.getByRole('textbox', { name: 'At Most', exact: true });
+  const inspector = windowInspector(page);
+  const condition = inspector.getByRole('textbox', { name: studioName('endCondition'), exact: true });
+  const atMost = inspector.getByRole('textbox', { name: studioName('atMost'), exact: true });
   await expect(condition).toHaveValue('');
   await expect(atMost).toBeVisible();
   await page.keyboard.type(`held(catch, ${hold} s)`);
@@ -41,7 +41,7 @@ test('an End made Until in the Task view ends each trial at its condition or its
   await expect(condition).toHaveValue(`held(catch, ${hold} s)`);
   await expect(atMost).toHaveValue(`${limit} s`);
 
-  const caught = primary.getByRole('table', { name: 'Variables', exact: true }).getByRole('row')
+  const caught = primary.getByRole('table', { name: studioName('variables'), exact: true }).getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: 'Rename catch', exact: true }) }).getByRole('cell').nth(-2);
   const seen = new Set<string>();
   for (let index = 1; index <= batchSize; index += 1) {

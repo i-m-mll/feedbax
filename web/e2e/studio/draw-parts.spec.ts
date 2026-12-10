@@ -4,8 +4,8 @@ import type { StoredExpression } from '../../src/generated/studioContracts';
 import { enter, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { drawPartsWeighted } from './fixtures/seeds/drawParts';
 import { trialView } from './fixtures/trialFields';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab, windowInspector } from './fixtures/page';
 
 /** A uniform draw as its seed stores it. */
 const uniform = (low: number, high: number) => `U(${low}, ${high})`;
@@ -19,12 +19,12 @@ async function open(page: Page, request: APIRequestContext, weight: StoredExpres
   });
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Objective', exact: true }).click();
+  await tab(page, 'objective').click();
   /** The term's Weight as the Service shows it. */
   const weightOf = async () => (await trialView(request, snapshot.project_id)).fields
     .find(({ path }) => /^\/objective\/terms\/[^/]+\/weight$/.test(path))?.text;
-  const table = page.locator('[data-slot="primary"]').getByRole('table', { name: 'Objective Terms', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const table = page.locator('[data-slot="primary"]').getByRole('table', { name: studioName('objectiveTerms'), exact: true });
+  const inspector = windowInspector(page);
   return { table, inspector, writes, weightOf };
 }
 
@@ -33,35 +33,37 @@ async function open(page: Page, request: APIRequestContext, weight: StoredExpres
 test('a draw in the Inspector shows its parts, and an edit of a part writes its text', async ({ page, request }) => {
   const { table, inspector, writes, weightOf } = await open(page, request, uniform(0.3, 1));
   await table.getByRole('row').nth(1).getByRole('rowheader').click();
-  await expect(inspector.getByRole('textbox', { name: 'Weight', exact: true })).toHaveValue('U(0.3, 1)');
-  await expect(inspector.getByRole('combobox', { name: 'Family', exact: true })).toHaveText('Uniform');
+  await expect(inspector.getByRole('textbox', { name: studioName('weight'), exact: true })).toHaveValue('U(0.3, 1)');
+  await expect(inspector.getByRole('combobox', { name: studioName('family'), exact: true })).toHaveText('Uniform');
   await expect(inspector.getByRole('textbox', { name: 'Low', exact: true })).toHaveValue('0.3');
   await expect(inspector.getByRole('textbox', { name: 'High', exact: true })).toHaveValue('1');
   await expect(inspector.getByRole('img', { name: 'Weight density', exact: true })).toBeVisible();
 
   await enter(inspector.getByRole('textbox', { name: 'High', exact: true }), '2');
   await expect.poll(weightOf).toBe(uniform(0.3, 2));
-  await expect(inspector.getByRole('textbox', { name: 'Weight', exact: true })).toHaveValue('U(0.3, 2)');
+  await expect(inspector.getByRole('textbox', { name: studioName('weight'), exact: true })).toHaveValue('U(0.3, 2)');
 
   const written = writes.length;
-  await inspector.getByRole('combobox', { name: 'Family', exact: true }).click();
+  await inspector.getByRole('combobox', { name: studioName('family'), exact: true }).click();
   await page.getByRole('option', { name: 'Normal', exact: true }).click();
-  await expect(inspector.getByRole('textbox', { name: 'Mean', exact: true })).toHaveValue('');
+  // The Normal family's parameter, as the sampler registry labels it.
+  const mean = 'Mean';
+  await expect(inspector.getByRole('textbox', { name: mean, exact: true })).toHaveValue('');
   await expect(inspector.getByRole('textbox', { name: 'SD', exact: true })).toHaveValue('');
-  await enter(inspector.getByRole('textbox', { name: 'Mean', exact: true }), '1');
-  await expect(inspector.getByRole('textbox', { name: 'Mean', exact: true })).toHaveValue('1');
+  await enter(inspector.getByRole('textbox', { name: mean, exact: true }), '1');
+  await expect(inspector.getByRole('textbox', { name: mean, exact: true })).toHaveValue('1');
   expect(writes).toHaveLength(written);
   expect(await weightOf()).toBe(uniform(0.3, 2));
   await enter(inspector.getByRole('textbox', { name: 'SD', exact: true }), '0.2');
   await expect.poll(weightOf).toBe('N(1, 0.2)');
-  await expect(inspector.getByRole('textbox', { name: 'Weight', exact: true })).toHaveValue('N(1, 0.2)');
+  await expect(inspector.getByRole('textbox', { name: studioName('weight'), exact: true })).toHaveValue('N(1, 0.2)');
 });
 
 // Catches a table cell whose parts are not shown where the owner chose (the Inspector), a part edit that writes
 // elsewhere than the cell's value, and a density strip drawn in the narrow cell.
 test('selecting a Weight cell that holds a draw shows its parts in the Inspector, and an edit there writes the cell', async ({ page, request }) => {
   const { table, inspector, weightOf } = await open(page, request, uniform(0.5, 2));
-  const cell = table.getByRole('textbox', { name: 'Weight', exact: true });
+  const cell = table.getByRole('textbox', { name: studioName('weight'), exact: true });
   await expect(cell).toHaveValue('U(0.5, 2)');
   await cell.click();
   await expect(inspector.getByRole('textbox', { name: 'Low', exact: true })).toHaveValue('0.5');

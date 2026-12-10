@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest';
 import type { ExpressionPartSite, StudioFieldFunction, NodePath } from '@/generated/studioContracts';
 import type { FieldEdit, FieldModel } from './fieldModel';
 import { ValueField } from './ValueField';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(cleanup);
 
@@ -35,7 +36,7 @@ function measure() {
 // fit while it is read, and a pick from the read menu that does not edit the expression.
 test("a Formula's function menu is read when it opens and offers only the current function until then", async () => {
   const { asked, edits, release } = measure();
-  const menu = screen.getByRole('combobox', { name: 'Function' });
+  const menu = screen.getByRole('combobox', { name: studioName('function') });
   expect(asked).toEqual([]);
   await userEvent.click(menu);
   await waitFor(() => expect(asked).toEqual([[]]));

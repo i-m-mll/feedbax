@@ -1,59 +1,40 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
-import type { Locator, Page } from '@playwright/test';
-import type { StudioJobSubmission, StudioProjectSnapshot } from '../../src/generated/studioContracts';
+import { expect, test } from './fixtures/studio';
+import type { Locator } from '@playwright/test';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
-import { replacingStep, stepKeys, storedStep, submittedFor, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const runs = (page: Page) => page.getByRole('table', { name: 'Runs', exact: true });
+import { replacingStep, stepKeys, storedStep, trainPlan } from './fixtures/stored';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runStep, runsPanel } from './fixtures/page';
 
 test('renaming a Train step labels it, keeps its runs and its Evaluate reader Done, and one Undo restores it', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const projectId: string = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'step-rename',
   ));
   const projectPath = `/api/projects/${projectId}`;
-  async function saved() {
-    const response = await request.get(projectPath);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const saved = () => readSaved(request, projectPath);
   async function statuses() {
     const { revision } = await saved();
     const plan = (await trainPlan(request, projectPath, revision)).window_map!;
     return Object.fromEntries(plan.rows.map(({ key, status }) => [key.step, status]));
   }
-  async function run(step: string) {
-    await mapStep(page, step).click();
-    await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Runs', exact: true }).click();
-    const response = page.waitForResponse((response) =>
-      response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/train-runs`);
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
-    const accepted = await response;
-    expect(accepted.status(), await accepted.text()).toBe(202);
-    const items = submittedFor((await accepted.json() as StudioJobSubmission).items, step);
-    expect(items.map(({ disposition }) => disposition)).toEqual(['admitted']);
-    await expect(runs(page).getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
-  }
 
   /** Return on a step goes into its views: the keyboard moves into the slot, here showing Runs. */
   async function expectGoesIn(target: Locator) {
-    const details = page.getByRole('tablist', { name: 'Details' });
-    await expect(details.getByRole('tab', { name: 'Runs', exact: true })).toHaveAttribute('aria-selected', 'true');
+    const details = page.getByRole('tablist', { name: studioName('details') });
+    await expect(details.getByRole('tab', { name: studioName('runs'), exact: true })).toHaveAttribute('aria-selected', 'true');
     await target.press('Enter');
-    await expect(page.getByRole('tabpanel', { name: 'Runs', exact: true }).and(page.locator(':focus-within'))).toBeVisible();
+    await expect(runsPanel(page).and(page.locator(':focus-within'))).toBeVisible();
     await expect(page.getByRole('textbox', { name: /^Rename / })).toHaveCount(0);
     await target.focus();
   }
 
   async function command(name: string) {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
   }
 
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
-  await run('train');
-  await run('baseline');
+  await runStep(page, projectPath, 'train');
+  await runStep(page, projectPath, 'baseline');
   const before = await saved();
   expect(await statuses()).toEqual({ train: 'succeeded', baseline: 'succeeded' });
 
@@ -79,13 +60,13 @@ test('renaming a Train step labels it, keeps its runs and its Evaluate reader Do
   await palette.press('Escape');
   await expect(mapStep(page, 'train')).toBeFocused();
 
-  const steps = page.getByRole('navigation', { name: 'Steps', exact: true });
+  const steps = page.getByRole('navigation', { name: studioName('steps'), exact: true });
   const row = steps.getByRole('treeitem', { name: /^Train\b/ });
   if (!await row.isVisible()) await command('Show Steps');
   await row.click();
   await expectGoesIn(row);
   await row.press('F2');
-  const drawer = steps.getByRole('textbox', { name: 'Rename', exact: true });
+  const drawer = steps.getByRole('textbox', { name: studioName('rename'), exact: true });
   await expect(drawer).toBeFocused();
   await drawer.press('Escape');
   await expect(row).toBeFocused();

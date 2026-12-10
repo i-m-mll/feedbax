@@ -1,24 +1,23 @@
 import { expect, test } from './fixtures/studio';
 import type { Route } from '@playwright/test';
 import { runProjectFixture } from './fixtures/canonicalTrain';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved } from './fixtures/page';
 
 test('while a new revision\'s plan is read, the map draws the previous plan with its own project', async ({ page, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.set_authoring', 'seed', studio.home, 'stale-plan'));
   const path = '/api/projects/' + project;
   const marks = page.locator('[data-map-step="pair"] .studio-map-run-mark');
   const labels = () => marks.evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')));
-  const saved = () => expect(page.getByText('Edited', { exact: true })).toBeHidden();
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });
   await expect(marks).toHaveCount(2);
   const original = await labels();
   await marks.first().click();
   await marks.first().click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Duplicate Run', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('duplicateRun'), exact: true }).click();
   await expect(marks).toHaveCount(3);
-  await saved();
+  await editsSaved(page);
   const duplicated = await labels();
 
   const held: Route[] = [];

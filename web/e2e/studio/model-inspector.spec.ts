@@ -4,10 +4,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { modelDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
-import { readSaved } from './fixtures/studioKeyboard';
+import { readSaved } from './fixtures/page';
 import { payloadOf } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 const inspector = (page: Page) => page.locator('[data-studio-focus-region="inspector"]:visible');
 
@@ -20,12 +19,12 @@ test('the Model inspector frames the document, one component and two', { tag: '@
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').press('Enter');
   await page.keyboard.press('Meta+2');
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   const panel = inspector(page);
   const title = panel.locator('header').first();
 
   await expect(title).toHaveText('Point massModel');
-  await expect(panel.getByRole('textbox', { name: 'Step', exact: true })).toBeVisible();
+  await expect(panel.getByRole('textbox', { name: studioName('step'), exact: true })).toBeVisible();
 
   const card = (name: string) => model.getByRole('article', { name, exact: true });
   await card('Motor command').locator('header').click();
@@ -34,7 +33,7 @@ test('the Model inspector frames the document, one component and two', { tag: '@
   const [id] = components(snapshot, 'point-mass').find(([, item]) => item.label === 'Motor command')!;
   await expect(panel).not.toContainText(id);
   await expect(panel).not.toContainText('output');
-  const add = panel.getByRole('button', { name: 'Add Attachment', exact: true });
+  const add = panel.getByRole('button', { name: studioName('addAttachment'), exact: true });
   await expect(add).toBeVisible();
   await expect(panel.locator('.border-t')).toHaveCount(1);
 
@@ -83,16 +82,16 @@ test('each Layers entry hides one class, and selecting a body in the Scene selec
   await page.goto(`/?project=${id}`);
   await mapStep(page, 'train').press('Enter');
   await page.keyboard.press('Meta+2');
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await model.getByRole('article', { name: 'Mechanics', exact: true }).dblclick();
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
   const upper = scene.getByRole('button', { name: 'Select upper', exact: true }).filter({ has: page.locator('polyline') });
   const drawn = { Bodies: upper, Joints: scene.getByRole('button', { name: 'Select shoulder', exact: true }),
     Muscles: scene.getByRole('button', { name: 'Select cross_chain', exact: true }) };
   for (const [layer, hidden] of Object.entries(drawn)) {
     const entry = page.getByRole('menuitemcheckbox', { name: layer, exact: true });
-    await scene.getByRole('button', { name: 'Layers', exact: true }).click();
+    await scene.getByRole('button', { name: studioName('layers'), exact: true }).click();
     await entry.click();
     await expect(hidden).toHaveCount(0);
     for (const other of Object.values(drawn)) if (other !== hidden) await expect(other).toBeVisible();

@@ -1,15 +1,11 @@
 import { expect, test } from './fixtures/studio';
-import { type Page } from '@playwright/test';
 import { objectiveDocumentSchemaId, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick, reveal } from './fixtures/controls';
-import { openView } from './fixtures/studioKeyboard';
+import { openView, readSaved, runsTable, tab, windowInspector } from './fixtures/page';
 import { mappedStep, payloadOf } from './fixtures/stored';
 import { analyzeInputNames } from './fixtures/serviceViews';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 // Catches an invalid Model hiding the steps that read it: the Evaluate's fields and runs vanishing, each bad row's
 // problem listed once per row, a listed subject drawing no Checkpoint, an update past a subject's training saved,
@@ -18,8 +14,8 @@ const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: t
 test('keeps the steps that read an invalid Model editable and marks them waiting on it', { tag: '@slow' }, async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.invalid_model', 'seed', studio.home, 'invalid'));
   const path = '/api/projects/' + project;
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const runs = page.getByRole('table', { name: 'Runs', exact: true });
+  const inspector = windowInspector(page);
+  const runs = runsTable(page);
   async function edit(action: () => Promise<unknown>) {
     const saving = page.waitForResponse((response) =>
       response.request().method() === 'PATCH' && new URL(response.url()).pathname === path);
@@ -35,20 +31,20 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded' });
   await mapStep(page, 'conditions').click();
-  await tab(page, 'Runs').click();
-  await reveal(page, 'Inspector');
-  await expect(inspector.getByRole('combobox', { name: 'Runs', exact: true })).toBeVisible();
-  await expect(inspector.getByRole('combobox', { name: 'Checkpoint', exact: true })).toHaveText('Last');
-  await expect(inspector.getByRole('combobox', { name: 'Trials', exact: true })).toBeVisible();
+  await tab(page, 'runs').click();
+  await reveal(page, 'inspector');
+  await expect(inspector.getByRole('combobox', { name: studioName('runs'), exact: true })).toBeVisible();
+  await expect(inspector.getByRole('combobox', { name: studioName('checkpoint'), exact: true })).toHaveText(studioName('lastCheckpoint'));
+  await expect(inspector.getByRole('combobox', { name: studioName('trials'), exact: true })).toBeVisible();
   await expect(runs.getByRole('row')).toHaveCount(3);
-  await expect(runs.getByText("Can't run", { exact: true })).toHaveCount(2);
-  const subjectRow = inspector.getByRole('list', { name: 'Subject', exact: true }).getByRole('listitem');
-  await expect(subjectRow.getByRole('img', { name: "Can't run", exact: true })).toBeVisible();
-  await expect(subjectRow.getByRole('button', { name: 'Train', exact: true })).toBeVisible();
+  await expect(runs.getByText(studioRunStatus('cannot_run'), { exact: true })).toHaveCount(2);
+  const subjectRow = inspector.getByRole('list', { name: studioName('subject'), exact: true }).getByRole('listitem');
+  await expect(subjectRow.getByRole('img', { name: studioRunStatus('cannot_run'), exact: true })).toBeVisible();
+  await expect(subjectRow.getByRole('button', { name: studioName('train'), exact: true })).toBeVisible();
   await expect(inspector.getByRole('alert')).toHaveCount(0);
 
   await page.getByRole('button', { name: /^Problems/ }).click();
-  const problems = page.getByRole('dialog', { name: 'Problems', exact: true });
+  const problems = page.getByRole('dialog', { name: studioName('problems'), exact: true });
   await expect(problems.getByRole('listitem')).toHaveCount(2);
   await expect(problems.getByRole('heading', { name: 'Reach model', exact: true })).toBeVisible();
   for (const component of ['feedbax.equinox.Linear', 'feedbax.Conv2d']) {
@@ -63,20 +59,20 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
   // Add makes an empty row and writes nothing; the step chosen in that row is the write.
   const writes: string[] = [];
   page.on('request', (sent) => { if (sent.method() === 'PATCH' && new URL(sent.url()).pathname === path) writes.push(sent.url()); });
-  const before = (await (await request.get(path)).json() as StudioProjectSnapshot).revision;
-  const subject = inspector.getByRole('list', { name: 'Subject', exact: true });
+  const before = (await readSaved(request, path)).revision;
+  const subject = inspector.getByRole('list', { name: studioName('subject'), exact: true });
   await inspector.getByRole('button', { name: 'Add Subject', exact: true }).click();
-  const empty = subject.getByRole('combobox', { name: 'Subject', exact: true }).last();
+  const empty = subject.getByRole('combobox', { name: studioName('subject'), exact: true }).last();
   await expect(subject.getByRole('listitem')).toHaveCount(2);
   await expect(empty).toHaveText('—');
-  await expect.poll(async () => (await (await request.get(path)).json() as StudioProjectSnapshot).revision).toBe(before);
+  await expect.poll(async () => (await readSaved(request, path)).revision).toBe(before);
   expect(writes).toEqual([]);
   const listed = await edit(() => pick(empty, 'Train b'));
   expect((await subjects(listed)).map(({ source_step_id }) => source_step_id)).toEqual(['train', 'train_b']);
-  const kind = inspector.getByRole('combobox', { name: 'Checkpoint', exact: true });
+  const kind = inspector.getByRole('combobox', { name: studioName('checkpoint'), exact: true });
   await expect(kind).toHaveCount(1);
   await pick(kind, 'At');
-  const update = inspector.getByRole('textbox', { name: 'Update', exact: true });
+  const update = inspector.getByRole('textbox', { name: studioName('update'), exact: true });
   const at = await edit(() => enter(update, '5000'));
   expect(await subjects(at)).toEqual([
     { source_step_id: 'train', checkpoint: { at: 5000 } }, { source_step_id: 'train_b', checkpoint: { at: 5000 } },
@@ -91,7 +87,7 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
     expect(await subjects(saved)).toEqual([
       { source_step_id: 'train', checkpoint: { at: value } }, { source_step_id: 'train_b', checkpoint: { at: value } },
     ]);
-    const problem = update.locator('..').getByRole('img', { name: 'Problem', exact: true });
+    const problem = update.locator('..').getByRole('img', { name: studioName('problem'), exact: true });
     if (reason) {
       await expect(update).toHaveAccessibleDescription(new RegExp(reason));
       await expect(problem).toBeVisible();
@@ -104,23 +100,23 @@ test('keeps the steps that read an invalid Model editable and marks them waiting
   await mapStep(page, 'analyze').click();
   await openView(page, 'analysis');
   const { states: statesName } = await inputNames;
-  await page.getByRole('tabpanel', { name: 'Analysis', exact: true }).getByRole('group', { name: `Select ${statesName}`, exact: true }).click();
+  await page.getByRole('tabpanel', { name: studioName('analysis'), exact: true }).getByRole('group', { name: `Select ${statesName}`, exact: true }).click();
   const states = inspector.getByRole('list', { name: 'States', exact: true }).getByRole('listitem');
-  await expect(states.getByRole('img', { name: "Can't run", exact: true })).toBeVisible();
+  await expect(states.getByRole('img', { name: studioRunStatus('cannot_run'), exact: true })).toBeVisible();
   await states.getByRole('button', { name: /^Conditions/ }).click();
   await expect(mapStep(page, 'conditions')).toHaveAttribute('aria-pressed', 'true');
 
   await mapStep(page, 'train').click();
-  await tab(page, 'Objective').click();
-  const objective = page.getByRole('tabpanel', { name: 'Objective', exact: true });
-  const weight = objective.getByRole('textbox', { name: 'Weight', exact: true }).first();
+  await tab(page, 'objective').click();
+  const objective = page.getByRole('tabpanel', { name: studioName('objective'), exact: true });
+  const weight = objective.getByRole('textbox', { name: studioName('weight'), exact: true }).first();
   const weighted = await edit(async () => {
     await enter(weight, '3');
-    await page.getByRole('menu', { name: 'Apply To', exact: true }).getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click();
+    await page.getByRole('menu', { name: studioName('applyTo'), exact: true }).getByRole('menuitem', { name: 'All 2 Steps', exact: true }).click();
   });
   expect(Object.values(payloadOf(weighted, 'objective', objectiveDocumentSchemaId).terms ?? {})).toHaveLength(1);
   await page.reload();
   await mapStep(page, 'train').click();
-  await tab(page, 'Objective').click();
-  await expect(objective.getByRole('textbox', { name: 'Weight', exact: true }).first()).toHaveValue('3');
+  await tab(page, 'objective').click();
+  await expect(objective.getByRole('textbox', { name: studioName('weight'), exact: true }).first()).toHaveValue('3');
 });

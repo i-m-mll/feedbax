@@ -2,9 +2,8 @@ import { expect, test } from './fixtures/studio';
 import type { Locator } from '@playwright/test';
 import { captureStudioWindow, chooseSweepValue, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { managedContinuations, sweptManagedTrain } from './fixtures/seeds/pipelineMap';
-import { palette } from './fixtures/studioKeyboard';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { palette } from './fixtures/page';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 async function box(locator: Locator) {
   const bounds = await locator.boundingBox();
@@ -27,7 +26,7 @@ test('the map card draws one sweep in a line, its head as glyph and name, and th
   const tops = await Promise.all((await marks.all()).map(async (mark) => Math.round((await box(mark)).y)));
   expect(new Set(tops).size).toBe(1);
 
-  await expect(card.locator('.studio-card__head')).toHaveText('Train');
+  await expect(card.locator('.studio-card__head')).toHaveText(studioName('train'));
   await chooseSweepValue(card, 'Batch Size', '4');
   await expect(card.locator('[id$="-status"]')).toHaveCount(0);
   await expect(card.getByText(/\d+ of \d+/)).toHaveCount(0);
@@ -39,7 +38,7 @@ test('the map card draws one sweep in a line, its head as glyph and name, and th
     await page.getByRole('button', { name: zoom, exact: true }).first().click();
   }
   await mapStep(page, 'train').click();
-  await page.getByRole('button', { name: 'Fit View', exact: true }).first().click();
+  await page.getByRole('button', { name: studioName('fitView'), exact: true }).first().click();
   const map = page.locator('[data-studio-focus-region="map"]:visible');
   const shoot = async (name: string) => {
     const path = info.outputPath(`${name}.png`);
@@ -55,7 +54,7 @@ test('the map card draws one sweep in a line, its head as glyph and name, and th
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await shoot('map-dark');
 
-  await palette(page, 'cardTurbo', 'Turbo Cards');
+  await palette(page, 'cardTurbo');
   await expect(page.locator('html')).toHaveAttribute('data-card', 'turbo');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-card', 'turbo');
@@ -68,9 +67,9 @@ test('the map drawer keeps New Step in view, aligned with its rows, while its li
   await page.setViewportSize({ width: 1440, height: 640 });
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  const drawer = page.getByRole('navigation', { name: 'Steps' });
-  if (!await drawer.isVisible()) await palette(page, 'showSteps', 'Show Steps');
-  const newStep = drawer.getByRole('button', { name: 'New Step', exact: true });
+  const drawer = page.getByRole('navigation', { name: studioName('steps') });
+  if (!await drawer.isVisible()) await palette(page, 'showSteps');
+  const newStep = drawer.getByRole('button', { name: studioName('newStep'), exact: true });
   const before = await box(newStep);
   const list = drawer.locator('.studio-scroll-fade');
   await list.evaluate((node) => { node.scrollTop = node.scrollHeight; });

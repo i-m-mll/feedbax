@@ -2,11 +2,10 @@ import { expect, test } from './fixtures/studio';
 import type { StudioProjectSnapshot, StudioSideRunLaunch } from '../../src/generated/studioContracts';
 import { isPlan } from './fixtures/heldRequest';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
-import { palette } from './fixtures/studioKeyboard';
+import { palette, readSaved, runsTable, tab, windowInspector } from './fixtures/page';
 import type { Page } from '@playwright/test';
 import { stepKeys } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** Gestures made while an edit is saving run once it saves, in the order made, each on the state it finds. */
 test('gestures made while an edit saves run in order once it saves', { tag: '@slow' }, async ({ page, request, studio }) => {
@@ -15,11 +14,9 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
   ));
   const projectPath = `/api/projects/${projectId}`;
   const steps = async () => {
-    const response = await request.get(projectPath);
-    expect(response.ok(), await response.text()).toBe(true);
-    return stepKeys(await response.json() as StudioProjectSnapshot).sort();
+    return stepKeys(await readSaved(request, projectPath)).sort();
   };
-  const modelTab = page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Model', exact: true });
+  const modelTab = tab(page, 'model');
 
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
   await mapStep(page, 'train').click();
@@ -48,8 +45,8 @@ test('gestures made while an edit saves run in order once it saves', { tag: '@sl
     await route.fallback();
   });
 
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
+  await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+  await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   await saveSent;
   await page.keyboard.press('Meta+Z');
   await page.keyboard.press('Meta+Shift+Z');
@@ -113,10 +110,10 @@ async function holdRequests(page: Page, matches: (url: URL, method: string) => b
 
 /** Chooses New Step in the palette with Enter, as a keyboard user does, and checks that its menu opens once released. */
 async function newStepFromPalette(page: Page, release: () => void) {
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   await palette.getByRole('combobox').fill('New Step');
-  await expect(palette.getByRole('option', { name: 'New Step', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(palette.getByRole('option', { name: studioName('newStep'), exact: true })).toHaveAttribute('aria-selected', 'true');
   await palette.getByRole('combobox').press('Enter');
   await expect(palette).toBeHidden();
   const kinds = page.getByRole('menu').locator('[data-step-insert]');
@@ -145,12 +142,12 @@ test('New Step chosen in the palette while the plan of an edit loads opens once 
   const projectPath = `/api/projects/${projectId}`;
   await page.goto(`/?project=${encodeURIComponent(projectId)}`);
   await mapStep(page, 'train').click();
-  await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Not run', { exact: true }).first()).toBeVisible();
+  await expect(runsTable(page).getByText(studioRunStatus('not_run'), { exact: true }).first()).toBeVisible();
   // The plan of the duplicate's revision does not arrive until released.
   const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
   const saved = page.waitForResponse((response) => new URL(response.url()).pathname === `${projectPath}/members/command`);
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
+  await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+  await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Duplicate Step fitting \/ Train\b/ }).click();
   expect((await saved).ok()).toBe(true);
   await newStepFromPalette(page, release);
 });
@@ -162,13 +159,13 @@ test('entering a Model composite while an edit saves happens at once', async ({ 
   expect(opened.ok(), await opened.text()).toBe(true);
   await page.goto(`/?project=${encodeURIComponent((await opened.json()).snapshot.project_id)}`);
   await mapStep(page, 'baseline').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  await tab(page, 'model').click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await expect(model.locator('[data-id="wrapper"] header')).toBeVisible();
   // The duplicate's save is held, so the workspace stays unsettled.
   const release = await holdRequests(page, (url) => url.pathname === `${projectPath}/members/command`);
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Duplicate Step Evaluate\b/ }).click();
+  await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+  await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Duplicate Step Evaluate\b/ }).click();
   await model.locator('[data-id="wrapper"] header').dblclick();
   await expect(model.locator('[data-id="controller"] header')).toBeVisible();
   release();
@@ -179,17 +176,17 @@ test('Rename chosen from an Analyze canvas menu while an edit saves opens a fiel
     'web.e2e.studio.fixtures.managed_report', 'seed_labels', studio.home, 'held-canvas-rename',
   ));
   const projectPath = `/api/projects/${project}`;
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapStep(page, 'analyze').dblclick();
-  await page.getByRole('tab', { name: 'Analysis', exact: true }).click();
+  await tab(page, 'analysis').click();
   const summarize = analysis.getByRole('group', { name: 'Select Summarize', exact: true });
   await expect(summarize).toBeVisible();
 
   // The step's rename saves while held; the operation's Rename, made meanwhile, waits for it and the state it leaves.
   const release = await holdRequests(page, (url) => url.pathname === `${projectPath}/members/command`);
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   await palette.getByRole('combobox').fill('Rename Step');
   await palette.getByRole('combobox').press('Enter');
   const stepName = page.locator('[data-map-step="analyze"]').getByRole('textbox', { name: 'Rename Analyze', exact: true });
@@ -220,33 +217,33 @@ test('Run with Changes chosen while the plan of an edit loads opens once it load
       launches.push(sent.postDataJSON() as StudioSideRunLaunch);
     }
   });
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
+  const table = runsTable(page);
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
   await table.getByRole('button').first().click();
-  await expect(table.getByText('Not run', { exact: true })).toBeVisible();
+  await expect(table.getByText(studioRunStatus('not_run'), { exact: true })).toBeVisible();
 
   // The plan of the edit's revision does not arrive until released.
   const release = await holdRequests(page, (url, method) => isPlan(projectPath)(url.pathname) && method !== 'POST');
   const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' &&
     new URL(response.url()).pathname === projectPath);
-  const batches = page.getByRole('complementary', { name: 'Inspector', exact: true }).getByRole('textbox', { name: 'Batches', exact: true });
+  const batches = windowInspector(page).getByRole('textbox', { name: studioName('batches'), exact: true });
   await batches.fill('3');
   await batches.press('Enter');
   const edited = await saved;
   expect(edited.ok(), await edited.text()).toBe(true);
   const { revision } = await edited.json() as StudioProjectSnapshot;
 
-  await palette(page, 'runWithChanges', 'Run with Changes');
+  await palette(page, 'runWithChanges');
   const dialog = page.getByRole('dialog', { name: /^Run with Changes / });
   await page.evaluate(() => new Promise(requestAnimationFrame));
   await expect(dialog).toHaveCount(0);
   release();
-  const field = dialog.getByRole('textbox', { name: 'Batches', exact: true });
+  const field = dialog.getByRole('textbox', { name: studioName('batches'), exact: true });
   await expect(field).toHaveValue('3');
   await field.fill('5');
   await field.press('Enter');
-  await dialog.getByRole('button', { name: 'Run with Changes', exact: true }).click();
+  await dialog.getByRole('button', { name: studioName('runWithChanges'), exact: true }).click();
   await expect(dialog).toBeHidden();
   expect(launches).toHaveLength(1);
   expect(launches[0]).toMatchObject({ revision, patches: { 'training_config.n_batches': { value: 5 } } });

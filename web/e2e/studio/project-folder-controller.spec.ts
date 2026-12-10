@@ -10,7 +10,8 @@ import { trainWithoutDocuments } from './fixtures/seeds/projectFolderController'
 import { stepOf, thaw } from './fixtures/seeds/registry';
 import { storedProject } from './fixtures/serviceViews';
 import { documentKeys, storedDocument, storedStep, storedValue, trainPlan } from './fixtures/stored';
-import { readSaved } from './fixtures/studioKeyboard';
+import { readSaved } from './fixtures/page';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 test.use({ studioFrontend: 'dev' });
 // Every test here needs a Studio of its own kind, which is why each is tagged @jobs; they share one worker.
@@ -88,9 +89,9 @@ test('File Rename marks invalid names and refuses a stale dialog', { tag: '@slow
     await expect(dialog).toBeVisible();
   }
 
-  const dialog = page.getByRole('dialog', { name: 'Rename', exact: true });
-  const name = dialog.getByRole('textbox', { name: 'Name' });
-  const submit = dialog.getByRole('button', { name: 'Rename', exact: true });
+  const dialog = page.getByRole('dialog', { name: studioName('rename'), exact: true });
+  const name = dialog.getByRole('textbox', { name: studioName('name') });
+  const submit = dialog.getByRole('button', { name: studioName('rename'), exact: true });
   await chooseRename();
   await expect(name).toHaveValue(configuration.project);
   await name.fill('Reaching (test)');

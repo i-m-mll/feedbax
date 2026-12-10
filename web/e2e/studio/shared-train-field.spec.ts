@@ -1,12 +1,11 @@
 import { expect, test } from './fixtures/studio';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { authoredGradClip, seedsByBatches } from './fixtures/seeds/sharedTrainField';
 import { trainSettings } from './fixtures/serviceViews';
 import { mappedStep, storedStep, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runsPanel, tab } from './fixtures/page';
 
 test('the inspector edits the saved values for the step and its selected runs, and projects the selected source', { tag: '@slow' }, async ({ page, request }) => {
   // Train offers the settings a project authors, so the project authors Grad Clip to edit it.
@@ -17,11 +16,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
   const batches = page.getByRole('region', { name: 'Batches field', exact: true });
   const rateText = rate.getByRole('textbox', { name: 'Learning Rate Value', exact: true });
   const clipText = clip.getByRole('textbox', { name: 'Grad Clip', exact: true });
-  async function saved() {
-    const response = await request.get(projectPath);
-    expect(response.ok()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const saved = () => readSaved(request, projectPath);
   async function plan() {
     const projection = await trainPlan(request, projectPath);
     expect(projection.window_map?.problems).toEqual([]);
@@ -30,9 +25,9 @@ test('the inspector edits the saved values for the step and its selected runs, a
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await expect(rateText).toHaveValue('0.001');
-  const method = page.getByRole('combobox', { name: 'Method', exact: true });
+  const method = page.getByRole('combobox', { name: studioName('method'), exact: true });
   await expect(method).toHaveValue('Supervised gradient');
   await method.click();
   await expect(page.getByRole('option', { name: /^Supervised gradient\s*feedbax\.builtins$/ })).toBeVisible();
@@ -40,7 +35,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
   const optimizer = page.getByRole('region', { name: 'Optimizer', exact: true });
   await expect(optimizer.getByRole('region', { name: 'Learning Rate field', exact: true })).toBeVisible();
   await rate.getByRole('button', { name: 'Learning Rate kind: Value', exact: true }).click();
-  await expect(page.getByRole('menuitemradio', { name: 'Sweep', exact: true })).toBeEnabled();
+  await expect(page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await pick(optimizer.getByRole('combobox', { name: 'Optimizer', exact: true }), 'SGD');
   await expect.poll(async () => (await trainSettings(request, projectPath))?.optimizer).toMatchObject({ type: 'sgd' });
@@ -54,16 +49,16 @@ test('the inspector edits the saved values for the step and its selected runs, a
   const after = (await plan()).rows;
   expect(after.map(({ key }) => key)).toEqual(before.map(({ key }) => key));
 
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   const selectValue = rate.getByRole('button', { name: 'Select Learning Rate 0.0025', exact: true });
   await selectValue.click();
   await expect(selectValue).toHaveAttribute('aria-pressed', 'true');
-  await expect(rate.getByLabel('Changed', { exact: true })).toHaveAccessibleDescription('Selected Value · 0.0025');
-  const batchText = batches.getByRole('textbox', { name: 'Batches', exact: true });
+  await expect(rate.getByLabel(studioName('changed'), { exact: true })).toHaveAccessibleDescription('Selected Value · 0.0025');
+  const batchText = batches.getByRole('textbox', { name: studioName('batches'), exact: true });
   const initialBatches = await batchText.inputValue();
   const override = String(Number(initialBatches) + 1);
   await enter(batchText, override);
-  await expect(batches.getByLabel('Changed', { exact: true })).toHaveAccessibleDescription(`Changed from ${initialBatches}`);
+  await expect(batches.getByLabel(studioName('changed'), { exact: true })).toHaveAccessibleDescription(`Changed from ${initialBatches}`);
   await expect(batchText).toHaveValue(override);
   await expect(rateText).toBeVisible();
   // An edit for exactly one sweep value's runs is stored on that value, not as an exception.
@@ -90,7 +85,7 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await expect(batchText).toHaveValue(initialBatches);
   await expect(batches.locator('output')).toHaveCount(0);
 
-  await page.getByRole('tabpanel', { name: 'Runs', exact: true }).focus();
+  await runsPanel(page).focus();
   await page.keyboard.press('Meta+Z');
   await expect.poll(storedOnValue).toEqual({ exceptions: 0, batches: [Number(override)] });
   await page.keyboard.press('Meta+Z');
@@ -99,21 +94,21 @@ test('the inspector edits the saved values for the step and its selected runs, a
   await expect.poll(async () => (await plan()).rows.map(({ request_id }) => request_id)).toEqual(scoped.map(({ request_id }) => request_id));
   await selectValue.click();
   await expect(batchText).toHaveValue(override);
-  await page.getByRole('tabpanel', { name: 'Runs', exact: true }).focus();
+  await runsPanel(page).focus();
   await page.keyboard.press('Meta+Z');
   await expect.poll(storedOnValue).toEqual({ exceptions: 0, batches: [] });
   await expect(batchText).toHaveValue(initialBatches);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await enter(clipText, '0.75');
   await expect.poll(async () => (await trainSettings(request, projectPath))?.grad_clip).toBe(0.75);
   await enter(clipText, 'geomspace(0.1, 1, 3)');
   await expect(card.getByRole('button', { name: 'Sweep Grad Clip 3', exact: true })).toBeVisible();
-  await expect(clip.getByRole('combobox', { name: 'Spacing', exact: true })).toHaveText('Logarithmic');
+  await expect(clip.getByRole('combobox', { name: studioName('spacing'), exact: true })).toHaveText(studioName('logarithmic'));
   await page.reload();
   await expect(clipText).toHaveValue('geomspace(0.1, 1, 3)');
-  await expect(clip.getByRole('textbox', { name: 'Count', exact: true })).toHaveValue('3');
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await expect(clip.getByRole('textbox', { name: studioName('rangeCount'), exact: true })).toHaveValue('3');
+  await tab(page, 'runs').click();
   await expect(rateText).toHaveValue('0.001, 0.0025, 0.003');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
@@ -124,23 +119,23 @@ test('two runs of a 4 × 2 sweep take a value as one exception, and removing it 
   await mapStep(page, 'train').click();
   const seed = page.getByRole('region', { name: 'Seed field', exact: true });
   const batch = page.getByRole('region', { name: 'Batch Size field', exact: true });
-  const batchText = batch.getByRole('textbox', { name: 'Batch Size', exact: true });
+  const batchText = batch.getByRole('textbox', { name: studioName('batchSize'), exact: true });
   const rule = await batchText.inputValue();
   await seed.getByRole('button', { name: 'Select Seed 2', exact: true }).click();
   await expect(page.locator('tbody tr[data-selected=true]')).toHaveCount(2);
   await enter(batchText, '20');
   await expect(batchText).toHaveValue('20');
-  await expect(batch.getByLabel('Changed', { exact: true })).toHaveAccessibleDescription(`Changed from ${rule}`);
-  const exceptions = page.getByRole('list').filter({ has: page.getByRole('button', { name: 'Remove Exception' }) });
+  await expect(batch.getByLabel(studioName('changed'), { exact: true })).toHaveAccessibleDescription(`Changed from ${rule}`);
+  const exceptions = page.getByRole('list').filter({ has: page.getByRole('button', { name: studioName('removeException') }) });
   const exception = exceptions.getByRole('listitem');
   await expect(exception).toHaveCount(1);
   await expect(exception).toContainText('Batch Size 20');
-  await expect(exception.getByRole('combobox', { name: 'Runs', exact: true })).toHaveValue('seed=2');
+  await expect(exception.getByRole('combobox', { name: studioName('runs'), exact: true })).toHaveValue('seed=2');
   await expect(exception).toContainText('2/8');
-  await exceptions.getByRole('button', { name: 'Remove Exception', exact: true }).click();
+  await exceptions.getByRole('button', { name: studioName('removeException'), exact: true }).click();
   await expect(exceptions).toHaveCount(0);
   await expect(batchText).toHaveValue(rule);
-  await expect(batch.getByLabel('Changed', { exact: true })).toHaveCount(0);
+  await expect(batch.getByLabel(studioName('changed'), { exact: true })).toHaveCount(0);
 });
 
 test('choosing an optimizer keeps the inspector still, and reveals only the parameters it brings in', { tag: '@slow' }, async ({ page, request }) => {
@@ -149,7 +144,7 @@ test('choosing an optimizer keeps the inspector still, and reveals only the para
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   const optimizer = page.getByRole('region', { name: 'Optimizer', exact: true });
   const choice = optimizer.getByRole('combobox', { name: 'Optimizer', exact: true });
   await expect(choice).toHaveValue('Adam');

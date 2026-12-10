@@ -4,11 +4,13 @@ import type {
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLabel, mapCard } from './canonicalTrain';
-import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption } from './studioKeyboard';
+import { openView, palette } from './page';
+import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, submitOption } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
 import { baseOf, differencesOf, documentKeys, storedStep, submittedFor, trainField, trainPlan } from './stored';
 import { metricPlot } from './metricPlot';
+import { studioName, studioRunStatus } from '../../../src/components/activity/studioVocabulary';
 
 type Walkthrough = {
   page: Page;
@@ -29,12 +31,12 @@ async function plan(context: Walkthrough) {
   return await trainPlan(request, projectPath, revision);
 }
 
-const pane = (page: Page) => page.getByRole('tabpanel', { name: 'Runs', exact: true });
-const table = (page: Page) => pane(page).getByRole('table', { name: 'Runs', exact: true });
-const drawer = (page: Page) => page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-const stepInspector = (page: Page) => page.getByRole('complementary', { name: 'Inspector', exact: true });
+const pane = (page: Page) => page.getByRole('tabpanel', { name: studioName('runs'), exact: true });
+const table = (page: Page) => pane(page).getByRole('table', { name: studioName('runs'), exact: true });
+const drawer = (page: Page) => page.getByRole('complementary', { name: studioName('detailsDrawer'), exact: true });
+const stepInspector = (page: Page) => page.getByRole('complementary', { name: studioName('windowInspector'), exact: true });
 const train = (page: Page) => mapCard(page, 'train');
-const variant = (page: Page) => page.getByRole('combobox', { name: 'Variant', exact: true });
+const variant = (page: Page) => page.getByRole('combobox', { name: studioName('variant'), exact: true });
 
 async function openRuns(page: Page, step: string) {
   await activate(page, mapStep(page, step));
@@ -42,11 +44,11 @@ async function openRuns(page: Page, step: string) {
 }
 
 export async function selectModelComponent(page: Page, componentId: string) {
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   const component = model.locator(`[data-id=${JSON.stringify(componentId)}]`);
   await expect(component).toHaveAttribute('aria-label', /.+/);
   const name = (await component.getAttribute('aria-label'))!;
-  if (!await drawer(page).isVisible()) await palette(page, 'showDrawer', 'Show Drawer');
+  if (!await drawer(page).isVisible()) await palette(page, 'showDrawer');
   await chooseOutlineRow(page, outlineRow(page, name), name);
 }
 
@@ -100,7 +102,7 @@ export async function verifyWalkthroughVariant(context: Walkthrough, plantId: st
   await activate(page, mapStep(page, 'train'));
   await openView(page, 'model');
   await selectModelComponent(page, plantId);
-  const mass = page.getByRole('complementary', { name: 'Inspector', exact: true })
+  const mass = page.getByRole('complementary', { name: studioName('windowInspector'), exact: true })
     .getByRole('textbox', { name: 'Mass', exact: true });
   await expect(mass).toBeEditable();
   const saved = mutation(context, 'PATCH');
@@ -133,7 +135,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const additionalUpdates = 4;
   const childUpdates = sourceUpdates + additionalUpdates;
   const subsetStep = pairedStep === 'evaluate' ? 'evaluate-2' : 'evaluate';
-  const outline = page.getByRole('complementary', { name: 'Map Drawer', exact: true });
+  const outline = page.getByRole('complementary', { name: studioName('mapDrawer'), exact: true });
   const inspector = stepInspector(page);
   const used = inspector.getByRole('button', { name: /^Select Used By / });
   const sourceRow = (index: number) => table(page).getByRole('button', { name: runName(shownRunLabel(prefix[index])) });
@@ -159,7 +161,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
 
   async function runSelected(keys: StudioSavedTrainKey[], done: StudioSavedTrainKey[] = []) {
     const admitted = mutation(context, 'POST', '/train-runs');
-    await palette(page, 'run', 'Run');
+    await palette(page, 'run');
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
     expect(response.request().postDataJSON().run_keys).toEqual([...done, ...keys]);
@@ -171,12 +173,12 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   }
 
   await openRuns(page, 'train');
-  if (!await outline.isVisible()) await palette(page, 'showSteps', 'Show Steps');
+  if (!await outline.isVisible()) await palette(page, 'showSteps');
   await activate(page, sourceRow(2));
   await expect(used).toHaveCount(0);
   await expect(mapCard(page, 'report')).not.toHaveAttribute('data-map-related', /.+/);
   await activate(page, sourceRow(0));
-  if (!await inspector.isVisible()) await palette(page, 'showInspector', 'Show Inspector');
+  if (!await inspector.isVisible()) await palette(page, 'showInspector');
   // The inspector is titled by the run's step and its sweep values.
   expect(prefix[0].label).toBe('Learning Rate 0.001');
   await expect(inspector.getByRole('heading', { name: 'Train · Learning Rate 0.001', exact: true })).toBeVisible();
@@ -191,7 +193,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
 
   await selectTwo();
   await addSuccessor('Evaluate', subsetStep);
-  const rule = stepInspector(page).getByRole('combobox', { name: 'Runs', exact: true });
+  const rule = stepInspector(page).getByRole('combobox', { name: studioName('runs'), exact: true });
   const ruleRow = rule.locator('..');
   await expect(ruleRow).toContainText('2/3');
   const subsetPlan = await plan(context);
@@ -203,12 +205,12 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   expect(partial[0].result).toEqual(nominal.result);
   const beforeSubset = await attempts();
   const admitted = await runSelected([partial[1].key], [partial[0].key]);
-  await expect(table(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: 24_000 });
+  await expect(table(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: 24_000 });
   const settled = evaluationRows(await plan(context), subsetStep);
   const beforeWidening = await attempts();
   expect(beforeWidening).toEqual([...beforeSubset, ...admitted].sort());
   await rule.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: 'Pick Runs', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('pickRuns'), exact: true }).click();
   for (const value of ['0.001', '0.002', '0.003']) await chooseSweepValue(mapCard(page, 'train'), 'Learning Rate', value);
   await expect(ruleRow).toContainText('3/3');
   const edited = mutation(context, 'PATCH');
@@ -219,7 +221,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   expect(widened.slice(0, 2)).toEqual(settled);
   expect(widened).toHaveLength(3);
   const extra = await runSelected([widened[2].key], settled.map(({ key }) => key));
-  await expect(table(page).getByText('Done', { exact: true })).toHaveCount(3, { timeout: 24_000 });
+  await expect(table(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(3, { timeout: 24_000 });
   expect(await attempts()).toEqual([...beforeWidening, ...extra].sort());
 
   await selectTwo();
@@ -240,7 +242,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const carried = await saveWholeStep();
   expect(carried.request().postDataJSON().address).toEqual({ kind: 'step', id: child });
   await expect(carryover).toHaveText('Carry training state');
-  const batchCount = stepInspector(page).getByRole('textbox', { name: 'Batches', exact: true });
+  const batchCount = stepInspector(page).getByRole('textbox', { name: studioName('batches'), exact: true });
   await expect(batchCount).toBeEditable();
   await number(page, batchCount, String(additionalUpdates));
   const changed = await saveWholeStep();
@@ -254,7 +256,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   const planned = stepRows(await plan(context), child);
   expect(planned.map(({ key }) => key.row)).toEqual(prefix.slice(0, 2).map(({ key }) => key.row));
   const successors = await runSelected(planned.map(({ key }) => key));
-  await expect(table(page).getByText('Done', { exact: true })).toHaveCount(2, { timeout: 28_000 });
+  await expect(table(page).getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(2, { timeout: 28_000 });
   expect(await attempts()).toEqual([...beforeChildren, ...successors].sort());
   await page.reload();
   await openRuns(page, child);
@@ -274,20 +276,20 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
     })]);
     await activate(page, table(page).getByRole('button', { name: runName(shownRunLabel(producer)) }));
     if (index === 0) {
-      await palette(page, 'splitDetails', 'Split Details');
+      await palette(page, 'splitDetails');
       await openView(page, 'results');
     }
-    const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: 'Results', exact: true }).last();
+    const results = page.locator('[data-slot="secondary"]').getByRole('region', { name: studioName('results'), exact: true }).last();
     await expect(metricPlot(results, 'train_loss').getByRole('img').locator('polyline')).toHaveCount(1);
-    await expect(results.getByRole('list', { name: 'Train steps' }).getByRole('listitem')).toHaveText([
+    await expect(results.getByRole('list', { name: studioName('trainSteps') }).getByRole('listitem')).toHaveText([
       `${await mapName(page, 'train')} 1–${sourceUpdates}`, `${await mapName(page, child)} ${sourceUpdates + 1}–${childUpdates}`,
     ]);
   }
 
   async function openFocusedRuns(step: string) {
     await activate(page, mapStep(page, step));
-    await palette(page, 'runs', 'Runs');
-    const focusedTable = pane(page).and(page.locator('[data-focused]')).getByRole('table', { name: 'Runs', exact: true });
+    await palette(page, 'runs');
+    const focusedTable = pane(page).and(page.locator('[data-focused]')).getByRole('table', { name: studioName('runs'), exact: true });
     await expect(focusedTable).toBeVisible();
     return focusedTable;
   }
@@ -302,7 +304,7 @@ export async function verifyWalkthroughSuccessors(context: Walkthrough, pairedSt
   expect(targets).toHaveLength(1);
   const [target] = targets;
   const [initialized] = await runSelected([target.key]);
-  await expect(nestedTable.getByText('Done', { exact: true })).toHaveCount(1, { timeout: 24_000 });
+  await expect(nestedTable.getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(1, { timeout: 24_000 });
   const [{ result, attempts: nestedAttempts }] = stepRows(await plan(context), nested);
   expect(result?.job_id).toBe(initialized);
   expect(result?.request_id).toBe(target.request_id);

@@ -5,11 +5,11 @@ import { modelDocumentSchemaId } from '../../src/generated/studioContracts';
 import { mapCard, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { modelViewDelayStart } from './fixtures/seeds/modelViewSigns';
 import { payloadOf, storedStep } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, tab } from './fixtures/page';
 
 const opacity = (element: Locator) => element.evaluate((node) => Number(getComputedStyle(node).opacity));
-const primaryModel = (page: Page) => page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+const primaryModel = (page: Page) => page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
 
 // Catches a wire or port listed among the components (or a composite's interior split out of its row), a delay's start
 // value drawn as a second wire while nothing selects it, across its stub when selected, or as a line beside the wire that
@@ -23,7 +23,7 @@ test('the Outline groups the root graph, a start value is a stub until selected,
   await mapStep(page, 'train').click();
   await page.keyboard.press('Meta+2');
 
-  const outline = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('region', { name: 'Outline', exact: true });
+  const outline = detailsDrawer(page).getByRole('region', { name: studioName('outline'), exact: true });
   await expect(outline.getByRole('treeitem').first()).toBeVisible();
   const groups = await outline.getByRole('tree').evaluateAll((trees) => trees.map((tree) =>
     [...tree.querySelectorAll('[role="treeitem"][aria-level="1"]')].map((row) =>
@@ -62,7 +62,7 @@ test('the Outline groups the root graph, a start value is a stub until selected,
   await expect.poll(() => opacity(port.locator('.studio-model-port-type'))).toBe(1);
   expect((await boxes())[1]).toEqual(name);
   expect(await opacity(other.locator('.studio-model-port-type'))).toBe(0);
-  const types = model.getByRole('button', { name: 'Types', exact: true });
+  const types = model.getByRole('button', { name: studioName('portTypes'), exact: true });
   await types.click();
   await expect(types).toHaveAttribute('aria-pressed', 'true');
   await model.locator('.react-flow__pane').hover({ position: { x: 8, y: 8 } });
@@ -80,11 +80,11 @@ test("a step's Model view says when the Model is another step's", async ({ page,
   const { snapshot } = await opened.json() as StudioProjectDocument;
   const slot = page.locator('[data-slot="primary"]');
   const mark = slot.locator('[data-model-read-only]');
-  const library = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('textbox', { name: 'Search Library', exact: true });
+  const library = detailsDrawer(page).getByRole('textbox', { name: studioName('searchLibrary'), exact: true });
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'baseline').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(primaryModel(page).locator('.react-flow__node').first()).toBeVisible();
   await expect(mark).toHaveCount(1);
   await expect(mark).toContainText(new RegExp(`\\b${storedStep(snapshot, 'train')!.label}$`));
@@ -113,16 +113,16 @@ const modelComponents = (snapshot: StudioProjectSnapshot) =>
 // added nowhere) although the run is the whole step.
 test("a selection of a step's every run edits its Model's structure", async ({ page, request, studio }) => {
   const { snapshot, read } = await openStoredModel(request, studio.home, 'plain');
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
+  const drawer = detailsDrawer(page);
   const before = modelComponents(snapshot);
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapCard(page, 'train').locator('[data-result-run]').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(primaryModel(page).locator('.react-flow__node').first()).toBeVisible();
   await expect(page.locator('[data-slot="primary"] [data-model-read-only]')).toHaveCount(0);
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('Linear');
-  await drawer.getByRole('option', { name: 'Linear', exact: true }).first().dblclick();
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('Linear');
+  await drawer.getByRole('option', { name: studioName('linear'), exact: true }).first().dblclick();
   await expect.poll(async () => modelComponents(await read()).length).toBe(before.length + 1);
 });
 
@@ -132,13 +132,13 @@ test("a selection of some of a step's runs says where its Model's structure is e
   const { snapshot } = await openStoredModel(request, studio.home, 'train-sweep');
   const slot = page.locator('[data-slot="primary"]');
   const mark = slot.locator('[data-model-read-only]');
-  const library = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('textbox', { name: 'Search Library', exact: true });
+  const library = detailsDrawer(page).getByRole('textbox', { name: studioName('searchLibrary'), exact: true });
   const runs = mapCard(page, 'train').locator('[data-result-run]');
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await expect(runs).toHaveCount(2);
   await runs.first().click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(primaryModel(page).locator('.react-flow__node').first()).toBeVisible();
   await expect(mark).toHaveCount(1);
   await expect(library).toHaveCount(0);
@@ -159,12 +159,12 @@ test("a selection of some of a step's runs says where its Model's structure is e
 test("a Model edit that leaves out one of its steps says which, and puts it back", async ({ page, request, studio }) => {
   const { snapshot } = await openStoredModel(request, studio.home, 'two-trains');
   const mark = page.locator('[data-slot="primary"] [data-model-read-only]');
-  const library = page.getByRole('complementary', { name: 'Details Drawer', exact: true }).getByRole('textbox', { name: 'Search Library', exact: true });
+  const library = detailsDrawer(page).getByRole('textbox', { name: studioName('searchLibrary'), exact: true });
   const second = mapStep(page, 'second');
 
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(library).toBeVisible();
   await expect(second).toHaveAttribute('aria-pressed', 'true');
   await second.click({ modifiers: ['Meta'] });

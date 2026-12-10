@@ -2,10 +2,9 @@ import { expect, test } from './fixtures/studio';
 import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { modelDocumentSchemaId, type StoredPhysicalInterior, type ModelEditResponse, type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
-import { palette } from './fixtures/studioKeyboard';
+import { detailsDrawer, palette, tab } from './fixtures/page';
 import { payloadOf, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 function card(model: Locator, id: string) {
   return model.locator(`.react-flow__node[data-id="${id}"]`);
@@ -16,13 +15,13 @@ function edge(model: Locator, id: string) {
 }
 
 function modelPanel(page: Page) {
-  return page.getByRole('tabpanel', { name: 'Model', exact: true });
+  return page.getByRole('tabpanel', { name: studioName('model'), exact: true });
 }
 
 async function revealModel(page: Page, url: string) {
   await page.goto(url);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
 }
 
 /** The physical connections stored in the fixture's Equations interior. */
@@ -47,7 +46,7 @@ test('edits a conserving connection only inside its physical interior', { tag: '
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, configuration.project, 'equations');
   const url = `/?project=${encodeURIComponent(snapshot.project_id)}`;
   const model = modelPanel(page);
-  const fit = () => model.getByRole('button', { name: 'Fit View', exact: true }).click();
+  const fit = () => model.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   const rootPort = card(model, 'equations').locator('[data-handleid="physical:free"]');
   const boundaryPort = model.locator('[data-boundary="true"] [data-handleid="physical:free"]');
   const massPort = card(model, 'mass').locator('[data-handleid="physical:flange"]');
@@ -151,7 +150,7 @@ test('a Library element dropped on a physical connection is joined into it', { t
 
   await revealModel(page, url);
   await card(model, 'equations').locator('header').dblclick();
-  await model.getByRole('button', { name: 'Fit View', exact: true }).click();
+  await model.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   await edited(async () => {
     await massPort.hover();
     await page.mouse.down();
@@ -160,8 +159,8 @@ test('a Library element dropped on a physical connection is joined into it', { t
     await page.mouse.up();
   });
   await expect(connections).toHaveCount(1);
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('LinearSpring');
+  const drawer = detailsDrawer(page);
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('LinearSpring');
   const spring = drawer.getByRole('option', { name: 'LinearSpring', exact: true });
   const path = connections.first().locator('path.react-flow__edge-path');
   // A point of the connection that no card covers.
@@ -222,8 +221,8 @@ for (const { scope, element, composites, target } of [
     expect(problem?.detail).toBeTruthy();
     if (!problem?.detail) throw new Error('Expected an addressed Plan problem');
     const reason = problem.detail;
-    await palette(page, 'problems', 'Problems');
-    await page.getByRole('dialog', { name: 'Problems' }).getByRole('button').filter({ hasText: reason }).click();
+    await palette(page, 'problems');
+    await page.getByRole('dialog', { name: studioName('problems') }).getByRole('button').filter({ hasText: reason }).click();
     await expect(target(modelPanel(page))).toHaveCount(1);
     await expect(modelPanel(page).getByText(reason, { exact: false }).first()).toBeFocused();
   });

@@ -1,12 +1,12 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
+import { expect, test } from './fixtures/studio';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import { type StudioJobSubmission, type StudioProjectDocument } from '../../src/generated/studioContracts';
+import { type StudioProjectDocument } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture, stepTrials } from './fixtures/canonicalTrain';
 import { speedByTrial } from './fixtures/seeds/figureClock';
 import { pickRecordedTrial, showTrials, trialPicker } from './fixtures/controls';
-import { submittedFor, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { trainPlan } from './fixtures/stored';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { runStep, tab } from './fixtures/page';
 
 /** The plot element Plotly draws, with the fields it adds. */
 type PlotlyNode = Element & {
@@ -18,9 +18,8 @@ type PlotlyNode = Element & {
 };
 
 const panel = (page: Page, name: string) => page.getByRole('tabpanel', { name, exact: true });
-const tab = (page: Page, name: string) => page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name, exact: true });
 const footer = (page: Page) => page.locator('[data-studio-focus-region="bottom"]');
-const scrubber = (page: Page) => footer(page).getByRole('slider', { name: 'Playback Position' });
+const scrubber = (page: Page) => footer(page).getByRole('slider', { name: studioName('playbackPosition') });
 
 /** The evaluation project with an Analyze drawing Speed by trial from the baseline's 64 recorded trials, all run. */
 async function speedFigure(page: Page, request: APIRequestContext, home: string, scenario: string) {
@@ -32,23 +31,10 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   const { snapshot: seeded } = await appendManagedFiles(request, snapshot, await speedByTrial());
-  const plans = page.getByRole('table', { name: 'Runs', exact: true });
-  const run = async (step: string) => {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const accepted = page.waitForResponse((response) => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === path + '/train-runs');
-    await page.getByRole('button', { name: 'Run', exact: true }).click();
-    const response = await accepted;
-    expect(response.status(), await response.text()).toBe(202);
-    expect([...new Set(submittedFor((await response.json() as StudioJobSubmission).items, step).map(({ disposition }) => disposition))])
-      .toEqual(['admitted']);
-    await expect(plans.getByText('Done', { exact: true }).first()).toBeVisible({ timeout: jobTimeout });
-  };
   await page.goto('/?project=' + encodeURIComponent(project));
-  await run('train');
-  await run('baseline');
-  await run('analyze');
+  await runStep(page, path, 'train');
+  await runStep(page, path, 'baseline');
+  await runStep(page, path, 'analyze');
   const { window_map } = await trainPlan(request, path, seeded.revision);
   const { key, result } = window_map!.evaluations!.find(({ key }) => key.step === 'baseline')!;
   const { recorded, results } = await stepTrials(request, path, seeded.revision, key);
@@ -60,7 +46,7 @@ async function speedFigure(page: Page, request: APIRequestContext, home: string,
 async function showFigure(page: Page) {
   await mapStep(page, 'analyze').click();
   await panel(page, 'Runs').click();
-  await tab(page, 'Figures').click();
+  await tab(page, 'figures').click();
   return drawnFigure(page);
 }
 
@@ -109,12 +95,12 @@ const axisPoint = (plot: Locator, fraction: number) => plot.evaluate((node, frac
 test('with the Scene pinned on an Evaluate and its Analyze selected, scrubbing moves both and the trial is marked', { tag: '@jobs' }, async ({ page, request, studio }) => {
   const { trials } = await speedFigure(page, request, studio.home, 'figure-clock');
   await mapStep(page, 'baseline').click();
-  await tab(page, 'Runs').click();
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await tab(page, 'Scene').click();
+  await tab(page, 'runs').click();
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await tab(page, 'scene').click();
   const scene = panel(page, 'Scene');
-  await expect(scene.getByRole('group', { name: 'Scene', exact: true })).toBeVisible();
-  await scene.getByRole('button', { name: 'Pin', exact: true }).click();
+  await expect(scene.getByRole('group', { name: studioName('scene'), exact: true })).toBeVisible();
+  await scene.getByRole('button', { name: studioName('pin'), exact: true }).click();
   const plot = await showFigure(page);
   const playhead = page.locator('[data-figure-playhead]');
   await expect(playhead).toHaveCount(1);
@@ -188,10 +174,10 @@ test('the playhead of Speed by trial over 64 trials holds 60 Hz in playback @res
   await showFigure(page);
   const line = page.locator('[data-figure-playhead]');
   await expect(line).toHaveCount(1);
-  const clock = footer(page).getByRole('group', { name: 'Clock', exact: true });
+  const clock = footer(page).getByRole('group', { name: studioName('clock'), exact: true });
   const duration = Number(await scrubber(page).getAttribute('max'));
   expect(duration).toBeGreaterThanOrEqual(0.8);
-  await clock.getByRole('button', { name: 'Play', exact: true }).click();
+  await clock.getByRole('button', { name: studioName('play'), exact: true }).click();
   // Sampled for 45 frames, which end before the trial does at any display rate of 60 Hz or more.
   const { frames, updates } = await line.evaluate((node) => new Promise<{ frames: number[]; updates: number[] }>((done) => {
     const frames: number[] = [];
@@ -243,9 +229,9 @@ test('Steps relabels the figure time axis from the Step with no request, and the
 
   const requests: string[] = [];
   page.on('request', (sent) => { if (new URL(sent.url()).pathname.startsWith('/api/')) requests.push(sent.url()); });
-  const unit = footer(page).getByRole('group', { name: 'Time Unit', exact: true });
-  await unit.getByRole('button', { name: 'Steps', exact: true }).click();
-  const readout = footer(page).getByRole('group', { name: 'Clock', exact: true }).getByText(/^\d+ st \/ \d+ st$/);
+  const unit = footer(page).getByRole('group', { name: studioName('timeUnit'), exact: true });
+  await unit.getByRole('button', { name: studioName('steps'), exact: true }).click();
+  const readout = footer(page).getByRole('group', { name: studioName('clock'), exact: true }).getByText(/^\d+ st \/ \d+ st$/);
   await expect(readout).toBeVisible();
   const steps = Number((await readout.textContent())!.split('/')[1].trim().split(' ')[0]);
   const step = end / steps;
@@ -257,6 +243,6 @@ test('Steps relabels the figure time axis from the Step with no request, and the
 
   await page.reload();
   const reopened = await drawnFigure(page);
-  await expect(unit.getByRole('button', { name: 'Steps', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(unit.getByRole('button', { name: studioName('steps'), exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(async () => (await timeAxis(reopened)).title).toBe('Time (st)');
 });

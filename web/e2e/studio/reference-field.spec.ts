@@ -1,4 +1,4 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
+import { expect, test } from './fixtures/studio';
 import type { Page } from '@playwright/test';
 import { modelDocumentSchemaId, taskDocumentSchemaId, type StudioProjectDocument, type StudioSavedTrainRuns } from '../../src/generated/studioContracts';
 import { appendManagedFiles, mapStep, runProjectFixture, stepTrials } from './fixtures/canonicalTrain';
@@ -6,10 +6,8 @@ import { pick } from './fixtures/controls';
 import { referenceAnalysis } from './fixtures/seeds/referenceField';
 import { documentKeys, mappedStep, storedDocument, trainPlan } from './fixtures/stored';
 import { analyzeInputNames } from './fixtures/serviceViews';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved, runStep, tab, windowInspector } from './fixtures/page';
 
 async function open(page: Page, project: string) {
   const response = await page.request.get(`/api/projects/${project}/open`);
@@ -23,20 +21,8 @@ async function saved(page: Page, project: string, action: () => Promise<unknown>
   await action();
   const response = await saving;
   expect(response.ok(), await response.text()).toBe(true);
-  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  await editsSaved(page);
   return open(page, project);
-}
-
-async function runStep(page: Page, project: string, step: string) {
-  await mapStep(page, step).click();
-  await tab(page, 'Runs').click();
-  const admitted = page.waitForResponse((response) => response.request().method() === 'POST'
-    && new URL(response.url()).pathname === `/api/projects/${project}/train-runs`);
-  await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-  expect((await admitted).status()).toBe(202);
-  await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true })).toBeVisible({
-    timeout: jobTimeout,
-  });
 }
 
 test('one reference field sets an Evaluate subject by list and by crosshair, and an Analyze role by kind', async ({ page, studio }) => {
@@ -52,14 +38,14 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await mapStep(page, 'baseline').click();
-  await tab(page, 'Runs').click();
-  const inputs = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const subject = inputs.getByRole('combobox', { name: 'Subject', exact: true });
-  await expect(subject).toHaveText('Train');
+  await tab(page, 'runs').click();
+  const inputs = windowInspector(page);
+  const subject = inputs.getByRole('combobox', { name: studioName('subject'), exact: true });
+  await expect(subject).toHaveText(studioName('train'));
 
   await saved(page, project, () => pick(subject, models[0]!.name));
   await expect(subject).toHaveText(models[0]!.name);
-  await expect(inputs.getByRole('combobox', { name: 'Task', exact: true })).toBeVisible();
+  await expect(inputs.getByRole('combobox', { name: studioName('task'), exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
   await inputs.getByRole('button', { name: 'Pick Subject', exact: true }).click();
@@ -69,17 +55,17 @@ test('one reference field sets an Evaluate subject by list and by crosshair, and
   expect((await mappedStep(page.request, `/api/projects/${project}`, toCheckpoint.revision, 'baseline')).inputs
     .map(({ id, source_step_id }) => [id, source_step_id])).toEqual([['subject', 'train']]);
   await expect(page.locator('[data-pick]')).toHaveCount(0);
-  await expect(subject).toHaveText('Train');
-  await expect(inputs.getByRole('combobox', { name: 'Task', exact: true })).toHaveCount(0);
+  await expect(subject).toHaveText(studioName('train'));
+  await expect(inputs.getByRole('combobox', { name: studioName('task'), exact: true })).toHaveCount(0);
 
   const inputNames = analyzeInputNames(page);
   await mapStep(page, 'analyze').click();
-  await tab(page, 'Analysis').click();
+  await tab(page, 'analysis').click();
   const { policy: policyName, protocol: protocolName } = await inputNames;
-  const canvas = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const canvas = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
+  const inspector = windowInspector(page);
   await canvas.getByRole('group', { name: `Select ${policyName}`, exact: true }).click();
-  if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
+  if (!await inspector.isVisible()) await page.getByRole('button', { name: studioName('showInspector'), exact: true }).click();
   await inspector.getByRole('button', { name: 'Add Policy', exact: true }).click();
   const policy = inspector.getByRole('list', { name: 'Policy', exact: true }).getByRole('combobox', { name: 'Policy', exact: true });
   await policy.click();
@@ -102,8 +88,8 @@ test('Evaluate edits that remove runs ask first and keep the other results', { t
   const project: string = JSON.parse(await runProjectFixture('web.e2e.studio.fixtures.canonical_evaluate', 'seed-own-trials', studio.home, 'reference-removal'));
   await page.addInitScript(() => window.localStorage.setItem('feedbax.settings', JSON.stringify({ removalThreshold: 0 })));
   await page.goto('/?project=' + encodeURIComponent(project));
-  await runStep(page, project, 'train');
-  await runStep(page, project, 'trials');
+  await runStep(page, `/api/projects/${project}`, 'train');
+  await runStep(page, `/api/projects/${project}`, 'trials');
   const plan = async () => {
     const { revision } = await open(page, project);
     return await trainPlan(page.request, `/api/projects/${project}`, revision);
@@ -118,7 +104,7 @@ test('Evaluate edits that remove runs ask first and keep the other results', { t
     planned.window_map!.rows.find(({ key }) => key.step === step)!.key)).conditions;
   const own = await conditions('trials');
   expect(own.length, 'The Evaluate plans fewer trials than its subject').toBeLessThan((await conditions('train')).length);
-  const trialSet = page.getByRole('region', { name: 'Trials', exact: true });
+  const trialSet = page.getByRole('region', { name: studioName('trials'), exact: true });
   const removal = page.getByRole('dialog', { name: /^Remove \d+ runs?\?$/ });
   const condition = trialSet.getByRole('checkbox').first();
   await pick(trialSet.getByRole('combobox'), 'Selected Conditions');
@@ -130,13 +116,13 @@ test('Evaluate edits that remove runs ask first and keep the other results', { t
   }
   await condition.check();
   await expect(removal).toContainText('Existing results remain on disk but disappear from the project.');
-  await removal.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await removal.getByRole('button', { name: studioName('cancel'), exact: true }).click();
   expect(requests(await plan())).toEqual(before);
 
   await condition.uncheck();
   await saved(page, project, async () => {
     await condition.check();
-    await removal.getByRole('button', { name: 'Remove', exact: true }).click();
+    await removal.getByRole('button', { name: studioName('remove'), exact: true }).click();
   });
   const after = requests(await plan());
   const changed = Object.keys(before).filter((key) => key.startsWith('trials/'));
@@ -146,5 +132,5 @@ test('Evaluate edits that remove runs ask first and keep the other results', { t
   expect(Object.fromEntries(Object.keys(kept).map((key) => [key, after[key]]))).toEqual(kept);
   const done = (await plan()).rows.find(({ key }) => key.step === 'train');
   expect(done?.result).toBeTruthy();
-  await expect(trialSet.getByRole('combobox')).toHaveText('Selected Conditions');
+  await expect(trialSet.getByRole('combobox')).toHaveText(studioName('selectedConditions'));
 });

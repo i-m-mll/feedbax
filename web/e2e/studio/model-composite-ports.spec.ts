@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/studio';
 import { addFromLibrary, edited, newModel, wireRoute } from './fixtures/newModel';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { detailsDrawer, windowInspector } from './fixtures/page';
 
 /**
  * Inside a composite, the Inputs card's empty handle lists the signals outside, each told apart from components of the
@@ -18,9 +18,9 @@ test('a composite\'s empty input handle lists the outside signals apart and brin
   const inputs = model.locator('.react-flow__node[data-id="@inputs"]');
   const handles = inputs.locator('.react-flow__handle[data-model-port]');
   const ports = await handles.count();
-  const list = page.getByRole('menu', { name: 'Add Port', exact: true });
+  const list = page.getByRole('menu', { name: studioName('addPort'), exact: true });
 
-  await inputs.getByRole('button', { name: 'Add Port', exact: true }).click();
+  await inputs.getByRole('button', { name: studioName('addPort'), exact: true }).click();
   const signals = list.getByRole('menuitem');
   const names = await signals.allTextContents();
   expect(names.filter((name) => name.startsWith('Linear.Output'))).toHaveLength(2);
@@ -28,7 +28,7 @@ test('a composite\'s empty input handle lists the outside signals apart and brin
   await page.keyboard.press('Escape');
   await expect(list).toBeHidden();
 
-  await inputs.getByRole('button', { name: 'Add Port', exact: true }).click();
+  await inputs.getByRole('button', { name: studioName('addPort'), exact: true }).click();
   await edited(page, () => list.getByRole('menuitem', { name: names.find((name) => name.startsWith('Linear.Output')), exact: true }).click());
   await expect(list).toBeHidden();
   await expect(handles).toHaveCount(ports + 1);
@@ -83,12 +83,12 @@ test('Ungroup is dimmed with its reason while a composite port has an attachment
   const { changed } = await edited(page, () => page.keyboard.press('Meta+G'));
   const group = model.locator(`.react-flow__node[data-id="${changed.at(-1)!.element.id}"]`);
   await group.locator('.react-flow__handle[data-model-port][data-handleid^="input:"]').first().click();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
-  await edited(page, () => page.getByRole('menuitem', { name: 'Add Probe', exact: true }).click());
+  const inspector = windowInspector(page);
+  await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
+  await edited(page, () => page.getByRole('menuitem', { name: studioName('addProbe'), exact: true }).click());
 
-  const menu = page.getByRole('menu', { name: 'Model Commands', exact: true });
-  const ungroup = menu.getByRole('menuitem', { name: 'Ungroup', exact: true });
+  const menu = page.getByRole('menu', { name: studioName('modelCommands'), exact: true });
+  const ungroup = menu.getByRole('menuitem', { name: studioName('ungroup'), exact: true });
   await group.locator('header').click({ button: 'right' });
   await expect(ungroup).toBeDisabled();
   await expect(ungroup).toHaveAccessibleDescription(/attachment/i);
@@ -107,17 +107,17 @@ test('Ungroup is dimmed with its reason while a composite port has an attachment
 /** A template in the Library's Templates group places one composite card, which can be entered. */
 test('a Library template places one composite', async ({ page }) => {
   const model = await newModel(page);
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('CDEStandard');
+  const drawer = detailsDrawer(page);
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('CDEStandard');
   const cards = model.locator('.react-flow__node.draggable');
   const before = await cards.count();
-  await edited(page, () => drawer.getByRole('listbox', { name: 'Templates', exact: true })
+  await edited(page, () => drawer.getByRole('listbox', { name: studioName('templates'), exact: true })
     .getByRole('option', { name: 'CDEStandard', exact: true }).dblclick());
   await expect(cards).toHaveCount(before + 1);
   const placed = cards.filter({ has: page.locator('.studio-model-card[data-stacked="true"]') });
   await expect(placed).toHaveCount(1);
   await placed.locator('header').dblclick();
-  await expect(model.getByRole('navigation', { name: 'Model Path' })).toBeVisible();
+  await expect(model.getByRole('navigation', { name: studioName('modelPath') })).toBeVisible();
 });
 
 /**
@@ -144,9 +144,9 @@ test('a Library template dropped on a wire is inserted into it', async ({ page }
     await page.mouse.move(header.x + 20, header.y + header.height / 2 + 160, { steps: 8 });
     await page.mouse.up();
   });
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('CDEStandard');
-  const template = drawer.getByRole('listbox', { name: 'Templates', exact: true }).getByRole('option', { name: 'CDEStandard', exact: true });
+  const drawer = detailsDrawer(page);
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('CDEStandard');
+  const template = drawer.getByRole('listbox', { name: studioName('templates'), exact: true }).getByRole('option', { name: 'CDEStandard', exact: true });
   // While it is dragged over the wire, the card is drawn where it will land, with the wire drawn into and out of it.
   await template.hover();
   const [, middle] = await wireRoute(wires.first());
@@ -180,9 +180,9 @@ test('a refused Library template is dimmed with its reason and places nothing', 
   const edits: string[] = [];
   page.on('request', (request) => { if (request.url().endsWith('/model/edit')) edits.push(request.url()); });
   const model = await newModel(page);
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('CDE');
-  const templates = drawer.getByRole('listbox', { name: 'Templates', exact: true });
+  const drawer = detailsDrawer(page);
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('CDE');
+  const templates = drawer.getByRole('listbox', { name: studioName('templates'), exact: true });
   const refused = templates.getByRole('option', { name: 'CDEDecay', exact: true });
   await expect(refused).toHaveAttribute('aria-disabled', 'true');
   await expect(refused).toHaveAccessibleDescription(reason);

@@ -1,18 +1,15 @@
 import { expect, test } from './fixtures/studio';
-import type { Page } from '@playwright/test';
 import { analysisDocumentSchemaId, type StudioProjectDocument, type StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { payloadOf, stepKeys, storedStep, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 test('Rename labels a step and an operation and changes no key, reference or request', async ({ page, request, studio }) => {
   const module = 'web.e2e.studio.fixtures.managed_report';
   const project = JSON.parse(await runProjectFixture(module, 'seed_labels', studio.home, 'labels'));
   const path = '/api/projects/' + project;
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
   const graph = (saved: StudioProjectSnapshot) => payloadOf(saved, 'velocity-analysis', analysisDocumentSchemaId);
   const reportInputs = (saved: StudioProjectSnapshot) => storedStep(saved, 'report')?.inputs;
 
@@ -58,7 +55,7 @@ test('Rename labels a step and an operation and changes no key, reference or req
   await expect(page.locator('[data-map-step="analyze"]').getByText('Velocity', { exact: true })).toBeVisible();
 
   await mapStep(page, 'analyze').dblclick();
-  await tab(page, 'Analysis').click();
+  await tab(page, 'analysis').click();
   await canvasMenu('Summarize', 'Rename');
   const operationName = analysis.getByRole('textbox', { name: 'Rename Summarize', exact: true });
   await expect(operationName).toBeFocused();

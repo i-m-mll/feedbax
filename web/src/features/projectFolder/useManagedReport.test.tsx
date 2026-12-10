@@ -2,6 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it } from 'vitest';
+import { studioName } from '@/components/activity/studioVocabulary';
 import type { Project, StudioProjectSnapshot } from '@/generated/studioContracts';
 import type { ProjectEditController, ProjectEditSnapshot } from './projectEditController';
 import { projectWindowPlan } from './projectWindowPlan';
@@ -66,7 +67,7 @@ it('names a Report view by its step and the label the shown plan gives its eleme
   const user = userEvent.setup();
   const { rerender } = render(<Report projection={plan('Speed profile')} />);
   rerender(<Report projection={plan('Velocity profile')} />);
-  await user.click(screen.getByRole('button', { name: 'Add Figure' }));
-  await user.click(screen.getByRole('combobox', { name: 'Figures' }));
-  expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['Movement · Velocity profile']);
+  await user.click(screen.getByRole('button', { name: studioName('addFigure') }));
+  await user.click(screen.getByRole('combobox', { name: studioName('figures') }));
+  expect((await screen.findAllByRole('option')).map((option) => option.textContent)).toEqual(['Movement · Velocity profile']);
 });

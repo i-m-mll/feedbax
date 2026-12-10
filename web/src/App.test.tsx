@@ -5,6 +5,7 @@ import { StrictMode, type PropsWithChildren } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openProjectFolder } from '@/api/projectFolders';
 import App from './App';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 const { bindJobs } = vi.hoisted(() => ({ bindJobs: vi.fn() }));
 vi.mock('@/api/projectFolders', () => ({ openProjectFolder: vi.fn(), createProjectFolder: vi.fn() }));
@@ -66,8 +67,8 @@ it('keeps a palette opened while the project loads open once the project window 
     </QueryClientProvider>,
   );
   fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
-  expect(screen.getByRole('dialog', { name: 'Command Palette' })).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: studioName('commandPalette') })).toBeTruthy();
   release();
   expect(await screen.findByRole('heading', { name: 'Reaching', level: 1 })).toBeTruthy();
-  expect(screen.getByRole('dialog', { name: 'Command Palette' })).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: studioName('commandPalette') })).toBeTruthy();
 });

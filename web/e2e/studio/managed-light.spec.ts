@@ -8,14 +8,12 @@ import { authorEvaluateConditions } from './fixtures/authorEvaluateConditions';
 import { drawnStepLabel, enter, mapStep, runName, shownRunLabel, runProjectFixture, mapCard, stepTrials } from './fixtures/canonicalTrain';
 import { authorAndRecoverTrain } from './fixtures/firstTrainLifecycle';
 import { authorWalkthroughSweep, selectModelComponent, verifyWalkthroughSuccessors, verifyWalkthroughVariant } from './fixtures/managedLightWalkthrough';
-import { activate, chooseOption, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo, typeValue } from './fixtures/studioKeyboard';
+import { detailsDrawer, editsSaved, openView, palette, readSaved, runStep, runsTable, tab, windowInspector } from './fixtures/page';
+import { activate, chooseOption, chooseStepKind, createdFiles, number, submitOption, tabTo, typeValue } from './fixtures/studioKeyboard';
 
 import { applyTo, pick, popupListbox } from './fixtures/controls';
 import { mappedStep, payloadOf, storedStep, storedSweep, submittedFor, trainField, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioAccessibleName, studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 type WalkthroughContext = { page: Page; request: APIRequestContext; home: string };
 type PlotSamples = number[] | { dtype: string; bdata: string };
@@ -62,10 +60,10 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const path = first?.projectPath ?? '/api/projects/' + project;
   const runPath = path + '/train-runs';
   const mounted = '/?project=' + encodeURIComponent(project);
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
-  const figures = page.getByRole('tabpanel', { name: 'Figures', exact: true });
-  const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
+  const figures = page.getByRole('tabpanel', { name: studioName('figures'), exact: true });
+  const document = page.getByRole('tabpanel', { name: studioName('document'), exact: true });
+  const inspector = windowInspector(page);
   const boundsScale = inspector.getByRole('textbox', { name: 'Bounds Scale', exact: true });
   const mutation = (method: string, route: string) => page.waitForResponse((response) =>
     response.request().method() === method && new URL(response.url()).pathname === route);
@@ -83,7 +81,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
     await action();
     const response = await saving;
     expect(response.ok(), await response.text()).toBe(true);
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+    await editsSaved(page);
     return await response.json() as StudioProjectSnapshot;
   }
   async function attempts() {
@@ -93,7 +91,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   }
   async function runSaved() {
     const admitted = mutation('POST', runPath);
-    await palette(page, 'run', 'Run');
+    await palette(page, 'run');
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
     const { items } = await response.json() as StudioJobSubmission;
@@ -104,21 +102,21 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   /** Run with every target Done and current: disabled, so nothing is submitted. */
   async function expectRunSettled() {
     await page.keyboard.press('Meta+K');
-    const dialog = page.getByRole('dialog', { name: 'Command Palette' });
+    const dialog = page.getByRole('dialog', { name: studioName('commandPalette') });
     await page.keyboard.type('Run');
     await expect(dialog.locator('[data-command-id="run"]')).toBeDisabled();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
   }
-  async function runStep(step: string, doneCount = 1, expected?: readonly StudioSavedTrainKey[], selected: readonly string[] = []) {
+  async function runByKeyboard(step: string, doneCount = 1, expected?: readonly StudioSavedTrainKey[], selected: readonly string[] = []) {
     await activate(page, mapStep(page, step));
     await openView(page, 'runs');
-    const table = page.getByRole('table', { name: 'Runs', exact: true });
+    const table = runsTable(page);
     for (const [index, label] of selected.entries()) {
       await activate(page, table.getByRole('button', { name: runName(label) }), index > 0 ? 'Shift+Enter' : 'Enter');
     }
     const admitted = mutation('POST', runPath);
-    await palette(page, 'run', 'Run');
+    await palette(page, 'run');
     const response = await admitted;
     expect(response.status(), await response.text()).toBe(202);
     if (expected) expect(response.request().postDataJSON().run_keys).toEqual(expected);
@@ -132,15 +130,15 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
       const history = await jobs.json() as StudioJobSnapshot;
       return history.jobs.filter(({ job_id }) => watched.has(job_id)).map(({ status }) => status);
     }, { timeout: jobTimeout + 8_000 * doneCount }).toEqual(Array(items.length).fill('succeeded'));
-    await expect(table.getByText('Done', { exact: true })).toHaveCount(doneCount);
+    await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toHaveCount(doneCount);
   }
 
   const walkthrough = { page, request, projectPath: path, attempts };
   const pairedInput = first ? await test.step('Author two Evaluate conditions from the resumed checkpoint', async () => {
     const [producer, ...otherRows] = await authorWalkthroughSweep(walkthrough);
     expect(producer.result).toEqual(first.trained);
-    await runStep('train', 3, otherRows.map(({ key }) => key), otherRows.map(shownRunLabel));
-    await activate(page, page.getByRole('table', { name: 'Runs', exact: true })
+    await runByKeyboard('train', 3, otherRows.map(({ key }) => key), otherRows.map(shownRunLabel));
+    await activate(page, runsTable(page)
       .getByRole('button', { name: runName(shownRunLabel(producer)) }));
     return authorEvaluateConditions({
       page, request, projectPath: path, train: producer.key, field: 'Mass',
@@ -150,10 +148,10 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   }) : undefined;
   if (!first) {
     await page.goto(mounted);
-    await test.step('Run Train', () => runStep('train'));
+    await test.step('Run Train', () => runByKeyboard('train'));
   }
   const evaluateStep = pairedInput?.stepId ?? 'conditions';
-  await test.step('Run both Evaluate conditions', () => runStep(evaluateStep, 2, pairedInput?.rows.map(({ key }) => key)));
+  await test.step('Run both Evaluate conditions', () => runByKeyboard(evaluateStep, 2, pairedInput?.rows.map(({ key }) => key)));
   const initial = await snapshot();
   const initialPlan = await plan(initial.revision);
   const settledEvaluate = initialPlan.evaluations!.filter(({ key }) => key.variant === scope && key.step === evaluateStep);
@@ -178,13 +176,13 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const sources = paired ? settledEvaluate : [settledEvaluate.find(({ key }) => key.row === 'mass=heavy')!];
   const admittedJobs = await attempts();
   expect(admittedJobs).toHaveLength((first ? 4 : 1) + settledEvaluate.length);
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
+  const table = runsTable(page);
   const rowLabel = (key: StudioSavedTrainKey) =>
     shownRunLabel(initialPlan.rows.find((row) => JSON.stringify(row.key) === JSON.stringify(key))!);
   const sourceLabels = pairedInput?.rows.map(shownRunLabel) ?? [rowLabel(sources[0].key)];
   await activate(page, table.getByRole('button', { name: runName(sourceLabels[0]) }));
   if (paired) await activate(page, table.getByRole('button', { name: runName(sourceLabels[1]) }), 'Shift+Enter');
-  await palette(page, 'newStep', 'New Step');
+  await palette(page, 'newStep');
   await chooseStepKind(page, 'Analyze', true);
   await expect(analysis).toBeVisible();
   const created = await snapshot();
@@ -194,10 +192,10 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   }
   expectAnalyzeSources(await plan(created.revision));
 
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
+  const drawer = detailsDrawer(page);
   /** Searches the Library and places the item: Tab reaches the first match, the arrows the others. */
   async function place(label: string) {
-    await typeValue(page, drawer.getByRole('textbox', { name: 'Search Library', exact: true }), label);
+    await typeValue(page, drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }), label);
     const options = drawer.getByRole('option');
     const option = drawer.getByRole('option', { name: label, exact: true });
     await tabTo(page, options.and(drawer.locator('[tabindex="0"]')));
@@ -210,8 +208,10 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   const selectElement = (name: string) => activate(page, analysis.getByRole('group', { name: 'Select ' + name, exact: true }));
   await place('Aligned velocity');
   await selectElement('Aligned velocity');
-  if (!await inspector.isVisible()) await palette(page, 'showInspector', 'Show Inspector');
+  if (!await inspector.isVisible()) await palette(page, 'showInspector');
   const roleField = (name: string) => inspector.getByRole('combobox', { name, exact: true });
+  // The figure's data role, as the analysis labels it.
+  const dataRole = 'Data';
   const evaluateName = drawnStepLabel(initialPlan, { variant: scope, step: evaluateStep });
   // The settings offer the variables of the states the element reads, so the states come first.
   await edit(() => chooseOption(page, roleField('States'), evaluateName));
@@ -228,24 +228,24 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   // The settings name the bound dataset's variables and dimensions by their labels.
   await edit(() => chooseOption(page, roleField('Variable'), 'Parallel velocity'));
   await edit(() => submitOption(page, roleField('Add Over'), 'Trial'));
-  await expect(inspector.getByRole('group', { name: 'Over', exact: true }).getByRole('listitem')).toHaveText(['1Trial']);
+  await expect(inspector.getByRole('group', { name: studioName('over'), exact: true }).getByRole('listitem')).toHaveText(['1Trial']);
   await edit(() => number(page, boundsScale, '1.5'));
   await edit(() => number(page, inspector.getByRole('textbox', { name: 'Ddof', exact: true }), '0'));
 
   await place('Velocity Summary');
   await selectElement('Velocity Summary');
   // A role offers only the sources that fit it, by keyboard too: typing the saved states' name finds nothing for a summary.
-  await tabTo(page, roleField('Data'));
+  await tabTo(page, roleField(dataRole));
   await page.keyboard.press('ArrowDown');
   // The popup's search field takes focus after it opens; keys typed before then are lost.
-  await expect(page.locator('input').and(page.getByRole('combobox', { name: 'Data', exact: true }))).toBeFocused();
+  await expect(page.locator('input').and(page.getByRole('combobox', { name: dataRole, exact: true }))).toBeFocused();
   await page.keyboard.type(evaluateName);
   await expect(popupListbox(page).getByRole('option')).toHaveCount(0);
   await page.keyboard.press('Escape');
   // Closing the popup gives focus back to its field once it has closed; the next choice starts from there.
   await expect(popupListbox(page)).toBeHidden();
-  await expect(roleField('Data')).toBeFocused();
-  const wired = await edit(() => chooseOption(page, roleField('Data'), 'Summarize · Summary'));
+  await expect(roleField(dataRole)).toBeFocused();
+  const wired = await edit(() => chooseOption(page, roleField(dataRole), 'Summarize · Summary'));
   await expect(analysis.locator('.react-flow__edge')).toHaveCount(3);
   if (first) {
     expect(Object.values(payloadOf(wired, 'analysis', analysisDocumentSchemaId).operations ?? {})).toContainEqual(expect.objectContaining({
@@ -262,14 +262,14 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expectAnalyzeSources(original);
   await openView(page, 'figures');
   await activate(page, figures.getByRole('button', { name: 'Velocity Summary', exact: true }));
-  await palette(page, 'newStep', 'New Step');
+  await palette(page, 'newStep');
   await chooseStepKind(page, 'Report', true);
-  await expect(document.getByRole('textbox', { name: 'Report Title', exact: true })).toBeVisible();
-  await palette(page, 'addText', 'Add Text');
-  const addText = page.getByRole('dialog', { name: 'Add Text', exact: true });
-  await typeValue(page, addText.getByRole('textbox', { name: 'Text', exact: true }), '**Velocity** by condition.');
-  await edit(() => activate(page, addText.getByRole('button', { name: 'Add Text', exact: true })));
-  const ordered = await edit(() => palette(page, 'moveEarlier', 'Move Earlier 2'));
+  await expect(document.getByRole('textbox', { name: studioName('reportTitle'), exact: true })).toBeVisible();
+  await palette(page, 'addText');
+  const addText = page.getByRole('dialog', { name: studioName('addText'), exact: true });
+  await typeValue(page, addText.getByRole('textbox', { name: studioName('text'), exact: true }), '**Velocity** by condition.');
+  await edit(() => activate(page, addText.getByRole('button', { name: studioName('addText'), exact: true })));
+  const ordered = await edit(() => palette(page, 'moveEarlier', studioAccessibleName('moveEarlier', 2)));
   const report = payloadOf(ordered, 'report', 'feedbax.report_document.v1');
   const inputs = storedStep(ordered, 'report')?.inputs ?? {};
   expect(report.blocks[0]).toMatchObject({ markdown: '**Velocity** by condition.' });
@@ -333,8 +333,8 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   /** Fetching a saved figure, loading Plotly and drawing it is the work these waits see through; under load it takes seconds. */
   const drawing = 20_000;
   async function showReport(url: string) {
-    await expect(document.getByRole('textbox', { name: 'Text', exact: true })).toHaveValue('**Velocity** by condition.');
-    const result = document.getByRole('button', { name: 'Result', exact: true });
+    await expect(document.getByRole('textbox', { name: studioName('text'), exact: true })).toHaveValue('**Velocity** by condition.');
+    const result = document.getByRole('button', { name: studioName('result'), exact: true });
     await activate(page, result);
     await expect(result).toHaveAttribute('aria-expanded', 'true');
     const frame = document.locator('iframe[aria-label="Report"]');
@@ -441,7 +441,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   await activate(page, mapStep(page, 'analyze'));
   await openView(page, 'analysis');
   await selectElement('Summarize');
-  if (!await inspector.isVisible()) await palette(page, 'showInspector', 'Show Inspector');
+  if (!await inspector.isVisible()) await palette(page, 'showInspector');
   const changed = await edit(() => number(page, boundsScale, '2'));
   const stale = await plan(changed.revision);
   const [stillCurrent, staleSummary, staleFigure, staleReport] = lightStatus(stale);
@@ -462,7 +462,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expect(await attempts()).toEqual(beforeEdit);
 
   await openView(page, 'analysis');
-  const undo = await edit(() => palette(page, 'undo', 'Undo'));
+  const undo = await edit(() => palette(page, 'undo'));
   expect(lightStatus(await plan(undo.revision))).toEqual(lightStatus(completed));
   expect(await attempts()).toEqual(beforeEdit);
 
@@ -484,7 +484,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expect(previousProduct.ok(), await previousProduct.text()).toBe(true);
   expect(await previousProduct.body()).toEqual(figureBody);
   await Promise.all([matchesCli(replaced), showCurrentResults(newReport.products.report)]);
-  await activate(page, figures.getByRole('button', { name: 'Previous Result', exact: true }));
+  await activate(page, figures.getByRole('button', { name: studioName('previousResult'), exact: true }));
   await drawnFigure('Previous Result');
   await test.step('Share the full chain and isolate a compare Model edit', () => verifyWalkthroughVariant(walkthrough, first.plantId));
   await test.step('Widen the Evaluate subset and continue the exact Train rows', () => verifyWalkthroughSuccessors(walkthrough, evaluateStep));
@@ -502,35 +502,19 @@ test('authors a paired Analyze and shared successors from the primary variant', 
     'web.e2e.studio.fixtures.managed_light', 'seed-variants', home, 'managed-light-variants',
   ));
   const path = '/api/projects/' + project;
-  const runPath = path + '/train-runs';
-  const variants = page.getByRole('combobox', { name: 'Variant', exact: true });
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
-  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
+  const variants = page.getByRole('combobox', { name: studioName('variant'), exact: true });
+  const table = runsTable(page);
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
+  const drawer = detailsDrawer(page);
   const train = mapCard(page, 'train');
-  async function snapshot() {
-    const response = await request.get(path);
-    expect(response.ok(), await response.text()).toBe(true);
-    return await response.json() as StudioProjectSnapshot;
-  }
+  const snapshot = () => readSaved(request, path);
   async function plan() {
     const saved = await snapshot();
     return await trainPlan(request, path, saved.revision);
   }
   async function openRuns(step: string) {
     await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-  }
-  async function runStep(step: string, count: number) {
-    await openRuns(step);
-    const admitted = page.waitForResponse((response) => response.request().method() === 'POST'
-      && new URL(response.url()).pathname === runPath);
-    await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    const response = await admitted;
-    expect(response.status(), await response.text()).toBe(202);
-    const items = submittedFor((await response.json() as StudioJobSubmission).items, step);
-    expect(items.map(({ disposition }) => disposition)).toEqual(Array(count).fill('admitted'));
-    await expect(table.getByText('Done', { exact: true })).toHaveCount(count, { timeout: jobTimeout });
+    await tab(page, 'runs').click();
   }
   async function selectPair() {
     await openRuns('conditions');
@@ -561,8 +545,8 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   await page.goto('/?project=' + encodeURIComponent(project), { waitUntil: 'domcontentloaded', timeout: jobTimeout });
   await expect(variants).toHaveText('Baseline');
   const initial = await snapshot();
-  await runStep('train', 1);
-  await runStep('conditions', 2);
+  await runStep(page, path, 'train', { done: 1 });
+  await runStep(page, path, 'conditions', { done: 2 });
   const settled = (await plan()).window_map!.evaluations!.filter(({ key }) => key.step === 'conditions');
   const base = settled.filter(({ key }) => key.variant === 'base');
   const compare = settled.filter(({ key }) => key.variant === 'compare');
@@ -578,7 +562,7 @@ test('authors a paired Analyze and shared successors from the primary variant', 
 
   await pick(variants, 'Comparison');
   await selectPair();
-  await expect(palette.getByRole('option', { name: 'New Step', exact: true })).toHaveCount(0);
+  await expect(palette.getByRole('option', { name: studioName('newStep'), exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await openRuns('train');
   await expect(train.getByRole('button', { name: 'New Step Train', exact: true })).toHaveCount(0);
@@ -588,28 +572,28 @@ test('authors a paired Analyze and shared successors from the primary variant', 
   const creating = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === path + '/files'
     && createdFiles(response.request()).some(({ kind }) => kind === 'step'));
-  await palette.getByRole('option', { name: 'New Step', exact: true }).press('Enter');
+  await palette.getByRole('option', { name: studioName('newStep'), exact: true }).press('Enter');
   await chooseStepKind(page, 'Analyze', true);
   const created = await creating;
   expect(created.status(), await created.text()).toBe(201);
   const { snapshot: paired } = await created.json() as StudioProjectDocument;
-  await expect(page.getByRole('tabpanel', { name: 'Analysis', exact: true })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: studioName('analysis'), exact: true })).toBeVisible();
   expect((await mappedStep(request, path, paired.revision, 'analyze', 'base')).inputs)
     .toEqual([expect.objectContaining({ source_step_id: 'conditions' })]);
   expect(storedSweep(paired)).toEqual(storedSweep(initial));
-  await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('Aligned velocity');
+  await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('Aligned velocity');
   await drawer.getByRole('option', { name: 'Aligned velocity', exact: true }).dblclick();
   await expect.poll(async () => Object.values(payloadOf(await snapshot(), 'analysis', analysisDocumentSchemaId).operations ?? {}))
     .toContainEqual(expect.objectContaining({ operation: 'feedbax.aligned_velocity' }));
 
   const evaluated = await successor('Evaluate', 'evaluate');
-  const stepInspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await expect(stepInspector.getByRole('combobox', { name: 'Subject', exact: true })).toBeFocused();
+  const stepInspector = windowInspector(page);
+  await expect(stepInspector.getByRole('combobox', { name: studioName('subject'), exact: true })).toBeFocused();
   expect((await mappedStep(request, path, evaluated.revision, 'evaluate', 'base')).inputs)
     .toEqual([expect.objectContaining({ source_step_id: 'train' })]);
   const childId = 'train-2';
   const continuation = await successor('Train', childId);
-  const batches = stepInspector.getByRole('textbox', { name: 'Batches', exact: true });
+  const batches = stepInspector.getByRole('textbox', { name: studioName('batches'), exact: true });
   await expect(batches).toBeEditable();
   const prepared = page.waitForResponse((response) => response.request().method() === 'POST'
     && new URL(response.url()).pathname === path + '/authoring/train/' + childId + '/fields'

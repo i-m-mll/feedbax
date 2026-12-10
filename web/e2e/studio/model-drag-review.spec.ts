@@ -4,9 +4,10 @@ import type { Request } from '@playwright/test';
 import type { ModelConnectionReviewRequest, StudioPlanStructure } from '../../src/generated/studioContracts';
 import { expect, test } from './fixtures/studio';
 import { addFromLibrary, edited, newModel } from './fixtures/newModel';
-import { readSaved } from './fixtures/studioKeyboard';
+import { detailsDrawer, readSaved } from './fixtures/page';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
-test.use({ viewport: { width: 1440, height: 900 }, studioBackend: 'held' });
+test.use({ studioBackend: 'held' });
 
 // Catches a wire's review that ends when the Model's step compiles during the drag, after which the inputs the wire can
 // feed are no longer offered and a drop makes no wire; and a review sent for a run the saved revision's plan has yet to
@@ -33,9 +34,9 @@ test('a wire dragged while its step compiles is reviewed once, for the run the s
     if (url.pathname === `${projectPath}/plan-step`) asked.push(`${url.searchParams.get('revision')} ${url.searchParams.get('step')}`);
   });
   await edited(page, async () => {
-    const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
-    await drawer.getByRole('textbox', { name: 'Search Library', exact: true }).fill('Linear');
-    await drawer.getByRole('listbox', { name: 'Runtime', exact: true }).getByRole('option', { name: 'Linear', exact: true }).dblclick();
+    const drawer = detailsDrawer(page);
+    await drawer.getByRole('textbox', { name: studioName('searchLibrary'), exact: true }).fill('Linear');
+    await drawer.getByRole('listbox', { name: 'Runtime', exact: true }).getByRole('option', { name: studioName('linear'), exact: true }).dblclick();
   });
   const { revision } = await readSaved(request, projectPath);
   expect(await compiled(revision)).not.toEqual([]);

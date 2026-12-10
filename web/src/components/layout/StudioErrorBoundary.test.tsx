@@ -3,6 +3,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { StudioRegionBoundary } from '@/components/activity/StudioRegion';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
 
@@ -32,8 +33,8 @@ it('contains a panel crash and reloads that panel while the editor keeps its dra
     expect(editor.value).toBe('Point mass');
 
     view.rerender(studio(false));
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(screen.getByRole('button', { name: 'Run' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: studioName('retry') }));
+    expect(screen.getByRole('button', { name: studioName('run') })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(editor.value).toBe('Point mass');
     view.unmount();

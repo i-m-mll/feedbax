@@ -1,11 +1,10 @@
 import { expect, test } from './fixtures/studio';
 import { storedMembers } from './fixtures/stored';
 import type { Locator, Page } from '@playwright/test';
-import type { StudioProjectSnapshot } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { stepRow } from './fixtures/members';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { readSaved, tab } from './fixtures/page';
 
 const menu = (page: Page) => page.getByRole('menu');
 
@@ -13,7 +12,7 @@ const menu = (page: Page) => page.getByRole('menu');
 async function expectStepMenu(page: Page) {
   const items = menu(page).getByRole('menuitem');
   await expect(items.nth(0)).toHaveText('Rename StepF2');
-  await expect(items.nth(1)).toHaveText('Duplicate Step');
+  await expect(items.nth(1)).toHaveText(studioName('duplicateStep'));
 }
 
 test('a step\'s context menu opens on its card, its drawer row and its name in Runs, and acts on that step', async ({ page, request, studio }) => {
@@ -21,9 +20,7 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
     'web.e2e.studio.fixtures.canonical_evaluate', 'seed-step-rename', studio.home, 'step-menu',
   ));
   async function steps() {
-    const response = await request.get(`/api/projects/${projectId}`);
-    expect(response.ok(), await response.text()).toBe(true);
-    return storedMembers(await response.json() as StudioProjectSnapshot).steps;
+    return storedMembers(await readSaved(request, `/api/projects/${projectId}`)).steps;
   }
   /** Duplicate Step from the open menu copies `source`. */
   async function duplicates(source: string, label: string) {
@@ -67,23 +64,23 @@ test('a step\'s context menu opens on its card, its drawer row and its name in R
   await expectStepMenu(page);
   await duplicates('baseline', 'Baseline 2');
 
-  const drawer = page.getByRole('navigation', { name: 'Steps', exact: true });
+  const drawer = page.getByRole('navigation', { name: studioName('steps'), exact: true });
   const row = stepRow(drawer, 'train');
   if (!await row.isVisible()) {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Show Steps\b/ }).click();
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Show Steps\b/ }).click();
   }
   await row.click({ button: 'right' });
   await expectStepMenu(page);
   await choose('Rename Step');
-  await renames(drawer.getByRole('textbox', { name: 'Rename', exact: true }), row);
+  await renames(drawer.getByRole('textbox', { name: studioName('rename'), exact: true }), row);
   await row.focus();
   await page.keyboard.press('ContextMenu');
   await expectStepMenu(page);
   await duplicates('train', 'Train 2');
 
   await mapStep(page, 'train').click();
-  await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   const title = page.getByRole('heading', { name: 'fitting / Train', exact: true, level: 3 });
   await title.click({ button: 'right' });
   await expectStepMenu(page);

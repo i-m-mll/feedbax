@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { runPython } from './python';
 import { pythonSeeds, type Seed } from './seeds/registry';
 import { activate, activateMenuItem, chooseStepKind, number, testProjectName } from './studioKeyboard';
+import { studioName } from '../../../src/components/activity/studioVocabulary';
 
 
 /** Runs a pure project-file generator (an action named `…files`) once per arguments and Python source. */
@@ -123,11 +124,11 @@ export async function captureStudioWindow(page: Page, info: TestInfo, name: stri
 }
 
 export async function openResultsSlot(page: Page) {
-  const split = page.getByRole('button', { name: 'Split Details', exact: true });
+  const split = page.getByRole('button', { name: studioName('splitDetails'), exact: true });
   if (await split.isVisible()) await split.click();
   await page.locator('[data-slot="secondary"] > section').focus();
-  const rail = page.getByRole('navigation', { name: 'Details', exact: true });
-  await rail.getByRole('tab', { name: 'Results', exact: true }).click();
+  const rail = page.getByRole('navigation', { name: studioName('details'), exact: true });
+  await rail.getByRole('tab', { name: studioName('results'), exact: true }).click();
 }
 
 export async function enter(field: Locator, value: string) {
@@ -139,11 +140,11 @@ export async function enter(field: Locator, value: string) {
 export async function authorLearningRateSweep(rate: Locator, store?: string) {
   const page = rate.page();
   await activate(page, rate.getByRole('button', { name: 'Learning Rate kind: Value', exact: true }));
-  await activateMenuItem(page, page.getByRole('menuitemradio', { name: 'Sweep', exact: true }));
+  await activateMenuItem(page, page.getByRole('menuitemradio', { name: studioName('sweep'), exact: true }));
   const text = rate.getByRole('textbox', { name: 'Learning Rate Value', exact: true });
   await expect(text).toBeFocused();
   await expect(text).toHaveValue('0.001');
   await number(page, text, '0.001, 0.002, 0.003');
-  if (store) await activateMenuItem(page, page.getByRole('menu', { name: 'Apply To', exact: true }).getByRole('menuitem', { name: store, exact: true }));
+  if (store) await activateMenuItem(page, page.getByRole('menu', { name: studioName('applyTo'), exact: true }).getByRole('menuitem', { name: store, exact: true }));
   for (const value of ['0.001', '0.002', '0.003']) await expect(rate.getByText(value, { exact: true })).toBeVisible();
 }

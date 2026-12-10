@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { ProjectWindow, ProjectWindowPalette } from './ProjectWindow';
 import { defaultProjectWindowState, type ProjectWindowState } from './projectWindowState';
 import { bindStudioCommand } from './studioCommands';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(() => {
   cleanup();
@@ -33,26 +34,26 @@ it('covers the main area with Settings while the rail and gear keep working', ()
   const zoom = vi.fn();
   vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
   render(<QueryClientProvider client={new QueryClient()}><ProjectWindowPalette><Window zoom={zoom} /></ProjectWindowPalette></QueryClientProvider>);
-  const gear = screen.getByRole('button', { name: 'Settings' });
-  const runs = screen.getByRole('tab', { name: 'Runs' });
+  const gear = screen.getByRole('button', { name: studioName('settings') });
+  const runs = screen.getByRole('tab', { name: studioName('runs') });
   expect(runs.getAttribute('aria-selected')).toBe('true');
 
   fireEvent.click(gear);
   expect(gear.getAttribute('aria-pressed')).toBe('true');
-  expect(screen.getByRole('region', { name: 'Settings' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: studioName('settings') })).toBeTruthy();
   expect(runs.getAttribute('aria-selected')).toBe('false');
-  fireEvent.click(screen.getByRole('button', { name: 'Zoom In' }));
+  fireEvent.click(screen.getByRole('button', { name: studioName('zoomIn') }));
   expect(zoom).toHaveBeenCalledOnce();
-  expect(screen.getByRole('region', { name: 'Settings' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: studioName('settings') })).toBeTruthy();
 
   fireEvent.click(gear);
   expect(gear.getAttribute('aria-pressed')).toBe('false');
-  expect(screen.queryByRole('region', { name: 'Settings' })).toBeNull();
+  expect(screen.queryByRole('region', { name: studioName('settings') })).toBeNull();
   expect(runs.getAttribute('aria-selected')).toBe('true');
   expect(screen.getByText('runs body')).toBeTruthy();
 
   fireEvent.click(gear);
-  fireEvent.click(screen.getByRole('tab', { name: 'Scene' }));
-  expect(screen.queryByRole('region', { name: 'Settings' })).toBeNull();
-  expect(screen.getByRole('tab', { name: 'Scene' }).getAttribute('aria-selected')).toBe('true');
+  fireEvent.click(screen.getByRole('tab', { name: studioName('scene') }));
+  expect(screen.queryByRole('region', { name: studioName('settings') })).toBeNull();
+  expect(screen.getByRole('tab', { name: studioName('scene') }).getAttribute('aria-selected')).toBe('true');
 });

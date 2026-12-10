@@ -1,12 +1,10 @@
-import { expect, test, jobTimeout } from './fixtures/studio';
-import { type Locator, type Page } from '@playwright/test';
+import { expect, test } from './fixtures/studio';
+import { type Locator } from '@playwright/test';
 import type { StudioProjectDocument } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { stepKeys, trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const tab = (page: Page, name: string) => page.getByRole('tab', { name, exact: true });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved, runStep, tab, windowInspector } from './fixtures/page';
 
 /** Opens a target's context menu and chooses a command from it. */
 async function fromMenu(target: Locator, command: string) {
@@ -19,9 +17,8 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   const module = 'web.e2e.studio.fixtures.split_merge';
   const project = JSON.parse(await runProjectFixture(module, 'seed', home, 'split-merge'));
   const path = '/api/projects/' + project;
-  const runPath = path + '/train-runs';
-  const analysis = page.getByRole('tabpanel', { name: 'Analysis', exact: true });
-  const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
+  const analysis = page.getByRole('tabpanel', { name: studioName('analysis'), exact: true });
+  const document = page.getByRole('tabpanel', { name: studioName('document'), exact: true });
   const element = (name: string) => analysis.getByRole('group', { name: 'Select ' + name, exact: true });
 
   async function snapshot() {
@@ -48,24 +45,13 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
     };
   }
   async function saved() {
-    await expect(page.getByText('Edited', { exact: true })).toBeHidden();
-  }
-  async function run(step: string) {
-    await mapStep(page, step).click();
-    await tab(page, 'Runs').click();
-    const admitted = page.waitForResponse((response) =>
-      response.request().method() === 'POST' && new URL(response.url()).pathname === runPath);
-    await page.getByRole('tabpanel', { name: 'Runs', exact: true }).getByRole('button', { name: 'Run', exact: true }).click();
-    expect((await admitted).status()).toBe(202);
-    await expect(page.getByRole('table', { name: 'Runs', exact: true }).getByText('Done', { exact: true })).toBeVisible({
-      timeout: jobTimeout,
-    });
+    await editsSaved(page);
   }
   /** The Report's rendered result draws its figure. */
   async function reportShowsFigure() {
     await mapStep(page, 'report').click();
-    await tab(page, 'Document').click();
-    const result = document.getByRole('button', { name: 'Result', exact: true });
+    await tab(page, 'document').click();
+    const result = document.getByRole('button', { name: studioName('result'), exact: true });
     if (await result.getAttribute('aria-expanded') !== 'true') await result.click();
     const frame = document.locator('iframe[aria-label="Report"]').contentFrame();
     await expect(frame.locator('[data-report-source] svg.main-svg').first()).toBeVisible();
@@ -73,7 +59,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   async function split(card: string, chosen: readonly string[]) {
     const before = stepKeys(await snapshot());
     await mapStep(page, card).click();
-    await tab(page, 'Analysis').click();
+    await tab(page, 'analysis').click();
     for (const [index, name] of chosen.entries()) {
       await element(name).click(index ? { modifiers: ['Shift'] } : undefined);
     }
@@ -88,9 +74,9 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   }
 
   await page.goto('/?project=' + encodeURIComponent(project));
-  await run('train');
-  await run('baseline');
-  await run('report');
+  await runStep(page, path, 'train');
+  await runStep(page, path, 'baseline');
+  await runStep(page, path, 'report');
   const original = await snapshot();
   const initial = await settled();
   expect(initial.problems).toEqual([]);
@@ -113,12 +99,12 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   expect(cut.map(({ id, source_step_id }) => ({ id, source_step_id }))).toEqual([{ id: 'summary', source_step_id: middle }]);
   // The input bound across cards reads as the source card's operation output.
   await mapStep(page, last).click();
-  await tab(page, 'Analysis').click();
+  await tab(page, 'analysis').click();
   // The source card reads by its step's name, as the Service names a split card (`analyze-2` reads `Analyze 2`).
   const bound = 'Analyze 2 · Summarize · Summary';
   await element(bound).click();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  if (!await inspector.isVisible()) await page.getByRole('button', { name: 'Show Inspector', exact: true }).click();
+  const inspector = windowInspector(page);
+  if (!await inspector.isVisible()) await page.getByRole('button', { name: studioName('showInspector'), exact: true }).click();
   await expect(inspector.getByRole('combobox', { name: 'Summary', exact: true })).toHaveText(bound);
   await reportShowsFigure();
 
@@ -142,7 +128,7 @@ test('splits an Analyze card into three and merges it back, recomputing nothing'
   await saved();
   await expect.poll(async () => (await windowMap()).regroup_refused).toContain('analyze');
   await mapStep(page, 'analyze').click();
-  await tab(page, 'Analysis').click();
+  await tab(page, 'analysis').click();
   await element('Profile').click({ button: 'right' });
-  await expect(page.getByRole('menuitem', { name: 'Split', exact: true })).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: studioName('split'), exact: true })).toBeDisabled();
 });

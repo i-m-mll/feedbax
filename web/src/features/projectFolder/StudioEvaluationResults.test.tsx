@@ -3,6 +3,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { EvaluationRow } from './shownPlan';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(cleanup);
 
@@ -37,7 +38,7 @@ it('reports the pending Train update and shows overhead only for a measured over
       publication_cursor: 4, transaction_root_sha256: 'a'.repeat(64), status: 'scored',
     }],
   } }} onReplay={onReplay} />);
-  const results = within(screen.getByRole('table', { name: 'Checkpoint Results' }));
+  const results = within(screen.getByRole('table', { name: studioName('checkpointResults') }));
   expect(results.getByText('Scored')).toBeDefined();
   expect(results.queryByRole('button', { name: 'Replay update 7' })).toBeNull();
   expect(screen.queryByText(/Over budget/)).toBeNull();

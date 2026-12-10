@@ -2,8 +2,6 @@ import { expect, test } from './fixtures/studio';
 import type { Page, Request } from '@playwright/test';
 import { runProjectFixture } from './fixtures/canonicalTrain';
 
-test.use({ viewport: { width: 1440, height: 900 } });
-
 const module = 'web.e2e.studio.fixtures.populated';
 /** How long the page sends nothing, with every reply in, before its opening is over. */
 const quiet = 1_000;

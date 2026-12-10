@@ -2,7 +2,7 @@ import { expect, test, jobTimeout } from './fixtures/studio';
 import { type Locator } from '@playwright/test';
 import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { type StudioJobSubmission, type StudioProjectSnapshot, type StudioSceneGeometryRequest } from '../../src/generated/studioContracts';
+import { type StudioJobSubmission, type StudioSceneGeometryRequest } from '../../src/generated/studioContracts';
 import {
   captureStudioWindow, chooseSweepValue, enter, fixture, mapStep, seedManagedProject, mapCard } from './fixtures/canonicalTrain';
 import { trialPicker } from './fixtures/controls';
@@ -11,8 +11,8 @@ import { longReplicateNames, planarAndFlat, refusedException, sceneModels } from
 import { scanStudio } from './fixtures/studioAccessibility';
 import { tabTo } from './fixtures/studioKeyboard';
 import { trainPlan } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
+import { readSaved, runsPanel, runsTable, tab, windowInspector } from './fixtures/page';
 
 const rejectedDeclarations = [
   { name: 'invalid JSON', content: '{', field: 'Expecting property name enclosed in double quotes' },
@@ -75,17 +75,17 @@ test('a failed Task read retries in its slot without disturbing Runs', async ({ 
   try {
     await page.goto('/?project=' + snapshot.project_id);
     await mapStep(page, 'train').press('Enter');
-    const primary = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-    const table = primary.getByRole('table', { name: 'Runs', exact: true });
+    const primary = runsPanel(page);
+    const table = primary.getByRole('table', { name: studioName('runs'), exact: true });
     await expect(table).toBeVisible();
-    await primary.getByRole('button', { name: 'Split Details' }).click();
-    await page.getByRole('tab', { name: 'Task', exact: true }).click();
-    const task = page.getByRole('tabpanel', { name: 'Task', exact: true });
+    await primary.getByRole('button', { name: studioName('splitDetails') }).click();
+    await tab(page, 'task').click();
+    const task = page.getByRole('tabpanel', { name: studioName('task'), exact: true });
     await expect(task.locator('[aria-busy="true"]')).toBeVisible();
     resume();
     await expect(task.getByRole('alert')).toHaveText('Task unavailable');
     await expect(table).toBeVisible();
-    const retry = task.getByRole('button', { name: 'Retry', exact: true });
+    const retry = task.getByRole('button', { name: studioName('retry'), exact: true });
     await retry.press('Enter');
     await expect(task).toBeFocused();
     await expect(task.getByRole('alert')).toHaveCount(0);
@@ -106,21 +106,20 @@ test('a real Model edit updates map, drawer, and Runs from the saved plan', { ta
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
   const card = mapCard(page, 'train');
-  const drawer = page.getByRole('navigation', { name: 'Steps' });
-  const table = page.getByRole('table', { name: 'Runs' });
-  const status = page.getByRole('log', { name: 'Status', exact: true });
-  const runButton = page.getByRole('button', { name: 'Run', exact: true });
+  const drawer = page.getByRole('navigation', { name: studioName('steps') });
+  const table = page.getByRole('table', { name: studioName('runs') });
+  const status = page.getByRole('log', { name: studioName('status'), exact: true });
+  const runButton = page.getByRole('button', { name: studioName('run'), exact: true });
   await expect(status).toBeEmpty();
   await expect(status).toHaveAttribute('aria-live', 'polite');
   await page.getByRole('button', { name: /^Activity( \d+)?$/ }).click();
-  const activity = page.getByRole('region', { name: 'Activity', exact: true });
+  const activity = page.getByRole('region', { name: studioName('activity'), exact: true });
   const activityRow = activity.getByRole('region', { name: configuration.project, exact: true }).getByRole('listitem').filter({
     has: page.getByRole('button', { name: 'Train Train', exact: true }),
   });
-  await expect(table.getByText('Not run', { exact: true })).toBeVisible();
+  await expect(table.getByText(studioRunStatus('not_run'), { exact: true })).toBeVisible();
   await expect(runButton).toBeEnabled();
-  const runsPanel = page.getByRole('tabpanel', { name: 'Runs', exact: true });
-  await runsPanel.focus();
+  await runsPanel(page).focus();
   await tabTo(page, runButton);
   const submissions: Promise<StudioJobSubmission>[] = [];
   page.on('response', (response) => {
@@ -135,12 +134,12 @@ test('a real Model edit updates map, drawer, and Runs from the saved plan', { ta
   // A second Run pressed while the first is submitted waits for it, then attaches to the job the first submitted.
   await page.keyboard.press('Enter');
   expect((await (await run).response())!.status()).toBe(202);
-  await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: jobTimeout });
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: jobTimeout });
   await expect(runButton).toBeFocused();
   // However often Run is pressed, the run has one job.
   const jobsSubmitted = (await Promise.all(submissions)).flatMap(({ items }) => items.map(({ job_id }) => job_id));
   expect(new Set(jobsSubmitted).size).toBe(1);
-  await expect(activityRow.getByText('Done', { exact: true })).toBeVisible();
+  await expect(activityRow.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible();
   await expect(status.getByText('Train · Train: Done', { exact: true })).toHaveCount(1);
   const messages = await status.locator(':scope > div').allTextContents();
   expect(new Set(messages).size).toBe(messages.length);
@@ -148,14 +147,14 @@ test('a real Model edit updates map, drawer, and Runs from the saved plan', { ta
   await expect(table.locator('tbody [aria-live]')).toHaveCount(0);
   await expect(activityRow.locator('[aria-live]')).toHaveCount(0);
   await info.attach('train-status-announcements', { body: JSON.stringify(messages), contentType: 'application/json' });
-  await activity.getByRole('button', { name: 'Close', exact: true }).click();
+  await activity.getByRole('button', { name: studioName('close'), exact: true }).click();
 
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  const rail = page.getByRole('navigation', { name: 'Details', exact: true });
-  await rail.getByRole('tab', { name: 'Model', exact: true }).click();
-  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  const rail = page.getByRole('navigation', { name: studioName('details'), exact: true });
+  await rail.getByRole('tab', { name: studioName('model'), exact: true }).click();
+  await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
-  const mass = page.getByRole('complementary', { name: 'Inspector' }).getByRole('textbox', { name: 'Mass', exact: true });
+  const mass = page.getByRole('complementary', { name: studioName('windowInspector') }).getByRole('textbox', { name: 'Mass', exact: true });
   await expect(mass).toHaveValue(/^1(?:\.0)?$/);
   await expect(mass).toBeEditable();
   const write = page.waitForResponse((response) => {
@@ -167,12 +166,12 @@ test('a real Model edit updates map, drawer, and Runs from the saved plan', { ta
   const saved = await write;
   expect(saved.ok(), await saved.text()).toBe(true);
   expect((await saved.json()).result.status).toBe('applied');
-  await expect(table.getByText('Out of date', { exact: true })).toBeVisible();
+  await expect(table.getByText(studioRunStatus('stale'), { exact: true })).toBeVisible();
   await expect(card.getByRole('button', { name: 'Select Train · Out of date', exact: true })).toBeVisible();
   await expect(drawer.getByRole('treeitem', { name: 'Train Out of date', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: /^Undo\b/ }).click();
-  await expect(table.getByText('Done', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+  await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: /^Undo\b/ }).click();
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible();
   await expect(card.getByRole('button', { name: 'Select Train · Done', exact: true })).toBeVisible();
   await expect(drawer.getByRole('treeitem', { name: 'Train Done', exact: true })).toBeVisible();
 });
@@ -183,7 +182,6 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   const modelPath = join(root, 'documents', 'point-mass.json');
   const stepPath = join(root, 'steps', 'train.json');
   const panel = (name: string) => page.getByRole('tabpanel', { name, exact: true });
-  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
   async function saved(method: string, suffix: string, action: () => Promise<void>) {
     const transaction = page.waitForResponse((response) => response.request().method() === method &&
       new URL(response.url()).pathname === projectPath + suffix);
@@ -198,8 +196,8 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
     await expect(field).toHaveValue(value);
   }
   async function menu(label: string) {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
     await expect(palette.getByRole('option', { name: new RegExp(`^${label}\\b`) })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(palette).toBeHidden();
@@ -213,9 +211,9 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   const json = (data: unknown) => JSON.stringify(data, null, 4) + '\n';
   const model = panel('Model');
   const plant = model.getByRole('article', { name: 'Point mass', exact: true }).locator('header');
-  const mass = page.getByRole('complementary', { name: 'Inspector' }).getByRole('textbox', { name: 'Mass', exact: true });
-  const batches = page.getByRole('complementary', { name: 'Inspector' }).getByRole('textbox', { name: 'Batches', exact: true });
-  const batchSize = page.getByRole('complementary', { name: 'Inspector' }).getByRole('textbox', { name: 'Batch Size', exact: true });
+  const mass = page.getByRole('complementary', { name: studioName('windowInspector') }).getByRole('textbox', { name: 'Mass', exact: true });
+  const batches = page.getByRole('complementary', { name: studioName('windowInspector') }).getByRole('textbox', { name: studioName('batches'), exact: true });
+  const batchSize = page.getByRole('complementary', { name: studioName('windowInspector') }).getByRole('textbox', { name: studioName('batchSize'), exact: true });
   async function history(keys: string, view: string, suffix = '') {
     await panel(view).focus();
     const response = await saved(suffix ? 'POST' : 'PATCH', suffix, () => page.keyboard.press(keys));
@@ -225,10 +223,10 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
 
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
-  await tab('Runs').click();
+  await tab(page, 'runs').click();
   await edit(batchSize, '6');
   await edit(batches, '5');
-  await tab('Model').click();
+  await tab(page, 'model').click();
   await plant.click();
   await edit(mass, '2', true);
 
@@ -244,7 +242,7 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
 
   await history('Meta+Z', 'Model', '/model/undo');
   await expect(mass).toHaveValue('1');
-  await tab('Runs').click();
+  await tab(page, 'runs').click();
   await history('Meta+Z', 'Runs');
   await expect(batches).toHaveValue('2');
   await history('Meta+Z', 'Runs');
@@ -254,7 +252,7 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   await expect(batchSize).toHaveValue('6');
   await history('Meta+Shift+Z', 'Runs');
   await expect(batches).toHaveValue('5');
-  await tab('Model').click();
+  await tab(page, 'model').click();
   await history('Meta+Shift+Z', 'Model', '/model/undo');
   await plant.click();
   await expect(mass).toHaveValue('2');
@@ -271,7 +269,7 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
   await outside(modelPath, json(outsideModel));
   await expect(mass).toHaveValue('4', { timeout: jobTimeout });
   await outside(stepPath, json(outsideStep));
-  await tab('Runs').click();
+  await tab(page, 'runs').click();
   await expect(batchSize).toHaveValue('8', { timeout: jobTimeout });
   const burst = await history('Meta+Z', 'Runs', '/history/replay');
   expect(burst.files.map(({ address }: { address: { id: string } }) => address.id).sort()).toEqual(['point-mass', 'train']);
@@ -282,15 +280,15 @@ test('outside saved-folder edits join the mounted Undo history', { tag: '@slow' 
 
 test('an Inspector edit typed before the field projection arrives is kept and saved', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const inspector = page.getByRole('complementary', { name: 'Inspector' });
+  const inspector = page.getByRole('complementary', { name: studioName('windowInspector') });
   const mass = inspector.getByRole('textbox', { name: 'Mass', exact: true });
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   await page.route(`**${projectPath}/model/fields`, async (route) => { await held; await route.continue(); });
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+  await tab(page, 'model').click();
+  await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
   // The field is drawn from the saved document while its projection is held, and the person types into it.
   await expect(mass).toBeEditable();
@@ -308,8 +306,8 @@ test('an Inspector edit typed before the field projection arrives is kept and sa
 
 test('a Model field edit waits for the plan of the revision it edits', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
-  const mass = page.getByRole('complementary', { name: 'Inspector' }).getByRole('textbox', { name: 'Mass', exact: true });
-  const batches = page.getByRole('complementary', { name: 'Inspector' }).getByRole('textbox', { name: 'Batches', exact: true });
+  const mass = page.getByRole('complementary', { name: studioName('windowInspector') }).getByRole('textbox', { name: 'Mass', exact: true });
+  const batches = page.getByRole('complementary', { name: studioName('windowInspector') }).getByRole('textbox', { name: studioName('batches'), exact: true });
   // The page records, in order, each plan that arrives and each field edit sent.
   await page.addInitScript((path) => {
     const order: string[] = [];
@@ -328,11 +326,11 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
   await page.goto('/?project=' + snapshot.project_id);
   await mapStep(page, 'train').click();
   // The Model view is read once before the hold, so it has a projection to keep while the next one waits.
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+  await tab(page, 'model').click();
+  await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
   await expect(mass).toBeEditable();
-  await page.getByRole('tab', { name: 'Runs', exact: true }).click();
+  await tab(page, 'runs').click();
   await expect(batches).toBeEditable();
   // The plan read after the step edit is held, so the field shows the new revision before its plan names the steps lit.
   // The field stays editable, and its edit is sent once that plan has arrived.
@@ -345,11 +343,11 @@ test('a Model field edit waits for the plan of the revision it edits', async ({ 
   ]);
   expect(step.ok(), await step.text()).toBe(true);
   await page.evaluate(() => { (window as Window & { studioOrder?: string[] }).studioOrder!.length = 0; });
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  await page.getByRole('tabpanel', { name: 'Model', exact: true })
+  await tab(page, 'model').click();
+  await page.getByRole('tabpanel', { name: studioName('model'), exact: true })
     .getByRole('article', { name: 'Point mass', exact: true }).locator('header').click();
   // The window's map slot holds the map, and both are named for it; the map is the inner one.
-  const map = page.getByRole('region', { name: 'Pipeline Map', exact: true }).last();
+  const map = page.getByRole('region', { name: studioName('pipelineMap'), exact: true }).last();
   await expect(map).toHaveAttribute('aria-busy', 'true');
   await expect(mass).toBeEditable();
   await expect(map).toHaveAttribute('data-region-pending', '');
@@ -375,40 +373,38 @@ test('the managed window shares selection and retains the folded slot without ed
   await mapStep(page, 'train').click();
   const primary = page.locator('[data-slot="primary"]');
   const secondary = page.locator('[data-slot="secondary"]');
-  await expect(primary.getByRole('table', { name: 'Runs' })).toBeVisible();
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await page.getByRole('tab', { name: 'Results', exact: true }).click();
-  await expect(secondary.getByRole('heading', { name: 'Results', exact: true })).toBeVisible();
+  await expect(primary.getByRole('table', { name: studioName('runs') })).toBeVisible();
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await tab(page, 'results').click();
+  await expect(secondary.getByRole('heading', { name: studioName('results'), exact: true })).toBeVisible();
 
   await mapStep(page, 'successor').click();
   await expect(mapStep(page, 'successor')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.getByRole('button', { name: studioName('back'), exact: true }).click();
   await expect(mapStep(page, 'train')).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await page.getByRole('button', { name: studioName('forward'), exact: true }).click();
   await expect(mapStep(page, 'successor')).toHaveAttribute('aria-pressed', 'true');
 
-  const separator = page.getByRole('separator', { name: 'Slot Width', exact: true });
+  const separator = page.getByRole('separator', { name: studioName('slotWidth'), exact: true });
   await separator.press('ArrowLeft');
   const width = await separator.getAttribute('aria-valuenow');
   await page.setViewportSize({ width: 620, height: 850 });
   await expect(separator).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Details Drawer' })).toBeHidden();
+  await expect(page.getByRole('complementary', { name: studioName('detailsDrawer') })).toBeHidden();
   await page.setViewportSize({ width: 520, height: 850 });
   await expect(separator).toBeHidden();
   await expect(page.locator('.studio-window-slot__strip')).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(separator).toHaveAttribute('aria-valuenow', width!);
 
-  await page.getByRole('button', { name: 'Show Details', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showDetails'), exact: true }).click();
   await expect(mapStep(page, 'successor')).toBeHidden();
   await expect(page.locator('.studio-window-map__compact').getByRole('button', { name: 'Select successor' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Show Details', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(secondary.getByRole('heading', { name: 'Results', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: studioName('showDetails'), exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(secondary.getByRole('heading', { name: studioName('results'), exact: true })).toBeVisible();
   await expect(separator).toHaveAttribute('aria-valuenow', width!);
 
-  const latest = await request.get(projectPath);
-  expect(latest.ok()).toBe(true);
-  const reopened = await latest.json() as StudioProjectSnapshot;
+  const reopened = await readSaved(request, projectPath);
   expect(reopened.revision).toBe(snapshot.revision);
   expect(reopened.presentation_revision).toBe(snapshot.presentation_revision);
 });
@@ -417,16 +413,16 @@ test('keyboard reaches the last Runs column in a narrow split', async ({ page, r
   const { snapshot } = await seedManagedProject(request, await longReplicateNames());
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  await page.getByRole('tablist', { name: 'Details' }).getByRole('tab', { name: 'Model', exact: true }).click();
-  await page.getByRole('button', { name: 'Show Details', exact: true }).click();
-  await page.getByRole('tabpanel', { name: 'Runs', exact: true }).focus();
-  await page.getByRole('button', { name: 'Hide Inspector', exact: true }).click();
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  await tab(page, 'model').click();
+  await page.getByRole('button', { name: studioName('showDetails'), exact: true }).click();
+  await runsPanel(page).focus();
+  await page.getByRole('button', { name: studioName('hideInspector'), exact: true }).click();
   await page.setViewportSize({ width: 620, height: 860 });
-  await expect(page.getByRole('tabpanel', { name: 'Model', exact: true })).toBeVisible();
-  const table = page.getByRole('table', { name: 'Runs', exact: true });
+  await expect(page.getByRole('tabpanel', { name: studioName('model'), exact: true })).toBeVisible();
+  const table = runsTable(page);
   const scroll = table.locator('..');
-  const progress = table.getByRole('columnheader', { name: 'Progress', exact: true });
+  const progress = table.getByRole('columnheader', { name: studioName('progress'), exact: true });
   const position = () => scroll.evaluate((element) => ({
     offset: element.scrollLeft,
     limit: element.scrollWidth - element.clientWidth,
@@ -470,31 +466,31 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   const nominal = answered('nominal');
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('button', { name: 'Split Details', exact: true }).click();
-  const scene = page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: 'Scene', exact: true });
+  await page.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
+  const scene = page.locator('[data-slot="secondary"]').getByRole('tabpanel', { name: studioName('scene'), exact: true });
   const upper = scene.getByRole('button', { name: 'Select upper', exact: true });
   await expect(upper).toBeVisible();
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer' });
-  await drawer.getByRole('tree', { name: 'Outline' }).getByRole('treeitem', { name: 'upper', exact: true }).click();
+  const drawer = page.getByRole('complementary', { name: studioName('detailsDrawer') });
+  await drawer.getByRole('tree', { name: studioName('outline') }).getByRole('treeitem', { name: 'upper', exact: true }).click();
   await expect(upper).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toContainText('upper.proximal');
+  await expect(page.getByRole('complementary', { name: studioName('windowInspector') })).toContainText('upper.proximal');
   await scanStudio(page, info, 'train-scene-geometry');
   const primary = page.locator('[data-slot="primary"] > section');
   await primary.focus();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await scene.focus();
-  await page.getByRole('button', { name: 'Show Details', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showDetails'), exact: true }).click();
   await scene.focus();
   const model = primary.locator('.react-flow');
   await expect(model.getByRole('article', { name: 'Mechanics', exact: true })).toBeVisible();
   const zoom = () => model.locator('.react-flow__viewport').evaluate((viewport) =>
     new DOMMatrix(getComputedStyle(viewport).transform).a);
   const initialZoom = await zoom();
-  const drawing = scene.getByRole('group', { name: 'Scene', exact: true });
+  const drawing = scene.getByRole('group', { name: studioName('scene'), exact: true });
   await expect.poll(() => drawing.evaluate((svg: SVGSVGElement) =>
     Math.abs(svg.viewBox.baseVal.width - svg.clientWidth) + Math.abs(svg.viewBox.baseVal.height - svg.clientHeight),
   )).toBeLessThanOrEqual(2);
-  await expect(primary.getByRole('heading', { name: 'Model', exact: true })).toBeVisible();
+  await expect(primary.getByRole('heading', { name: studioName('model'), exact: true })).toBeVisible();
   const headerHeight = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--panel-header-height').trim());
   await expect(primary.locator('.studio-window-slot__header')).toHaveCSS('height', headerHeight);
   await expect(scene.locator('.studio-window-slot__header')).toHaveCSS('height', headerHeight);
@@ -506,7 +502,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
 
   const sceneScale = () => upper.evaluate((limb: SVGGraphicsElement) => limb.getBBox().width);
   const initialScale = await sceneScale();
-  await scene.getByRole('button', { name: 'Zoom In', exact: true }).click();
+  await scene.getByRole('button', { name: studioName('zoomIn'), exact: true }).click();
   await expect.poll(sceneScale).toBeGreaterThan(initialScale);
   const deliberateScale = await sceneScale();
   await primary.focus();
@@ -519,19 +515,19 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await expect.poll(() => model.evaluate(({ clientWidth }) => clientWidth)).toBeLessThan(modelWidth);
   expect(await zoom()).toBeCloseTo(deliberateZoom);
   expect(await sceneScale()).toBeCloseTo(deliberateScale);
-  await scene.getByRole('button', { name: 'Fit View', exact: true }).click();
+  await scene.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   await expect.poll(sceneScale).toBeLessThan(deliberateScale);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('button', { name: 'Show Both', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showBoth'), exact: true }).click();
   await primary.focus();
   await page.keyboard.press('ControlOrMeta+3');
-  await expect(primary.getByRole('heading', { name: 'Task', exact: true })).toBeVisible();
+  await expect(primary.getByRole('heading', { name: studioName('task'), exact: true })).toBeVisible();
   await expect(primary.getByRole('button', { name: /^Task Document / })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Inspector' }).getByText('upper.proximal')).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: studioName('windowInspector') }).getByText('upper.proximal')).toHaveCount(0);
 
   // Catches a target or its samples drawn over a Model the trial does not pose. The Drawn value shows that the picked
   // trial is read. Showing a sample reads them all, so back at nominal they could be drawn at once.
-  const drawnTarget = primary.getByRole('table', { name: 'Variables', exact: true })
+  const drawnTarget = primary.getByRole('table', { name: studioName('variables'), exact: true })
     .getByRole('cell', { name: '[0.3, 0.2]', exact: true });
   const onlyModel = async () => {
     await expect(drawnTarget).toHaveCount(1);
@@ -553,25 +549,25 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await onlyModel();
 
   // Catches a Model drawn at rest for a trial that cannot pose it, with nothing on its row saying why.
-  const mechanics = drawer.getByRole('tree', { name: 'Outline' }).getByRole('treeitem', { name: /^Mechanics/ });
+  const mechanics = drawer.getByRole('tree', { name: studioName('outline') }).getByRole('treeitem', { name: /^Mechanics/ });
   const [problem] = problems.filter(({ step }) => step === 'train');
   await scene.focus();
   await expect(mechanics.getByRole('img', { name: problem.detail, exact: true })).toBeVisible();
-  await expect(page.getByRole('complementary', { name: 'Inspector' })).toContainText('upper.proximal');
+  await expect(page.getByRole('complementary', { name: studioName('windowInspector') })).toContainText('upper.proximal');
   await mapStep(page, 'single').click();
   await expect(scene.locator('header')).toContainText('Single');
   await expect(scene.getByRole('button', { name: 'Select forearm', exact: true })).toBeHidden();
-  await expect(page.getByRole('complementary', { name: 'Inspector' }).getByText('upper.proximal')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('complementary', { name: studioName('windowInspector') }).getByText('upper.proximal')).toHaveCount(0);
+  await page.getByRole('button', { name: studioName('back'), exact: true }).click();
   await expect(upper).toBeVisible();
 
-  await page.getByRole('button', { name: 'Show Both', exact: true }).click();
+  await page.getByRole('button', { name: studioName('showBoth'), exact: true }).click();
   const problemButton = page.getByRole('button', { name: /^Problems \d+$/ });
   await expect(problemButton).toHaveAccessibleName(`Problems ${problems.length}`);
   await problemButton.click();
-  const list = page.getByRole('dialog', { name: 'Problems' });
+  const list = page.getByRole('dialog', { name: studioName('problems') });
   await expect(list.getByRole('listitem')).toHaveCount(problems.length);
-  const close = list.getByRole('button', { name: 'Close', exact: true });
+  const close = list.getByRole('button', { name: studioName('close'), exact: true });
   await expect(close).toBeFocused();
   async function anchored() {
     const entry = (await problemButton.boundingBox())!;
@@ -595,14 +591,14 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   const missingTraining = 'Training · Field required';
   await list.getByRole('button', { name: missingTraining, exact: true }).press('Enter');
   await expect(list).toBeHidden();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await expect(page.getByRole('tab', { name: 'Runs', exact: true })).toHaveAttribute('aria-selected', 'true');
+  const inspector = windowInspector(page);
+  await expect(tab(page, 'runs')).toHaveAttribute('aria-selected', 'true');
   await expect(inspector.getByText(missingTraining, { exact: true })).toBeVisible();
   await expect(inspector.locator(':focus')).toHaveCount(1);
   await expect(broken.locator('.studio-map-run-mark')).toHaveAttribute('aria-pressed', 'true');
 
   const rowless = mapCard(page, 'rowless');
-  await rowless.getByRole('button', { name: "Can't run", exact: true }).click();
+  await rowless.getByRole('button', { name: studioRunStatus('cannot_run'), exact: true }).click();
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await list.getByRole('listitem').getByRole('button').click();
   await expect(mapStep(page, 'rowless')).toHaveAttribute('aria-pressed', 'true');
@@ -612,7 +608,7 @@ test('mounted Scene owns its drawer and inspector and Problems matches the saved
   await list.locator('section').filter({ has: page.getByRole('heading', { name: 'Empty Model', exact: true }) })
     .getByRole('button', { name: /^Components · Model has no components\./ }).click();
   const emptyReason = page.getByText('Components · Model has no components.', { exact: true });
-  const empty = page.getByRole('tabpanel', { name: 'Model', exact: true }).filter({ has: emptyReason });
+  const empty = page.getByRole('tabpanel', { name: studioName('model'), exact: true }).filter({ has: emptyReason });
   await expect(empty.locator(':scope > header')).toContainText('Empty Model');
   await expect(emptyReason).toBeFocused();
   await expect(mapCard(page, 'empty').locator('.studio-map-run-mark')).toHaveAttribute('aria-pressed', 'true');
@@ -633,33 +629,33 @@ test('a run whose own exception is refused dims its definition views with the pr
   const card = page.locator('[data-map-step="train"]');
   await mapStep(page, 'train').click();
   await chooseSweepValue(card, 'Learning Rate', '0.001');
-  for (const name of ['Task', 'Objective', 'Training']) {
-    const tab = page.getByRole('tab', { name, exact: true });
-    await expect(tab).toHaveAttribute('aria-disabled', 'true');
-    await tab.hover();
+  for (const view of ['task', 'objective', 'training'] as const) {
+    const disabled = tab(page, view);
+    await expect(disabled).toHaveAttribute('aria-disabled', 'true');
+    await disabled.hover();
     await expect(page.getByRole('tooltip')).toContainText("'0' is addressed by its id");
   }
-  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: studioName('retry'), exact: true })).toHaveCount(0);
   expect(reads).not.toContain('rate=rate-0');
 
   await chooseSweepValue(card, 'Learning Rate', '0.01');
   for (const name of ['Model', 'Objective']) {
     await expect(page.getByRole('tab', { name, exact: true })).not.toHaveAttribute('aria-disabled', 'true');
   }
-  const task = page.getByRole('tab', { name: 'Task', exact: true });
+  const task = tab(page, 'task');
   await expect(task).not.toHaveAttribute('aria-disabled', 'true');
   await task.click();
-  await expect(page.getByRole('tabpanel', { name: 'Task', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tabpanel', { name: studioName('task'), exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: studioName('retry'), exact: true })).toHaveCount(0);
 });
 
 test('a view with nothing to show is dimmed in the rail, and an open one gives way to the default view', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await planarAndFlat());
   await page.goto(`/?project=${snapshot.project_id}`);
-  const sceneTab = page.getByRole('tab', { name: 'Scene', exact: true });
-  const runsTab = page.getByRole('tab', { name: 'Runs', exact: true });
-  const scene = page.getByRole('tabpanel', { name: 'Scene', exact: true });
-  const runs = page.getByRole('tabpanel', { name: 'Runs', exact: true });
+  const sceneTab = tab(page, 'scene');
+  const runsTab = tab(page, 'runs');
+  const scene = page.getByRole('tabpanel', { name: studioName('scene'), exact: true });
+  const runs = runsPanel(page);
 
   await mapStep(page, 'flat').click();
   await expect(runs).toBeVisible();

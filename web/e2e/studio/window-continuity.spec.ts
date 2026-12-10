@@ -4,10 +4,9 @@ import { runProjectFixture } from './fixtures/canonicalTrain';
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { holdPlan } from './fixtures/heldRequest';
 import { analysisDocumentSchemaId } from '../../src/generated/studioContracts';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
-test.use({ viewport: { width: 1440, height: 900 } });
-
-const steps = (page: Page) => page.getByRole('tree', { name: 'Steps', exact: true });
+const steps = (page: Page) => page.getByRole('tree', { name: studioName('steps'), exact: true });
 const stepRow = (page: Page, name: RegExp) => steps(page).getByRole('treeitem', { name });
 
 test('the selected step is still selected after a reload', async ({ page, studio }) => {
@@ -29,7 +28,7 @@ test('a new Analyze step is listed in the drawer as soon as it is made', async (
   const { revision } = await (await request.get(`/api/projects/${project}`)).json() as { revision: string };
   // The new revision's plan is held: a slow plan read must not keep the new step out of the drawer.
   const plan = await holdPlan(page, `/api/projects/${project}`, ({ searchParams }) => searchParams.get('revision') !== revision);
-  await page.getByRole('complementary', { name: 'Map Drawer', exact: true }).getByRole('button', { name: 'New Step', exact: true }).click();
+  await page.getByRole('complementary', { name: studioName('mapDrawer'), exact: true }).getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await chooseStepKind(page, 'Analyze');
   await plan.sent;
   await expect(stepRow(page, /^Analyze\b/)).toHaveAttribute('aria-selected', 'true');
@@ -46,7 +45,7 @@ test('an Analyze step made again after a failed attempt leaves no unread Analysi
     failed = true;
     return route.abort();
   });
-  const newStep = page.getByRole('complementary', { name: 'Map Drawer', exact: true }).getByRole('button', { name: 'New Step', exact: true });
+  const newStep = page.getByRole('complementary', { name: studioName('mapDrawer'), exact: true }).getByRole('button', { name: studioName('newStep'), exact: true });
   await newStep.click();
   await chooseStepKind(page, 'Analyze');
   await expect.poll(() => failed).toBe(true);

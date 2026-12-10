@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest';
 import type { PlanStepView } from '@/features/pipeline/planView';
 import type { SubsetTerms } from '@/generated/studioContracts';
 import { SelectionRule } from './SelectionRule';
+import { studioName } from '@/components/activity/studioVocabulary';
 
 afterEach(cleanup);
 
@@ -19,7 +20,7 @@ test('a rule naming a removed axis value offers the remaining values at its mark
         clause_index: 0, axis: 'mass', missing: { id: 'm3', label: '3 kg' }, remaining: [{ id: 'm1', label: '1 kg' }, { id: 'm2', label: '2 kg' }],
       } }} onCommit={(next) => written.push(next)} />
   </QueryClientProvider>);
-  await userEvent.click(screen.getByRole('button', { name: 'Problem' }));
+  await userEvent.click(screen.getByRole('button', { name: studioName('problem') }));
   await userEvent.click(await screen.findByRole('menuitem', { name: '2 kg' }));
   expect(written).toEqual([{ clauses: [{ mass: [{ id: 'm1', label: '1 kg' }, { id: 'm2', label: '2 kg' }] }] }]);
 });
@@ -38,7 +39,7 @@ test('a choice of two clauses draws a line each, and the missing value\'s Proble
   const lines = screen.getAllByRole('listitem');
   expect(lines.map((line) => line.firstElementChild?.textContent)).toEqual(['batches=2 seed=0', 'batches=3 seed=1']);
   expect(screen.getByRole("combobox").getAttribute("aria-invalid")).toBeNull();
-  await userEvent.click(within(lines[1]).getByRole('button', { name: 'Problem' }));
+  await userEvent.click(within(lines[1]).getByRole('button', { name: studioName('problem') }));
   await userEvent.click(await screen.findByRole('menuitem', { name: '2' }));
   expect(written).toEqual([{ clauses: [clause('0', '2'), clause('2', '3')] }]);
 });

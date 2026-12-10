@@ -3,8 +3,8 @@ import type { Locator } from '@playwright/test';
 import type { ModelEditResponse, StudioTrialAuthoringRequest } from '../../src/generated/studioContracts';
 import { fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { modelPortTypesSecondsOutput, modelPortTypesUnwiredInputs } from './fixtures/seeds/modelPortTypes';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { windowInspector } from './fixtures/page';
 
 const opacity = (handle: Locator) => handle.evaluate((element) => Number(getComputedStyle(element).opacity));
 
@@ -12,7 +12,7 @@ const opacity = (handle: Locator) => handle.evaluate((element) => Number(getComp
 // a port's Problem mark whose text no hover shows.
 test('a drag dims the input that states another type yet still stores a wire to it, and a port shows its type', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await modelPortTypesSecondsOutput());
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const source = model.locator('[data-id="@inputs"] [data-handleid="output:target_pos"]');
   const command = model.locator('[data-id="@outputs"] [data-handleid="input:command"]');
   const post = (operation: 'connections' | 'edit') => page.waitForResponse((response) =>
@@ -43,11 +43,11 @@ test('a drag dims the input that states another type yet still stores a wire to 
   const { result } = await (await edited).json() as ModelEditResponse;
   if (result.status !== 'applied') throw new Error(JSON.stringify(result));
   // The stored wire's Problem is on the input it does not fit, and on the wire's and that port's inspectors.
-  const mark = command.locator('..').getByRole('img', { name: 'Problem', exact: true });
+  const mark = command.locator('..').getByRole('img', { name: studioName('problem'), exact: true });
   await expect(mark).toHaveAccessibleDescription(/does not fit/);
   // The mark's hover tip shows its Problem, which is otherwise read only by a screen reader.
   await expect(mark).toHaveAttribute('data-app-tip', /does not fit/);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   await command.click();
   await expect(inspector.getByText(/does not fit/)).toBeVisible();
   await page.getByRole('treeitem', { name: /^Inputs\.target_pos → Outputs\.command/ }).click();
@@ -57,7 +57,7 @@ test('a drag dims the input that states another type yet still stores a wire to 
 test("a port's + asks for a term on that port, and a refusal lands on the port", async ({ page, request }) => {
   const files = await fixture('ordinary-files', '2');
   const { snapshot } = await seedManagedProject(request, files);
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const port = model.locator('[data-id="@outputs"] [data-handleid="input:command"]').locator('..');
   const relates: StudioTrialAuthoringRequest[] = [];
   await page.route('**/authoring/trials', async (route) => {
@@ -72,7 +72,7 @@ test("a port's + asks for a term on that port, and a refusal lands on the port",
   await page.keyboard.press('Meta+2');
   await port.hover();
   await port.getByRole('button', { name: 'Add Term command', exact: true }).click();
-  await expect(port.getByRole('img', { name: 'Problem', exact: true })).toHaveAccessibleDescription('The Objective reads no signal here.');
+  await expect(port.getByRole('img', { name: studioName('problem'), exact: true })).toHaveAccessibleDescription('The Objective reads no signal here.');
   await expect(model.getByRole('alert')).toHaveCount(0);
   expect(relates.map(({ change }) => change)).toEqual([{
     kind: 'relate', first: { kind: 'port', address: { composites: [], element: { kind: 'port', end: { owner: 'outputs', port: 'command' } } } },
@@ -84,7 +84,7 @@ test("a port's + asks for a term on that port, and a refusal lands on the port",
 test("a struct port's + offers its fields, relates the one chosen, and marks the port", async ({ page, request }) => {
   const files = await fixture('ordinary-files', '2');
   const { snapshot } = await seedManagedProject(request, files);
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const port = model.locator('[data-id="plant"] [data-handleid="output:effector"]').locator('..');
   const related = page.waitForResponse((response) => response.request().method() === 'POST'
     && response.url().endsWith('/authoring/trials')
@@ -104,14 +104,14 @@ test("a struct port's + offers its fields, relates the one chosen, and marks the
   expect(response.ok(), await response.text()).toBe(true);
   const { change } = response.request().postDataJSON() as StudioTrialAuthoringRequest;
   expect(change).toMatchObject({ kind: 'relate', first: { kind: 'port', address: { element: { kind: 'field', path: ['pos'] } } } });
-  await expect(port.getByRole('img', { name: 'Problem', exact: true })).toHaveCount(0);
-  await expect(port.getByRole('img', { name: 'Objective', exact: true })).toHaveAttribute('data-added');
+  await expect(port.getByRole('img', { name: studioName('problem'), exact: true })).toHaveCount(0);
+  await expect(port.getByRole('img', { name: studioName('objective'), exact: true })).toHaveAttribute('data-added');
 });
 
 // Catches the Inputs card reordering its task signals when one of them is wired and becomes a Model input.
 test('wiring a task signal keeps the Inputs order', async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, await modelPortTypesUnwiredInputs());
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
   const inputs = model.locator('[data-id="@inputs"]');
   const names = () => inputs.locator('.studio-model-port [data-port-name]').allTextContents();
 

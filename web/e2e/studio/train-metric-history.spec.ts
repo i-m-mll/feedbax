@@ -4,6 +4,7 @@ import { fixture, mapStep, openResultsSlot, seedManagedProject } from './fixture
 import { pointedIntervals, metricPlot } from './fixtures/metricPlot';
 import { formatMetric } from '../../src/components/activity/studioPlot';
 import type { StudioJobEventHistory, StudioJobSubmission, StudioTrainMetricHistory } from '../../src/generated/studioContracts';
+import { studioName, studioRunStatus } from '../../src/components/activity/studioVocabulary';
 
 /** The update under each vertex of a plotted curve, read from the x-axis labels the vertex sits over. */
 function plottedUpdates(chart: Locator) {
@@ -29,8 +30,8 @@ test('a completed Train plots one point per update it retained', { tag: '@jobs' 
 
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await mapStep(page, 'train').click();
-  const table = page.getByRole('table', { name: 'Runs' });
-  await expect(table.getByText('Done', { exact: true })).toBeVisible({ timeout: 20_000 });
+  const table = page.getByRole('table', { name: studioName('runs') });
+  await expect(table.getByText(studioRunStatus('succeeded'), { exact: true })).toBeVisible({ timeout: 20_000 });
   const retained = await request.get(`/api/jobs/${jobId}/training-metrics?project=${encodeURIComponent(project)}&intervals=256`);
   expect(retained.ok(), await retained.text()).toBe(true);
   const { ends, metrics } = await retained.json() as StudioTrainMetricHistory;
@@ -52,11 +53,11 @@ test('a completed Train plots one point per update it retained', { tag: '@jobs' 
 
   await table.getByRole('button').first().click();
   await openResultsSlot(page);
-  const results = page.getByRole('tabpanel', { name: 'Results', exact: true });
+  const results = page.getByRole('tabpanel', { name: studioName('results'), exact: true });
   const loss = metricPlot(results, 'train_loss').getByRole('img');
   await expect.poll(() => plottedUpdates(loss)).toEqual([1, 2, 3]);
 
-  await results.getByRole('button', { name: 'Current Result', exact: true }).click();
+  await results.getByRole('button', { name: studioName('currentResult'), exact: true }).click();
   const current = loss.locator(`[data-result-attempt="${jobId}"]`);
   await expect(current.locator(`path[data-attempt="${jobId}"]`)).toBeAttached();
   const pointed = await pointedIntervals(loss, current);

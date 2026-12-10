@@ -3,8 +3,8 @@ import type { StudioLoadedModelImportResult, StudioProjectDocument } from '../..
 import { seedManagedProject } from './fixtures/canonicalTrain';
 import { loadedModelImported } from './fixtures/seeds/loadedModel';
 import { pythonSeeds } from './fixtures/seeds/registry';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab } from './fixtures/page';
 
 // Catches a model file that does not fit refused with only its first problem, or away from the Model it was loaded
 // against; a model file that fits imported but not listed under its Model, or not shown once loaded; and a loaded
@@ -35,17 +35,17 @@ test('Load reports every problem of a model file at the Model picker, and shows 
   });
 
   await page.goto(`/?project=${snapshot.project_id}`);
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   const picker = page.getByRole('button', { name: /^Model Document / });
   const load = async () => {
     await picker.click();
     const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('menuitem', { name: 'Load', exact: true }).click();
+    await page.getByRole('menuitem', { name: studioName('load'), exact: true }).click();
     await (await chooser).setFiles({ name: 'reach baseline.feedbax', mimeType: 'application/octet-stream', buffer: Buffer.from('archive') });
   };
 
   await load();
-  const misfit = page.getByRole('dialog', { name: 'Misfit' });
+  const misfit = page.getByRole('dialog', { name: studioName('doesNotFit') });
   await expect(misfit.getByRole('listitem')).toHaveText([
     'controller.weight_hh missing · 0', 'controller.extra unexpected · 0', 'readout.weight shape (2, 8) ≠ (2, 4) · 1',
   ]);
@@ -56,18 +56,18 @@ test('Load reports every problem of a model file at the Model picker, and shows 
   fits = true;
   await load();
   await expect(page.getByRole('button', { name: 'Loaded Model Reach baseline' })).toBeVisible();
-  const loaded = page.getByRole('complementary', { name: 'Inspector' });
+  const loaded = page.getByRole('complementary', { name: studioName('windowInspector') });
   await expect(loaded.getByRole('region', { name: 'Reach baseline', exact: true }).getByText('Point mass', { exact: true })).toBeVisible();
   await expect(loaded.getByRole('region', { name: 'Point mass', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Loaded Model Reach baseline' }).click();
-  const items = page.getByRole('menu', { name: 'Loaded Model' }).getByRole('menuitemradio');
+  const items = page.getByRole('menu', { name: studioName('loaded_model') }).getByRole('menuitemradio');
   await expect(items).toHaveText(['Point mass', 'Reach baseline']);
   await page.keyboard.press('Escape');
 
   // A loaded model is read-only: no Library to place from, and a component's kind marks open nothing.
-  await expect(page.getByRole('textbox', { name: 'Search Library', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: studioName('searchLibrary'), exact: true })).toHaveCount(0);
   await page.getByRole('treeitem', { name: 'Recurrent controller', exact: true }).click();
-  const inspector = page.getByRole('complementary', { name: 'Inspector' });
+  const inspector = page.getByRole('complementary', { name: studioName('windowInspector') });
   await expect(inspector.getByRole('img', { name: /kind: Value$/ }).first()).toBeVisible();
   await expect(inspector.getByRole('button', { name: /kind: / })).toHaveCount(0);
 });

@@ -5,16 +5,16 @@ import { chooseSweepValue, enter, mapStep, runProjectFixture, seedManagedProject
 import { chooseStepKind } from './fixtures/studioKeyboard';
 import { modelEdit, outlineRow, pick, placeFromLibrary } from './fixtures/controls';
 import { baseOf, documentKeys, mappedStep, payloadOf, storedDocument } from './fixtures/stored';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab, windowInspector } from './fixtures/page';
 
 /** The first attachment on the wire `wire` of `model`. */
 const firstAttachment = (model: ModelDocument, wire: string) => Object.values(model.interior.wires?.[wire]?.attachments ?? {})[0];
 
-test.use({ viewport: { width: 1440, height: 900 } });
-
 async function addIntervention(page: Page, projectPath: string, selection: { rows: string[]; axes?: object }) {
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
-  const button = page.getByRole('menuitem', { name: 'Add Intervention', exact: true });
+  const inspector = windowInspector(page);
+  await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
+  const button = page.getByRole('menuitem', { name: studioName('addIntervention'), exact: true });
   const [edited] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' &&
       new URL(response.url()).pathname === `${projectPath}/model/edit`),
@@ -30,8 +30,8 @@ async function addIntervention(page: Page, projectPath: string, selection: { row
 test('authors and reopens an addressed Model through the project history', { tag: '@slow' }, async ({ page, request }) => {
   const { snapshot, projectPath } = await seedManagedProject(request, []);
   const url = `/?project=${encodeURIComponent(snapshot.project_id)}`;
-  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: studioName('model'), exact: true });
+  const inspector = windowInspector(page);
   const mutation = (kind: 'edit' | 'undo') => page.waitForResponse((response) =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${kind}`);
   async function apply(action: () => Promise<unknown>, kind: 'edit' | 'undo' = 'edit') {
@@ -45,24 +45,24 @@ test('authors and reopens an addressed Model through the project history', { tag
   const stored = (project: StudioProjectDocument['snapshot']) => payloadOf(project, 'model', modelDocumentSchemaId);
   const card = (id: string) => model.locator(`.react-flow__node[data-id="${id}"]`);
   await page.goto(url);
-  await page.getByRole('button', { name: 'New Step', exact: true }).click();
+  await page.getByRole('button', { name: studioName('newStep'), exact: true }).click();
   await chooseStepKind(page, 'Train');
   await expect(model.locator('[data-boundary="true"]')).toHaveCount(2);
   await mapStep(page, 'train').click();
-  await expect(inspector.getByRole('textbox', { name: 'Step', exact: true })).toBeEnabled();
+  await expect(inspector.getByRole('textbox', { name: studioName('step'), exact: true })).toBeEnabled();
   const start = await request.get(`${projectPath}/open`);
   const initial = (await start.json() as StudioProjectDocument).snapshot;
 
-  await apply(() => enter(inspector.getByRole('textbox', { name: 'Step', exact: true }), '0.02 s'));
-  await expect(inspector.getByRole('textbox', { name: 'Step', exact: true })).toHaveValue('0.02 s');
-  await expect(model.getByRole('button', { name: 'Lock', exact: true })).toBeEnabled();
+  await apply(() => enter(inspector.getByRole('textbox', { name: studioName('step'), exact: true }), '0.02 s'));
+  await expect(inspector.getByRole('textbox', { name: studioName('step'), exact: true })).toHaveValue('0.02 s');
+  await expect(model.getByRole('button', { name: studioName('lock'), exact: true })).toBeEnabled();
   const added = await apply(() => placeFromLibrary(page, 'GRU'));
   const component = added.changed[0].element;
   if (component.kind !== 'component') throw new Error('Add did not return a component address');
   const cell = card(component.id);
   await expect(cell).toBeVisible();
   await expect(cell.getByText('GRU', { exact: true }).first()).toBeVisible();
-  await model.getByRole('button', { name: 'Fit View', exact: true }).click();
+  await model.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   const initialPosition = await cell.evaluate((node) => node.style.transform);
   // Topology edits wait for the plan of the saved revision after each commit.
   const editableCard = () => expect(cell).toHaveClass(/\bdraggable\b/);
@@ -98,15 +98,15 @@ test('authors and reopens an addressed Model through the project history', { tag
   await delay.click();
   await expect(inspector.getByRole('button', { name: 'Delay kind: Value' })).toBeVisible();
   await expect(inspector.getByRole('button', { name: 'Initial kind: Value' })).toBeVisible();
-  await apply(() => enter(inspector.getByRole('textbox', { name: 'Delay', exact: true }), '0.06 s'));
+  await apply(() => enter(inspector.getByRole('textbox', { name: studioName('delay'), exact: true }), '0.06 s'));
   await expect(delay).toHaveAccessibleDescription(/^0\.06 s · /);
   await expect(inspector.getByText('3 st')).toBeVisible();
   await expect(delay).toHaveText('0.06 s');
-  await model.getByRole('button', { name: 'Split Details', exact: true }).click();
+  await model.getByRole('button', { name: studioName('splitDetails'), exact: true }).click();
   const secondary = page.locator('[data-slot="secondary"]');
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const secondaryModel = secondary.getByRole('tabpanel', { name: 'Model', exact: true });
-  await secondaryModel.getByRole('button', { name: 'Fit View', exact: true }).click();
+  await tab(page, 'model').click();
+  const secondaryModel = secondary.getByRole('tabpanel', { name: studioName('model'), exact: true });
+  await secondaryModel.getByRole('button', { name: studioName('fitView'), exact: true }).click();
   const otherHidden = secondaryModel.locator(`.react-flow__node[data-id="${component.id}"] [data-handleid="output:hidden"]`);
   await model.focus();
   const linked = await apply(async () => {
@@ -130,23 +130,23 @@ test('authors and reopens an addressed Model through the project history', { tag
   const wirePath = model.locator(`.react-flow__edge[data-id="${wire.id}"] .react-flow__edge-path`);
   await expect(wirePath).toHaveAttribute('d', /^M/);
   const unflippedPath = (await wirePath.getAttribute('d'))!;
-  await page.locator('[data-slot="secondary"]').getByRole('button', { name: 'Close Slot', exact: true }).click();
+  await page.locator('[data-slot="secondary"]').getByRole('button', { name: studioName('closeSlot'), exact: true }).click();
   await cell.locator('header').click();
   await page.keyboard.press('Meta+K');
-  const palette = page.getByRole('dialog', { name: 'Command Palette', exact: true });
+  const palette = page.getByRole('dialog', { name: studioName('commandPalette'), exact: true });
   const filter = palette.getByRole('combobox');
   await filter.fill('Fit View');
-  await expect(palette.getByRole('option', { name: 'Fit View', exact: true })).toHaveCount(1);
+  await expect(palette.getByRole('option', { name: studioName('fitView'), exact: true })).toHaveCount(1);
   await filter.fill('Flip');
-  await expect(palette.getByRole('option', { name: 'Flip', exact: true })).toBeVisible();
+  await expect(palette.getByRole('option', { name: studioName('flip'), exact: true })).toBeVisible();
   await filter.press('Escape');
   await cell.locator('header').click({ button: 'right' });
-  const flipped = await apply(() => page.getByRole('menuitem', { name: 'Flip', exact: true }).press('Enter'));
+  const flipped = await apply(() => page.getByRole('menuitem', { name: studioName('flip'), exact: true }).press('Enter'));
   expect(flipped.snapshot.semantic_root).toBe(redone.snapshot.semantic_root);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-side', 'left');
   await expect(wirePath).not.toHaveAttribute('d', unflippedPath);
-  await expect(model.getByRole('button', { name: 'Collapse All', exact: true })).toBeEnabled();
-  const collapsed = await apply(() => model.getByRole('button', { name: 'Collapse All', exact: true }).click());
+  await expect(model.getByRole('button', { name: studioName('collapseAll'), exact: true })).toBeEnabled();
+  const collapsed = await apply(() => model.getByRole('button', { name: studioName('collapseAll'), exact: true }).click());
   expect(collapsed.snapshot.semantic_root).toBe(flipped.snapshot.semantic_root);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-collapsed', 'true');
   await model.focus();
@@ -165,7 +165,7 @@ test('authors and reopens an addressed Model through the project history', { tag
   await composite.focus();
   await expect(composite).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(model.getByRole('navigation', { name: 'Model Path' }).getByText('› Group')).toBeVisible();
+  await expect(model.getByRole('navigation', { name: studioName('modelPath') }).getByText('› Group')).toBeVisible();
   await model.focus();
   await page.keyboard.press('Meta+K');
   await filter.fill('Leave');
@@ -173,12 +173,12 @@ test('authors and reopens an addressed Model through the project history', { tag
   await filter.press('Escape');
   await model.focus();
   await page.keyboard.press('Meta+ArrowUp');
-  await expect(model.getByRole('navigation', { name: 'Model Path' })).toBeHidden();
+  await expect(model.getByRole('navigation', { name: studioName('modelPath') })).toBeHidden();
   await page.reload();
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await card(groupAddress.element.id).locator('header').dblclick();
-  await expect(model.getByRole('navigation', { name: 'Model Path' }).getByText('› Group')).toBeVisible();
+  await expect(model.getByRole('navigation', { name: studioName('modelPath') }).getByText('› Group')).toBeVisible();
   await expect(cell).toHaveCount(1);
   await expect(handle('output', 'hidden').locator('..')).toHaveAttribute('data-side', 'left');
   expect(await cell.evaluate((node) => node.style.transform)).toBe(before);
@@ -193,26 +193,26 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   expect(opened.ok(), await opened.text()).toBe(true);
   const { snapshot } = await opened.json() as StudioProjectDocument;
   const url = `/?project=${encodeURIComponent(snapshot.project_id)}`;
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   await page.goto(url);
   await mapStep(page, 'baseline').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  await tab(page, 'model').click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
   const edited = () => page.waitForResponse((response) => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === `${projectPath}/model/edit`);
   await outlineRow(page, 'Cell.Output → Readout.Input').click();
-  await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
+  await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
   const added = await modelEdit(page, projectPath,
-    () => page.getByRole('menuitem', { name: 'Add Intervention', exact: true }).click(), 'Selected Readers');
+    () => page.getByRole('menuitem', { name: studioName('addIntervention'), exact: true }).click(), 'Selected Readers');
   expect(added.ok(), await added.text()).toBe(true);
   expect(added.request().postDataJSON()).toMatchObject({ step: 'baseline', command: { operation: { op: 'set_attachment' } } });
   const { result } = await added.json() as { result: { created: string[] } };
   const [variant] = result.created;
   expect(variant).toBeDefined();
   // The view keeps its path in the document the edit made.
-  await expect(model.getByRole('navigation', { name: 'Model Path' }).getByText('› Controller')).toBeVisible();
+  await expect(model.getByRole('navigation', { name: studioName('modelPath') }).getByText('› Controller')).toBeVisible();
   await model.getByRole('button', { name: 'Attachment Scale', exact: true }).click();
   await expect(inspector.getByRole('textbox', { name: 'Factor', exact: true })).toHaveValue('1');
   const [changed] = await Promise.all([edited(), enter(inspector.getByRole('textbox', { name: 'Factor', exact: true }), '0.5')]);
@@ -224,8 +224,8 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   expect((await mappedStep(request, projectPath, saved.revision, 'baseline')).document_uses).toContain(variant);
   await page.reload();
   await mapStep(page, 'baseline').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  await expect(model.getByRole('navigation', { name: 'Model Path' }).getByText('› Controller')).toBeVisible();
+  await tab(page, 'model').click();
+  await expect(model.getByRole('navigation', { name: studioName('modelPath') }).getByText('› Controller')).toBeVisible();
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
   await model.getByRole('button', { name: 'Attachment Scale', exact: true }).click();
   await expect(inspector.getByRole('textbox', { name: 'Factor', exact: true })).toHaveValue('0.5');
@@ -244,19 +244,19 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   const { snapshot, projectPath, configuration } = await seedManagedProject(request, []);
   await runProjectFixture('web.e2e.studio.fixtures.stored_model', studio.home, configuration.project, 'variant');
   await page.goto(`/?project=${encodeURIComponent(snapshot.project_id)}`);
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Treated');
+  await pick(page.getByRole('combobox', { name: studioName('variant'), exact: true }), 'Treated');
   await mapStep(page, 'baseline').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
+  await tab(page, 'model').click();
+  const model = page.getByRole('tabpanel', { name: studioName('model'), exact: true });
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
   await outlineRow(page, 'Cell.Output → Readout.Input').click();
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();
+  const inspector = windowInspector(page);
+  await inspector.getByRole('button', { name: studioName('addAttachment'), exact: true }).click();
   const [added] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' &&
       new URL(response.url()).pathname === `${projectPath}/model/edit`),
-    page.getByRole('menuitem', { name: 'Add Intervention', exact: true }).click(),
+    page.getByRole('menuitem', { name: studioName('addIntervention'), exact: true }).click(),
   ]);
   expect(added.ok(), await added.text()).toBe(true);
   expect(added.request().postDataJSON()).toMatchObject({ step: 'baseline', variant: 'treated' });
@@ -264,8 +264,8 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   expect(result.status, result.status === 'refused' ? result.problem.detail : '').toBe('applied');
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
   await page.reload();
-  await pick(page.getByRole('combobox', { name: 'Variant', exact: true }), 'Treated');
+  await pick(page.getByRole('combobox', { name: studioName('variant'), exact: true }), 'Treated');
   await mapStep(page, 'baseline').click();
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
+  await tab(page, 'model').click();
   await expect(model.getByRole('button', { name: 'Attachment Scale', exact: true })).toBeVisible();
 });

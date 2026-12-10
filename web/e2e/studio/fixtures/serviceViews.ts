@@ -4,7 +4,7 @@ import type {
 } from '../../../src/generated/studioContracts';
 import { seedManagedProject } from './canonicalTrain';
 import type { Seed } from './seeds/registry';
-import { readSaved } from './studioKeyboard';
+import { readSaved } from './page';
 
 // The Service's own reads of a project, for specs whose claim is a value rather than the form a document stores it in.
 

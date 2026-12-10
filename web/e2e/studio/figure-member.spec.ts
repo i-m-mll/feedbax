@@ -4,8 +4,8 @@ import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 import { pick } from './fixtures/controls';
 import { analyzeCatalog } from './fixtures/serviceViews';
 import { payloadOf } from './fixtures/stored';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { tab, windowInspector } from './fixtures/page';
 
 // Catches a member chosen by label that is stored by its label, which a rename of its step would break: the selection
 // rewritten, no longer matched, or shown under the old name.
@@ -16,14 +16,14 @@ test('a figure layer selects a stack member by label and keeps it when the membe
   const path = '/api/projects/' + project;
   const mutation = (method: string, route: string) => page.waitForResponse((response) =>
     response.request().method() === method && new URL(response.url()).pathname === route);
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+  const inspector = windowInspector(page);
   const member = inspector.getByRole('combobox', { name: 'Member', exact: true });
   /** Opens the figure's one layer, the first of its parts. */
   async function openLayer() {
     await mapStep(page, 'analyze').click();
-    await page.getByRole('tab', { name: 'Figures', exact: true }).click();
-    await page.getByRole('tabpanel', { name: 'Figures', exact: true }).getByRole('button', { name: 'Positions', exact: true }).click();
-    await inspector.getByRole('tree', { name: 'Layers', exact: true }).getByRole('treeitem').first().click();
+    await tab(page, 'figures').click();
+    await page.getByRole('tabpanel', { name: studioName('figures'), exact: true }).getByRole('button', { name: 'Positions', exact: true }).click();
+    await inspector.getByRole('tree', { name: studioName('layers'), exact: true }).getByRole('treeitem').first().click();
   }
   async function selection() {
     const { snapshot } = await (await request.get(path + '/open')).json() as StudioProjectDocument;
@@ -36,7 +36,7 @@ test('a figure layer selects a stack member by label and keeps it when the membe
 
   await page.goto('/?project=' + encodeURIComponent(project));
   await openLayer();
-  await inspector.getByRole('button', { name: 'Add Selection', exact: true }).click();
+  await inspector.getByRole('button', { name: studioName('addSelection'), exact: true }).click();
   await page.getByRole('menuitem', { name: 'Member', exact: true }).click();
   const saved = mutation('PATCH', path);
   await pick(member, 'Loud room');

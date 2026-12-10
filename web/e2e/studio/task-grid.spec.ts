@@ -3,9 +3,8 @@ import type { APIRequestContext } from '@playwright/test';
 import { taskDocumentSchemaId } from '../../src/generated/studioContracts';
 import { enter, fixture, mapStep, seedManagedProject } from './fixtures/canonicalTrain';
 import { documentKeys, payloadOf, storedDocument } from './fixtures/stored';
-import { readSaved } from './fixtures/studioKeyboard';
-
-test.use({ viewport: { width: 1440, height: 900 } });
+import { readSaved, tab, windowInspector } from './fixtures/page';
+import { studioName } from '../../src/components/activity/studioVocabulary';
 
 /** The Task made from the Delayed reaches example, once the project holds it. */
 async function delayedReaches(request: APIRequestContext, projectPath: string) {
@@ -21,19 +20,19 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
   const { snapshot, projectPath } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const task = () => delayedReaches(request, projectPath);
   const primary = page.locator('[data-slot="primary"]');
-  const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
+  const grid = primary.getByRole('tabpanel').getByRole('table', { name: studioName('epochs'), exact: true });
   const row = (name: string) => grid.getByRole('row').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
   const cells = (name: string) => row(name).locator('td[data-cell]');
   const header = (name: string) => grid.locator('th[data-epoch]').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
   const openTask = async () => {
     await mapStep(page, 'train').click();
-    await page.getByRole('tab', { name: 'Task', exact: true }).click();
+    await tab(page, 'task').click();
   };
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await openTask();
   await primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / }).click();
-  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('taskDocument'), exact: true }).getByRole('menuitem', { name: studioName('new'), exact: true }).click();
   await page.getByRole('menuitem', { name: /delayed/i }).click();
   await page.keyboard.press('Escape');
   await expect.poll(async () => Object.values((await task())?.epochs ?? {}).map(({ label }) => label)).toEqual(['hold', 'cue', 'move']);
@@ -55,7 +54,7 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
   await cells('target position').nth(0).click();
   await cells('target position').nth(1).click({ modifiers: ['Shift'], position: { x: 4, y: 4 } });
   await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Merge', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('merge'), exact: true }).click();
   await expect.poll(async () => Object.values((await task())?.signals.target_pos?.cells ?? {}).map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch])).toEqual([['hold', 'move']]);
   await expect(cells('target position')).toHaveCount(1);
   await expect(cells('target position')).toHaveAttribute('colspan', '3');
@@ -68,8 +67,8 @@ test('the epochs grid merges cells, draws an absent cell apart from a zero, reor
   await expect.poll(async () => Object.values((await task())?.epochs ?? {}).map(({ label }) => label)).toEqual(['cue', 'hold', 'move']);
 
   for (const name of ['reach', 'settle']) {
-    await grid.getByRole('button', { name: 'Add Epoch', exact: true }).click();
-    await enter(grid.getByRole('textbox', { name: 'Add Epoch', exact: true }), name);
+    await grid.getByRole('button', { name: studioName('addEpoch'), exact: true }).click();
+    await enter(grid.getByRole('textbox', { name: studioName('addEpoch'), exact: true }), name);
     await expect(header(name)).toBeVisible();
   }
   await expect.poll(async () => Object.keys((await task())?.epochs ?? {}).length).toBe(5);
@@ -103,16 +102,16 @@ test('structure changes are drawn before the service answers and a refused one i
   const spans = async () => Object.values((await delayedReaches(request, projectPath))?.signals.target_pos?.cells ?? {})
     .map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);
   const primary = page.locator('[data-slot="primary"]');
-  const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
+  const grid = primary.getByRole('tabpanel').getByRole('table', { name: studioName('epochs'), exact: true });
   const cells = (name: string) => grid.getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) }).locator('td[data-cell]');
   const header = (name: string) => grid.locator('th[data-epoch]').filter({ has: page.getByRole('textbox', { name: `Rename ${name}`, exact: true }) });
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / }).click();
-  await page.getByRole('menu', { name: 'Task Document', exact: true }).getByRole('menuitem', { name: 'New', exact: true }).click();
+  await page.getByRole('menu', { name: studioName('taskDocument'), exact: true }).getByRole('menuitem', { name: studioName('new'), exact: true }).click();
   await page.getByRole('menuitem', { name: /delayed/i }).click();
   await page.keyboard.press('Escape');
   await expect(cells('target position')).toHaveCount(2);
@@ -142,7 +141,7 @@ test('structure changes are drawn before the service answers and a refused one i
   await cells('target position').nth(0).click();
   await cells('target position').nth(1).click({ modifiers: ['Shift'], position: { x: 4, y: 4 } });
   await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Merge', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('merge'), exact: true }).click();
   await expect(cells('target position')).toHaveCount(1);
   await expect(cells('target position')).toHaveAttribute('colspan', '3');
   await answer();
@@ -150,13 +149,13 @@ test('structure changes are drawn before the service answers and a refused one i
 
   await cells('target position').nth(0).click({ position: { x: 4, y: 4 } });
   await page.getByRole('button', { name: 'Cells target position', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'Split', exact: true }).click();
+  await page.getByRole('menuitem', { name: studioName('split'), exact: true }).click();
   await expect(cells('target position').nth(0)).not.toHaveAttribute('colspan', '3');
   await answer();
   await expect.poll(spans).toEqual([['hold', 'hold']]);
 
-  await grid.getByRole('button', { name: 'Add Epoch', exact: true }).click();
-  await enter(grid.getByRole('textbox', { name: 'Add Epoch', exact: true }), 'settle');
+  await grid.getByRole('button', { name: studioName('addEpoch'), exact: true }).click();
+  await enter(grid.getByRole('textbox', { name: studioName('addEpoch'), exact: true }), 'settle');
   await expect(header('settle')).toBeVisible();
   await answer();
   await expect.poll(async () => Object.keys((await delayedReaches(request, projectPath))?.epochs ?? {}).length).toBe(4);
@@ -180,10 +179,10 @@ test('a Task from an example shows its label, and typing into an absent cell mak
     .map(({ first_epoch, last_epoch }) => [first_epoch, last_epoch]);
   const primary = page.locator('[data-slot="primary"]');
   const picker = primary.locator('.studio-window-slot__header').getByRole('button', { name: /^Task Document / });
-  const grid = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true });
+  const grid = primary.getByRole('tabpanel').getByRole('table', { name: studioName('epochs'), exact: true });
   async function command(name: string) {
-    await page.getByRole('button', { name: 'Command Palette', exact: true }).click();
-    await page.getByRole('dialog', { name: 'Command Palette' }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
+    await page.getByRole('button', { name: studioName('commandPalette'), exact: true }).click();
+    await page.getByRole('dialog', { name: studioName('commandPalette') }).getByRole('option', { name: new RegExp(`^${name}\\b`) }).click();
   }
   const cells = grid.getByRole('row')
     .filter({ has: page.getByRole('textbox', { name: 'Rename target position', exact: true }) }).locator('td[data-cell]');
@@ -196,12 +195,12 @@ test('a Task from an example shows its label, and typing into an absent cell mak
 
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await expect(picker).toHaveText('Simple reaches');
   await picker.click();
-  const menu = page.getByRole('menu', { name: 'Task Document', exact: true });
-  const newMenu = page.getByRole('menu', { name: 'New', exact: true });
-  await menu.getByRole('menuitem', { name: 'New', exact: true }).click();
+  const menu = page.getByRole('menu', { name: studioName('taskDocument'), exact: true });
+  const newMenu = page.getByRole('menu', { name: studioName('new'), exact: true });
+  await menu.getByRole('menuitem', { name: studioName('new'), exact: true }).click();
   await expect(newMenu.getByRole('menuitem')).toHaveText(['Blank']);
   readCatalog();
   await expect(newMenu.getByRole('menuitem', { name: 'Delayed reaches', exact: true })).toBeVisible();
@@ -241,23 +240,23 @@ test('a Task from an example shows its label, and typing into an absent cell mak
 test('an End reads in both units, re-reads when Step changes, and refuses a length that rounds to no step', async ({ page, request }) => {
   const { snapshot } = await seedManagedProject(request, await fixture('ordinary-files', '2'));
   const primary = page.locator('[data-slot="primary"]');
-  const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const end = primary.getByRole('tabpanel').getByRole('table', { name: 'Epochs', exact: true })
+  const inspector = windowInspector(page);
+  const end = primary.getByRole('tabpanel').getByRole('table', { name: studioName('epochs'), exact: true })
     .getByRole('group', { name: 'End field', exact: true });
   const shown = end.locator('[data-field-box]');
   await page.goto(`/?project=${snapshot.project_id}`);
   await mapStep(page, 'train').click();
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'task').click();
   await expect(shown).toHaveText('80 st · 0.8 s');
-  await enter(end.getByRole('textbox', { name: 'End', exact: true }), '0.07 s');
+  await enter(end.getByRole('textbox', { name: studioName('end'), exact: true }), '0.07 s');
   await expect(shown).toHaveText('0.07 s · 7 st');
 
-  await page.getByRole('tab', { name: 'Model', exact: true }).click();
-  await enter(inspector.getByRole('textbox', { name: 'Step', exact: true }), '0.02 s');
-  await page.getByRole('tab', { name: 'Task', exact: true }).click();
+  await tab(page, 'model').click();
+  await enter(inspector.getByRole('textbox', { name: studioName('step'), exact: true }), '0.02 s');
+  await tab(page, 'task').click();
   await expect(shown).toHaveText('0.07 s · 4 st');
 
-  await enter(end.getByRole('textbox', { name: 'End', exact: true }), '0.004 s');
-  await expect(end.getByRole('textbox', { name: 'End', exact: true })).toHaveAttribute('aria-invalid', 'true');
+  await enter(end.getByRole('textbox', { name: studioName('end'), exact: true }), '0.004 s');
+  await expect(end.getByRole('textbox', { name: studioName('end'), exact: true })).toHaveAttribute('aria-invalid', 'true');
   await expect(end.locator('[data-field-after]')).toHaveCount(0);
 });

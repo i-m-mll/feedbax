@@ -7,6 +7,8 @@ import { pythonSeeds } from './fixtures/seeds/registry';
 import { testProjectName } from './fixtures/studioKeyboard';
 import { watchInspector } from './fixtures/inspectorWatch';
 import type { StudioProjectDocument } from '../../src/generated/studioContracts';
+import { studioName } from '../../src/components/activity/studioVocabulary';
+import { editsSaved, tab, windowInspector } from './fixtures/page';
 
 test.use({ viewport: { width: 1440, height: 1600 } });
 
@@ -35,13 +37,13 @@ async function fromExample(request: APIRequestContext, example: string) {
 
 /** Chooses one of the Evaluate's conditions, so that its Trials field lists them. */
 async function chooseCondition(page: Page, project: string) {
-  const trials = page.getByRole('region', { name: 'Trials', exact: true });
+  const trials = page.getByRole('region', { name: studioName('trials'), exact: true });
   await pick(trials.getByRole('combobox'), 'Selected Conditions');
   const saving = page.waitForResponse((response) => response.request().method() === 'PATCH'
     && new URL(response.url()).pathname === `/api/projects/${project}`);
   await trials.getByRole('checkbox').first().check();
   expect((await saving).ok()).toBe(true);
-  await expect(page.getByText('Edited', { exact: true })).toBeHidden();
+  await editsSaved(page);
 }
 
 interface Case {
@@ -70,14 +72,14 @@ for (const { name, steps, make, prepare } of cases) {
   test(`what the Inspector draws of a step stays in place as its data arrives: ${name}`, async ({ page, request, studio }) => {
     const project = await make(request, studio.home);
     const projectPath = `/api/projects/${project}`;
-    const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
+    const inspector = windowInspector(page);
     const loading = inspector.locator('[aria-busy="true"]');
 
     for (const step of steps) {
       await page.goto(`/?project=${encodeURIComponent(project)}`);
       await mapStep(page, step).click();
-      await page.getByRole('tab', { name: 'Runs', exact: true }).click();
-      await reveal(page, 'Inspector');
+      await tab(page, 'runs').click();
+      await reveal(page, 'inspector');
       await expect(loading).toHaveCount(0);
       await prepare?.(page, project);
 
