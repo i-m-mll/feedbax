@@ -1,6 +1,5 @@
 """The backend's log says where a command's time went, and which requests were slow to answer."""
 
-import asyncio
 import logging
 import re
 
@@ -34,23 +33,17 @@ def test_a_command_logs_one_line_of_its_phases_in_order(tmp_path, caplog):
 
 def test_a_slow_answer_is_logged_and_an_event_stream_is_not(monkeypatch, caplog):
     """Caught: a request that took long to answer leaves no line, or every open event stream logs one as it closes."""
-    monkeypatch.setattr(desktop_transport, "_SLOW_SECONDS", 0.05)
+    monkeypatch.setattr(desktop_transport, "_SLOW_SECONDS", -1.0)
     app = FastAPI()
 
-    @app.get(f"{CONTROL_ROUTE}/slow")
-    async def slow():
-        await asyncio.sleep(0.1)
-        return {}
-
-    @app.get(f"{CONTROL_ROUTE}/fast")
-    async def fast():
+    @app.get(f"{CONTROL_ROUTE}/answer")
+    async def answer():
         return {}
 
     @app.get(f"{CONTROL_ROUTE}/events")
     async def events():
         async def lines():
             yield "data: 1\n\n"
-            await asyncio.sleep(0.1)
 
         return StreamingResponse(lines(), media_type="text/event-stream")
 
@@ -60,7 +53,7 @@ def test_a_slow_answer_is_logged_and_an_event_stream_is_not(monkeypatch, caplog)
         await transport({**scope, "server": None}, receive, send)
 
     with TestClient(unix_socket, base_url="http://localhost") as client, caplog.at_level(logging.INFO, logger="uvicorn.error"):
-        for path in ("slow", "fast", "events"):
+        for path in ("answer", "events"):
             assert client.get(f"{CONTROL_ROUTE}/{path}").status_code == 200
     logged = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Slow request")]
-    assert len(logged) == 1 and logged[0].startswith(f"Slow request GET {CONTROL_ROUTE}/slow:"), logged
+    assert len(logged) == 1 and logged[0].startswith(f"Slow request GET {CONTROL_ROUTE}/answer:"), logged

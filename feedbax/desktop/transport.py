@@ -8,6 +8,7 @@ import json
 import logging
 import secrets
 import time
+from time import perf_counter
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -364,7 +365,7 @@ class DesktopTransport:
             return
         threads = anyio.to_thread.current_default_thread_limiter()
         busy = threads.borrowed_tokens
-        arrived = time.perf_counter()
+        arrived = perf_counter()
         started: float | None = None
         content: float | None = None
         events = False
@@ -372,18 +373,18 @@ class DesktopTransport:
         async def timed_send(message) -> None:
             nonlocal started, content, events
             if message["type"] == "http.response.start":
-                started = time.perf_counter()
+                started = perf_counter()
                 events = (b"content-type", b"text/event-stream") in (
                     (key.lower(), value.split(b";")[0]) for key, value in message["headers"]
                 )
             elif message.get("body"):
-                content = time.perf_counter()
+                content = perf_counter()
             await send(message)
 
         try:
             await self._route(scope, receive, timed_send)
         finally:
-            answered = (content if content is not None else time.perf_counter()) - arrived
+            answered = (content if content is not None else perf_counter()) - arrived
             if answered > _SLOW_SECONDS and not events:
                 _LOG.info(
                     "Slow request %s %s: answered in %.2f s, started after %s, %d of %d handler threads busy on arrival.",
