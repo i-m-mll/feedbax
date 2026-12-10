@@ -176,3 +176,16 @@ def test_no_other_receipt_of_an_attempt_stays_committed(fixture):
     other = kept.receipt.model_copy(update={"excluded": {"data": ("x",)}})
     assert not keeps(kept.receipt, fixture.producer.ref, other)
     assert not keeps(kept.receipt, kept.ref, fixture.producer.receipt)
+
+
+def test_store_check_reports_a_supersession_time_for_a_receipt_the_index_does_not_commit(fixture):
+    store = fixture.store
+    _keep(fixture)
+    assert check_store(store).findings == ()
+    value = store.read_ref(INDEX_REF)
+    stray = "ab" * 32
+    (when,) = value["supersession_times"].values()
+    times = {**value["supersession_times"], stray: when}
+    assert store.compare_and_swap_ref(INDEX_REF, expected=value, replacement={**value, "supersession_times": times})
+    (finding,) = check_store(store).findings
+    assert (finding.code, finding.address) == ("uncommitted_supersession_time", stray)

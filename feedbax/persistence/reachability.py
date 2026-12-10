@@ -124,8 +124,6 @@ def _success_roots(
                 receipts[kept.sha256] = kept, closure.receipt_at(kept)
         except (ValueError, OSError) as error:
             gaps.append(f"successful attempt {attempt}: {error}")
-    for digest in index.supersession_times.keys() - receipts.keys():
-        gaps.append(f"supersession time {digest}: names no committed receipt")
 
     def receipt_at(ref: ContentObjectRef) -> Success:
         found = receipts.get(ref.sha256)

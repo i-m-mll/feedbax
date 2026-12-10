@@ -432,8 +432,8 @@ class HostClient:
         return cast(str | None, self._call("hold_output", start_host=start_host, store_id=store_id, request=request))
 
     def keep_success(self, job: str, receipt: Json) -> None:
-        """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success.
-        Starts no Host."""
+        """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success,
+        and end the viewer hold on its output. Starts no Host."""
         self._call("keep_success", start_host=False, job=job, receipt=receipt)
 
     def mirror_collected_train(

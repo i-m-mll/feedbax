@@ -146,9 +146,7 @@ def test_keep_result_on_a_held_output_keeps_the_same_result_and_its_readers_curr
         for runs in (jobs, again):
             seen = session.client.post(f"/api/jobs/{session.element(runs, READER)['id']}/seen")
             assert seen.status_code == 200, seen.text
-        monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 0.0)
-        session.host.hold_output(session.store.store_id, producer["request"])
-        wait_until(lambda: not session.held(product))  # Kept, and needed by no reader or viewer, it is released.
+        wait_until(lambda: not session.held(product))  # Keep Result ended its hold: no reader needs it, so it goes.
         assert session.in_store(product)
 
 

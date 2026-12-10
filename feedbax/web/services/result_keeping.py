@@ -226,8 +226,9 @@ class ResultKeeping:
 
     def _keep_receipt(self, store: ImmutableArtifactBlobProvider, ref: ContentObjectRef, receipt: Success) -> bool:
         """Copy the receipt's not-kept outputs from the Host's custody into the Store, verified, then publish the kept
-        receipt and name it as its job's success; False when an output is no longer held. The held objects stay for
-        the release rule, so a reader that bound the not-kept receipt goes on reading them."""
+        receipt and name it as its job's success, which ends the hold placed for the copy; False when an output is no
+        longer held. The held objects fall to the release rule, so a reader that bound the not-kept receipt goes on
+        reading them."""
         for product in _not_kept_products(receipt):
             content = product.recorded
             if store.object_path(ContentObjectRef((content.sha256, content.size))).exists():
