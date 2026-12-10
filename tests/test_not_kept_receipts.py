@@ -91,7 +91,7 @@ def test_the_walkers_take_the_descriptor_and_not_the_bytes(fixture):
     producer = _closure(fixture.store, fixture.producer.ref)
     assert fixture.descriptor.sha256 in producer and fixture.dataset.sha256 not in producer
     reader = _closure(fixture.store, fixture.reader.ref)
-    assert fixture.producer.ref.sha256 in reader and fixture.descriptor.sha256 not in reader
+    assert {fixture.producer.ref.sha256, fixture.descriptor.sha256} <= reader and fixture.dataset.sha256 not in reader
 
     assert check_store(fixture.store).findings == ()
     assert check_store(fixture.store, attempt="reader-01").findings == ()
@@ -308,3 +308,86 @@ def test_measuring_the_store_reads_a_released_producer_once_however_many_results
 
     one, many = producer_reads(1), producer_reads(4)
     assert list(one.values()) == list(many.values()), (one, many)
+
+
+def test_a_packet_of_a_reader_whose_producer_was_released_carries_its_custody_and_keeps_a_held_copy_whole(tmp_path):
+    import shutil
+
+    from feedbax.persistence.store_sync import import_packet, sync_store
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    reader = _read(store, "gain", producer, "reader-01")
+    (output,) = producer.receipt.products["output"]
+    keeper = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "keeper", symlinks=True))
+    _, record = _release(store, producer.receipt.request.id)
+    (release,) = record.plan.releases
+
+    packet = ImmutableArtifactBlobProvider(tmp_path / "packet")
+    selection = StoreClosureRef(roots=(ReceiptRoot(receipt=reader.ref),), include_ancestry=True)
+    sync_store(store, packet, selection, destination_ref="packets/export")
+
+    for ref in (reader.ref, producer.ref, release.released, *release.descriptors):
+        assert packet.object_path(ref).exists()
+    assert not packet.object_path(_object(output)).exists()
+    carried = decode_success_index(packet.read_ref(INDEX_REF))
+    assert carried.attempts == {"producer-01": release.released, "reader-01": reader.ref}
+    assert check_store(packet).findings == ()
+
+    import_packet(packet, keeper, packet_ref="packets/export", name="gain")
+    assert SuccessView(keeper).attempt_ref("producer-01") == producer.ref  # Its own entry stands.
+    assert keeper.object_path(_object(output)).exists()
+    assert check_store(keeper).findings == ()
+
+
+def test_a_release_on_a_store_that_imported_a_kept_result_advances_its_entry(tmp_path):
+    from feedbax.persistence.store_sync import import_packet, sync_store
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    packet = ImmutableArtifactBlobProvider(tmp_path / "packet")
+    sync_store(store, packet, StoreClosureRef(roots=(ReceiptRoot(receipt=producer.ref),)), destination_ref="packets/export")
+    destination = ImmutableArtifactBlobProvider(tmp_path / "destination")
+    import_packet(packet, destination, packet_ref="packets/export", name="linearisation")
+    assert SuccessView(destination).attempt_ref("producer-01") == producer.ref
+
+    _, record = _release(destination, producer.receipt.request.id)
+
+    (release,) = record.plan.releases
+    assert SuccessView(destination).attempt_ref("producer-01") == release.released
+    assert not destination.object_path(_object(output)).exists() and store.object_path(_object(output)).exists()
+    assert check_store(destination).findings == ()
+
+
+def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path):
+    from feedbax.persistence.reachability import Size
+    from feedbax.project_retention import ProjectObservations
+
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    pinned = _kept_producer(store, "pinned", "pinned-01", gain=3.0)
+    idle = _kept_producer(store, "idle", "idle-01", gain=4.0)
+    requests = [result.receipt.request.id for result in (producer, pinned, idle)]
+
+    def job(job_id, request, state, *, edges=(), retained=None):
+        return {
+            "id": job_id, "request": request, "state": state, "data": {"label": f"Gain · {job_id}"},
+            "edges": [{"job_id": edge} for edge in edges], "launch": {"payload": {"retained": retained or {}}},
+        }
+
+    snapshot = {"jobs": [
+        job("producer-01", requests[0], "succeeded"), job("idle-01", requests[2], "succeeded"),
+        job("reading", "analyze:gain", "running", edges=("producer-01",)),
+        job("pinning", "analyze:pinned-gain", "queued", retained={requests[1]: {}}),
+        job("done", "analyze:old-gain", "succeeded", edges=("idle-01",)),
+    ]}
+    observed = ProjectObservations((), (), (), snapshot, Size(0, 0), ())  # type: ignore[arg-type]
+    planned = plan_release(
+        store, Selection(selectors=("test",), attempts=(), releases=dict.fromkeys(requests)), live_reads=observed.live_reads(),
+    )
+    assert {refusal.subject: refusal.detail for refusal in planned.refusals} == {
+        requests[0]: "Gain · reading is running and reads this output from the Store",
+        requests[1]: "Gain · pinning is running and reads this output from the Store",
+    }
+    assert [release.request for release in planned.plan.releases] == [requests[2]]

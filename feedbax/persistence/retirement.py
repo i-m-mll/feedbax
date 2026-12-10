@@ -853,11 +853,13 @@ def plan_release(
     *,
     observations: tuple[RootObservation, ...] = (),
     observation_errors: tuple[str, ...] = (),
+    live_reads: Mapping[str, str] | None = None,
 ) -> Planned:
     """Plan the release of the kept output of each current result of ``selection.releases``, without the Store lock.
 
     Each result's receipt is superseded by the same result not kept; the plan removes the output's objects that no
-    root holds once it is, as the walk of the Store with the superseding receipts in place finds."""
+    root holds once it is, as the walk of the Store with the superseding receipts in place finds. ``live_reads`` names,
+    by request, a live job that reads that request's output from the Store; its release is refused."""
     with inspect_without_recording():
         snapshot = read_snapshot(store)
         refusals = [Refusal("Store", error) for error in snapshot.errors]
@@ -869,6 +871,9 @@ def plan_release(
         releases: list[Release] = []
         staged: dict[str, bytes] = {}
         for request, label in (selection.releases or {}).items():
+            if (reader := (live_reads or {}).get(request)) is not None:
+                refusals.append(Refusal(request, f"{reader} is running and reads this output from the Store"))
+                continue
             try:
                 release, raw = _release(snapshot, walker, index, request, label)
             except ValueError as error:
@@ -909,8 +914,14 @@ def _release(
     from feedbax.persistence.array_container import open_array_container
     from feedbax.persistence.receipt_content import success_content_objects
 
+    from feedbax.persistence.effective_success import run_ref_name
+
     store = snapshot.store
     ref = index.authored.get(request)
+    if ref is None and (found := snapshot.refs.get(run_ref_name(request))) is not None:
+        (root, *rest) = read_store_closure_ref(found[1]).roots
+        if not rest and isinstance(root, ReceiptRoot) and root.product is None:
+            ref = root.receipt  # An imported result: its run ref names it, and its attempt's entry its custody.
     receipt = None if ref is None else walker.receipt(ref)
     if ref is None or receipt is None:
         raise ValueError("has no current result in the Store")
@@ -945,8 +956,6 @@ def _release(
         IndexEntry(field="effective", key=key, before=_ref(ref), after=_ref(released_ref))
         for key, value in index.effective.items() if value == ref
     )
-    from feedbax.persistence.effective_success import run_ref_name
-
     refs = []
     if (found := snapshot.refs.get(name := run_ref_name(request))) is not None:
         if read_store_closure_ref(found[1]) == StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)):

@@ -9,7 +9,7 @@ from tests.support.store_damage import writable_store_object
 
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import INDEX_REF, success_content_ref
+from feedbax.contracts.effective_success import decode_success_index, INDEX_REF, success_content_ref
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import (
     InputMember,
@@ -184,7 +184,9 @@ def test_selected_receipt_sync_survives_interruption(tmp_path):
         with pytest.raises(FileNotFoundError):
             destination.verify_object(ref)
 
-    assert destination.read_ref(INDEX_REF) is None
+    carried = decode_success_index(destination.read_ref(INDEX_REF))
+    assert carried.attempts == {"producer-01": original.ref, "consumer-01": result.ref}
+    assert not carried.authored and not carried.effective
     original_report = source.object_path(report_ref)
     original_report.chmod(0o600)
     imported = sync_store(destination, source, "packets/ancestry", destination_ref="imported")

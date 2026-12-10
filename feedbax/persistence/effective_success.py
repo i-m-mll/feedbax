@@ -445,12 +445,14 @@ class SuccessView:
         supersession_times: Mapping[str, datetime], promote: bool,
         expected_target: AttemptTarget | None = None,
         selection: StoreClosureRef | None = None,
+        custody: Mapping[str, tuple[ContentObjectRef, ...]] | None = None,
     ) -> PublishedSuccess:
-        """Admit exact transferred bytes and update visibility in one Store generation."""
+        """Admit exact transferred bytes and update visibility in one Store generation. An imported ``selection``
+        brings the ``custody`` of the attempts it carries, as `adopt_custody` commits it."""
         from feedbax.persistence.receipt_closure import ReceiptClosure
 
         with self.store._exclusive_lock():
-            closure = ReceiptClosure(self.store)
+            closure = ReceiptClosure(self.store, custody=self._index)
             receipt = closure.receipt_at(receipt_ref)
             if (receipt.attempt, receipt.request.id) != (attempt, request_id):
                 raise ValueError("Collected receipt differs from the expected attempt and request")
@@ -464,7 +466,12 @@ class SuccessView:
                     raise PublicationConflict(
                         f"Run {request_id} already has receipt {current.sha256}; incoming receipt is {receipt_ref.sha256}"
                     )
+                adopted = self._adopted(custody or {}, supersession_times)
+                if adopted is not None:
+                    closure = ReceiptClosure(self.store, custody=adopted)
                 self._verify_collected_objects(closure.walk(selection))
+                if adopted is not None:
+                    self._commit(adopted)
                 if current == receipt_ref:
                     selection = StoreClosureRef(roots=(ReceiptRoot(receipt=receipt_ref),))
                 self._publish_run_ref(request_id, selection, previous=None, importing=True)
@@ -500,6 +507,39 @@ class SuccessView:
                 self._publish_run_ref(request_id, StoreClosureRef(roots=(ReceiptRoot(receipt=receipt_ref),)),
                                       previous=receipt.supersedes)
         return PublishedSuccess(receipt_ref, receipt)
+
+    def adopt_custody(
+        self, custody: Mapping[str, tuple[ContentObjectRef, ...]], times: Mapping[str, datetime],
+    ) -> None:
+        """Commit, for each attempt a transfer carried, its newest custody receipt as the attempt's entry, with the
+        chain's supersession times. An attempt this Store already names keeps its entry: custody is a fact about one
+        Store, and its bytes leave it only by a release run on it."""
+        with self.store._exclusive_lock():
+            self._expected = self.store.read_ref(INDEX_REF)
+            self._index = decode_success_index(self._expected)
+            if (adopted := self._adopted(custody, times)) is not None:
+                self._commit(adopted)
+
+    def _adopted(
+        self, custody: Mapping[str, tuple[ContentObjectRef, ...]], times: Mapping[str, datetime],
+    ) -> SuccessIndex | None:
+        """The index with the carried custody of the attempts it does not name; None when it names them all."""
+        index = self._index
+        adopted = {attempt: chain for attempt, chain in custody.items() if attempt not in index.attempts}
+        if not adopted:
+            return None
+        return SuccessIndex(
+            authored=index.authored, effective=index.effective,
+            attempts={**index.attempts, **{attempt: chain[0] for attempt, chain in adopted.items()}},
+            supersession_times={**index.supersession_times, **{
+                ref.sha256: times[ref.sha256] for chain in adopted.values() for ref in chain if ref.sha256 in times
+            }},
+        )
+
+    def _commit(self, updated: SuccessIndex) -> None:
+        self._commit_index(updated)
+        self._expected = updated.model_dump(mode="json")
+        self._index = updated
 
     def _verify_collected_objects(self, objects: tuple[ContentObjectRef, ...]) -> None:
         for ref in objects:

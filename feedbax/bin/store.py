@@ -190,7 +190,10 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
             return released
         observed = project_observations(text, host, retired=retired_attempts(store))
         return _decide(
-            plan_release(store, released, observations=observed.roots, observation_errors=observed.errors),
+            plan_release(
+                store, released, observations=observed.roots, observation_errors=observed.errors,
+                live_reads=observed.live_reads(),
+            ),
             args, output,
         )
     host_jobs = ()
