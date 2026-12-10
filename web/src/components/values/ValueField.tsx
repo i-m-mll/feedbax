@@ -475,7 +475,6 @@ function ValueText({ model, id, readOnly, describedBy, invalid, term, submit, cl
   /** The id of the value in the other time unit, which describes the control; it is drawn while no draft replaces the value. */
   pairedId?: string;
 }) {
-  const { label } = model;
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState<string>();
   /** The text the field committed and is saving; Escape does not take it back. */

@@ -96,7 +96,6 @@ export function StudioJobsProvider({ children, projectId }: PropsWithChildren<{ 
         cache.setQueryData<StudioJobSnapshot>(jobsKey, (snapshot) => {
           if (!snapshot || event.cursor <= snapshot.cursor) return snapshot;
           const others = snapshot.jobs.filter((job) => job.job_id !== event.job_id);
-          const known = others.length < snapshot.jobs.length;
           // Jobs are listed in the order of their latest change, as the held snapshot lists them.
           const jobs = activity ? [...others, activity] : others;
           const unread = snapshot.unreadable.filter((record) => record.job_id !== event.job_id);

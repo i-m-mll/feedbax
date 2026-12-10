@@ -1,6 +1,6 @@
 import type { APIRequestContext, Page } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
-import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
+import { mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { isPlan } from './fixtures/heldRequest';
 import { pick, reveal } from './fixtures/controls';
 import { pythonSeeds } from './fixtures/seeds/registry';

@@ -4,7 +4,7 @@ import type {
   StudioJobSubmission, StudioProjectSnapshot, } from '../../src/generated/studioContracts';
 import { fixture, mapStep, runProjectFixture, seedManagedProject } from './fixtures/canonicalTrain';
 import { chooseStepKind, palette } from './fixtures/studioKeyboard';
-import { danglingObjective, sharedTraining as sharedTrainingFiles } from './fixtures/seeds/documentPicker';
+import { sharedTraining as sharedTrainingFiles } from './fixtures/seeds/documentPicker';
 import { baseOf, documentKeys, documentLabelled, stepDocuments, storedDocument, submittedFor, trainPlan } from './fixtures/stored';
 import { applyTo } from './fixtures/controls';
 import { figureButton } from './fixtures/members';
@@ -261,7 +261,6 @@ test('a Train step keeps a new Model with its Problems and a duplicated Model wi
 test('New in the Document header gives an empty report that cannot run', async ({ page, request, studio }) => {
   const project = JSON.parse(await runProjectFixture(
     'web.e2e.studio.fixtures.managed_report', 'seed', studio.home, 'empty-report'));
-  const path = '/api/projects/' + project;
   const document = page.getByRole('tabpanel', { name: 'Document', exact: true });
   const header = document.locator('.studio-window-slot__header');
   await page.goto('/?project=' + encodeURIComponent(project));

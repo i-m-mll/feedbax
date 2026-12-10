@@ -1,6 +1,6 @@
 import {
   Background, BaseEdge, ConnectionMode, EdgeLabelRenderer, Handle, Position, ReactFlowProvider,
-  getBezierPath, getSmoothStepPath, useConnection, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals,
+  getSmoothStepPath, useConnection, useReactFlow, useStore, useStoreApi, useUpdateNodeInternals,
   type Edge, type EdgeProps, type Node, type NodeProps, type OnConnectStart, type OnSelectionChangeParams,
 } from '@xyflow/react';
 import {

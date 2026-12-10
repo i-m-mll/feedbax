@@ -1,6 +1,6 @@
 import { studioName } from '@/components/activity/studioVocabulary';
 import {
-  firstTrainTask, type Document, type JsonValue, type NamedFileCreation,
+  firstTrainTask, type JsonValue, type NamedFileCreation,
   type StudioProjectSnapshot,
 } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';

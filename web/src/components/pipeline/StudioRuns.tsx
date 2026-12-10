@@ -13,7 +13,7 @@ import {
 import { StatusMark } from "@/components/ui/StatusMark";
 import { StepKindMark } from "./StepKindMark";
 import { commandAttributes, type StudioCommand, type StudioCommandId } from "@/features/projectWindow/studioCommands";
-import { sharedSeen, type PlanRunView, type PlanStepView, type PlanView } from "@/features/pipeline/planView";
+import { sharedSeen, type PlanRunView, type PlanView } from "@/features/pipeline/planView";
 import { MentionRow } from "@/features/projectWindow/StudioProblems";
 import type { StudioProjectWindowMapProblem } from "@/generated/studioContracts";
 import {

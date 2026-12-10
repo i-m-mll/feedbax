@@ -3,16 +3,16 @@ import { stepAddressId } from './planSteps';
 import { resultsRead, type ShownPlan } from './shownPlan';
 import { editedRun, knownRun, namedRunOf, pendingRun, runOnceKnown } from './namedRun';
 import { useStore } from 'zustand';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { approveSavedRun, fetchExecutionTargets, fetchStoppedCheckpoint, quoteSavedRun, runSavedTrain } from '@/api/jobs';
-import { isRefusal, isServiceFailure, isUnanswered, landsOnGesture } from '@/api/request';
+import { isRefusal, isUnanswered, landsOnGesture } from '@/api/request';
 import { isStudioDefect, shownError } from '@/api/shownErrors';
 import {
   prepareCheckpointRuleEdit, prepareSubsetToRows, prepareTrainStart, useAuthoringCatalog,
 } from '@/api/studioAuthoring';
 import { RegionSkeleton, StudioRegion, studioRegionIssue, type RegionPending, type StudioRegionState } from '@/components/activity/StudioRegion';
 import {
-  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioRunStatus, studioStep,
+  studioAccessibleName, studioCountOf, studioFormat, studioName, studioPlaceIsDocument, studioProblemDetail, studioProblemName, studioReason, studioStep,
 } from '@/components/activity/studioVocabulary';
 import { HeaderActivity } from '@/components/layout/HeaderActivity';
 import {
@@ -24,13 +24,11 @@ import { useStepInsertMenu, type StepInsertion } from '@/components/pipeline/Ste
 import { InspectorRow, StudioRunControls, StudioRuns, StudioStepInspector, type RunMention } from '@/components/pipeline/StudioRuns';
 import type { RunMenu, StepMenu } from '@/components/pipeline/CommandContextMenu';
 import type { ActivityResultState } from '@/components/activity/StudioActivity';
-import { useFollowingQuery } from '@/hooks/useFollowingQuery';
 import { StudioLongRunConfirmation, StudioMachineApproval, studioRunMachineControl } from '@/components/pipeline/StudioRunMachine';
 import { SweepExceptions } from '@/components/pipeline/SweepExceptions';
 import { useDrawerSections, useFieldFocus, type FieldFocusRequest } from '@/features/projectWindow/DrawerForms';
 import { FieldIntent } from '@/components/values/fieldIntent';
-import { X } from 'lucide-react';
-import { Button, IconButton } from '@/components/ui/Button';
+import { Button } from '@/components/ui/Button';
 import { editedElement, useChoiceMenu } from '@/components/ui/ChoiceMenu';
 import { Dialog } from '@/components/ui/Dialog';
 import { PackageProblem } from '@/components/ui/FieldProblem';
@@ -53,13 +51,12 @@ import {
 import { ProjectWindow, type SlotPinning } from '@/features/projectWindow/ProjectWindow';
 import { ProjectSettingRows } from '@/features/projectWindow/StudioSettings';
 import { useHeldGestures } from '@/features/projectWindow/heldGestures';
-import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
+import { UnreadStatus } from '@/components/ui/StatusMark';
 import { ProblemRow, StudioProblems, problemEntries, scopedProblems, type ProblemEntry } from '@/features/projectWindow/StudioProblems';
 import { at, holds } from './model/modelGraph';
 import { bindStudioCommand, commandAttributes, jobAllowsCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   noViews, pinProjectWindowSlot, projectWindowSlotView, showProjectWindowView, useProjectWindowState, type ProjectWindowSlot,
-  type ProjectWindowView,
 } from '@/features/projectWindow/projectWindowState';
 import { pinnableViews, stepModelSource, usePinnedSubject } from './pinnedSlot';
 import {
@@ -271,7 +268,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const stoppedCheckpointId = useId();
   const { editor } = session;
   const snapshot = useSyncExternalStore(editor.subscribe, editor.getSnapshot);
-  const { saved, configuration, pending, outside, planVersion } = snapshot;
+  const { saved, configuration, pending, outside } = snapshot;
   const jobs = useStudioJobs();
   const connectionKind = useConnection().kind;
   const connected = connectionKind === 'connected';
@@ -533,7 +530,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     const selected = rows.filter(({ key }) => runIds.has(savedRunId(key)));
     return { rows, selected, row: selected.find(({ key }) => savedRunId(key) === state.focus?.runId) ?? selected[0] ?? rows[0] };
   };
-  const { rows: definitionRows, selected: selectedDefinitionRows, row: namedRow } = pickedRow(shown);
+  const { selected: selectedDefinitionRows, row: namedRow } = pickedRow(shown);
   const namedRun = namedRunOf(namedRow, plans.current, !!step?.pending);
   /**
    * The run the window draws the step's views of: of the drawn plan, which draws a pending step from an earlier plan, so

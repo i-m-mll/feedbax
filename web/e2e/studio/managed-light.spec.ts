@@ -162,7 +162,7 @@ async function exerciseSavedResults({ page, request, home: suiteHome }: Walkthro
   expect(new Set(settledEvaluate.map(({ request_id }) => request_id)).size).toBe(2);
   expect(new Set(settledEvaluate.map(({ result }) => result?.job_id)).size).toBe(2);
   expect(settledEvaluate.map(({ status }) => status)).toEqual(['succeeded', 'succeeded']);
-  const [firstCondition, secondCondition] = settledEvaluate;
+  const [firstCondition] = settledEvaluate;
   const firstTrials = await stepTrials(request, path, initial.revision, firstCondition.key);
   expect(firstCondition.trials).toBeGreaterThan(0);
   expect(firstTrials.recorded).toHaveLength(1);

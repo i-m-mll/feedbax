@@ -80,6 +80,7 @@ def reference_steps(profile_json: Path | None, python_junit: Path | None) -> lis
         (["bun", "run", "test:e2e"], web, 60),
         (["bun", "run", "test:studio:all"], web, 1800),
         (["bun", "run", "test:studio:release"], web, 600),
+        (["bun", "run", "check"], web, 120),
         (["bun", "run", "build"], web, 60),
     ]
 
@@ -130,6 +131,7 @@ def affected(base: str, env: dict[str, str], include_capabilities: bool) -> None
     if report["browser"]:
         run(["bun", "run", "test:e2e"], cwd=ROOT / "web", env=env)
     if report["build"]:
+        run(["bun", "run", "check"], cwd=ROOT / "web", env=env, timeout=120)
         run(["bun", "run", "build"], cwd=ROOT / "web", env=env)
     if report["clean_wheel"]:
         print("Pending committed-candidate obligation: clean-wheel conformance", flush=True)

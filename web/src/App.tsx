@@ -4,7 +4,6 @@ import { openProjectFolder } from '@/api/projectFolders';
 import { shownError } from '@/api/shownErrors';
 import { StudioJobsProvider } from '@/hooks/useStudioJobs';
 import { StudioActivityPane } from '@/components/activity/StudioActivity';
-import { studioName } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { lastSeenQuery } from '@/features/projectFolder/lastSeen';
 import { ProjectlessWindow, ProjectWindowPalette } from '@/features/projectWindow/ProjectWindow';

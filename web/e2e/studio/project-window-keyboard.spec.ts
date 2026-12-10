@@ -1,5 +1,5 @@
 import { expect, jobTimeout, test } from './fixtures/studio';
-import { type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { type Page } from '@playwright/test';
 import { modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, firstTrainTask, type StudioTrainAuthoring, type ModelEditResponse, type ModelFieldResponse, type StudioActivityJob, type StudioJobSubmission, type StudioProjectDocument, type StudioProjectSnapshot, type StudioSavedTrainKey, type StudioSavedTrainRuns, type StoredTaskDocument } from '../../src/generated/studioContracts';
 import { replayOf } from './fixtures/replay';
 import { drawnRunLabel, enter, fixture, mapStep, runName, runProjectFixture, seedManagedProject, sweepLabel, mapCard, stepTrials } from './fixtures/canonicalTrain';

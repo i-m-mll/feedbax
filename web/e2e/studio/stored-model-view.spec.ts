@@ -31,7 +31,6 @@ test('authors and reopens an addressed Model through the project history', { tag
   const { snapshot, projectPath } = await seedManagedProject(request, []);
   const url = `/?project=${encodeURIComponent(snapshot.project_id)}`;
   const model = page.locator('[data-slot="primary"]').getByRole('tabpanel', { name: 'Model', exact: true });
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   const mutation = (kind: 'edit' | 'undo') => page.waitForResponse((response) =>
     response.request().method() === 'POST' && new URL(response.url()).pathname === `${projectPath}/model/${kind}`);
@@ -195,7 +194,6 @@ test('an Evaluate attachment for the step is stored in a document based on the s
   const { snapshot } = await opened.json() as StudioProjectDocument;
   const url = `/?project=${encodeURIComponent(snapshot.project_id)}`;
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
   await page.goto(url);
   await mapStep(page, 'baseline').click();
   await page.getByRole('tab', { name: 'Model', exact: true }).click();
@@ -252,7 +250,6 @@ test('persists an attachment in the selected project variant', { tag: '@slow' },
   const model = page.getByRole('tabpanel', { name: 'Model', exact: true });
   await model.locator('[data-id="wrapper"] header').dblclick();
   await model.locator('[data-id="controller"] header').dblclick();
-  const drawer = page.getByRole('complementary', { name: 'Details Drawer', exact: true });
   await outlineRow(page, 'Cell.Output → Readout.Input').click();
   const inspector = page.getByRole('complementary', { name: 'Inspector', exact: true });
   await inspector.getByRole('button', { name: 'Add Attachment', exact: true }).click();

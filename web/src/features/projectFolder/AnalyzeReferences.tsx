@@ -1,6 +1,5 @@
 import { Sigma } from 'lucide-react';
 import { useId } from 'react';
-import { studioName } from '@/components/activity/studioVocabulary';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { ReferenceField, type ReferenceChoice, type ReferenceGroup } from '@/components/values/ReferenceField';
 import { outputName } from '@/features/pipeline/planView';

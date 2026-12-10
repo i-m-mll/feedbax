@@ -8109,13 +8109,6 @@ function containsArrayValueEnvelope(value: unknown): boolean {
   return Object.values(record).some(containsArrayValueEnvelope);
 }
 
-function containsNonFiniteNumber(value: unknown): boolean {
-  if (typeof value === 'number') return !Number.isFinite(value);
-  if (Array.isArray(value)) return value.some(containsNonFiniteNumber);
-  if (value === null || typeof value !== 'object') return false;
-  return Object.values(value as Record<string, unknown>).some(containsNonFiniteNumber);
-}
-
 function invalidTypedParamEnvelope(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(invalidTypedParamEnvelope);
   if (value === null || typeof value !== 'object') return false;

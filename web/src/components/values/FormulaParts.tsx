@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { StudioFieldFunction } from '@/generated/studioContracts';
-import { studioName } from '@/components/activity/studioVocabulary';
 import { callText, parameterLabel, rootFunctions, withFunction, type CallDraft, type FieldEdit, type FieldModel } from './fieldModel';
 import { setPartDraft } from './partDrafts';
 import { usePartMenu } from './partMenu';

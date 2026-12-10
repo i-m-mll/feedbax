@@ -15,7 +15,7 @@ import { bindStudioCommand } from '@/features/projectWindow/studioCommands';
 import { StepCard, StudioPipelineMap, StudioPipelineMapDrawer, type StudioPipelineMapProps } from './StudioPipelineMap';
 import { mapGroups } from './mapGroups';
 import {
-  layoutPipelineMap, mapCardWidth, mapMarkSize, type PipelineCardPresentation,
+  mapMarkSize, type PipelineCardPresentation,
 } from './pipelineMapLayout';
 
 beforeEach(() => {

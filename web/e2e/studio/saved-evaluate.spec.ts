@@ -510,7 +510,6 @@ test('authors checkpoint rules and replays covered updates from Results', { tag:
   await chooseStepKind(page, 'Evaluate');
   const created = await creating;
   expect(created.status(), await created.text()).toBe(201);
-  const { snapshot: initial } = await created.json() as StudioProjectDocument;
   const checkpoint = page.getByRole('region', { name: 'Checkpoint', exact: true });
   const kind = checkpoint.getByRole('combobox', { name: 'Checkpoint', exact: true });
   const every = checkpoint.getByRole('textbox', { name: 'Every', exact: true });

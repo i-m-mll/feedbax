@@ -1,5 +1,5 @@
 import type {
-  StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure, StudioProjectWindowMap,
+  StudioPlanCheckFailed, StudioPlanStepAddress, StudioPlanStepChecked, StudioPlanStepCompiled, StudioPlanStructure,
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '@/generated/studioContracts';
 import type { ShownMap, ShownPlan, ShownTrainRow } from './shownPlan';

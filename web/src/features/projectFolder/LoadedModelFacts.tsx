@@ -1,4 +1,3 @@
-import { studioName } from '@/components/activity/studioVocabulary';
 import { FieldRow } from '@/components/ui/FieldRow';
 import { Inspector } from '@/components/ui/Inspector';
 import { LoadedModelDocumentSchema } from '@/generated/studioContracts';
