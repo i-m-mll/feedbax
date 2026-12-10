@@ -1883,26 +1883,35 @@ class JobService(PlanJobReader):
         return job.model_copy(update={"seen": True})
 
     def background_activity(self, after: int | None) -> tuple[int | None, list[str], tuple[str, str, str, JobStatus] | None]:
-        """Read active attempts and new terminal Activity rows without starting the Host."""
+        """Read active attempts and new terminal Activity rows without starting the Host or counting as its use.
+
+        Reads the live jobs, the events after `after`, and the rows of the terminal events among them, so its work
+        follows those and not the Host's finished jobs or history."""
         try:
-            snapshot = self.host.jobs_snapshot(start_host=False)
+            snapshot = self.host.jobs_snapshot(states=sorted(_LIVE_STATES), start_host=False, background=True)
         except HostError as error:
             if host_absent(error):
                 return after, [], None
             raise
-        active = [row["id"] for row in snapshot["jobs"] if _is_studio_job(row) and row["state"] in _LIVE_STATES]
+        active = [row["id"] for row in snapshot["jobs"] if _is_studio_job(row)]
         cursor = snapshot["cursor"]
         if after is None or after >= cursor:
             return cursor, active, None
-        page = self.host.events(after=after, start_host=False)
+        page = self.host.events(after=after, start_host=False, background=True)
+        events = [
+            event for event in page["events"] if event["cursor"] <= cursor and event["kind"] == "terminal"
+        ]
+        ended = {event["job_id"] for event in events}
         terminal = {
-            row["id"]: row for row in snapshot["jobs"]
+            row["id"]: row
+            for row in (
+                self.host.jobs_snapshot(job_ids=tuple(ended), start_host=False, background=True)["jobs"]
+                if ended else ()
+            )
             if _is_studio_job(row) and row["state"] in {"succeeded", "failed"}
         }
-        for event in page["events"]:
-            if event["cursor"] > cursor:
-                break
-            if event["kind"] != "terminal" or (row := terminal.get(event["job_id"])) is None:
+        for event in events:
+            if (row := terminal.get(event["job_id"])) is None:
                 continue
             status, _ = _job_status(
                 row, receipt_intact=(

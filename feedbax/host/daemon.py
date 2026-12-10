@@ -184,6 +184,8 @@ class Host:
         self.workers: dict[int, Worker] = {}
         self.requests: set[asyncio.Task] = set()
         self.connections: set[asyncio.StreamWriter] = set()
+        # The open connections that count as use: each has made a request not marked `background`.
+        self.using: set[asyncio.StreamWriter] = set()
         self.closing = False
         self.profiles: dict[str, dict] = {}
         self.release_owner = os.environ.get("FEEDBAX_DESKTOP_RELEASE_ROOT")
@@ -521,7 +523,7 @@ class Host:
         if self.owner is not None or self.session is not None:
             return False
         now = time.monotonic()
-        if working or self.connections:
+        if working or self.using:
             self.last_used = now
             return False
         return now - self.last_used >= self.idle_exit_seconds
@@ -1154,17 +1156,19 @@ class Host:
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         # Registered at the accept itself: a shutdown that begins before the handler first runs still finds it.
         self.connections.add(writer)
-        self.last_used = time.monotonic()
         return self.serve(reader, writer)
 
-    async def _answer(self, raw: bytes) -> dict:
+    async def _answer(self, raw: bytes, writer: asyncio.StreamWriter) -> dict:
         """The reply to one request line: its value, or the error that ended it, which the Host logs unless the request
-        itself was at fault."""
+        itself was at fault. A request not marked `background` makes its connection count as use of the Host."""
         op = "request"
         timing = _Timing()
         _timing.set(timing)
         try:
             message = json.loads(raw)
+            if not (isinstance(message, dict) and message.pop("background", False) is True):
+                self.using.add(writer)
+                self.last_used = time.monotonic()
             if isinstance(message, dict) and isinstance(message.get("op"), str):
                 op = message["op"]
             return {"value": await self._call(message)}
@@ -1206,7 +1210,7 @@ class Host:
             else:
                 if not raw.endswith(b"\n"):
                     return
-                reply = await self._answer(raw)
+                reply = await self._answer(raw, writer)
                 value = reply.get("value")
                 exiting = isinstance(value, dict) and value.get("status") == "exiting" and self.exiting
             with contextlib.suppress(OSError):
@@ -1225,7 +1229,9 @@ class Host:
             finally:
                 self.requests.discard(request)
                 self.connections.discard(writer)
-                self.last_used = time.monotonic()
+                if writer in self.using:
+                    self.using.discard(writer)
+                    self.last_used = time.monotonic()
             if exiting:
                 self.shutdown_acknowledged = True
                 self._notify()
