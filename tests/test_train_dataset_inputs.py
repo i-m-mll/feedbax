@@ -1,5 +1,6 @@
 """A Train step binds an upstream Analyze product its training method declares, as a Synthesize step does."""
 
+from copy import deepcopy
 import pytest
 
 from feedbax.contracts.code_validity import SourcePath
@@ -299,3 +300,23 @@ def test_a_bare_run_without_start_long_names_no_train_and_starts_nothing(budget_
         assert code == 2, err
         assert "runs_unconfirmed" in err and "campaign" in err
         assert not host.jobs(project=review.project_id)
+
+
+@pytest.mark.parametrize("where", ["step", "operation"])
+def test_a_train_reading_an_output_not_kept_cannot_run_at_that_input(budget_bundle, where):
+    """A Train's worker reads its inputs from the Store, so an input the Store does not keep is a Problem on it; a
+    kept one is not."""
+    raw = budget_project(arms={"a-low": "low", "a-high": "high"})
+    if where == "step":
+        raw["steps"]["calibration-low"]["keep"] = False
+    else:
+        unkept = deepcopy(raw["documents"]["budget-analysis"])
+        unkept["payload"]["operations"]["crossing"]["keep"] = False
+        raw["documents"]["unkept-analysis"] = unkept
+        raw["steps"]["calibration-low"]["base"] = {"document": "unkept-analysis"}
+    plan = compile_budget(budget_bundle, raw)
+    problems = {
+        run.coordinates["arm"].value_id: [problem.path for problem in run.problems]
+        for run in plan.rows if run.key.step == "campaign"
+    }
+    assert problems == {"a-low": ["/inputs/budget"], "a-high": []}

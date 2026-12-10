@@ -124,6 +124,26 @@ class Session:
         assert isinstance(product, NotKeptProduct)
         return product
 
+    def shown(self, operation: str) -> tuple[dict, list[dict]]:
+        """The plan's row of the Analyze element ``operation``, and the plan's Problems."""
+        revision = self.client.get(f"/api/projects/{self.project}").json()["revision"]
+        window = whole_train_runs(self.client, self.project, revision)["window_map"]
+        (request,) = (
+            request for element in window["analysis_elements"] if element["name"] == operation
+            for request in element["requests"]
+        )
+        return request, window["problems"]
+
+    def again(self, name: str) -> dict[str, dict]:
+        """Run the Analyze again, and return each settled job by its request."""
+        response = self.client.post(f"/api/projects/{self.project}/train-runs", json={
+            "revision": self.client.get(f"/api/projects/{self.project}").json()["revision"],
+            "token": token(f"{self.project}-{name}"),
+            "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}], "again": True,
+        })
+        assert response.status_code == 202, response.text
+        return self.settle(response.json())
+
     def held(self, product: NotKeptProduct) -> bool:
         return (self.host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)).exists()
 
@@ -149,11 +169,56 @@ def test_a_failed_reader_holds_the_output_until_it_is_dismissed(inline_host, tmp
         assert (producer["state"], reader["state"]) == ("succeeded", "failed")
         product = session.produced(producer)
         assert session.held(product) and not session.in_store(product)
+        shown, _ = session.shown(PRODUCER)
+        assert shown["status"] == "succeeded" and "not_kept" not in shown["result"]
+        assert shown["result"]["size_bytes"] == product.recorded.size
 
         response = session.client.post(f"/api/jobs/{reader['id']}/seen")
         assert response.status_code == 200, response.text
         wait_until(lambda: not session.held(product))
         assert not session.in_store(product)
+        shown, _ = session.shown(PRODUCER)
+        assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
+
+
+def test_a_released_output_is_not_run_once_its_node_is_kept(inline_host, tmp_path, monkeypatch):
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        jobs = session.submit("first")
+        assert {job["state"] for job in jobs.values()} == {"succeeded"}
+        assert not session.held(session.produced(session.element(jobs, PRODUCER)))
+        shown, _ = session.shown(PRODUCER)
+        assert shown["status"] == "succeeded" and shown["result"]["not_kept"] is True
+
+        _save_project(ProjectFolderService(tmp_path), session.project, Project.model_validate(_definition(True)))
+        shown, _ = session.shown(PRODUCER)
+        assert shown["status"] == "not_run" and shown.get("result") is None
+        assert session.shown(READER)[0]["status"] == "succeeded"
+
+
+def test_a_not_kept_output_that_changes_with_equal_code_is_a_problem_until_a_run_matches(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Each run of the Analyze records its outputs with the attribute ``made``, which the test sets between runs."""
+    made = [0]
+    original = light_worker.run_operation
+
+    def run_operation(*args, **kwargs):
+        result = original(*args, **kwargs)
+        return result.inherit_coordinates(result, attrs={"made": made[0]})
+
+    monkeypatch.setattr(light_worker, "run_operation", run_operation)
+
+    def problems(session: Session) -> list[tuple[str, str | None]]:
+        return [(problem["code"], problem["step"]) for problem in session.shown(PRODUCER)[1]]
+
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        assert {job["state"] for job in session.submit("first").values()} == {"succeeded"}
+        assert problems(session) == []
+        made[0] = 1
+        assert {job["state"] for job in session.again("second").values()} == {"succeeded"}
+        assert problems(session) == [("not_reproducible", "analyze")]
+        assert {job["state"] for job in session.again("third").values()} == {"succeeded"}
+        assert problems(session) == []
 
 
 def test_a_retried_reader_reads_the_held_output_after_a_restart(tmp_path, monkeypatch, reader_fails):
@@ -302,3 +367,35 @@ def test_a_killed_worker_leaves_no_scratch(private_host):
     assert ended["outcome"]["signal"] == signal.SIGKILL
     delivery = private_host.root / "deliveries" / job.id / str(ended["delivery"])
     assert delivery.is_dir() and not (delivery / "scratch").exists()
+
+
+def test_a_step_whose_outputs_not_kept_the_hosts_volume_cannot_take_is_refused_naming_both_volumes(
+    inline_host, tmp_path, monkeypatch, reader_fails,
+):
+    """A failed reader leaves the producer's output held; the next run of the step counts it, and its own outputs not
+    kept, against a Host volume with 1 kB free."""
+    from collections import namedtuple
+    import shutil
+
+    from feedbax import jobs as job_service
+
+    usage = shutil.disk_usage
+    small = namedtuple("usage", "total used free")(10**6, 10**6 - 1000, 1000)
+    monkeypatch.setattr(job_service.shutil, "disk_usage", lambda path: (
+        small if Path(path).resolve() == inline_host.root.resolve() else usage(path)
+    ))
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        jobs = session.submit("first")
+        product = session.produced(session.element(jobs, PRODUCER))
+        assert session.held(product) and product.recorded.size > 1000
+        response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
+            "revision": session.client.get(f"/api/projects/{session.project}").json()["revision"],
+            "token": token("held-refused"), "again": True,
+            "run_keys": [{"variant": "default", "step": "analyze", "row": "default"}],
+        })
+    assert response.status_code == 202, response.text
+    items = {item["run_key"].rpartition("/")[2]: item for item in response.json()["items"] if "/elements/" in item["run_key"]}
+    assert {name: item["disposition"] for name, item in items.items()} == {PRODUCER: "rejected", READER: "rejected"}
+    reason = items[PRODUCER]["reason"]
+    assert reason.startswith("cannot_run /keep: The runs would keep 0 B, and the Store's volume has "), reason
+    assert "its volume has 1 kB free" in reason and "of it is held for runs that failed" in reason, reason
