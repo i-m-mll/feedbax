@@ -74,7 +74,12 @@ class ArrayContainerDescriptor:
 @dataclass(frozen=True)
 class EncodedArrayContainer:
     data: bytes
-    descriptor_sha256: str
+    descriptor: bytes
+    """The canonical descriptor embedded in ``data``: metadata and each tensor's shape, dtype and digest."""
+
+    @property
+    def descriptor_sha256(self) -> str:
+        return sha256(self.descriptor).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -127,7 +132,7 @@ def encode_array_container(
         data = save(arrays, metadata={_DESCRIPTOR_KEY: descriptor.decode("utf-8")})
     except (SafetensorError, ValueError) as exc:
         raise ArrayContainerError(f"cannot encode array container: {exc}") from exc
-    return EncodedArrayContainer(data=data, descriptor_sha256=sha256(descriptor).hexdigest())
+    return EncodedArrayContainer(data=data, descriptor=descriptor)
 
 
 def _parse_json(raw: bytes | str, description: str) -> object:

@@ -788,7 +788,10 @@ def apply_retirement(
     """Commit ``planned`` under the Store lock, after walking only the roots that changed since its scan.
 
     Raises `PlanChanged` when ``plan_id`` is not the plan's, and `RetirementRefused` when a root that appeared since
-    the scan uses a retired result. Apply may remove less than the plan listed, never anything else."""
+    the scan uses a retired result. Apply may remove less than the plan listed, never anything else.
+
+    A retired receipt's products not kept have no bytes in the Store; any the Host holds for a retired request are
+    the Host's to drop, from ``record.plan.attempts``."""
     if planned.refusals:
         raise RetirementRefused(planned.refusals)
     if planned.plan.id != plan_id:

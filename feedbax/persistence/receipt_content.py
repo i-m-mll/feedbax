@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
 from feedbax.contracts.checkpoint_projection import ContinuationEncoding, ContinuationOccurrence
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetProductRef
-from feedbax.contracts.effective_success import Product, success_content_ref
+from feedbax.contracts.effective_success import NotKeptProduct, Product, success_content_ref
 from feedbax.contracts.method_checkpoint import TRAIN_METRIC_HISTORY_MEDIA_TYPE
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE, ImportedModelSource
 from feedbax.contracts.model_input import read_document_input
@@ -60,9 +60,12 @@ def tree_objects(
 
 
 def success_content_objects(
-    store: ImmutableArtifactBlobProvider, value: ContentRef | Product, *,
+    store: ImmutableArtifactBlobProvider, value: ContentRef | Product | NotKeptProduct, *,
     visitors: ClosureVisitors | None = None,
 ) -> tuple[ContentObjectRef, ...]:
+    """The Store objects behind content. A product not kept has only its descriptor object in the Store."""
+    if isinstance(value, NotKeptProduct):
+        return (value.descriptor_object,)
     content = value.content if isinstance(value, Product) else value
     ref = success_content_ref(content)
     if isinstance(ref, ContentObjectRef):
@@ -119,7 +122,7 @@ def continuation_objects(
 
 
 def verify_success_content(
-    store: ImmutableArtifactBlobProvider, value: ContentRef | Product
+    store: ImmutableArtifactBlobProvider, value: ContentRef | Product | NotKeptProduct
 ) -> None:
     for ref in success_content_objects(store, value):
         require_sound(store, ref)
