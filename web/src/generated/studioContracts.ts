@@ -452,20 +452,26 @@ export interface StudioEvaluationResultDetail {
   bound_subject?: StudioBoundBestSubject | null;
 }
 
-export interface StudioEvaluationRunDetail {
+export interface StudioResultNotice {
+  job_id: string;
+  notice: VersionNotice;
+}
+
+export interface StudioRunDetail {
   key: StudioSavedTrainKey;
+  notices?: StudioResultNotice[];
   result?: StudioEvaluationResultDetail | null;
   previous?: StudioEvaluationResultDetail | null;
   bound_subject?: StudioBoundBestSubject | null;
 }
 
-export interface StudioEvaluationDetailsRead {
+export interface StudioRunDetailsRead {
   revision: string;
   keys: StudioSavedTrainKey[];
 }
 
-export interface StudioEvaluationDetails {
-  runs: StudioEvaluationRunDetail[];
+export interface StudioRunDetails {
+  runs: StudioRunDetail[];
 }
 
 export interface StudioSavedEvaluationRow {
@@ -4576,7 +4582,6 @@ export type ReceiptValidity = {
   "receipt": ContentObjectRef;
   "state": "current" | "stale";
   "reasons"?: Array<ValidityReason>;
-  "notice"?: VersionNotice | null;
 };
 
 export type Reduction = "mean" | "sum" | "last" | "max";
@@ -8803,33 +8808,43 @@ export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResul
     .strict()
 ) as unknown as z.ZodType<StudioEvaluationResultDetail>;
 
-export const StudioEvaluationRunDetailSchema: z.ZodType<StudioEvaluationRunDetail> = z.lazy(() =>
+export const StudioResultNoticeSchema: z.ZodType<StudioResultNotice> = z.lazy(() =>
+  z
+    .object({
+      "job_id": z.string(),
+      "notice": VersionNoticeSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultNotice>;
+
+export const StudioRunDetailSchema: z.ZodType<StudioRunDetail> = z.lazy(() =>
   z
     .object({
       "key": StudioSavedTrainKeySchema,
+      "notices": z.array(StudioResultNoticeSchema).optional(),
       "result": StudioEvaluationResultDetailSchema.nullable().optional(),
       "previous": StudioEvaluationResultDetailSchema.nullable().optional(),
       "bound_subject": StudioBoundBestSubjectSchema.nullable().optional(),
     })
     .strict()
-) as unknown as z.ZodType<StudioEvaluationRunDetail>;
+) as unknown as z.ZodType<StudioRunDetail>;
 
-export const StudioEvaluationDetailsReadSchema: z.ZodType<StudioEvaluationDetailsRead> = z.lazy(() =>
+export const StudioRunDetailsReadSchema: z.ZodType<StudioRunDetailsRead> = z.lazy(() =>
   z
     .object({
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
       "keys": z.array(StudioSavedTrainKeySchema),
     })
     .strict()
-) as unknown as z.ZodType<StudioEvaluationDetailsRead>;
+) as unknown as z.ZodType<StudioRunDetailsRead>;
 
-export const StudioEvaluationDetailsSchema: z.ZodType<StudioEvaluationDetails> = z.lazy(() =>
+export const StudioRunDetailsSchema: z.ZodType<StudioRunDetails> = z.lazy(() =>
   z
     .object({
-      "runs": z.array(StudioEvaluationRunDetailSchema),
+      "runs": z.array(StudioRunDetailSchema),
     })
     .strict()
-) as unknown as z.ZodType<StudioEvaluationDetails>;
+) as unknown as z.ZodType<StudioRunDetails>;
 
 export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow> = z.lazy(() =>
   z
@@ -15542,7 +15557,6 @@ export const ReceiptValiditySchema: z.ZodType<ReceiptValidity> = z.lazy(() =>
     "receipt": ContentObjectRefSchema,
     "state": z.union([z.literal("current"), z.literal("stale")]),
     "reasons": z.array(ValidityReasonSchema).optional(),
-    "notice": z.union([VersionNoticeSchema, z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<ReceiptValidity>;
 
@@ -19597,9 +19611,10 @@ export const contractSchemas = {
   StudioSavedEvaluationResult: StudioSavedEvaluationResultSchema,
   StudioBoundBestSubject: StudioBoundBestSubjectSchema,
   StudioEvaluationResultDetail: StudioEvaluationResultDetailSchema,
-  StudioEvaluationRunDetail: StudioEvaluationRunDetailSchema,
-  StudioEvaluationDetailsRead: StudioEvaluationDetailsReadSchema,
-  StudioEvaluationDetails: StudioEvaluationDetailsSchema,
+  StudioResultNotice: StudioResultNoticeSchema,
+  StudioRunDetail: StudioRunDetailSchema,
+  StudioRunDetailsRead: StudioRunDetailsReadSchema,
+  StudioRunDetails: StudioRunDetailsSchema,
   StudioSavedEvaluationRow: StudioSavedEvaluationRowSchema,
   StudioSavedTrainAttempt: StudioSavedTrainAttemptSchema,
   StudioSavedTrainChange: StudioSavedTrainChangeSchema,
@@ -19696,6 +19711,7 @@ export const contractSchemas = {
   ModelUndoRequest: ModelUndoRequestSchema,
   RolloutSettings: RolloutSettingsSchema,
   ReceiptValidity: ReceiptValiditySchema,
+  VersionNotice: VersionNoticeSchema,
   AnalysisDocument: AnalysisDocumentSchema,
   FigureDocument: FigureDocumentSchema,
   StoredFigureDocument: StoredFigureDocumentSchema,
@@ -19893,9 +19909,10 @@ export interface ContractTypeMap {
   StudioSavedEvaluationResult: StudioSavedEvaluationResult;
   StudioBoundBestSubject: StudioBoundBestSubject;
   StudioEvaluationResultDetail: StudioEvaluationResultDetail;
-  StudioEvaluationRunDetail: StudioEvaluationRunDetail;
-  StudioEvaluationDetailsRead: StudioEvaluationDetailsRead;
-  StudioEvaluationDetails: StudioEvaluationDetails;
+  StudioResultNotice: StudioResultNotice;
+  StudioRunDetail: StudioRunDetail;
+  StudioRunDetailsRead: StudioRunDetailsRead;
+  StudioRunDetails: StudioRunDetails;
   StudioSavedEvaluationRow: StudioSavedEvaluationRow;
   StudioSavedTrainAttempt: StudioSavedTrainAttempt;
   StudioSavedTrainChange: StudioSavedTrainChange;
@@ -19992,6 +20009,7 @@ export interface ContractTypeMap {
   ModelUndoRequest: ModelUndoRequest;
   RolloutSettings: RolloutSettings;
   ReceiptValidity: ReceiptValidity;
+  VersionNotice: VersionNotice;
   AnalysisDocument: AnalysisDocument;
   FigureDocument: FigureDocument;
   StoredFigureDocument: StoredFigureDocument;

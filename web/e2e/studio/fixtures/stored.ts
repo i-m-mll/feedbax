@@ -2,9 +2,9 @@ import { expect, type APIRequestContext, type APIResponse } from '@playwright/te
 import type {
   AnalysisDocument, Document, DocumentDifference, ReportDocument, SetDocument, Step, StoredFigureDocument,
   StoredModelDocument, StoredObjectiveDocument, StoredTaskDocument, StudioProjectSnapshot, StudioProjectWindowMap,
-  StudioEvaluationDetails, StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
+  StudioRunDetails, StudioJobSubmission, StudioProjectWindowMapStep, StudioSavedTrainRuns, StudioTrainAuthoring,
 } from '../../../src/generated/studioContracts';
-import { withEvaluationDetails, type EvaluationRow } from '../../../src/features/projectFolder/shownPlan';
+import { withRunDetails, type EvaluationRow } from '../../../src/features/projectFolder/shownPlan';
 import { checkedTrainRuns, TrainRunsRefused } from './checkedRuns';
 import {
   analysisDocumentSchemaId, figureDocumentSchemaId, modelDocumentSchemaId, objectiveDocumentSchemaId, setDocumentSchemaId,
@@ -136,13 +136,13 @@ export type DetailedTrainRuns = Omit<StudioSavedTrainRuns, 'window_map'> & {
 async function withDetails(request: APIRequestContext, projectPath: string, runs: StudioSavedTrainRuns): Promise<DetailedTrainRuns> {
   const keys = runs.window_map?.evaluations?.map(({ key }) => key) ?? [];
   if (!keys.length) return runs as DetailedTrainRuns;
-  const reply = await request.post(`${projectPath}/evaluation-details`, { data: { revision: runs.revision, keys } });
+  const reply = await request.post(`${projectPath}/run-details`, { data: { revision: runs.revision, keys } });
   // A save between the two reads refuses the details as it would the runs; `trainPlan` reads both again.
   if (reply.status() === 409) throw new TrainRunsRefused(409, await reply.text());
   expect(reply.ok(), await reply.text()).toBe(true);
-  const { runs: details } = await reply.json() as StudioEvaluationDetails;
+  const { runs: details } = await reply.json() as StudioRunDetails;
   const byRun = new Map(details.map((detail) => [JSON.stringify([detail.key.variant, detail.key.step, detail.key.row]), detail]));
-  return withEvaluationDetails(runs, byRun) as DetailedTrainRuns;
+  return withRunDetails(runs, byRun) as DetailedTrainRuns;
 }
 
 /**

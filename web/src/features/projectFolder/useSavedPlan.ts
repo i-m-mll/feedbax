@@ -12,7 +12,7 @@ import {
   failedSteps, stepAddressId, withCheckFailed, withCheckedSteps, withStepChecked, withStepCompiled,
 } from './planSteps';
 import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
-import { useEvaluationDetails } from './evaluationDetails';
+import { useRunDetails } from './runDetails';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
 import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { StepCheck } from './runReadiness';
@@ -229,7 +229,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     const kept = planWithKeptResults(planned, checked ? other.current : full);
     return checked ? withCheckProblems(withCheckedSteps(kept, checked), checked) : kept;
   }, [complete, full, checked, planned]);
-  const { detailed: now, show: showDetails } = useEvaluationDetails(projectId, results);
+  const { detailed: now, show: showDetails } = useRunDetails(projectId, results);
   /** A Host error that a step's check met: about the Host, so stated once, as a failed read of the results is. */
   const hostCode = checked?.failed?.find(({ code }) => code !== checkFailed)?.code;
   const hostFailure = useMemo(() => hostCode === undefined ? null : new Error(hostCode), [hostCode]);

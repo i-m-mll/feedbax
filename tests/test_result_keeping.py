@@ -103,6 +103,17 @@ def _authored(session) -> Project:
     return folders.read_authored_snapshot(session.project, revision=None).project
 
 
+def _notices(session) -> list[dict]:
+    """The notices of the Analyze run's results, as a window that shows the run reads them."""
+    revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+    response = session.client.post(f"/api/projects/{session.project}/run-details", json={
+        "revision": revision, "keys": [{"variant": "default", "step": "analyze", "row": "default"}],
+    })
+    assert response.status_code == 200, response.text
+    (run,) = response.json()["runs"]
+    return run.get("notices", [])
+
+
 def _keeping(session) -> ResultKeeping:
     return session.client.app.state.result_keeping
 
@@ -117,6 +128,7 @@ def test_keep_result_on_a_held_output_keeps_the_same_result_and_its_readers_curr
         product = session.produced(producer)
         assert session.held(product)
         before, _ = session.shown(PRODUCER)
+        noticed = _notices(session)
 
         _, _, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
 
@@ -127,7 +139,7 @@ def test_keep_result_on_a_held_output_keeps_the_same_result_and_its_readers_curr
         assert after["result"]["receipt"] != before["result"]["receipt"]
         for field in ("provenance", "size_bytes"):
             assert after["result"][field] == before["result"][field]
-        assert after["result"]["validity"]["notice"] == before["result"]["validity"]["notice"]
+        assert _notices(session) == noticed
         assert after["result"]["validity"]["state"] == "current"
         stored = session.store.object_path(artifact_custody.ContentObjectRef((
             product.recorded.sha256, product.recorded.size,

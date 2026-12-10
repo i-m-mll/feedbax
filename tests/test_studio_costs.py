@@ -251,7 +251,7 @@ def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read
             _plan(client, revision)
             if read == "analysis":
                 # The read opens its producer's result, whose detail checks re-encode its request; that is not compile.
-                shown = client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
+                shown = client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
                 assert shown.status_code == 200, shown.text
             with _compiled(composed[steps]) as work:
                 response = client.post(f"{_URL}/{path}", json={
@@ -2346,6 +2346,7 @@ def _cold_run_decodes(
     from feedbax.host_evidence import KeptHostEvidence
     from feedbax.persistence import canonical_evaluate, evidence
     from feedbax.validity.kept import KeptValidity
+    from feedbax.validity.project_admission import ProjectValidity
 
     def run(*selection: str) -> None:
         out = io.StringIO()
@@ -2384,7 +2385,7 @@ def _cold_run_decodes(
                 ("binding", canonical_evaluate, "read_resolved_evaluation", lambda _, manifest: manifest.id),
                 ("sources", evidence, "read_sources", lambda _, roster: roster and roster.sha256),
                 ("standing", result_accounts.ResultView, "_standing", lambda _, request, ref: ref.sha256),
-                ("validity", KeptValidity, "inspect", lambda _, observer, view, published: published.ref.sha256),
+                ("validity", ProjectValidity, "inspect", lambda _, view, published: published.ref.sha256),
             ):
                 def counted(*args, _kind=kind, _digest=digest, _original=getattr(module, name), **kwargs):
                     if not in_host_process():
@@ -2560,7 +2561,7 @@ def _shown_detail_decodes(
         result_accounts._store_accounts.cache_clear()
         for phase, read in (
             ("map", lambda: _plan(client, revision)),
-            ("detail", lambda: client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [
+            ("detail", lambda: client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [
                 _row(f"evaluate-{index}") for index in range(shown)
             ]})),
         ):
@@ -2770,3 +2771,67 @@ def test_a_cold_run_or_status_decides_each_asked_row_once_and_compares_no_source
                 work = {kind: count for kind, count in counts.items() if not kind.startswith("decision")}
                 assert not work, (changed, command, name, counts)
                 assert len(decisions) == 2 * pairs and set(decisions.values()) == {1}, (changed, command, name, counts)
+
+
+def test_the_notices_of_shown_runs_parse_and_compare_each_changed_source_once_whatever_the_runs(
+    tmp_path, monkeypatch, inline_host,
+):
+    """Caught: a shown run's notice parses a changed source file, or compares its archived and current versions for
+    the same entered functions, again for each result that recorded it, so the detail of more shown runs costs time
+    per run; or a shown result's notice is missing the Feedbax files changed since it was made.
+
+    Varies the Train runs shown (one and four) with 2 traced Feedbax files changed. Each changed file has one archived
+    and one current content, which every result recorded."""
+    from hashlib import sha256
+
+    from feedbax import result_accounts
+    from feedbax.validity import source
+    from tests.support.changed_sources import changed_feedbax, traced_feedbax_files
+    from tests.support.trained_pairs import NAME as PAIRS, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    trained_pairs(tmp_path, inline_host, pairs=4, history=False)
+    changed = traced_feedbax_files(tmp_path / PAIRS / "results")[:2]
+    url = f"/api/projects/{PAIRS}"
+
+    def details(pairs: int) -> tuple[list[dict], Counter, Counter]:
+        parsed: Counter[str] = Counter()
+        compared: Counter[tuple] = Counter()
+        with TemporaryDirectory(dir=tmp_path) as home, monkeypatch.context() as patch:
+            patch.setenv(WEB_DATA_VARIABLE, home)
+            with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
+                result_accounts._store_accounts.cache_clear()
+                source._comparisons.clear()
+                source._parse.cache_clear()
+                parse, compare = source._parsed, source._compare
+
+                def parsing(data):
+                    parsed[sha256(data).hexdigest()] += 1
+                    return parse(data)
+
+                def comparing(archived, current, entered):
+                    compared[sha256(archived).hexdigest(), sha256(current).hexdigest(), entered] += 1
+                    return compare(archived, current, entered)
+
+                patch.setattr(source, "_parsed", parsing)
+                patch.setattr(source, "_compare", comparing)
+                revision = client.get(url).json()["revision"]
+                keys = [{"variant": "default", "step": f"train-{index}", "row": "default"} for index in range(pairs)]
+                response = client.post(f"{url}/run-details", json={"revision": revision, "keys": keys})
+                assert response.status_code == 200, response.text
+        return response.json()["runs"], parsed, compared
+
+    with changed_feedbax(tmp_path / "changed", changed):
+        one = details(1)
+        four = details(4)
+    for runs, parsed, compared in (one, four):
+        assert all(run.get("notices") for run in runs), runs
+        noticed = {
+            difference["path"]["path"] for run in runs for item in run["notices"]
+            for difference in (*item["notice"].get("code", ()), *item["notice"].get("outside_computation", ()))
+            if difference["kind"] == "source"
+        }
+        assert set(changed) <= noticed, (changed, noticed)
+        assert len(parsed) == 2 * len(changed) and set(parsed.values()) == {1}, parsed
+        assert set(compared.values()) == {1}, compared

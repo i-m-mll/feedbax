@@ -333,24 +333,31 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     def retained():
         return read_settled_project_plan(review, jobs).light[gain_key]
 
+    def noticed_now():
+        """The gain result's notice, as a window that shows its run reads it."""
+        read = read_settled_project_plan(review, jobs)
+        job = read.light[gain_key].result.job_id
+        (attempt,) = (attempt for attempts in read.jobs.by_request.values() for attempt in attempts if attempt.job_id == job)
+        return attempt.notice.read()
+
     def assembled():
         return read_settled_project_plan(review, jobs).light[assemble_key]
 
     initial = retained()
     assert initial.status is JobStatus.SUCCEEDED
-    assert (initial.result.validity.state, initial.result.validity.notice) == ("current", None)
+    assert (initial.result.validity.state, noticed_now()) == ("current", None)
     calibration = tmp_path / "installed" / _CALIBRATION_PLUGIN / "__init__.py"
     baseline_calibration = calibration.read_bytes()
     calibration.write_text("GAIN_SCALE = 2\n")
     edited = retained()
     assert edited.status is JobStatus.SUCCEEDED and edited.result.validity.state == "current"
-    notice = edited.result.validity.notice
+    notice = noticed_now()
     assert {
         (change.path.scope, change.path.path, change.status) for change in (*notice.code, *notice.outside_computation)
     } == {("plugin:feedbax-witness-calibration", "__init__.py", "changed")}
     calibration.write_bytes(baseline_calibration)
     restored = retained()
-    assert restored.result.validity.notice is None
+    assert noticed_now() is None
     assert restored.result.receipt == initial.result.receipt
     body = "    def forward(disturbance):"
     assert body in reading
@@ -359,10 +366,8 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     assert noticed.status is JobStatus.SUCCEEDED
     assert noticed.result.receipt == initial.result.receipt
     assert noticed.result.validity.reasons == ()
-    assert any(
-        "power_iteration" in change.functions
-        for change in (*noticed.result.validity.notice.code, *noticed.result.validity.notice.outside_computation)
-    )
+    notice = noticed_now()
+    assert any("power_iteration" in change.functions for change in (*notice.code, *notice.outside_computation))
     assert set(row["id"] for row in host.jobs(project=review.project_id)) == job_ids
 
     source.write_text(reading)
@@ -372,9 +377,8 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
         f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
         for name, version in versions.items()
     ))
-    observed = retained().result.validity
-    assert observed.state == "current"
-    assert [change.distribution for change in observed.notice.environment] == ["numpy"]
+    assert retained().result.validity.state == "current"
+    assert [change.distribution for change in noticed_now().environment] == ["numpy"]
     assert set(row["id"] for row in host.jobs(project=review.project_id)) == job_ids
 
     lock.unlink()

@@ -136,10 +136,10 @@ it("lists a current result's version notice without putting the run out of date"
   const path = { scope: "feedbax", path: "feedbax/graph.py" };
   const run = {
     ...train.runs[0], status: "succeeded" as const, state: "succeeded" as const,
-    results: [{ requestId: "r", jobId: "j", validity: { receipt, state: "current" as const, notice: {
+    results: [{ requestId: "r", jobId: "j", validity: { receipt, state: "current" as const }, notice: {
       code: [{ kind: "source" as const, path, before: "b".repeat(64), after: "c".repeat(64), status: "changed" as const, functions: ["keyed_nodes"] }],
       environment: [{ distribution: "jax", before: "0.7.0", after: "0.7.1" }],
-    } } }],
+    } }],
   };
   render(<StudioStepInspector plan={plan} step={{ ...train, runs: [run] }} onChooseStep={() => {}}
     state={{ ...selectStep(emptyPipelineSelection, "train"), selection: { kind: "rows", stepId: "train", runIds: [run.id] } }} />);

@@ -41,7 +41,7 @@ from feedbax.validity.project_admission import ProjectValidity
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
-from tests.support.checked_runs import whole_train_runs, with_evaluation_details
+from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.commands import command
 from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
 from tests.support.finite_train import install_inline_finite_gate
@@ -225,7 +225,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
 
         monkeypatch.setattr(result_accounts, "read_evaluation_detail", with_legacy_states)
         result_accounts._store_accounts.cache_clear()
-        (shown,) = with_evaluation_details(client, project, whole_train_runs(client, project, revision))["window_map"][
+        (shown,) = with_run_details(client, project, whole_train_runs(client, project, revision))["window_map"][
             "evaluations"
         ]
         assert "trials" not in shown["result"]
@@ -1156,7 +1156,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
 
     with TestClient(create_app(projects_dir=projects, quick_duration=timedelta(minutes=5))) as client:
         def plan(revision):
-            return with_evaluation_details(client, "reaching", whole_train_runs(client, "reaching", revision))
+            return with_run_details(client, "reaching", whole_train_runs(client, "reaching", revision))
 
         def step_trials(revision, step):
             return expect(client.get(f"{path}/step-trials", params={

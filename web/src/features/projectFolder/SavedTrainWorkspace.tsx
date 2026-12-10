@@ -927,8 +927,9 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const readFigure = figureEvaluation && resultsRead(figureEvaluation) ? figureEvaluation : undefined;
   const clockEvaluation = clockSubject ? clockSubject.evaluation : selectedEvaluation ?? firstEvaluation ?? readFigure;
   const clockTrials = useStepTrials(editor, shown, plans.current, clockEvaluation?.result ?? clockEvaluation?.previous ? clockEvaluation!.key : undefined);
-  /** The Evaluate runs the Inspector and the clock show, and a Best step's runs, whose ranks its subject names. */
+  /** The runs the Inspector and the clock show, and a Best step's runs, whose ranks its subject names. */
   const detailRuns = JSON.stringify([...new Set([
+    ...step && state.selection?.kind !== 'steps' ? selectedRuns(step, state.selection).map(({ id }) => id) : [],
     ...[selectedEvaluation, clockEvaluation].flatMap((item) => item ? [savedRunId(item.key)] : []),
     ...step?.kind === 'evaluate' && bestRankGroups(subject?.subset).length ? step.runs.map(({ id }) => id) : [],
   ])]);

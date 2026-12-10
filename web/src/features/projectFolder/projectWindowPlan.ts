@@ -147,8 +147,11 @@ function subsetTerms(terms: SubsetTerms): string[] {
   ];
 }
 
-function savedResult(result: { request_id: string; job_id: string; validity?: PlanResultView['validity'] | null } | null | undefined) {
-  return result?.validity ? [{ requestId: result.request_id, jobId: result.job_id, validity: result.validity }] : [];
+type SavedResult = { request_id: string; job_id: string; validity?: PlanResultView['validity'] | null } | null | undefined;
+
+function savedResult(result: SavedResult, notices: ShownPlan['notices']): PlanResultView[] {
+  const notice = result && notices?.get(result.job_id);
+  return result?.validity ? [{ requestId: result.request_id, jobId: result.job_id, validity: result.validity, ...notice ? { notice } : {} }] : [];
 }
 
 function evaluationRecord(result: EvaluationResult | null | undefined): PlanEvaluationRecord | undefined {
@@ -173,13 +176,14 @@ function runResults(plan: ShownPlan | undefined): (id: string) => PlanResultView
     const id = savedRunId(element.key);
     elements.set(id, [...elements.get(id) ?? [], ...results]);
   }
+  const notices = plan?.notices;
   return (id) => {
     const evaluation = evaluations.get(id);
     return [...new Map([
-      ...savedResult(trains.get(id)?.result),
-      ...savedResult(evaluation?.result && { ...evaluation.result, request_id: evaluation.request_id }),
-      ...savedResult(rows.get(id)?.light?.result),
-      ...(elements.get(id) ?? []).flatMap(savedResult),
+      ...savedResult(trains.get(id)?.result, notices),
+      ...savedResult(evaluation?.result && { ...evaluation.result, request_id: evaluation.request_id }, notices),
+      ...savedResult(rows.get(id)?.light?.result, notices),
+      ...(elements.get(id) ?? []).flatMap((result) => savedResult(result, notices)),
     ].map((result) => [result.requestId, result])).values()];
   };
 }

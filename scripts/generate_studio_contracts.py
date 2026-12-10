@@ -202,7 +202,7 @@ from feedbax.contracts.side_run import (
     SideRunRecord, StudioSideRun, StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted,
     StudioSideRunRefusal, StudioSideRunRerun, StudioSideRuns,
 )
-from feedbax.contracts.receipt_validity import ReceiptValidity
+from feedbax.contracts.receipt_validity import ReceiptValidity, VersionNotice
 from feedbax.contracts.jobs import (
     GPU_COMPUTE_SLOTS,
     JobError,
@@ -252,9 +252,10 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationResult,
     StudioBoundBestSubject,
     StudioEvaluationResultDetail,
-    StudioEvaluationRunDetail,
-    StudioEvaluationDetailsRead,
-    StudioEvaluationDetails,
+    StudioResultNotice,
+    StudioRunDetail,
+    StudioRunDetailsRead,
+    StudioRunDetails,
     StudioSavedEvaluationRow,
     StudioSavedTrainAttempt,
     StudioSavedTrainChange,
@@ -620,9 +621,10 @@ JOB_MODELS = (
     StudioSavedEvaluationResult,
     StudioBoundBestSubject,
     StudioEvaluationResultDetail,
-    StudioEvaluationRunDetail,
-    StudioEvaluationDetailsRead,
-    StudioEvaluationDetails,
+    StudioResultNotice,
+    StudioRunDetail,
+    StudioRunDetailsRead,
+    StudioRunDetails,
     StudioSavedEvaluationRow,
     StudioSavedTrainAttempt,
     StudioSavedTrainChange,
@@ -704,6 +706,7 @@ JOB_MODELS = (
 AUTHORED_CONTRACT_MODELS = (
     RolloutSettings,
     ReceiptValidity,
+    VersionNotice,
     AnalysisDocument,
     FigureDocument,
     StoredFigureDocument,

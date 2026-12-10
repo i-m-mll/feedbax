@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './fixtures/studio';
-import type { StudioEvaluationDetailsRead } from '../../src/generated/studioContracts';
+import type { StudioRunDetailsRead } from '../../src/generated/studioContracts';
 import { mapStep, runProjectFixture } from './fixtures/canonicalTrain';
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -20,8 +20,8 @@ test('the window reads the recorded trials of the Evaluate runs it shows, and of
   await runProjectFixture(module, 'results', studio.home, name, '10');
   const asked = new Set<string>();
   page.on('request', (sent) => {
-    if (sent.method() !== 'POST' || !new URL(sent.url()).pathname.endsWith('/evaluation-details')) return;
-    for (const { step } of (sent.postDataJSON() as StudioEvaluationDetailsRead).keys) asked.add(step);
+    if (sent.method() !== 'POST' || !new URL(sent.url()).pathname.endsWith('/run-details')) return;
+    for (const { step } of (sent.postDataJSON() as StudioRunDetailsRead).keys) asked.add(step);
   });
   await page.goto(`/?project=${encodeURIComponent(project)}`);
   await page.getByRole('tab', { name: 'Runs', exact: true }).click();
