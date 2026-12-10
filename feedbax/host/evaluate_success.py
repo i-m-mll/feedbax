@@ -27,9 +27,10 @@ from feedbax.persistence.evaluation_subject import (
     read_terminal_train_subject, subject_tree, verify_initial_evaluation_states,
 )
 from feedbax.persistence.canonical_evaluate import (
-    BoundEvaluationJobInput, evaluation_checkpoint_coordinates,
-    exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials, states_product, states_ref, verify_evaluation_receipt,
+    BoundEvaluationJobInput, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
+    states_product, states_ref, verify_evaluation_receipt,
 )
+from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 from feedbax.persistence.evidence import read_execution_evidence, release_staged_evidence, verify_execution_replay
 
 
@@ -85,9 +86,9 @@ def publish_evaluate_success(
         trace = read_execution_evidence(store, execution_evidence).trace
         computation = trace.computation or trace.computation_unavailable
         if isinstance(subject, ContentRef):
-            from feedbax.persistence.canonical_evaluate import initial_evaluation_references
+            from feedbax.contracts.rollout_request import initial_evaluation_references
 
-            verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded), params)
+            verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded.inputs), params)
             replicas = manifest.loaded_model.replicas if manifest.loaded_model else ("0",)
             require_evaluation_coverage(computation, ((None, len(replicas), _trial_count(store, manifest)),))
             _, bindings = view.bind(request, origins={})

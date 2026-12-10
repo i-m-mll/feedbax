@@ -1222,9 +1222,9 @@ class Store:
                     elif initial is not None:
                         from feedbax.contracts.model_input import read_document_input
                         from feedbax.persistence.canonical_evaluate import (
-                            BoundEvaluationJobInput, decode_rollout_request, initial_evaluation_references,
-                            verified_imported_subject,
+                            BoundEvaluationJobInput, decode_rollout_request, verified_imported_subject,
                         )
+                        from feedbax.contracts.rollout_request import initial_evaluation_references
 
                         try:
                             launch = BoundEvaluationJobInput.model_validate(payload)
@@ -1238,7 +1238,7 @@ class Store:
                             _, _, subject = decode_rollout_request(launch.request_id, view.store.get_object(request.object))
                             if subject != launch.canonical_request.subject:
                                 raise ValueError("Initial Evaluate differs from its canonical request.")
-                            for content in initial_evaluation_references(view.read_request(request)).values():
+                            for content in initial_evaluation_references(view.read_request(request).inputs).values():
                                 read_document_input(content, view.store)
                             verified_imported_subject(view.store, launch.canonical_request.initial_model, verify_bytes=True)
                         except (OSError, TypeError, ValueError, KeyError) as error:

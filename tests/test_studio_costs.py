@@ -191,6 +191,36 @@ def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkey
     assert dict(work) == {}
 
 
+
+def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypatch):
+    """Caught: checking the saved results of k Evaluate rows decodes each row's request to find its Model, which the
+    plan holds; or a row whose request cannot run loses its Problem, or states it twice."""
+    import feedbax.persistence.canonical_evaluate as canonical_evaluate
+    import feedbax.web.services.project_plan as project_plan
+
+    raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    refused = managed_evaluation_step("train")
+    refused["base"]["inline"]["evaluation_type"] = "test.unavailable"
+    raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(3)} | {"refused": refused}
+    root = tmp_path / "projects" / NAME
+    _write_project(root, Project.model_validate(raw))
+    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
+    decoded: Counter[str] = Counter()
+    decode = canonical_evaluate.decode_rollout_request
+
+    def counted(request_id, raw):
+        decoded[request_id] += 1
+        return decode(request_id, raw)
+
+    monkeypatch.setattr(canonical_evaluate, "decode_rollout_request", counted)
+    monkeypatch.setattr(project_plan, "decode_rollout_request", counted)
+    with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
+        plan = _plan(client, client.get(_URL).json()["revision"])
+    assert len(plan["evaluations"]) == 4 and not decoded, decoded
+    problems = [(problem["step"], problem["path"]) for problem in plan["problems"] if problem["step"] == "refused"]
+    assert problems == [("refused", "/evaluation_type")], problems
+
+
 _STEP_READS = {
     "train-form": ("authoring/train/train-0", "train-0", 1),
     "task": ("authoring/trials", "train-0", 1),

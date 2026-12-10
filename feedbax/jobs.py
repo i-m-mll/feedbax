@@ -824,7 +824,7 @@ class JobService(PlanJobReader):
                             from feedbax.persistence.effective_success import terminal_train_subject
 
                             terminal = terminal_train_subject(store, checkpoint.request_id)
-                        from feedbax.persistence.canonical_evaluate import evaluation_checkpoint_coordinates
+                        from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
 
                         held = None
                         exact = (

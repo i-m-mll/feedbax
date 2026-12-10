@@ -2363,7 +2363,7 @@ def read_settled_project_plan(
     evaluation_problems = list(checked.evaluation_problems) if checked is not None else []
     for run in runs:
         if run.kind == "evaluate":
-            row, problem = _evaluation_row(settled, run, jobs, reader, history, view)
+            row, problem = _evaluation_row(settled, run, jobs, history, view)
             if (decision := decisions.get(run.key)) is not None:
                 status, reason = decision
                 row = row.model_copy(update={"status": status, "reason": reason, "can_run": False})
@@ -2552,17 +2552,6 @@ def _evaluation_params(settled: SettledProjectPlan, run: PlannedRun) -> Mapping[
     return spec.params if isinstance(spec, EvaluationRequestSpec) else None
 
 
-def _evaluation_subject(
-    plan: ProjectPlan, run: PlannedRun, reader: PlanJobReader,
-) -> ProductRef | BestRank | ContentRef | CannotRun:
-    """The Model the run's request reads, or why its request cannot run."""
-    try:
-        _, subject = reader.evaluation_parameters(plan, run)
-    except CannotRun as error:
-        return CannotRun(error.path, error.reason)
-    return subject
-
-
 def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrialName]:
     labels = trial_labels(ids, names)
     return [StudioTrialName(id=id, name=labels.get(id)) for id in ids]
@@ -2596,10 +2585,16 @@ def step_trials(
     return StudioStepTrials(conditions=stated, recorded=recorded, results=results)
 
 
+class _Refused(Exception):
+    """The row's request cannot run, for the reason its row's Problem states."""
+
+
 def _evaluation_row(
-    settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts, reader: PlanJobReader,
+    settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts,
     history: Mapping[RunKey, TrainRowHistory], view: ResultView,
 ) -> tuple[StudioSavedEvaluationRow, StudioProjectWindowMapProblem | None]:
+    """The run's row, and the Problem its saved inputs give it. The Model it reads is the plan's: the compile states
+    why its request cannot run as the row's Problem, and admission decodes the request it admits."""
     row = _planned_evaluation(run)
     key = row.key
     planned = run.inputs.get("subject")
@@ -2614,9 +2609,9 @@ def _evaluation_row(
     problem = None
     can_run = False
     try:
-        subject = settled.plan.once(("evaluation_subject", run.key), lambda: _evaluation_subject(settled.plan, run, reader))
-        if isinstance(subject, CannotRun):
-            raise CannotRun(subject.path, subject.reason)
+        if run.admission_problem is not None or not isinstance(reference, (ProductRef, BestRank, ContentRef)):
+            raise _Refused
+        subject = reference
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 has_terminal = isinstance(subject.select, LastMember) and (
@@ -2656,6 +2651,8 @@ def _evaluation_row(
                 f"Update {subject.select.batch} was not saved by {planned.producer.step!r}, "
                 f"which saved updates {', '.join(map(str, held)) or 'none'}.",
             )
+    except _Refused:
+        can_run = False
     except CannotRun as error:
         can_run = False
         problem = StudioProjectWindowMapProblem(
@@ -2676,9 +2673,9 @@ def _evaluation_row(
         success is not None and success.collected_evaluate
     )
     status, reason = saved_request_status(
-        attempts, success=success, refused=problem is not None and not retained, changed=prior is not None,
+        attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=prior is not None,
     )
-    if problem is None:
+    if problem is None and run.admission_problem is None:
         status, reason = _dependency_status(dependency, status, reason)
     displayed_attempt = active_plan_attempt(attempts)
     if displayed_attempt is None and attempts:

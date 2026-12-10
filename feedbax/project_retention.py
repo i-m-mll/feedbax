@@ -43,9 +43,8 @@ from feedbax.persistence.reachability import (
     object_target,
     superseded_days,
 )
-from feedbax.persistence.canonical_evaluate import (
-    BoundEvaluationJobInput, evaluation_objective_reference, initial_evaluation_references,
-)
+from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput
+from feedbax.contracts.rollout_request import evaluation_objective_reference, initial_evaluation_references
 from feedbax.persistence.canonical_train import BoundStudioTrainingJobInput
 from feedbax.persistence.method_checkpoint import method_checkpoint_files
 from feedbax.persistence.retirement import retired_attempts
@@ -217,9 +216,9 @@ def _job_roots(
         store = ImmutableArtifactBlobProvider(root)
         decoded = decode_request(store.get_object(binding.canonical_request.request), store.get_object)
         if binding.canonical_request.initial_model is not None:
-            for content in initial_evaluation_references(decoded).values():
+            for content in initial_evaluation_references(decoded.inputs).values():
                 refs.extend(success_content_objects(store, content))
-        elif (objective := evaluation_objective_reference(decoded)) is not None:
+        elif (objective := evaluation_objective_reference(decoded.inputs)) is not None:
             refs.extend(success_content_objects(store, objective))
     else:
         gaps.append(f"{name}: no typed canonical launch binding")
