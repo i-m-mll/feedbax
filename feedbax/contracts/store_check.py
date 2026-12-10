@@ -9,7 +9,7 @@ from feedbax.contracts.base import StrictModel
 
 
 class StoreCheckFinding(StrictModel):
-    code: Literal["damaged_object", "check_incomplete"]
+    code: Literal["damaged_object", "check_incomplete", "uncommitted_supersession_time"]
     address: str
     path: str
     detail: str

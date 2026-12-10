@@ -425,7 +425,7 @@ class SuccessIndex(ReferenceValue):
     )
 
     """`attempts` names each attempt's newest receipt. A not-kept receipt that its attempt's newest receipt keeps
-    (`keeps`) stays committed with it, and keeps its own supersession time; reachability reports a time that names
+    (`keeps`) stays committed with it, and keeps its own supersession time; Store check reports a time that names
     neither."""
 
 

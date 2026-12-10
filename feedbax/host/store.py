@@ -2229,7 +2229,8 @@ class Store:
 
     def keep_success(self, job: str, receipt: dict) -> None:
         """Name `receipt`, the kept receipt that supersedes the one job `job` published (`SuccessView.keep`), as
-        that job's success. Naming it again changes nothing."""
+        that job's success, and end the viewer hold Keep Result placed to copy its output, which then falls to the
+        release rule. Naming it again changes nothing."""
         row = self.get(job)
         if row is None or row["state"] != "succeeded":
             raise HostError("invalid_request", f"Job {job} has no success to keep.")
@@ -2250,6 +2251,7 @@ class Store:
                 (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
             )
             self.append(row, "kept", success)
+            self.held.end_hold(row["store_id"], row["request"])
 
     def record_put(self, key: str, value: dict) -> None:
         with self.db:

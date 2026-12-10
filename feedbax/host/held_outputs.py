@@ -158,6 +158,12 @@ class HeldOutputs:
             self.deadline = min(self.deadline, now + HOLD_SECONDS)
         return None if row is None else str(self._path(row[0]))
 
+    def end_hold(self, store_id: str, request: str) -> None:
+        """End the viewer hold on the output of `request`, so that the release rule alone decides whether it is
+        kept. Run inside the caller's transaction."""
+        self.db.execute("DELETE FROM viewer_holds WHERE store_id=? AND request=?", (store_id, request))
+        self.changed = True
+
     def due(self) -> bool:
         """Whether `release` has anything to do: a job ended, a run was dismissed, or a viewer hold may have lapsed."""
         return self.changed or self.deadline is None or self.clock() >= self.deadline
