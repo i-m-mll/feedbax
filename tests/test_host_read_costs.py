@@ -485,3 +485,34 @@ def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_res
     assert _standing_read(tmp_path, monkeypatch, asked=3, others=0, history=1)["jobs"] == base["jobs"] + 1
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=3, history=1) == base
     assert _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=3) == base
+
+
+def test_a_read_of_what_reads_requests_returns_their_jobs_and_readers_and_no_other_job(tmp_path):
+    """Caught: retire's Host question returning the project's other jobs, or missing a job that reads a selected
+    request by an edge or, while live, by its launch's ``retained``."""
+    from feedbax.host.protocol import Launch
+
+    release = tmp_path / "release"
+    project = "probe"
+    with inline_host_at(tmp_path / "host") as host:
+        producer = inline_job("producer", "pass", project=project, request="analyze:producer")
+        reader = inline_job("reader", "pass", project=project, request="analyze:reader", edges=(Edge(producer.id),))
+        other = inline_job("other", "pass", project=project, request="analyze:other")
+        held = inline_job("held", held_until_released(release), project=project, request="analyze:pinning")
+        held = replace(held, launch=Launch(
+            held.launch.argv, cwd=held.launch.cwd, warm_entrypoint=held.launch.warm_entrypoint,
+            payload={"retained": {"analyze:producer": {}}},
+        ))
+        host.admit(token("jobs"), [AdmissionItem(job.id, job) for job in (producer, reader, other)], record={})
+        for job in (producer, reader, other):
+            wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])
+        host.admit(token("held"), [AdmissionItem(held.id, held)], record={})
+        wait_until(lambda: host.jobs(job_id=held.id)[0]["state"] == "running")
+        try:
+            reply = host.jobs_snapshot(project=project, include_launch=True, reading=["analyze:producer"])
+            assert {job["id"] for job in reply["jobs"]} == {producer.id, reader.id, held.id}
+        finally:
+            release.touch()
+        wait_until(lambda: host.jobs(job_id=held.id)[0]["outcome"])
+        reply = host.jobs_snapshot(project=project, include_launch=True, reading=["analyze:producer"])
+        assert {job["id"] for job in reply["jobs"]} == {producer.id, reader.id}

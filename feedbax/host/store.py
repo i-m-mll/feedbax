@@ -2191,6 +2191,7 @@ class Store:
         requests: list[str] | None = None,
         standing_root: str | None = None,
         launch_states: list[str] | None = None,
+        reading: list[str] | None = None,
         **filters,
     ) -> dict:
         """Read jobs and what is derived from them.
@@ -2200,7 +2201,9 @@ class Store:
         names the requests whose jobs it holds in full. With ``standing_root`` as well, the jobs of a request are only
         its live jobs, its last job and the job of its current receipt in that Store, with the attempts each of
         those continues; its other attempts are detail, read by job id. With ``launch_states``, a returned job carries its launch
-        only in one of those states; what is derived from the launches is the same.
+        only in one of those states; what is derived from the launches is the same. With ``reading`` instead of
+        ``requests``, reads the jobs of those requests and the jobs that read them: by an edge to one of their jobs,
+        or, while live, by naming one of them in their launch's ``retained``.
         """
         addressed = None
         if attempt_addresses is not None:
@@ -2208,7 +2211,10 @@ class Store:
                 raise HostError("invalid_request", "Attempt addresses require one project.")
             addressed = self._attempt_addresses(project, *attempt_addresses)
         read = None
-        if requests is None:
+        if reading is not None:
+            ids = self._jobs_reading(reading)
+            jobs = self.jobs(**{**filters, "job_ids": ids}) if ids else []
+        elif requests is None:
             jobs = self.jobs(**filters)
         else:
             jobs, read = self._jobs_of_requests(requests, attempt_addresses, addressed, standing_root, filters)
@@ -2285,6 +2291,18 @@ class Store:
         if producers := sorted({edge["job_id"] for row in rows for edge in row["edges"]} - read):
             rows += self.jobs(**{**filters, "job_ids": producers})
         return rows, wanted
+
+    def _jobs_reading(self, requests: list[str]) -> list[str]:
+        asked = dump(sorted(requests))
+        return sorted(job for (job,) in self.db.execute(
+            f"""SELECT id FROM jobs WHERE request IN (SELECT value FROM json_each(?1))
+               UNION SELECT edges.job FROM edges JOIN jobs ON jobs.id = edges.parent
+                   WHERE jobs.request IN (SELECT value FROM json_each(?1))
+               UNION SELECT id FROM jobs WHERE state IN {LIVE} AND EXISTS (
+                   SELECT 1 FROM json_each(jobs.launch, '$.payload.retained') AS kept
+                   WHERE kept.key IN (SELECT value FROM json_each(?1)))""",
+            (asked,),
+        ))
 
     def _latest_attempts(self, requests: set[str]) -> set[str]:
         """The last job admitted for each of ``requests``, whose outcome is the request's status when it did not

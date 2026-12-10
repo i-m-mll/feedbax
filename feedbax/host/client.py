@@ -491,6 +491,7 @@ class HostClient:
         standing_root: str | None = None,
         states: Sequence[str] | None = None,
         launch_states: Sequence[str] | None = None,
+        reading: Sequence[str] | None = None,
         background: bool = False,
     ) -> JobsSnapshot:
         """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id. With
@@ -513,6 +514,7 @@ class HostClient:
                 **({"standing_root": standing_root} if standing_root is not None else {}),
                 **({"states": list(states)} if states is not None else {}),
                 **({"launch_states": list(launch_states)} if launch_states is not None else {}),
+                **({"reading": list(reading)} if reading is not None else {}),
                 **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
                 **({"checkpoint_admission": list(checkpoint_admission)} if checkpoint_admission is not None else {}),
                 **({"attempt_addresses": list(attempt_addresses)} if attempt_addresses is not None else {}),
