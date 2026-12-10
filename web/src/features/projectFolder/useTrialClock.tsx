@@ -16,8 +16,9 @@ import { studioRegionIssue, StudioRegion } from '@/components/activity/StudioReg
 import type { SceneTrial } from '@/components/scene/trialScene';
 import { frameAt } from '@/components/timeline/trialClock';
 import type {
-  Problem, StudioSavedEvaluationRow, StudioSavedTrainKey, StoredTaskDocument, TrialMean, TrialRecord, TrialSetEntry,
+  Problem, StudioSavedTrainKey, StoredTaskDocument, TrialMean, TrialRecord, TrialSetEntry,
 } from '@/generated/studioContracts';
+import type { EvaluationRow } from './shownPlan';
 import { isModelAddress, selectElement, type ElementAddress, type ElementSelectionStore } from '@/features/projectWindow/elementSelection';
 import { showProjectWindowView, type ProjectWindowState, type ProjectWindowView } from '@/features/projectWindow/projectWindowState';
 import { clockRun, type FigureClock } from './figureClock';
@@ -48,7 +49,7 @@ interface TrialClockInputs {
   /** The run the view is of, whose documents the clock samples. */
   readonly run: StudioSavedTrainKey | undefined;
   readonly stored: StoredModel | undefined;
-  readonly evaluation: StudioSavedEvaluationRow | undefined;
+  readonly evaluation: EvaluationRow | undefined;
   /** The trials of the evaluation's step. */
   readonly trials: StepTrials;
   /** Whether a Scene is shown, which draws the samples a trial may be beside the one shown. */

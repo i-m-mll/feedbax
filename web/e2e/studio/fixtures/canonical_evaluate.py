@@ -493,6 +493,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
     for key, row in view.evaluations.items():
         if row.result is None:
             continue
+        detail = view.evaluations.detail(key).result
         result = jobs.read_evaluation_result(
             store=view.settled.store_path, job_id=row.result.job_id,
         )
@@ -512,7 +513,7 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             assert np.all(dataset.data("objective/coverage/effort") == 28)
             reads.clear()
             with patch.object(ArrayContainerReader, "read_tensor", read_tensor):
-                if row.result.checkpoint_sources:
+                if detail.checkpoint_sources:
                     samples = [
                         dataset.select(variable, labels={"checkpoint": coordinate, "trial": label})[0].tolist()
                         for coordinate in coordinates
@@ -531,18 +532,18 @@ def observe(home: str, project: str, revision: str, trial_index: str):
             "tensor_reads": [name for name in reads if name != "checkpoint"],
             "position_address": model_state_address(variable).to_text(),
         }
-        if row.result.checkpoint_sources:
+        if detail.checkpoint_sources:
             facts["checkpoint_coordinate_reads"] = reads.count("checkpoint")
             facts["checkpoint_sources"] = [
-                source.model_dump(mode="json") for source in row.result.checkpoint_sources
+                source.model_dump(mode="json") for source in detail.checkpoint_sources
             ]
             facts["checkpoints"] = [
                 {"coordinate": coordinate, "samples": selected}
                 for coordinate, selected in zip(coordinates, samples, strict=True)
             ]
         else:
-            assert row.result.checkpoint_source is not None
-            facts["checkpoint_source"] = row.result.checkpoint_source.model_dump(mode="json")
+            assert detail.checkpoint_source is not None
+            facts["checkpoint_source"] = detail.checkpoint_source.model_dump(mode="json")
             facts["samples"] = samples[0]
         observed[row.result.job_id] = facts
     return observed

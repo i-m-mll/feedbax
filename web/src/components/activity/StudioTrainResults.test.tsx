@@ -4,8 +4,9 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchSavedEvaluationObjective } from '@/api/jobs';
 import type {
-  StudioEvaluationObjectiveSeries, StudioSavedEvaluationRow, StudioSavedTrainAttempt, StudioSavedTrainRow,
+  StudioEvaluationObjectiveSeries, StudioSavedTrainAttempt, StudioSavedTrainRow,
 } from '@/generated/studioContracts';
+import type { EvaluationRow } from '@/features/projectFolder/shownPlan';
 import { StudioTrainResults } from './StudioTrainResults';
 
 vi.mock('@/api/jobs', () => ({ fetchSavedEvaluationObjective: vi.fn() }));
@@ -41,7 +42,7 @@ it('updates mounted Train Results in place from live points to their retained at
       total: update * 2, terms: [{ path: '/effort', name: 'effort', value: update, coverage: 1 }],
     };
   }
-  const evaluation: StudioSavedEvaluationRow = {
+  const evaluation: EvaluationRow = {
     key: { ...trainKey, step: 'evaluate' }, request_id: 'evaluate:series', status: 'queued', reason: null,
     can_run: true, trials: 1, result: null,
     checkpoint_series: { subject: trainKey, requested: [2, 4, 6] },
@@ -58,7 +59,7 @@ it('updates mounted Train Results in place from live points to their retained at
   const fetch = vi.mocked(fetchSavedEvaluationObjective);
   fetch.mockResolvedValueOnce(live);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  function plot(value: StudioSavedEvaluationRow) {
+  function plot(value: EvaluationRow) {
     return <QueryClientProvider client={client}>
       <StudioTrainResults stepName={(step) => step} project="project" revision={digest} evaluations={[value]} mapRows={[]}
         rows={[row]} row={row} selection={{ kind: 'attempt', attempt }} />

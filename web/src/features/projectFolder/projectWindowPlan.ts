@@ -5,7 +5,7 @@ import {
 } from '@/features/pipeline/planView';
 import type {
   AxisSelectionClause, Project, SelectedAxisValue, StudioProjectWindowMapAxis, StudioProjectWindowMapProblem, StudioSavedLightResult,
-  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioProjectSnapshot, StudioSavedEvaluationResult,
+  StudioBestRankGroup, StudioBoundBestSubject, StudioPlanSubset, StudioProjectSnapshot,
   StudioSavedTrainRuns, SubsetTerms,
 } from '@/generated/studioContracts';
 import { authoredSelections, type AuthoredSelection } from './authoredInputs';
@@ -14,7 +14,7 @@ import { dependencyOrder } from '@/features/pipeline/stepOrder';
 import { stepText } from '@/components/pipeline/mapGroups';
 import type { RegionPending } from '@/components/activity/StudioRegion';
 import { labelOf, nameIn, variantNames, type VariantNames } from './memberLabels';
-import type { ShownMapRow, ShownPlan } from './shownPlan';
+import type { EvaluationResult, ShownMapRow, ShownPlan } from './shownPlan';
 import { stepAddressId } from './planSteps';
 
 export type SavedTrainRow = ShownPlan['rows'][number];
@@ -151,7 +151,7 @@ function savedResult(result: { request_id: string; job_id: string; validity?: Pl
   return result?.validity ? [{ requestId: result.request_id, jobId: result.job_id, validity: result.validity }] : [];
 }
 
-function evaluationRecord(result: StudioSavedEvaluationResult | null | undefined): PlanEvaluationRecord | undefined {
+function evaluationRecord(result: EvaluationResult | null | undefined): PlanEvaluationRecord | undefined {
   if (!result) return undefined;
   const { trials, replicates, provenance, size_bytes } = result;
   return {

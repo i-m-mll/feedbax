@@ -3,9 +3,10 @@ import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { fetchSavedEvaluationObjective } from '@/api/jobs';
 import type {
   StudioEvaluationObjectiveSeries, StudioJobEvent, StudioProjectWindowMapRow,
-  StudioSavedEvaluationRow, StudioSavedTrainAttempt, StudioSavedTrainKey,
+  StudioSavedTrainAttempt, StudioSavedTrainKey,
   StudioSavedTrainResult, StudioSavedTrainRow, StudioTrainMetricHistory,
 } from '@/generated/studioContracts';
+import type { EvaluationRow } from '@/features/projectFolder/shownPlan';
 import { useStudioJobActions, useStudioJobHistory, useTrainMetricHistories } from '@/hooks/useStudioJobs';
 import { heldOutTracks, type ObjectiveStage } from './heldOutObjective';
 import { RegionSkeleton, StudioRegion, StudioRegionBoundary, studioRegionIssue } from './StudioRegion';
@@ -60,8 +61,8 @@ interface ObjectiveRead {
   key: StudioSavedTrainKey;
   stage: ProjectMetricStage;
   jobId: string;
-  receipt: NonNullable<StudioSavedEvaluationRow['result']>['receipt'] | null;
-  points: NonNullable<NonNullable<StudioSavedEvaluationRow['checkpoint_attempt']>['points']> | null;
+  receipt: NonNullable<EvaluationRow['result']>['receipt'] | null;
+  points: NonNullable<NonNullable<EvaluationRow['checkpoint_attempt']>['points']> | null;
 }
 
 function projectMetrics(
@@ -109,7 +110,7 @@ function resultLineage({ result }: TrainMetricResult, row: StudioSavedTrainRow, 
 function TrainMetrics({ project, revision, evaluations, mapRows, rows, row, selection, stepName }: {
   project: string;
   revision: string;
-  evaluations: readonly StudioSavedEvaluationRow[];
+  evaluations: readonly EvaluationRow[];
   mapRows: readonly StudioProjectWindowMapRow[];
   rows: readonly StudioSavedTrainRow[];
   row: StudioSavedTrainRow;

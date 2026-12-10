@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
-import { UpdateRuleSchema, type StudioSavedEvaluationRow } from '@/generated/studioContracts';
+import { UpdateRuleSchema } from '@/generated/studioContracts';
+import type { EvaluationRow } from './shownPlan';
 import { Button } from '@/components/ui/Button';
 import { Table, TableCell, TableHeaderCell, TableRowHeader } from '@/components/ui/Table';
 import { studioCheckpointStatus, studioEvaluationPlacement, studioFormat, studioFormatParts, studioName, studioReason, studioReplayLabel } from '@/components/activity/studioVocabulary';
@@ -8,7 +9,7 @@ import { StudioName } from '@/help/StudioName';
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 
 export function StudioEvaluationAttemptDetails({ evaluation, stepName, onShowStep }: {
-  evaluation: StudioSavedEvaluationRow;
+  evaluation: EvaluationRow;
   /** The name of the step with key `step`. */
   stepName: (step: string) => string;
   /** Select the Train step the evaluation waits for. */
@@ -54,7 +55,7 @@ export function StudioEvaluationAttemptDetails({ evaluation, stepName, onShowSte
 }
 
 export function StudioEvaluationResults({ evaluation, stepName, onReplay }: {
-  evaluation: StudioSavedEvaluationRow;
+  evaluation: EvaluationRow;
   stepName: (step: string) => string;
   onReplay(update: number): void;
 }) {

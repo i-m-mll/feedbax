@@ -5,7 +5,6 @@ import type {
   StudioSavedTrainRuns,
   StudioStoppedCheckpoint,
 } from '../../src/generated/studioContracts';
-import { checkedTrainRuns } from './fixtures/checkedRuns';
 import type { ComposedTrialRecords, TrialReplay } from '../../src/api/jobs';
 import { replayOf } from './fixtures/replay';
 import { savedRunId } from '../../src/features/projectFolder/projectWindowPlan';
@@ -813,11 +812,11 @@ test('a checkpoint edit left for another run while the plan is read saves on its
   expect(after.right.request_id).toBe(before.right.request_id);
 });
 
-test('authors and replays Evaluate from the selected stopped Train checkpoint', { tag: '@jobs' }, async ({ page, request, baseURL }, info) => {
+test('authors and replays Evaluate from the selected stopped Train checkpoint', { tag: '@jobs' }, async ({ page, request }, info) => {
   const files = await pythonSeeds(fixture, 'walkthrough-files', '1200');
   const { snapshot, projectPath } = await seedManagedProject(request, files);
   const runsPath = projectPath + '/train-runs';
-  const projection = (revision: string) => checkedTrainRuns(baseURL!, projectPath, revision);
+  const projection = (revision: string) => trainPlan(request, projectPath, revision);
   await page.goto('/?project=' + snapshot.project_id);
   await chooseStep(page, 'train');
   const [producer] = await submit(page, runsPath, 'train');

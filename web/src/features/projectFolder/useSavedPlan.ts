@@ -12,6 +12,7 @@ import {
   failedSteps, stepAddressId, withCheckFailed, withCheckedSteps, withStepChecked, withStepCompiled,
 } from './planSteps';
 import type { DrawnPlan, PendingStep, PlanSource } from './projectWindowPlan';
+import { useEvaluationDetails } from './evaluationDetails';
 import { planWithKeptResults, planWithLastSeen, planWithUnchecked, type ShownPlan } from './shownPlan';
 import { studioName, studioReason } from '@/components/activity/studioVocabulary';
 import type { StepCheck } from './runReadiness';
@@ -100,6 +101,11 @@ export interface SavedPlan {
   stepCheck(variant: string, step: string): StepCheck;
   /** Whether a reply of any revision with every step checked is held, so commands that need results can apply. */
   readonly opened: boolean;
+  /**
+   * Names runs the window shows, by run ID, whose Evaluate results' detail `shown` then holds once read; returns what
+   * ends their showing.
+   */
+  showDetails(runs: readonly string[]): () => void;
   /** Whether the shown revision's plan is still to be read, so a gesture waits: until it is current or has failed. */
   readonly waiting: boolean;
   /** Why the shown revision has no plan. */
@@ -217,12 +223,13 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     return checked.pending?.some((address) => stepAddressId(address.variant, address.step_id) === id) ? 'pending' : 'checked';
   }, [checked]);
   const pending = complete ? noSteps : planned?.pending ?? noSteps;
-  const now = useMemo(() => {
+  const results = useMemo(() => {
     if (complete) return full;
     if (!planned) return undefined;
     const kept = planWithKeptResults(planned, checked ? other.current : full);
     return checked ? withCheckProblems(withCheckedSteps(kept, checked), checked) : kept;
   }, [complete, full, checked, planned]);
+  const { detailed: now, show: showDetails } = useEvaluationDetails(projectId, results);
   /** A Host error that a step's check met: about the Host, so stated once, as a failed read of the results is. */
   const hostCode = checked?.failed?.find(({ code }) => code !== checkFailed)?.code;
   const hostFailure = useMemo(() => hostCode === undefined ? null : new Error(hostCode), [hostCode]);
@@ -313,7 +320,7 @@ export function useSavedPlan(editor: ProjectEditController): SavedPlan {
     () => Promise.all([refetchFull(), unplanned && refetchStructure()]), [refetchFull, refetchStructure, unplanned],
   );
   return {
-    ...pair, drawn: drawing, current, whole: current && !pending.length, complete, stepCheck, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
+    ...pair, drawn: drawing, showDetails, current, whole: current && !pending.length, complete, stepCheck, opened: opened.current, error, resultsError: now ? query.error ?? hostFailure : null, read: readCurrent, whenCurrent, inTurn, demand, refetch,
     waiting: !current && !error,
   };
 }

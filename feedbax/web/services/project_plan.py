@@ -97,6 +97,9 @@ from feedbax.contracts.jobs import (
     StudioSavedEvaluationReplayRequest,
     StudioSavedEvaluationResult,
     StudioSavedEvaluationRow,
+    StudioEvaluationDetails,
+    StudioEvaluationResultDetail,
+    StudioEvaluationRunDetail,
     StudioStepTrials,
     StudioSavedLightHistory,
     StudioSavedLightResult,
@@ -1972,6 +1975,30 @@ class ProjectPlanService:
         ) if evaluates else None
         return step_trials(settled.plan, rows, jobs, self.jobs.registries.python_tasks)
 
+    def evaluation_details(self, project_id: str, *, revision: str, keys: Sequence[RunKey]) -> StudioEvaluationDetails:
+        """What the saved results of the Evaluate runs ``keys`` recorded, which a window reads for the runs it shows.
+
+        Reads the attempts of those runs' requests and addresses and the detail of their results, and no other run's.
+        """
+        settled = self.folders.read_plan(project_id, revision=revision, steps={(key.variant, key.step) for key in keys})
+        runs = [
+            run for key in dict.fromkeys(keys)
+            if isinstance(run := settled.plan.row(key), PlannedRun) and run.kind == "evaluate"
+        ]
+        if not runs:
+            return StudioEvaluationDetails(runs=[])
+        jobs = self.jobs.read_plan_attempts(
+            project=settled.project_id, store=settled.store_path, requests={run.request_id for run in runs},
+            addresses={plan_attempt_key(run.key) for run in runs}, project_root=settled.project_root,
+        )
+        return StudioEvaluationDetails(runs=[
+            _evaluation_run_detail(
+                run.key, *_evaluation_successes(run, jobs),
+                attempts[-1] if (attempts := jobs.by_request.get(run.request_id)) else None, run.inputs.get("subject"),
+            )
+            for run in runs
+        ])
+
     def _saved_light_receipt(self, project: str, revision: str, job_id: str, role: str) -> _SavedLightReceipt:
         """Read a result the saved Plan shows, without reading the Plan's other results."""
         settled = self.folders.read_plan(project, revision=revision)
@@ -2960,21 +2987,32 @@ class EvaluationStanding:
 
 
 def _evaluation_row(standing: EvaluationStanding) -> StudioSavedEvaluationRow:
-    """The row a response shows, with its results' detail, read now. Its status is its standing's; a result whose
-    detail cannot be read is not shown, and the Store records why for the next status read."""
-    result = None
-    if (success := standing.success) is not None and not isinstance(detail := success.evaluation_detail(), str):
-        result = _saved_evaluation_result(success, detail, standing.subject)
+    """The row a window map shows: its status and its results' standing. What the results recorded is their detail,
+    read for the runs a window shows."""
+    result = _saved_evaluation_result(success) if (success := standing.success) is not None else None
     prior = None
     if (previous := standing.previous) is not None and (read := previous.read()).successful_receipt is not None and (
-        read.output_size_bytes is not None and not isinstance(detail := read.evaluation_detail(), str)
+        read.output_size_bytes is not None
     ):
-        prior = _saved_evaluation_result(read, detail, None)
+        prior = _saved_evaluation_result(read)
     return _with_results(
         StudioSavedEvaluationRow, standing.planned, status=standing.status, reason=standing.reason,
-        can_run=standing.can_run,
-        result=result, previous=prior, checkpoint_attempt=standing.checkpoint_attempt,
-        bound_subject=_planned_bound(standing.latest.bound(), standing.subject) if standing.latest else None,
+        can_run=standing.can_run, result=result, previous=prior, checkpoint_attempt=standing.checkpoint_attempt,
+    )
+
+
+def _evaluation_run_detail(
+    key: RunKey, success: PlanJobAttempt | None, previous: PlanJobAttempt | None, latest: PlanJobAttempt | None,
+    subject: PlannedInput | None,
+) -> StudioEvaluationRunDetail:
+    """The detail of a run's result and its address's previous one, each absent when it cannot be read, which the
+    Store then records for the next status read; and the Best subject the run's latest attempt is bound to."""
+    prior = previous.read() if previous is not None else None
+    return StudioEvaluationRunDetail(
+        key=StudioSavedTrainKey.model_validate(key, from_attributes=True),
+        result=_result_detail(success, subject) if success is not None else None,
+        previous=_result_detail(prior, None) if prior is not None and prior.successful_receipt is not None else None,
+        bound_subject=_planned_bound(latest.bound(), subject) if latest is not None else None,
     )
 
 
@@ -2997,6 +3035,11 @@ class EvaluationRows(Mapping[RunKey, StudioSavedEvaluationRow]):
     def __len__(self) -> int:
         return len(self.standings)
 
+    def detail(self, key: RunKey) -> StudioEvaluationRunDetail:
+        """The detail of run ``key``'s results, read now."""
+        standing = self.standings[key]
+        return _evaluation_run_detail(key, standing.success, standing.previous, standing.latest, standing.subject)
+
 
 def _evaluation_successes(
     run: PlannedRun, jobs: PlanJobAttempts,
@@ -3014,23 +3057,28 @@ def _evaluation_successes(
     ), None)
 
 
-def _saved_evaluation_result(
-    attempt: PlanJobAttempt, detail: EvaluationDetail | None, planned: PlannedInput | None,
-) -> StudioSavedEvaluationResult:
-    assert attempt.successful_receipt is not None and attempt.output_size_bytes is not None and detail is not None
+def _saved_evaluation_result(attempt: PlanJobAttempt) -> StudioSavedEvaluationResult:
+    assert attempt.successful_receipt is not None and attempt.output_size_bytes is not None
     return StudioSavedEvaluationResult(
         job_id=attempt.job_id, request_id=attempt.request_id, revision=attempt.revision,
-        receipt=attempt.successful_receipt, trials=len(detail.trials),
-        checkpoint_source=detail.checkpoint_source or attempt.checkpoint_source, size_bytes=attempt.output_size_bytes,
+        receipt=attempt.successful_receipt, size_bytes=attempt.output_size_bytes, validity=attempt.validity,
+        provenance=attempt.provenance,
+    )
+
+
+def _result_detail(attempt: PlanJobAttempt, planned: PlannedInput | None) -> StudioEvaluationResultDetail | None:
+    if not isinstance(detail := attempt.evaluation_detail(), EvaluationDetail):
+        return None
+    return StudioEvaluationResultDetail(
+        trials=len(detail.trials), replicates=detail.replicates,
+        checkpoint_source=detail.checkpoint_source or attempt.checkpoint_source,
         checkpoint_sources=list(detail.checkpoint_sources) or None,
         checkpoint_gaps=list(detail.checkpoint_gaps) if detail.checkpoint_gaps is not None else None,
         placement=detail.placement if detail.checkpoint_gaps is not None else None,
-        bound_subject=_planned_bound(detail.bound_subject, planned), validity=attempt.validity,
-        provenance=attempt.provenance,
-        loaded_model=detail.loaded_model,
-        origin=detail.model_origin,
-        replicates=detail.replicates,
+        bound_subject=_planned_bound(detail.bound_subject, planned),
+        loaded_model=detail.loaded_model, origin=detail.model_origin,
     )
+
 
 def _subject_checkpoint_path(settled: SettledProjectPlan, run: PlannedRun, planned: PlannedInput) -> str:
     """Where the checkpoint of the selection that chose ``planned`` is authored: its list item's, or the role's."""

@@ -927,6 +927,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const readFigure = figureEvaluation && resultsRead(figureEvaluation) ? figureEvaluation : undefined;
   const clockEvaluation = clockSubject ? clockSubject.evaluation : selectedEvaluation ?? firstEvaluation ?? readFigure;
   const clockTrials = useStepTrials(editor, shown, plans.current, clockEvaluation?.result ?? clockEvaluation?.previous ? clockEvaluation!.key : undefined);
+  /** The Evaluate runs the Inspector and the clock show, and a Best step's runs, whose ranks its subject names. */
+  const detailRuns = JSON.stringify([...new Set([
+    ...[selectedEvaluation, clockEvaluation].flatMap((item) => item ? [savedRunId(item.key)] : []),
+    ...step?.kind === 'evaluate' && bestRankGroups(subject?.subset).length ? step.runs.map(({ id }) => id) : [],
+  ])]);
+  const { showDetails } = plans;
+  useEffect(() => showDetails(JSON.parse(detailRuns) as string[]), [detailRuns, showDetails]);
   const trialClock = useTrialClock({
     windowState, setWindowState, projectId: saved.project_id, revision: saved.revision,
     planned: clockSubject || figureRun ? plans.current : namedRun !== pendingRun, view: clockView,
@@ -2824,7 +2831,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 region={planUnavailable ?? (step.kind === 'train' || step.runs.length > 0
                   ? { kind: 'result', missing: [] } : { kind: 'empty' })}
                 pending={planPending} pivotActive={Boolean(pivot) && pivotActive} runMenu={runMenu} axisMenu={axisMenu}
-                choosing={choosing} sideRuns={sideRuns.section} />),
+                choosing={choosing} sideRuns={sideRuns.section} onShown={plans.showDetails} />),
             };
           }
           const resultsFailure = planError('results');

@@ -423,19 +423,49 @@ export interface StudioSavedEvaluationResult {
   job_id: string;
   request_id?: string | null;
   revision?: string | null;
-  trials: number;
-  replicates?: number | null;
   receipt: JobReceipt;
-  checkpoint_source: StudioTrainCheckpointSource | null;
-  loaded_model?: ImportedModelProvenance | null;
-  origin?: InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin | null;
   size_bytes: number;
   validity?: ReceiptValidity | null;
   provenance?: AttemptProvenance | null;
+}
+
+export interface StudioBoundBestSubject {
+  key: string;
+  variant: string;
+  row: string;
+  consumer_job_id: string;
+  producer_job_id: string;
+  producer_request_id: string;
+  completed_updates: number;
+  selection_sha256: string;
+}
+
+export interface StudioEvaluationResultDetail {
+  trials: number;
+  replicates?: number | null;
+  checkpoint_source: StudioTrainCheckpointSource | null;
+  loaded_model?: ImportedModelProvenance | null;
+  origin?: InitialModelOrigin | LoadedModelOrigin | TrainedModelOrigin | SynthesizedModelOrigin | null;
   checkpoint_sources?: StudioTrainCheckpointSource[] | null;
   checkpoint_gaps?: StudioEvaluationCheckpointGap[] | null;
   placement?: "live" | "ordinary" | null;
   bound_subject?: StudioBoundBestSubject | null;
+}
+
+export interface StudioEvaluationRunDetail {
+  key: StudioSavedTrainKey;
+  result?: StudioEvaluationResultDetail | null;
+  previous?: StudioEvaluationResultDetail | null;
+  bound_subject?: StudioBoundBestSubject | null;
+}
+
+export interface StudioEvaluationDetailsRead {
+  revision: string;
+  keys: StudioSavedTrainKey[];
+}
+
+export interface StudioEvaluationDetails {
+  runs: StudioEvaluationRunDetail[];
 }
 
 export interface StudioSavedEvaluationRow {
@@ -452,7 +482,6 @@ export interface StudioSavedEvaluationRow {
   result: StudioSavedEvaluationResult | null;
   previous?: StudioSavedEvaluationResult | null;
   checkpoint_attempt?: StudioEvaluationCheckpointAttempt | null;
-  bound_subject?: StudioBoundBestSubject | null;
 }
 
 export interface StudioSavedTrainAttempt {
@@ -5779,17 +5808,6 @@ export type StudioBestRankGroup = {
   "ranks": Array<string>;
 };
 
-export type StudioBoundBestSubject = {
-  "key": string;
-  "variant": string;
-  "row": string;
-  "consumer_job_id": string;
-  "producer_job_id": string;
-  "producer_request_id": string;
-  "completed_updates": number;
-  "selection_sha256": string;
-};
-
 export type StudioCheckpointRuleEdit = {
   "revision": string;
   "files": Array<StudioProjectFilePatch>;
@@ -8746,22 +8764,72 @@ export const StudioSavedEvaluationResultSchema: z.ZodType<StudioSavedEvaluationR
       "job_id": z.string(),
       "request_id": z.string().nullable().optional(),
       "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")).nullable().optional(),
-      "trials": z.number().int().safe().gte(0),
-      "replicates": z.number().int().safe().gte(1).nullable().optional(),
       "receipt": JobReceiptSchema,
-      "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
-      "loaded_model": ImportedModelProvenanceSchema.nullable().optional(),
-      "origin": z.union([InitialModelOriginSchema, LoadedModelOriginSchema, TrainedModelOriginSchema, SynthesizedModelOriginSchema]).nullable().optional(),
       "size_bytes": z.number().int().safe().gte(0),
       "validity": ReceiptValiditySchema.nullable().optional(),
       "provenance": AttemptProvenanceSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioSavedEvaluationResult>;
+
+export const StudioBoundBestSubjectSchema: z.ZodType<StudioBoundBestSubject> = z.lazy(() =>
+  z
+    .object({
+      "key": z.string(),
+      "variant": z.string(),
+      "row": z.string(),
+      "consumer_job_id": z.string(),
+      "producer_job_id": z.string(),
+      "producer_request_id": z.string(),
+      "completed_updates": z.number().int().safe(),
+      "selection_sha256": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioBoundBestSubject>;
+
+export const StudioEvaluationResultDetailSchema: z.ZodType<StudioEvaluationResultDetail> = z.lazy(() =>
+  z
+    .object({
+      "trials": z.number().int().safe().gte(0),
+      "replicates": z.number().int().safe().gte(1).nullable().optional(),
+      "checkpoint_source": StudioTrainCheckpointSourceSchema.nullable(),
+      "loaded_model": ImportedModelProvenanceSchema.nullable().optional(),
+      "origin": z.union([InitialModelOriginSchema, LoadedModelOriginSchema, TrainedModelOriginSchema, SynthesizedModelOriginSchema]).nullable().optional(),
       "checkpoint_sources": z.array(StudioTrainCheckpointSourceSchema).nullable().optional(),
       "checkpoint_gaps": z.array(StudioEvaluationCheckpointGapSchema).nullable().optional(),
       "placement": z.union([z.literal("live"), z.literal("ordinary")]).nullable().optional(),
       "bound_subject": StudioBoundBestSubjectSchema.nullable().optional(),
     })
     .strict()
-) as unknown as z.ZodType<StudioSavedEvaluationResult>;
+) as unknown as z.ZodType<StudioEvaluationResultDetail>;
+
+export const StudioEvaluationRunDetailSchema: z.ZodType<StudioEvaluationRunDetail> = z.lazy(() =>
+  z
+    .object({
+      "key": StudioSavedTrainKeySchema,
+      "result": StudioEvaluationResultDetailSchema.nullable().optional(),
+      "previous": StudioEvaluationResultDetailSchema.nullable().optional(),
+      "bound_subject": StudioBoundBestSubjectSchema.nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioEvaluationRunDetail>;
+
+export const StudioEvaluationDetailsReadSchema: z.ZodType<StudioEvaluationDetailsRead> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "keys": z.array(StudioSavedTrainKeySchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioEvaluationDetailsRead>;
+
+export const StudioEvaluationDetailsSchema: z.ZodType<StudioEvaluationDetails> = z.lazy(() =>
+  z
+    .object({
+      "runs": z.array(StudioEvaluationRunDetailSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioEvaluationDetails>;
 
 export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow> = z.lazy(() =>
   z
@@ -8779,7 +8847,6 @@ export const StudioSavedEvaluationRowSchema: z.ZodType<StudioSavedEvaluationRow>
       "result": StudioSavedEvaluationResultSchema.nullable(),
       "previous": StudioSavedEvaluationResultSchema.nullable().optional(),
       "checkpoint_attempt": StudioEvaluationCheckpointAttemptSchema.nullable().optional(),
-      "bound_subject": StudioBoundBestSubjectSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioSavedEvaluationRow>;
@@ -17138,19 +17205,6 @@ export const StudioBestRankGroupSchema: z.ZodType<StudioBestRankGroup> = z.lazy(
   }).strict()
 ) as unknown as z.ZodType<StudioBestRankGroup>;
 
-export const StudioBoundBestSubjectSchema: z.ZodType<StudioBoundBestSubject> = z.lazy(() =>
-  z.object({
-    "key": z.string(),
-    "variant": z.string(),
-    "row": z.string(),
-    "consumer_job_id": z.string(),
-    "producer_job_id": z.string(),
-    "producer_request_id": z.string(),
-    "completed_updates": z.number().int().safe(),
-    "selection_sha256": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
-  }).strict()
-) as unknown as z.ZodType<StudioBoundBestSubject>;
-
 export const StudioCheckpointRuleEditSchema: z.ZodType<StudioCheckpointRuleEdit> = z.lazy(() =>
   z.object({
     "revision": z.string().regex(new RegExp("^[0-9a-f]{64}$")),
@@ -19541,6 +19595,11 @@ export const contractSchemas = {
   StudioTrialName: StudioTrialNameSchema,
   StudioStepTrials: StudioStepTrialsSchema,
   StudioSavedEvaluationResult: StudioSavedEvaluationResultSchema,
+  StudioBoundBestSubject: StudioBoundBestSubjectSchema,
+  StudioEvaluationResultDetail: StudioEvaluationResultDetailSchema,
+  StudioEvaluationRunDetail: StudioEvaluationRunDetailSchema,
+  StudioEvaluationDetailsRead: StudioEvaluationDetailsReadSchema,
+  StudioEvaluationDetails: StudioEvaluationDetailsSchema,
   StudioSavedEvaluationRow: StudioSavedEvaluationRowSchema,
   StudioSavedTrainAttempt: StudioSavedTrainAttemptSchema,
   StudioSavedTrainChange: StudioSavedTrainChangeSchema,
@@ -19832,6 +19891,11 @@ export interface ContractTypeMap {
   StudioTrialName: StudioTrialName;
   StudioStepTrials: StudioStepTrials;
   StudioSavedEvaluationResult: StudioSavedEvaluationResult;
+  StudioBoundBestSubject: StudioBoundBestSubject;
+  StudioEvaluationResultDetail: StudioEvaluationResultDetail;
+  StudioEvaluationRunDetail: StudioEvaluationRunDetail;
+  StudioEvaluationDetailsRead: StudioEvaluationDetailsRead;
+  StudioEvaluationDetails: StudioEvaluationDetails;
   StudioSavedEvaluationRow: StudioSavedEvaluationRow;
   StudioSavedTrainAttempt: StudioSavedTrainAttempt;
   StudioSavedTrainChange: StudioSavedTrainChange;

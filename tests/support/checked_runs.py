@@ -28,6 +28,28 @@ def whole_train_runs(client: Any, project: str, revision: str | None) -> dict:
     return json.loads(sent_json(service.response(view, include_window_map=True)))
 
 
+def with_evaluation_details(client: Any, project: str, runs: dict) -> dict:
+    """``runs``, a `train-runs` reply, with the detail of every Evaluate run's results merged into its row, as a window
+    that shows every run reads it from `evaluation-details`."""
+    rows = runs["window_map"]["evaluations"]
+    if not rows:
+        return runs
+    response = client.post(f"/api/projects/{quote(project)}/evaluation-details", json={
+        "revision": runs["revision"], "keys": [row["key"] for row in rows],
+    })
+    assert response.status_code == 200, response.text
+    details = {json.dumps(detail["key"], sort_keys=True): detail for detail in response.json()["runs"]}
+    for row in rows:
+        if (detail := details.get(json.dumps(row["key"], sort_keys=True))) is None:
+            continue
+        for name in ("result", "previous"):
+            if row.get(name) and detail.get(name):
+                row[name] |= detail[name]
+        if detail.get("bound_subject") is not None:
+            row["bound_subject"] = detail["bound_subject"]
+    return runs
+
+
 def whole_plan_structure(client: Any, project: str, revision: str | None) -> dict:
     """The structure the window holds once every step has compiled, as `plan-structure` and its `plan_step` events
     together give it, read in the process of ``client``'s app."""

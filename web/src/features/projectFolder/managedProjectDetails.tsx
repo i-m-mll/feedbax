@@ -19,10 +19,11 @@ import type { PipelineSelection } from '@/features/pipeline/selection';
 import { bindStudioCommand, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import {
   DocumentReferenceSchema, StoredModelDocumentSchema,
-  type EvaluateModelRequest, type StoredModelDocument, type StudioSavedEvaluationRow, type StudioStepTrials, type StudioTrialName,
+  type EvaluateModelRequest, type StoredModelDocument, type StudioStepTrials, type StudioTrialName,
   type StudioProjectWindowMapProblem, type ModelAddress, type TrialRecord,
   type StudioSavedEvaluationReplayRequest, type StudioTrialAuthoring, type TrialMean, type TrialMeanOptions, type TrialMeanSelection,
 } from '@/generated/studioContracts';
+import type { EvaluationRow } from './shownPlan';
 import { modelDocumentId, ownDefinition } from './authoredEdits';
 import { placeMember, type Reveal } from './projectWindowProblems';
 import { addressKey } from './model/modelGraph';
@@ -79,7 +80,7 @@ interface DetailInputs {
   readonly step?: PlanStepView;
   /** The plan's steps, among which the steps that edit a Model are found. */
   readonly planSteps: readonly PlanStepView[];
-  readonly evaluation?: StudioSavedEvaluationRow;
+  readonly evaluation?: EvaluationRow;
   /** What the clock gives the Scene to draw. */
   readonly sceneTrial: SceneTrial;
   /** Writes an Objective term from the Scene's places, where the step's Objective can be edited. */
@@ -160,13 +161,13 @@ function sceneDraw({ source, picked }: SceneTrial, recorded: StateValues[] | und
 const shownLayers = new Set<SceneLayer>();
 
 /** The result a saved evaluation's views draw: its current one, else the one an edit put out of date. */
-export function drawnEvaluation(evaluation: StudioSavedEvaluationRow | undefined) {
+export function drawnEvaluation(evaluation: EvaluationRow | undefined) {
   const result = evaluation?.result ?? evaluation?.previous;
   return result ? { result, outOfDate: !evaluation!.result } : undefined;
 }
 
 /** The trials a saved evaluation recorded, in order with the Service's name of each, once `trials` has read them. */
-export function recordedTrials(evaluation: StudioSavedEvaluationRow | undefined, trials: StudioStepTrials | undefined) {
+export function recordedTrials(evaluation: EvaluationRow | undefined, trials: StudioStepTrials | undefined) {
   const result = drawnEvaluation(evaluation)?.result;
   return result && trials?.recorded[trials.results[result.job_id]];
 }
@@ -196,7 +197,7 @@ function recordsShown(showing: TrialShowing, trials: readonly StudioTrialName[] 
  * under Mean the time from Align's epoch. All and Mean read the same records; a changed By or Align reads only the
  * Mean.
  */
-export function useSavedEvaluationScene(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
+export function useSavedEvaluationScene(projectId: string, revision: string, evaluation: EvaluationRow | undefined,
   trials: StepTrials, showing: TrialShowing | undefined, mean: TrialMeanSelection, playhead: PlayheadStore,
   pickedReplicate: TrialClock['replicate']) {
   const result = drawnEvaluation(evaluation)?.result;
@@ -258,13 +259,13 @@ export function useSavedEvaluationScene(projectId: string, revision: string, eva
 const aggregateShown: ReplaySelection = { kind: 'aggregate' };
 
 /** The query key of a saved evaluation's replays at `checkpoint` and `replicate`, before the trials they show. */
-function replayQueryKey(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
+function replayQueryKey(projectId: string, revision: string, evaluation: EvaluationRow | undefined,
   jobId: string | undefined, checkpoint: number | undefined, replicate: number | undefined) {
   return ['saved-evaluation-replay', projectId, revision, evaluation?.key, jobId, checkpoint, replicate] as const;
 }
 
 /** The read of a saved evaluation's replay of `show` at `checkpoint` and `replicate`. */
-function replayReader(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
+function replayReader(projectId: string, revision: string, evaluation: EvaluationRow | undefined,
   jobId: string | undefined, checkpoint: number | undefined, replicate: number | undefined) {
   return (show: ReplaySelection) => ({ signal }: { signal: AbortSignal }) => {
     if (!evaluation || !jobId) throw new Error('Select a saved Evaluate trial.');
@@ -277,7 +278,7 @@ function replayReader(projectId: string, revision: string, evaluation: StudioSav
  * The Objective terms over every trial the saved evaluation recorded at `checkpoint`: each term's mean value over the
  * trials it covers and the share it covers, when `enabled` and the evaluation has a result.
  */
-export function useRecordedTerms(projectId: string, revision: string, evaluation: StudioSavedEvaluationRow | undefined,
+export function useRecordedTerms(projectId: string, revision: string, evaluation: EvaluationRow | undefined,
   checkpoint: number | undefined, pickedReplicate: TrialClock['replicate'], enabled: boolean) {
   const result = drawnEvaluation(evaluation)?.result;
   const jobId = result?.job_id;

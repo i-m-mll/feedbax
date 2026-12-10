@@ -162,19 +162,26 @@ class StudioTrialName(StrictModel):
 
 
 class StudioSavedEvaluationResult(StrictModel):
+    """A saved Evaluate result as its standing states it; what it recorded is its detail."""
+
     job_id: str
     request_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     revision: str | None = Field(default=None, pattern=_DigestPattern, exclude_if=lambda value: value is None)
-    trials: int = Field(ge=0)
-    """How many trials the result recorded."""
-    replicates: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     receipt: JobReceipt
-    checkpoint_source: StudioTrainCheckpointSource | None
-    loaded_model: ImportedModelProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
-    origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     size_bytes: int = Field(ge=0)
     validity: ReceiptValidity | None = Field(default=None, exclude_if=lambda value: value is None)
     provenance: AttemptProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioEvaluationResultDetail(StrictModel):
+    """What a saved Evaluate result recorded, read from its objects when a run that shows it is shown."""
+
+    trials: int = Field(ge=0)
+    """How many trials the result recorded."""
+    replicates: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+    checkpoint_source: StudioTrainCheckpointSource | None
+    loaded_model: ImportedModelProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
+    origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_sources: list[StudioTrainCheckpointSource] | None = Field(default=None, exclude_if=lambda value: value is None)
     checkpoint_gaps: list[StudioEvaluationCheckpointGap] | None = Field(
         default=None, exclude_if=lambda value: value is None,
@@ -183,6 +190,25 @@ class StudioSavedEvaluationResult(StrictModel):
         default=None, exclude_if=lambda value: value is None,
     )
     bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioEvaluationRunDetail(StrictModel):
+    """The detail of one Evaluate run's results: its result's and its address's previous one's, each absent when
+    there is none or it cannot be read, and the Best subject its latest attempt is bound to."""
+
+    key: StudioSavedTrainKey
+    result: StudioEvaluationResultDetail | None = Field(default=None, exclude_if=lambda value: value is None)
+    previous: StudioEvaluationResultDetail | None = Field(default=None, exclude_if=lambda value: value is None)
+    bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class StudioEvaluationDetailsRead(StrictModel):
+    revision: str = Field(pattern=_DigestPattern)
+    keys: list[StudioSavedTrainKey]
+
+
+class StudioEvaluationDetails(StrictModel):
+    runs: list[StudioEvaluationRunDetail]
 
 
 class StudioPlanEvaluationRow(StrictModel):
@@ -208,7 +234,6 @@ class StudioSavedEvaluationRow(StudioPlanEvaluationRow):
     checkpoint_attempt: StudioEvaluationCheckpointAttempt | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
-    bound_subject: StudioBoundBestSubject | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StudioStepTrials(StrictModel):
