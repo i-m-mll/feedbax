@@ -1522,11 +1522,15 @@ def _analysis_status(
 
 @dataclass(frozen=True)
 class _SavedLightReceipt:
-    plan: ProjectPlan
+    settled: SettledProjectPlan
     store: ImmutableArtifactBlobProvider
     receipt: Success
     elements: tuple[PlannedElement, ...]
     """The planned elements whose current or previous result this is."""
+
+    @property
+    def plan(self) -> ProjectPlan:
+        return self.settled.plan
 
     def view_names(self) -> dict[str, FigureTaskNames]:
         return dataset_view_names(self.plan.row, self.elements)
@@ -2065,7 +2069,7 @@ class ProjectPlanService:
             if not nodes:
                 raise JobNotFound(job_id)
         return _SavedLightReceipt(
-            settled.plan, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
+            settled, view.store, receipt, tuple(node for node in nodes if isinstance(node, PlannedElement)),
         )
 
     def _nodes_showing(
@@ -2166,10 +2170,18 @@ class ProjectPlanService:
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
         """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
-        the Host no longer holds is `ResultNotKept`."""
+        the Host no longer holds for this Store is `ResultNotKept`."""
         saved, product = self._operation_product(project, revision, job_id, role)
         store = saved.store
         if isinstance(product, NotKeptProduct):
+            # Equal bytes the Host holds for another Store are not held for this one.
+            request = saved.receipt.request.id
+            settled = saved.settled
+            held = self.jobs.read_plan_attempts(
+                project=settled.project_id, store=settled.store_path, requests={request},
+            ).held
+            if request not in held:
+                raise ResultNotKept(self.operation_dataset(project, revision, job_id, role))
             store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
             with open_stored_dataset(store, dataset_member(product)) as dataset:

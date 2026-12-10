@@ -217,6 +217,34 @@ def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_
         wait_until(lambda: not session.held(product))
 
 
+@pytest.mark.usefixtures("reader_fails")
+def test_an_output_another_store_holds_in_equal_bytes_is_not_read_for_a_store_whose_hold_ended(
+    inline_host, tmp_path, monkeypatch,
+):
+    with (
+        _session(tmp_path, inline_host, monkeypatch, "standing") as standing,
+        _session(tmp_path, inline_host, monkeypatch, "ended") as ended,
+    ):
+        (standing_jobs, standing_product), (ended_jobs, ended_product) = (
+            (jobs, session.produced(session.element(jobs, PRODUCER)))
+            for session in (standing, ended) for jobs in (session.submit("first"),)
+        )
+        assert standing_product.recorded == ended_product.recorded
+        seen = ended.client.post(f"/api/jobs/{ended.element(ended_jobs, READER)['id']}/seen")
+        assert seen.status_code == 200, seen.text
+        wait_until(lambda: not ended.held(ended_product))
+        assert standing.held(standing_product)
+
+        for session, status in ((ended, 409), (standing, 200)):
+            shown, _ = session.shown(PRODUCER)
+            revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+            base = f"/api/projects/{session.project}/operation-products/{revision}/{shown['result']['job_id']}"
+            (role,) = shown["result"]["products"]
+            field = next(iter(session.client.get(f"{base}/{role}").json()["variables"]))
+            read = session.client.get(f"{base}/{role}/values", params={"field": field})
+            assert read.status_code == status, read.text
+
+
 def test_keep_settings_are_written_only_where_they_differ_from_what_they_would_take(inline_host, tmp_path, monkeypatch):
     with _session(tmp_path, inline_host, monkeypatch) as session:
         keeping = _keeping(session)
