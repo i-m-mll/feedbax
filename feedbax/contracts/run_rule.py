@@ -26,6 +26,11 @@ class SweepCoordinate(Protocol):
     @property
     def value(self) -> Any: ...
 
+    @property
+    def step(self) -> str | None:
+        """The step an input axis's member comes from: a rule naming the step chooses every member it supplies."""
+        ...
+
 
 class RuleRefusal(ValueError):
     """A refusal at a path relative to the ``where`` that holds the rule (``rule`` or ``rows``)."""
@@ -102,7 +107,7 @@ def _names(expression: Expression) -> set[str]:
 
 def _matches(coordinate: SweepCoordinate, value: LiteralValue | NameValue) -> bool:
     if isinstance(value, NameValue):
-        return value.reference in (coordinate.value_id, _scalar(coordinate))
+        return value.reference in (coordinate.value_id, _scalar(coordinate), coordinate.step)
     scalar = _scalar(coordinate)
     return scalar is value.value if type(value.value) is bool else (
         type(scalar) is not bool and isinstance(scalar, int | float) and scalar == value.value
@@ -256,6 +261,15 @@ def choose[Row](
                 if not any(_matches(coordinate, value) for coordinate in axes[term.name]):
                     spelled = value.reference if isinstance(value, NameValue) else str(value.value).lower()
                     raise RuleRefusal("rule", f"{text}: {term.name} has no value {spelled}", term.span)
+                if isinstance(value, NameValue) and any(
+                    coordinate.step == value.reference for coordinate in axes[term.name]
+                ) and any(
+                    coordinate.step != value.reference and value.reference in (coordinate.value_id, _scalar(coordinate))
+                    for coordinate in axes[term.name]
+                ):
+                    raise RuleRefusal(
+                        "rule", f"{text}: {value.reference} names both a step and a run of {term.name}", term.span,
+                    )
     if len(best) > 1:
         raise RuleRefusal("rule", f"{_text(rule, best[1].span)}: a rule ranks by one lowest or highest", best[1].span)
     picked = tuple(
@@ -301,6 +315,16 @@ def choose[Row](
     return Chosen(picked, ranking, tuple(conditions))
 
 
+def _compared(row: Mapping[str, SweepCoordinate], name: str) -> bool:
+    """Whether a comparison reads ``name`` on the row: a run kept beside an axis, with no value or a named own value
+    on it, has nothing to compare."""
+    if name not in row:
+        return False
+    coordinate = row[name]
+    scalar = _scalar(coordinate)
+    return coordinate.value_id != KEPT_VALUE_ID or type(scalar) is not bool and isinstance(scalar, int | float)
+
+
 def _values(row: Mapping[str, SweepCoordinate]) -> dict[str, Any]:
     return {axis: _scalar(coordinate) for axis, coordinate in row.items()}
 
@@ -310,14 +334,14 @@ def _holds(rule: str, term: RuleTerm, row: Mapping[str, SweepCoordinate]) -> boo
         case RuleChoice(name=name, values=values):
             return name in row and any(_matches(row[name], value) for value in values)
         case RuleInterval(name=name, first=first, last=last):
-            if name not in row:
+            if not _compared(row, name):
                 return False
             scalar = _scalar(row[name])
             if type(scalar) is bool or not isinstance(scalar, int | float):
                 raise RuleRefusal("rule", f"{_text(rule, term.span)}: {name} has named values", term.span)
             return min(first.value, last.value) <= scalar <= max(first.value, last.value)
         case RuleCondition():
-            if not all(name in row for name in _names(term.expression)):
+            if not all(_compared(row, name) for name in _names(term.expression)):
                 return False
             try:
                 return _evaluate(term.expression, _values(row))

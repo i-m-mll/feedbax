@@ -532,6 +532,23 @@ def test_listed_and_patched_document_subjects_are_parsimonious(tmp_path):
     assert json.loads(files["steps/listed.json"])["inputs"]["subject"][0] == subject("light")
 
 
+def test_a_conditioned_update_axis_on_a_listed_subject_is_stored_as_written(tmp_path):
+    def train(label: str) -> dict:
+        return {"kind": "train", "label": label, "base": {"inline": _STEP_FIXTURES["train"]}}
+
+    update = {"optional": True, "where": {"rule": "network=adversary"}, "checkpoint_rule": [{"at": 1}, {"at": 2}]}
+    project = Project.model_validate({"steps": {
+        "nominal": train("Nominal"), "adversary": train("Adversary"),
+        "bank": {
+            "kind": "evaluate", "label": "Bank", "base": {"inline": _STEP_FIXTURES["evaluate"]},
+            "inputs": {"subject": [{"step": "nominal", "checkpoint": "last"}, {"step": "adversary", "checkpoint": "last"}]},
+            "sweep": {"axes": {"network": {"input": "subject"}, "update": update}},
+        },
+    }})
+    files = _verify_parsimony(tmp_path, project)
+    assert json.loads(files["steps/bank.json"])["sweep"]["axes"]["update"] == update
+
+
 def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     field = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}}
     project = Project.model_validate({

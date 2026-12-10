@@ -3591,11 +3591,11 @@ export type CheckpointRule = ValidCheckpointRule | UnresolvedValue;
 
 export type CheckpointRuleAxis = {
   "label"?: string | null;
-  "path"?: CheckpointRulePath;
+  "where"?: AxisCondition | null;
+  "optional"?: boolean;
+  "path"?: InputCheckpointPath;
   "checkpoint_rule": UpdateRule;
 };
-
-export type CheckpointRulePath = "{@subject.checkpoint}";
 
 export type CodeDifference = SourceDifference | RegistryDifference;
 
@@ -4026,6 +4026,8 @@ export type InputAxis = {
 
 export type InputBinding = Reference | Array<StepReference> | Array<DocumentSubject>;
 
+export type InputCheckpointPath = string;
+
 export type InputDifference = {
   "kind"?: "input";
   "role": string;
@@ -4099,8 +4101,9 @@ export type Link = {
 
 export type ListedAxis = {
   "label"?: string | null;
-  "path": SweepTarget;
   "where"?: AxisCondition | null;
+  "optional"?: boolean;
+  "path": SweepTarget;
   "values": Array<JsonValue>;
 };
 
@@ -4250,9 +4253,9 @@ export type NameValue = {
 
 export type NamedAxis = {
   "label"?: string | null;
-  "values": Record<string, AxisValue | null>;
   "where"?: AxisCondition | null;
   "optional"?: boolean;
+  "values": Record<string, AxisValue | null>;
 };
 
 export type NamedFileCreation = CreateNamedDocument | CreateNamedStep;
@@ -4460,8 +4463,9 @@ export type PythonTaskSelection = {
 
 export type RangeAxis = {
   "label"?: string | null;
-  "path": SweepTarget;
   "where"?: AxisCondition | null;
+  "optional"?: boolean;
+  "path": SweepTarget;
   "range": RangeValues;
 };
 
@@ -4719,8 +4723,9 @@ export type SampleValues = {
 
 export type SampledAxis = {
   "label"?: string | null;
-  "path": SweepTarget;
   "where"?: AxisCondition | null;
+  "optional"?: boolean;
+  "path": SweepTarget;
   "sampler": SampleValues;
   "draws"?: Record<string, JsonValue> | null;
 };
@@ -4768,9 +4773,9 @@ export type SequenceValue = {
 
 export type SetAxis = {
   "label"?: string | null;
-  "set": string;
   "where"?: AxisCondition | null;
   "optional"?: boolean;
+  "set": string;
 };
 
 export type SetChangeMark = "added" | "changed" | "removed";
@@ -14065,14 +14070,12 @@ export const CheckpointRuleSchema: z.ZodType<CheckpointRule> = z.lazy(() =>
 export const CheckpointRuleAxisSchema: z.ZodType<CheckpointRuleAxis> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
-    "path": CheckpointRulePathSchema.optional(),
+    "where": z.union([AxisConditionSchema, z.null()]).optional(),
+    "optional": z.boolean().optional(),
+    "path": InputCheckpointPathSchema.optional(),
     "checkpoint_rule": UpdateRuleSchema,
   }).strict()
 ) as unknown as z.ZodType<CheckpointRuleAxis>;
-
-export const CheckpointRulePathSchema: z.ZodType<CheckpointRulePath> = z.lazy(() =>
-  z.literal("{@subject.checkpoint}")
-) as unknown as z.ZodType<CheckpointRulePath>;
 
 export const CodeDifferenceSchema: z.ZodType<CodeDifference> = z.lazy(() =>
   z.union([SourceDifferenceSchema, RegistryDifferenceSchema])
@@ -14655,6 +14658,10 @@ export const InputBindingSchema: z.ZodType<InputBinding> = z.lazy(() =>
   z.union([ReferenceSchema, z.array(StepReferenceSchema), z.array(DocumentSubjectSchema)])
 ) as unknown as z.ZodType<InputBinding>;
 
+export const InputCheckpointPathSchema: z.ZodType<InputCheckpointPath> = z.lazy(() =>
+  z.string().regex(new RegExp("^inputs\\.[A-Za-z0-9_][A-Za-z0-9_-]*\\.checkpoint$"))
+) as unknown as z.ZodType<InputCheckpointPath>;
+
 export const InputDifferenceSchema: z.ZodType<InputDifference> = z.lazy(() =>
   z.object({
     "kind": z.literal("input").optional(),
@@ -14753,8 +14760,9 @@ export const LinkSchema: z.ZodType<Link> = z.lazy(() =>
 export const ListedAxisSchema: z.ZodType<ListedAxis> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
-    "path": SweepTargetSchema,
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
+    "optional": z.boolean().optional(),
+    "path": SweepTargetSchema,
     "values": z.array(jsonValueSchema).min(1),
   }).strict()
 ) as unknown as z.ZodType<ListedAxis>;
@@ -14966,9 +14974,9 @@ export const NameValueSchema: z.ZodType<NameValue> = z.lazy(() =>
 export const NamedAxisSchema: z.ZodType<NamedAxis> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
-    "values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AxisValueSchema, z.null()])),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
     "optional": z.boolean().optional(),
+    "values": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([AxisValueSchema, z.null()])),
   }).strict()
 ) as unknown as z.ZodType<NamedAxis>;
 
@@ -15252,8 +15260,9 @@ export const PythonTaskSelectionSchema: z.ZodType<PythonTaskSelection> = z.lazy(
 export const RangeAxisSchema: z.ZodType<RangeAxis> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
-    "path": SweepTargetSchema,
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
+    "optional": z.boolean().optional(),
+    "path": SweepTargetSchema,
     "range": RangeValuesSchema,
   }).strict()
 ) as unknown as z.ZodType<RangeAxis>;
@@ -15595,8 +15604,9 @@ export const SampleValuesSchema: z.ZodType<SampleValues> = z.lazy(() =>
 export const SampledAxisSchema: z.ZodType<SampledAxis> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
-    "path": SweepTargetSchema,
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
+    "optional": z.boolean().optional(),
+    "path": SweepTargetSchema,
     "sampler": SampleValuesSchema,
     "draws": z.union([z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), jsonValueSchema), z.null()]).optional(),
   }).strict()
@@ -15662,9 +15672,9 @@ export const SequenceValueSchema: z.ZodType<SequenceValue> = z.lazy(() =>
 export const SetAxisSchema: z.ZodType<SetAxis> = z.lazy(() =>
   z.object({
     "label": z.union([z.string().min(1), z.null()]).optional(),
-    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
     "where": z.union([AxisConditionSchema, z.null()]).optional(),
     "optional": z.boolean().optional(),
+    "set": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
   }).strict()
 ) as unknown as z.ZodType<SetAxis>;
 
