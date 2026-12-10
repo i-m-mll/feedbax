@@ -6310,6 +6310,7 @@ export type StudioPlanStep = {
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
   "set_uses"?: Array<StudioSetUse>;
+  "keep"?: boolean;
 };
 
 export type StudioPlanSubset = {
@@ -6582,6 +6583,7 @@ export type StudioProjectWindowMapStep = {
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
   "set_uses"?: Array<StudioSetUse>;
+  "keep"?: boolean;
   "status_counts": Record<string, number>;
   "rule_metrics"?: Array<string>;
 };
@@ -17819,6 +17821,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
     "set_uses": z.array(StudioSetUseSchema).optional(),
+    "keep": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanStep>;
 
@@ -18155,6 +18158,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
     "set_uses": z.array(StudioSetUseSchema).optional(),
+    "keep": z.boolean().optional(),
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "rule_metrics": z.array(z.string()).optional(),
   }).strict()

@@ -529,6 +529,8 @@ class StudioPlanStep(StrictModel):
     set_uses: list[StudioSetUse] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The Sets the step uses, those across runs first, then in trials: the step's own uses, then those some of its
     runs have."""
+    keep: bool = Field(default=True, exclude_if=lambda value: value)
+    """An Analyze step's effective keep setting, for its operations that set none: its own, else its base chain's."""
 
 
 class StudioProjectWindowMapStep(StudioPlanStep):

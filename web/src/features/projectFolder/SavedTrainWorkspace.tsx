@@ -2215,7 +2215,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       .filter(({ key, name }) => key.step === target.id && operations[name]?.keep == null)
       .flatMap(({ required_by }) => required_by ?? []))].sort();
     return keepCommand({
-      keeps: stepKeeps(saved.project.steps, target.id), readers, applies, subject: stepName(target), instance: target.id, stepLabel,
+      keeps: stepKeeps(addressedStep({ step: target.id, variant: null })), readers, applies, subject: stepName(target), instance: target.id, stepLabel,
       perform: (keep) => void perform(() => storeKeep(editor, {
         step: target.id, keep, stepLabel, name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', stepName(target)),
       }), refuseStep(target.id)),
@@ -2784,7 +2784,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                     onFocused={() => setFieldFocus(undefined)}>
                     {authored?.kind === 'train' && ownFields}
                     {authored?.kind === 'train' && guards.section}
-                    {authored?.kind === 'analyze' && <KeepRow command={stepKeepCommand(step)!} keeps={stepKeeps(saved.project.steps, step.id)} />}
+                    {authored?.kind === 'analyze' && <KeepRow command={stepKeepCommand(step)!} keeps={stepKeeps(addressedStep({ step: step.id, variant: null }))} />}
                     {catalogUnread && <StudioRegion state={{ kind: 'loading' }} />}
                     {authored?.kind === 'synthesize' && <SynthesisForm key={step.id} step={authored} refusal={refusedAt('method')}
                       mark={stepFieldProblems(step.id).flatMap(({ target, problem }) =>
