@@ -30,7 +30,8 @@ CONTENT_LEASE_RECORD_SCHEMA_VERSION_V1 = "feedbax.spec.content_lease_record.v1"
 CONTENT_LEASE_RECORD_SCHEMA_VERSION = "feedbax.spec.content_lease_record.v2"
 CONTENT_RETENTION_INDEX_SCHEMA_ID = "feedbax.spec.content_retention_index"
 CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1 = "feedbax.spec.content_retention_index.v1"
-CONTENT_RETENTION_INDEX_SCHEMA_VERSION = "feedbax.spec.content_retention_index.v2"
+CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V2 = "feedbax.spec.content_retention_index.v2"
+CONTENT_RETENTION_INDEX_SCHEMA_VERSION = "feedbax.spec.content_retention_index.v3"
 CONTENT_OBJECT_REF_PREFIX = "content-object://sha256/"
 CONTENT_TREE_REF_PREFIX = "content-tree://sha256/"
 CONTENT_MANIFEST_REF_PREFIX = "content-manifest://"
@@ -292,48 +293,17 @@ class ContentLeaseRecord(StrictModel):
     _utc_expiry = field_validator("expires_at")(_require_utc)
 
 
-class ContentGcDecision(StrictModel):
-    """One exact object decision made by a GC generation."""
-
-    object_id: str
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    size_bytes: int = Field(ge=0)
-    decision: Literal["live", "candidate", "quarantined", "deleted", "error"]
-    reason: str = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def _validate_identity(self) -> "ContentGcDecision":
-        if self.object_id != f"{CONTENT_OBJECT_REF_PREFIX}{self.sha256}":
-            raise ValueError("GC decision object_id does not match its SHA-256")
-        return self
-
-
-class ContentPendingGc(StrictModel):
-    """Crash-recoverable marked candidate set for one exact generation."""
-
-    receipt_id: str
-    domain: Literal["canonical", "remote-attempt-cache"]
-    generation: int = Field(ge=0)
-    stage: Literal["marked", "quarantined"]
-    root_ids: tuple[str, ...] = ()
-    lease_ids: tuple[str, ...] = ()
-    expired_lease_ids: tuple[str, ...] = ()
-    hold_ids: tuple[str, ...] = ()
-    decisions: tuple[ContentGcDecision, ...]
-
-
 class ContentRetentionIndex(StrictModel):
     """Canonical mutable index for retention state under one content store."""
 
     schema_id: Literal[CONTENT_RETENTION_INDEX_SCHEMA_ID] = CONTENT_RETENTION_INDEX_SCHEMA_ID
-    schema_version: Literal["feedbax.spec.content_retention_index.v2"] = (
+    schema_version: Literal[CONTENT_RETENTION_INDEX_SCHEMA_VERSION] = (
         CONTENT_RETENTION_INDEX_SCHEMA_VERSION
     )
     generation: int = Field(default=0, ge=0)
     roots: tuple[ContentRootRecord, ...] = ()
     leases: tuple[ContentLeaseRecord, ...] = ()
     holds: tuple[ContentHoldRecord, ...] = ()
-    pending_gc: ContentPendingGc | None = None
 
     @model_validator(mode="after")
     def _validate_index(self) -> "ContentRetentionIndex":
@@ -345,12 +315,6 @@ class ContentRetentionIndex(StrictModel):
             ids = tuple(getattr(item, key) for item in records)
             if tuple(sorted(set(ids))) != ids:
                 raise ValueError("retention record IDs must be unique and canonically ordered")
-        if self.pending_gc is not None:
-            if self.pending_gc.generation != self.generation:
-                raise ValueError("pending GC generation must equal the retention index generation")
-            digests = tuple(item.sha256 for item in self.pending_gc.decisions)
-            if len(digests) != len(set(digests)):
-                raise ValueError("pending GC decisions must have unique object identities")
         return self
 
 
@@ -416,6 +380,7 @@ __all__ = [
     "CONTENT_RETENTION_INDEX_SCHEMA_ID",
     "CONTENT_RETENTION_INDEX_SCHEMA_VERSION",
     "CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1",
+    "CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V2",
     "CONTENT_OBJECT_REF_PREFIX",
     "CONTENT_OBJECT_REF_SCHEMA_ID",
     "CONTENT_OBJECT_REF_SCHEMA_VERSION",
@@ -430,10 +395,8 @@ __all__ = [
     "ContentBinding",
     "ContentManifestConflictError",
     "ContentManifestRef",
-    "ContentGcDecision",
     "ContentHoldRecord",
     "ContentLeaseRecord",
-    "ContentPendingGc",
     "ContentRetentionIndex",
     "ContentRetentionTarget",
     "ContentRootRecord",

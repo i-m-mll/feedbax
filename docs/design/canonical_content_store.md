@@ -25,7 +25,7 @@ binding name, root kind, or execution role.
 | Manifest packet | `feedbax.spec.manifest_packet.v2` | packet v1 migrates offline; runtime rejects it |
 | Retention root | `feedbax.spec.content_root_record.v1` | v0 and unknown reject |
 | Explicit lease | `feedbax.spec.content_lease_record.v2` | Records written before compact references reject |
-| Retention index | `feedbax.spec.content_retention_index.v2` | Records written before compact references reject |
+| Retention index | `feedbax.spec.content_retention_index.v3` | Records written before compact references reject |
 
 Tree identity is the SHA-256 of canonical `feedbax.spec.content_tree.v1` descriptor
 bytes. The descriptor contains only ordered directories and ordered
