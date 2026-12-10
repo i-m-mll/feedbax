@@ -38,7 +38,6 @@ LAYERS: tuple[tuple[str, ...], ...] = (
     ("feedbax.runtime.epoch_windows",),
     ("feedbax.builtins.runtime",),
     ("feedbax.component_registry",),
-    ("feedbax.integrations",),
     ("feedbax.acausal",),
     ("feedbax.mechanics",),
     ("feedbax.builtins.acausal",),

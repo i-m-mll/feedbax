@@ -26,7 +26,6 @@ from feedbax.contracts.studio_loaded_model import (
 from feedbax.contracts.studio_removed_runs import StudioRemovedRuns, StudioRemovedRunsRequest
 from feedbax.contracts.studio_authoring import (
     StudioAuthoringCatalog,
-    StudioAuthoringSurface,
     StudioInputBindingEdit,
     StudioInputBindingRequest,
     StudioTrainAuthoring,
@@ -118,13 +117,6 @@ def _project_response[Result](response: Response, operation: Callable[[], Result
         ) from exc
     response.headers.update(_NO_STORE)
     return snapshot
-
-
-@router.get("/authoring/schema")
-def read_authoring_surface(request: Request, response: Response) -> StudioAuthoringSurface:
-    from feedbax.studio.authoring import authoring_surface
-
-    return _project_response(response, lambda: authoring_surface(request.app.state.bootstrap_state))
 
 
 @router.get("/authoring/catalog")

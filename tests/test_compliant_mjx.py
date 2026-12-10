@@ -99,8 +99,8 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from feedbax.home import WEB_DATA_VARIABLE
-    from feedbax.web.api import graphs, projects
+    from feedbax.home import WEB_DATA_VARIABLE, studio_data_root
+    from feedbax.web.api import projects
     from feedbax.persistence.model_assets import model_artifact_provider
     from feedbax.web.services.project_folder import ProjectFolderService
 
@@ -111,16 +111,12 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path))
     app = FastAPI()
     app.state.bootstrap_state = SimpleNamespace(bundle=SimpleNamespace(components=ComponentRegistry()))
-    app.include_router(graphs.router, prefix="/api/graphs")
     app.include_router(projects.router)
     app.state.project_folders = ProjectFolderService(tmp_path / "projects")
 
     with TestClient(app) as client:
-        external = client.post("/api/graphs/assets/mujoco", content=b'<mujoco><include file="other.xml"/></mujoco>')
-        assert external.status_code == 422
-        imported = client.post("/api/graphs/assets/mujoco", content=fixture.get_object(asset.lower()))
-        assert imported.status_code == 200
-        assert imported.json() == asset.model_dump(mode="json")
+        studio_content = ImmutableArtifactBlobProvider((studio_data_root() / "content").absolute())
+        studio_content.store_rooted_object(fixture.get_object(asset.lower()), namespace="studio:mujoco")
         created = client.post("/api/projects", json={"name": "compliant-model"}).json()["snapshot"]
         project_id = created["project_id"]
         path = f"/api/projects/{project_id}"
@@ -139,7 +135,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
         assert project.status_code == 200, project.text
         payload = project.json()["snapshot"]["project"]["documents"]["model"]["payload"]
         binding = payload["subgraphs"]["physics"]["mujoco_asset"]
-        assert binding["asset"] == imported.json()
+        assert binding["asset"] == asset.model_dump(mode="json")
 
     reopened = GraphSpec.model_validate(payload)
     compile_graph(

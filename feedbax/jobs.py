@@ -1986,19 +1986,6 @@ class JobService(PlanJobReader):
                 self.host.prohibit_start()
             return result
 
-    def submissions(self, *, project: str | None = None) -> list[StudioJobSubmission]:
-        return [
-            _project_submission(submission)
-            for submission in self.host.submissions(project=project)
-            if _is_studio_submission(submission)
-        ]
-
-    def submission(self, submission_id: str) -> StudioJobSubmission:
-        records = self.host.submissions(id=submission_id)
-        if not records or not _is_studio_submission(records[0]):
-            raise JobNotFound(submission_id)
-        return _project_submission(records[0])
-
     @staticmethod
     def recover_saved_submission(
         host: HostClient, *, token: str, project: str, revision: str, semantic_root: str,

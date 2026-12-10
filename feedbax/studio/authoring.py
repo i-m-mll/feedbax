@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin, overload
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import optax
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
@@ -69,7 +69,6 @@ from feedbax.contracts.studio_authoring import (
     StudioAuthoringRegistries,
     StudioAuthoringSequence,
     StudioAuthoringSource,
-    StudioAuthoringSurface,
     StudioClassField,
     StudioClassSweepChange,
 )
@@ -198,17 +197,7 @@ def studio_authoring_catalog(state: BootstrapState) -> StudioAuthoringCatalog:
     return _studio_catalog(state.bundle, *_method_registries(state.bundle))
 
 
-@overload
-def authoring_surface(state: BootstrapState, *, catalog: Literal[False] = False) -> StudioAuthoringSurface: ...
-
-
-@overload
-def authoring_surface(state: BootstrapState, *, catalog: Literal[True]) -> AuthoringCatalog: ...
-
-
-def authoring_surface(
-    state: BootstrapState, *, catalog: bool = False,
-) -> StudioAuthoringSurface | AuthoringCatalog:
+def authoring_surface(state: BootstrapState) -> AuthoringCatalog:
     """Describe authored shapes and registry declarations from one bootstrap state."""
     bundle = state.bundle
     training, synthesis = _method_registries(bundle)
@@ -217,14 +206,6 @@ def authoring_surface(
         name: (schema, model.model_json_schema())
         for name, (schema, model) in _TRAIN_DOCUMENT_MODELS.items()
     }
-    if not catalog:
-        return StudioAuthoringSurface(
-            project_grammar=project_grammar,
-            step_payloads={"train": _TRAIN.model_json_schema(), "synthesize": SynthesisStepPayload.model_json_schema()},
-            document_schemas=dict(train_documents.values()),
-            training_methods=training.entries, synthesis_methods=synthesis.entries,
-        )
-
     documents = {
         name: StudioAuthoredDocumentFamily(schema_id=schema_id, payload_schema=payload)
         for name, (schema_id, payload) in train_documents.items()

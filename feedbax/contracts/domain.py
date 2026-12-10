@@ -12,8 +12,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID = "feedbax.spec.domain"
-DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION = "feedbax.spec.domain.v1"
 DOMAIN_COMPILE_REPORT_SCHEMA_ID = "feedbax.spec.domain_compile_report"
 DOMAIN_COMPILE_REPORT_SCHEMA_VERSION = "feedbax.spec.domain_compile_report.v1"
 DOMAIN_DIAGNOSTIC_SCHEMA_ID = "feedbax.diagnostic.domain"
@@ -84,18 +82,6 @@ class DomainMeta(BaseModel):
     @classmethod
     def _validate_nestable_domains(cls, value: list[str]) -> list[str]:
         return [validate_domain_id(domain_id) for domain_id in value]
-
-
-class DomainRegistryPayload(BaseModel):
-    """Versioned payload for ``GET /api/domains``."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    schema_id: Literal[DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID] = DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID
-    schema_version: Literal[DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION] = (
-        DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION
-    )
-    domains: list[DomainMeta]
 
 
 class DomainDiagnostic(BaseModel):

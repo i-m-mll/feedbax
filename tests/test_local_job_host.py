@@ -822,10 +822,6 @@ Path({str(tmp_path / "verified.json")!r}).write_text(json.dumps(bindings[0]))
         visible_consumer,
         _completion_gate(tmp_path, project=project),
     )
-    listed = client.get("/api/submissions", params={"project": project})
-    assert listed.status_code == 200, listed.text
-    assert listed.json() == [submitted.json()]
-    assert client.get(f"/api/submissions/{internal['id']}").status_code == 404
     collision = client.post(run_path, json=submission | {"token": "real-completion"})
     assert collision.status_code == 409, collision.text
     hidden_stop = client.post("/api/jobs/stop", json={"job_ids": [consumer.id], "mode": "force"})

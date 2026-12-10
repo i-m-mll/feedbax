@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from feedbax.home import (
-    CACHE_VARIABLE, HOME_VARIABLE, HOST_ROOT_VARIABLE, KEPT_PROJECT_IDS_VARIABLE, TRAJECTORIES_VARIABLE,
+    CACHE_VARIABLE, HOME_VARIABLE, HOST_ROOT_VARIABLE, KEPT_PROJECT_IDS_VARIABLE,
     WEB_DATA_VARIABLE,
 )
 from feedbax.host.io import socket_path
@@ -180,7 +180,6 @@ class AppPaths:
         os.environ.update(
             **{
                 WEB_DATA_VARIABLE: str(self.web),
-                TRAJECTORIES_VARIABLE: str(self.state / "trajectories"),
                 HOST_ROOT_VARIABLE: str(self.host),
                 CACHE_VARIABLE: str(self.cache),
                 KEPT_PROJECT_IDS_VARIABLE: str(self.settings / "studio-projects.json"),

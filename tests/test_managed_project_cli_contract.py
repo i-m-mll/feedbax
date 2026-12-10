@@ -370,9 +370,6 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
             whole_train_runs(client, walkthrough.name, read_text_project_snapshot(walkthrough).revision),
         )
         assert comparable_status(studio_status) == comparable_status(status)
-        response = client.get(f"/api/submissions/{submission.id}")
-        assert response.status_code == 200
-        assert StudioJobSubmission.model_validate(response.json()) == submission
         external = whole_train_runs(client, opened.snapshot.project_id, opened.snapshot.revision)
         assert comparable_status(StudioSavedTrainRuns.model_validate(external)) == comparable_status(external_status)
         (attempt,) = external_status.rows[0].attempts

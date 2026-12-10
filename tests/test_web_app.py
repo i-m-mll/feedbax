@@ -3,7 +3,7 @@ import json
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.home import HOST_ROOT_VARIABLE, TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE
+from feedbax.home import HOST_ROOT_VARIABLE, WEB_DATA_VARIABLE
 from feedbax.host import HostClient
 from feedbax.web.app import create_app
 
@@ -36,7 +36,7 @@ def test_target_catalog_reads_inventory_without_starting_the_local_host(tmp_path
 
 def test_a_backend_without_a_home_refuses_to_start(tmp_path, monkeypatch):
     """Nothing reaches the owner's home on behalf of a process that named none."""
-    for variable in (HOST_ROOT_VARIABLE, WEB_DATA_VARIABLE, TRAJECTORIES_VARIABLE):
+    for variable in (HOST_ROOT_VARIABLE, WEB_DATA_VARIABLE):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "owner"))
     with pytest.raises(RuntimeError, match=WEB_DATA_VARIABLE):

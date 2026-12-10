@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from feedbax.compiler.model_assets import model_asset_refs
-from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.graph import GraphSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.home import studio_data_root
@@ -11,13 +10,6 @@ from feedbax.home import studio_data_root
 
 def _provider() -> ImmutableArtifactBlobProvider:
     return ImmutableArtifactBlobProvider((studio_data_root() / "content").absolute())
-
-
-def import_mujoco_asset(data: bytes) -> ContentObjectRef:
-    from feedbax.mechanics.authored_model import validate_spatial_mjcf
-
-    validate_spatial_mjcf(data)
-    return _provider().store_rooted_object(data, namespace="studio:mujoco")
 
 
 def model_artifact_provider(graph: GraphSpec) -> ImmutableArtifactBlobProvider | None:

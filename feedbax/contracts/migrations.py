@@ -69,8 +69,6 @@ from feedbax.contracts.execution_schema import (
 from feedbax.contracts.domain import (
     DOMAIN_COMPILE_REPORT_SCHEMA_ID,
     DOMAIN_COMPILE_REPORT_SCHEMA_VERSION,
-    DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID,
-    DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION,
 )
 from feedbax.contracts.figure_layout import (
     DATA_DERIVED_AXIS_RANGE_SCHEMA_ID,
@@ -1118,12 +1116,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
             "feedbax.spec.graph.retained_observable",
             "feedbax.spec.graph.retained_observable.v1",
             description="Graph-embedded retained-observable request.",
-        ),
-        _family(
-            "DomainRegistryPayload",
-            DOMAIN_REGISTRY_PAYLOAD_SCHEMA_ID,
-            DOMAIN_REGISTRY_PAYLOAD_SCHEMA_VERSION,
-            description="Backend registry payload for graph-domain metadata.",
         ),
         _family(
             "DomainCompileReport",

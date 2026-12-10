@@ -107,11 +107,10 @@ def _isolated_repo_snapshot_cache(tmp_path_factory: pytest.TempPathFactory) -> I
 @pytest.fixture(scope="session", autouse=True)
 def _no_studio_home() -> Iterator[None]:
     """Name no Studio data home for the session, so a test that reaches one without naming its own fails."""
-    from feedbax.home import TRAJECTORIES_VARIABLE, WEB_DATA_VARIABLE
+    from feedbax.home import WEB_DATA_VARIABLE
 
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv(WEB_DATA_VARIABLE, raising=False)
-        patch.delenv(TRAJECTORIES_VARIABLE, raising=False)
         yield
 
 

@@ -158,11 +158,10 @@ def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(t
 
     booted.reboot()
     with inline_host_at(paths.host):
-        after = _Studio(paths, HostClient(paths.host, interpreter=None))
+        after_host = HostClient(paths.host, interpreter=None)
+        after = _Studio(paths, after_host)
         restored = after.open(project_folder=opened["folder"]["path"], folder_inode=opened["folder"]["inode"])
         assert restored["project"]["id"] == kept
-        listed = after.browser.get("/api/submissions", params={"project": kept})
-        assert listed.status_code == 200, listed.text
-        assert [submission["token"] for submission in listed.json()] == ["before-the-reboot"]
+        assert [submission["token"] for submission in after_host.submissions(project=kept)] == ["before-the-reboot"]
         after.close()
     assert _recorded_devices(paths, booted) == []

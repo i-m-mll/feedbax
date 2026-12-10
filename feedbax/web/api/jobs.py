@@ -571,24 +571,6 @@ def _evaluation_response[T](response: Response, read: Callable[[], T]) -> T:
         raise _host_error(exc) from exc
 
 
-@router.get("/submissions")
-def list_submissions(request: Request, project: str | None = None) -> list[StudioJobSubmission]:
-    try:
-        return _jobs(request).submissions(project=project)
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
-@router.get("/submissions/{submission_id}")
-def get_submission(submission_id: str, request: Request) -> StudioJobSubmission:
-    try:
-        return _jobs(request).submission(submission_id)
-    except JobNotFound as exc:
-        raise HTTPException(404, detail="Unknown submission") from exc
-    except HostError as exc:
-        raise _host_error(exc) from exc
-
-
 @router.get("/jobs")
 def list_jobs(request: Request, project: str | None = None) -> StudioJobSnapshot:
     try:

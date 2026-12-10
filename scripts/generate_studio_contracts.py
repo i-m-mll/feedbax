@@ -37,10 +37,6 @@ from feedbax.contracts.component import (
 from feedbax.contracts.domain import (
     DomainCompileReport,
     DomainDiagnostic,
-    DomainMeta,
-    DomainRegistryPayload,
-    DomainTheme,
-    EditorCapability,
 )
 from feedbax.contracts.acausal import (
     AcausalConnectionSpec,
@@ -176,7 +172,6 @@ from feedbax.contracts.studio_api import (
     StudioHelp,
     StudioHelpEdit,
     ComponentDetailResponse,
-    DomainListResponse,
     ComponentListPayload,
     ComponentListResponse,
     PenzaiBuilderInfo,
@@ -468,32 +463,6 @@ from feedbax.contracts.trial_record import (
     TrialUnavailable,
 )
 from feedbax.web.api.execution import StudioRunTaskTrialSampleRequest, TaskTrialSampleRequest, TaskTrialSampleResponse
-from feedbax.web.models.inspection import (
-    CycleAnnotationModel,
-    InlineTreescopeRequest,
-    InspectionStatusResponse,
-    TreescopeResponse,
-)
-from feedbax.web.models.statistics import (
-    DiagnosticCheck,
-    DiagnosticsResponse,
-    GroupStatistics,
-    HistogramBin,
-    HistogramGroup,
-    HistogramResponse,
-    MetricSummary,
-    ScatterPoint,
-    ScatterResponse,
-    StatisticsResponse,
-    TimeseriesPercentiles,
-    TimeseriesResponse,
-)
-from feedbax.web.models.trajectory import (
-    DatasetInfo,
-    FilterResult,
-    TrajectoryData,
-    TrajectoryMetadata,
-)
 from feedbax.contracts.expression_values import FieldTextResult, Problem
 from feedbax.contracts.expression_site import ExpressionPartSite, SiteProjection
 from feedbax.contracts.project_sweep import RangeValues, SampleValues
@@ -505,7 +474,6 @@ from feedbax.contracts.studio_field import (
 )
 from feedbax.contracts.studio_authoring import (
     StudioAuthoringCatalog,
-    StudioAuthoringSurface,
     StudioInputBindingEdit,
     StudioInputBindingRequest,
     StudioTrainAuthoring,
@@ -777,7 +745,6 @@ AUTHORED_CONTRACT_MODELS = (
     StudioOperationDatasetPage,
     StudioAnalyzeRequest,
     StudioAuthoringCatalog,
-    StudioAuthoringSurface,
     StudioInputBindingEdit,
     StudioInputBindingRequest,
     StudioTrainAuthoring,
@@ -1028,9 +995,6 @@ MODEL_TYPES: list[type[BaseModel]] = [
     RepresentationReachabilitySpec,
     RepresentationSpec,
     RepresentationValidationIssue,
-    EditorCapability,
-    DomainTheme,
-    DomainMeta,
     DomainDiagnostic,
     SceneAnchorGeometry,
     SceneLinkGeometry,
@@ -1053,7 +1017,6 @@ MODEL_TYPES: list[type[BaseModel]] = [
     StudioSceneGeometryFrame,
     StudioSceneGeometryRequest,
     StudioSceneGeometryResponse,
-    DomainRegistryPayload,
     StudioErrorReport,
     StudioHelp,
     StudioHelpEdit,
@@ -1115,7 +1078,6 @@ MODEL_TYPES: list[type[BaseModel]] = [
     ComponentListPayload,
     ComponentListResponse,
     ComponentDetailResponse,
-    DomainListResponse,
     PenzaiBuilderInfo,
     PenzaiBuilderListPayload,
     PenzaiBuilderListResponse,
@@ -1125,36 +1087,10 @@ MODEL_TYPES: list[type[BaseModel]] = [
     StudioTrajectorySampleAxis,
     StudioTrajectoryTrack,
     TrainingTrajectoryPayload,
-    DatasetInfo,
-    TrajectoryMetadata,
-    FilterResult,
-    TrajectoryData,
-    MetricSummary,
-    GroupStatistics,
-    StatisticsResponse,
-    TimeseriesPercentiles,
-    TimeseriesResponse,
-    HistogramBin,
-    HistogramGroup,
-    HistogramResponse,
-    ScatterPoint,
-    ScatterResponse,
-    DiagnosticCheck,
-    DiagnosticsResponse,
-    CycleAnnotationModel,
-    InlineTreescopeRequest,
-    TreescopeResponse,
-    InspectionStatusResponse,
 ]
 
 REFINEMENT_HELPERS = """function hasDuplicate(values: readonly unknown[]): boolean {
   return new Set(values).size !== values.length;
-}
-
-function validDomainId(value: string): boolean {
-  if (!value.startsWith('feedbax.domain.')) return false;
-  const suffix = value.slice('feedbax.domain.'.length);
-  return suffix.length > 0 && suffix.split('.').every((part) => part.length > 0);
 }
 
 function validGeneratedPortTemplate(value: string): boolean {
@@ -1240,7 +1176,6 @@ CONTRACT_MODEL_NAMES = [
     "ProjectValueEdit",
     "ComponentListResponse",
     "ComponentDetailResponse",
-    "DomainListResponse",
     "DomainCompileReport",
     "StudioSceneGeometryRequest",
     "StudioSceneGeometryResponse",
@@ -1256,18 +1191,6 @@ CONTRACT_MODEL_NAMES = [
     "SuccessResponse",
     "SelectionSpec",
     "SelectionPreview",
-    "DatasetInfo",
-    "TrajectoryMetadata",
-    "FilterResult",
-    "TrajectoryData",
-    "StatisticsResponse",
-    "TimeseriesResponse",
-    "HistogramResponse",
-    "ScatterResponse",
-    "DiagnosticsResponse",
-    "InlineTreescopeRequest",
-    "TreescopeResponse",
-    "InspectionStatusResponse",
     "StudioRunTaskTrialSampleRequest",
     "TaskTrialSampleRequest",
     "TaskTrialSampleResponse",
