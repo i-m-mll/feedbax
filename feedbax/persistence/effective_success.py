@@ -37,7 +37,6 @@ from feedbax.contracts.request_identity import (
     effective_binding_id,
     retained_request_inputs,
 )
-from feedbax.contracts.model_input import DOCUMENT_INPUT_MEDIA_TYPES, decode_document_input, document_input_object
 from feedbax.contracts.request_refs import (
     BestRank,
     ConditionalProduct,
@@ -50,7 +49,7 @@ from feedbax.contracts.request_refs import (
 )
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
 from feedbax.contracts.strict_json import StrictJsonError
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider, RootedImports, content_object_ref
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
 from feedbax.persistence.receipt_content import continuation_objects, verify_success_content
 from feedbax.persistence.evaluation_subject import (
@@ -119,34 +118,24 @@ def terminal_train_subject(
     return store.read_section(section)
 
 
-def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest) -> RequestObject:
+def request_object(
+    request_id: RequestId, data: bytes, documents: Mapping[str, bytes],
+    add: Callable[[bytes, str], ContentObjectRef] = lambda data, _: content_object_ref(data),
+) -> RequestObject:
+    """The Store objects of a request whose bytes are ``data`` and whose factored documents are ``documents``, each
+    given to ``add`` with its root's namespace."""
     return RequestObject(
-        id=request.id,
-        object=store.store_rooted_object(request.data, namespace="proof-effective-request"),
-        documents=tuple(
-            store.store_rooted_object(data, namespace="proof-effective-document")
-            for _, data in sorted(request.documents.items())
-        ),
+        id=request_id,
+        object=add(data, "proof-effective-request"),
+        documents=tuple(add(raw, "proof-effective-document") for _, raw in sorted(documents.items())),
     )
 
 
-def store_document_inputs(
-    store: ImmutableArtifactBlobProvider, inputs: RequestInputs, read_document: Callable[[str], bytes],
-) -> tuple[ContentObjectRef, ...]:
-    """Pin the authored bytes identified by direct document inputs before admission."""
-    refs = {}
-    for members in inputs.values():
-        for member in members:
-            content = member.reference
-            if not isinstance(content, ContentRef) or content.media_type not in DOCUMENT_INPUT_MEDIA_TYPES:
-                continue
-            exact = document_input_object(content)
-            raw = read_document(exact.sha256)
-            decode_document_input(content, raw)
-            if store.store_rooted_object(raw, namespace="project-document-input") != exact:
-                raise ValueError("Planned document input differs from its immutable reference")
-            refs[exact.sha256] = exact
-    return tuple(refs.values())
+def store_request(store: ImmutableArtifactBlobProvider, request: EncodedRequest) -> RequestObject:
+    imports = RootedImports(store)
+    stored = request_object(request.id, request.data, request.documents, imports.add)
+    imports.commit()
+    return stored
 
 
 class SuccessView:

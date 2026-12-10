@@ -450,6 +450,15 @@ def decode_request(data: bytes, read_document: Callable[[str], bytes]) -> Decode
     return DecodedRequest(kind=kind, spec=spec, inputs=inputs, id=encoded.id)
 
 
+def restore_request(request_id: RequestId, data: bytes, read_document: Callable[[str], bytes]) -> DecodedRequest:
+    """The decoded request that Plan encoded as ``data`` under ``request_id``, not encoded again to check it.
+
+    Stored bytes need `decode_request`.
+    """
+    kind, spec, inputs = _restore_request(strict_json_loads(data), read_document)
+    return DecodedRequest(kind=kind, spec=spec, inputs=inputs, id=request_id)
+
+
 def restore_encoded_spec(data: bytes, read_document: Callable[[str], bytes]) -> RequestSpec:
     """Return the spec that decoding a request gives, for bytes that Plan encoded.
 
