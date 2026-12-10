@@ -14,7 +14,7 @@ from feedbax.web.services.project_plan import plan_map
 from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
 from feedbax.web.services.trial_scope import preview_stored
 from tests.support.host import wait_until
-from tests.test_held_outputs import PRODUCER, _session, reader_fails  # noqa: F401
+from tests.test_held_outputs import PRODUCER, READER, _session, reader_fails  # noqa: F401
 from tests.test_train_dataset_inputs import _saved_budgets
 
 
@@ -143,6 +143,14 @@ def test_keep_result_on_a_held_output_keeps_the_same_result_and_its_readers_curr
         shown, problems = session.shown(PRODUCER)
         assert shown["status"] == "succeeded" and shown["result"]["job_id"] == producer["id"]
 
+        for runs in (jobs, again):
+            seen = session.client.post(f"/api/jobs/{session.element(runs, READER)['id']}/seen")
+            assert seen.status_code == 200, seen.text
+        monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 0.0)
+        session.host.hold_output(session.store.store_id, producer["request"])
+        wait_until(lambda: not session.held(product))  # Kept, and needed by no reader or viewer, it is released.
+        assert session.in_store(product)
+
 
 def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_hold_lapses(
     inline_host, tmp_path, monkeypatch,
@@ -150,7 +158,7 @@ def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_
     with _session(tmp_path, inline_host, monkeypatch) as session:
         jobs = session.submit("first")
         product = session.produced(session.element(jobs, PRODUCER))
-        assert not session.held(product)
+        wait_until(lambda: not session.held(product))  # The Host releases it on its tick after the reader ends.
         shown, _ = session.shown(PRODUCER)
         assert shown["result"]["not_kept"] is True
         revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]

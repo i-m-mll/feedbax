@@ -173,7 +173,11 @@ class Session:
         return self.settle(response.json())
 
     def held(self, product: NotKeptProduct) -> bool:
-        return (self.host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)).exists()
+        """Whether the Host holds ``product`` for this session's Store: the shared Host may hold equal bytes for
+        another test's."""
+        path = self.host.root / "held" / artifact_custody.content_object_relative_path(product.recorded.sha256)
+        held = self.host.jobs_snapshot(job_ids=["none"], held_store=self.store.store_id)["held"]
+        return path.exists() and product.recorded.size in held["requests"].values()
 
     def in_store(self, product: NotKeptProduct) -> bool:
         return self.store.object_path(ContentObjectRef((product.recorded.sha256, product.recorded.size))).exists()
