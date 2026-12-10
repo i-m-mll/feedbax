@@ -9,7 +9,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from feedbax.host.client import HostClient
+from feedbax.host.client import HostClient, Unanswered
 from feedbax.host.io import encode
 from feedbax.host.protocol import MAX_RPC_BYTES, ROOT_HELD_EXIT, HostError, JsonObject
 from feedbax.host.session import SessionFence, initialize_session
@@ -37,7 +37,12 @@ def attach(root: Path, *, start_host: bool) -> None:
                 raise HostError("invalid_request", "Expected a complete Host request within the size limit.")
             if SessionFence.load(root) is None:
                 raise HostError("session_uninitialized", "This venue has no initialized session.")
-            reply = host._exchange(frame, timeout=65, start_host=start_host)
+            message = json.loads(frame)
+            op = message.get("op") if isinstance(message, dict) else None
+            wait = host.wait(op if isinstance(op, str) else "", 65)
+            reply = host._exchange(frame, timeout=65, wait=wait, start_host=start_host)
+        except Unanswered as error:
+            reply = {"error": {"code": "unanswered", "message": str(error)}}
         except HostError as error:
             reply = {"error": {"code": error.code, "message": str(error)}}
         except (OSError, EOFError, ValueError, TypeError):

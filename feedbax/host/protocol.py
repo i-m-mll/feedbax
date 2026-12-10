@@ -26,6 +26,13 @@ type ReusePolicy = Literal["selected", "automatic", "prerequisite", "unconfirmed
 
 # Ends a hung exchange with the Host, and only that: no wait that load can stretch may reach it.
 HANG_SECONDS = 60
+# The operations a client sends that the Host runs on its writer thread, one after another. `ping` reports the write
+# running there; a client waits for the answer to one of these for as long as the Host answers and is writing.
+WRITES = frozenset({
+    "session_epoch", "adopt_session", "recover_session_close", "claim_session_close", "acknowledge_collection",
+    "retire_runtime", "admit", "admit_with_completion", "warm", "policy", "memory", "stop", "mark_satisfied",
+    "record_put", "mirror_collected_train", "mirror_collected_evaluate",
+})
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"
 TRAINING_ENTRYPOINT = "feedbax.host.training_worker:main"
 EVALUATE_ENTRYPOINT = "feedbax.host.evaluate_worker:main"

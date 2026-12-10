@@ -12,7 +12,7 @@ def test_target_catalog_reads_inventory_without_starting_the_local_host(tmp_path
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     connected = False
 
-    def exchange(_host, message, *, timeout, start_host):
+    def exchange(_host, message, *, timeout, wait, start_host):
         assert not start_host
         request = json.loads(message)
         assert request["op"] == "ping"
