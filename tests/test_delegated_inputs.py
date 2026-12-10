@@ -1,6 +1,5 @@
 """A Train delegated to a rented machine reads the checkpoint and dataset its upstream steps made on This Mac."""
 
-import secrets
 import sys
 
 import pytest
@@ -15,7 +14,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import wait_until
-from tests.support.session_venue import LocalVenueProvider
+from tests.support.session_venue import LocalVenueProvider, open_approved
 from tests.support.store_transport import loopback_store
 from tests.support.saved_project import save_project
 from tests.support.session_rehearsal import _authorization, _driver, _request
@@ -64,17 +63,23 @@ def test_a_delegated_train_reads_the_inputs_made_on_this_mac(request, budget_bun
     driver = _driver(tmp_path / "controller", provider)
     opening = _request(provider)
     transport = loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection
-    try:
-        state = driver.open(opening, _authorization(opening), adoption_token=secrets.token_urlsafe())
-        assert state.venue is not None
-        venue = provider.directory(state.venue)
-        unlocked = tmp_path / "venue-cwd"  # The plugin is installed beside the lock, so no lock holds the venue to it.
-        unlocked.mkdir()
-        session = SessionJobs(driver, opening.id, venue_jobs=VenueJobs(
+    unlocked = tmp_path / "venue-cwd"  # The plugin is installed beside the lock, so no lock holds the venue to it.
+    unlocked.mkdir()
+
+    def attach(driver, session_id):
+        venue = provider.directory(driver.record(session_id).venue)
+        return SessionJobs(driver, session_id, VenueJobs(
             transport, python=sys.executable, cwd=unlocked, host_root=venue / "host",
             projects_root=venue / "projects", stores_root=venue / "stores",
         ))
-        (item,) = session.delegate(folders, reviewed, run_keys=(campaign.key,), token="delegate-campaign").items
+
+    try:
+        session, submission = open_approved(
+            driver, attach, folders, reviewed, (campaign.key,), request=opening, authorization=_authorization(opening),
+        )
+        state = driver.record(opening.id)
+        venue = provider.directory(state.venue)
+        (item,) = submission.items
         assert item.disposition == "admitted", item.reason
         ran = wait_until(lambda: (
             rows if (rows := session.host.jobs()) and all(row["outcome"] for row in rows) else None

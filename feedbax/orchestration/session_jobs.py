@@ -24,7 +24,7 @@ from feedbax.contracts.request_refs import RequestId
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.host.client import HostClient
 from feedbax.host.plan_history import plan_run_key
-from feedbax.host.protocol import LIVE_STATES, Event, EventPage, HostError, JsonObject, StopMode
+from feedbax.host.protocol import LIVE_STATES, Event, EventPage, HostError, StopMode
 from feedbax.host.records import JobsSnapshot
 from feedbax.jobs import JobConflict, JobService, attempt_evidence, take_custody
 from feedbax.orchestration.session import (
@@ -60,8 +60,6 @@ class Delegation(SessionModel):
     environment: str | None = None
     upstream: tuple[RequestId, ...] = Field(default=(), exclude_if=lambda value: not value)
     """The requests whose results the delegated runs read and do not themselves make."""
-    again: tuple[RunKey, ...] = Field(default=(), exclude_if=lambda value: not value)
-    """The delegated runs to execute even if the venue holds a current result for them; the others are reused."""
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     """The update each delegated Train attempt stops at; none runs it to the end."""
     continues: tuple[dict[str, JsonValue], ...] = Field(default=(), exclude_if=lambda value: not value)
@@ -101,37 +99,6 @@ def continued_attempts(host: HostClient, job_id: str) -> tuple[dict[str, JsonVal
     return tuple(reversed(chain))
 
 
-def _saved_delegation(
-    reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, destination: bool,
-    continues: Sequence[dict[str, JsonValue]] = (), again: Sequence[RunKey] = (),
-) -> Delegation:
-    if not run_keys:
-        raise SessionError("Delegation requires saved runs and a submission token.")
-    if not set(again) <= set(run_keys):
-        raise SessionError("Only delegated runs can run again.")
-    selected = {run.key: run for run in reviewed.plan.runs if run.kind in SESSION_RUN_KINDS}
-    if any(key not in selected for key in run_keys):
-        raise SessionError("This session accepts saved Train and Evaluate runs.")
-    requests = tuple(selected[key].request_id for key in run_keys)
-    if continues and (
-        len(run_keys) != 1 or not requests[0].startswith("train:")
-        or any(attempt["request"] != requests[0] for attempt in continues)
-    ):
-        raise SessionError("The resumed run differs from the saved Plan.")
-    read = {
-        binding.member.reference.request_id
-        for key in run_keys for bindings in planned_input_groups(selected[key]).values() for binding in bindings
-        if isinstance(binding.member.reference, ProductRef)
-    }
-    return Delegation(
-        project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
-        run_keys=tuple(run_keys), request_ids=requests,
-        local_store=str(reviewed.store_path) if destination else None,
-        project_root=str(reviewed.project_root) if destination else None,
-        upstream=tuple(sorted(read - set(requests))), continues=tuple(continues), again=tuple(again),
-    )
-
-
 def _ship_upstream(source: ImmutableArtifactBlobProvider, destination: RemoteStore, requests: Sequence[RequestId]) -> None:
     """Admit at ``destination`` the committed result of each request in ``source``, and each Train's terminal checkpoint.
 
@@ -169,13 +136,6 @@ def _ship_continued(
         )
 
 
-def _freeze_delegation(folders: ProjectFolder, request: Delegation) -> Delegation:
-    text = folders.read_authored_snapshot(request.project, revision=request.revision)
-    return request.model_copy(update={
-        "files": {name: b64encode(data).decode("ascii") for name, data in text.files.items()},
-    })
-
-
 def freeze_saved_delegation(
     folders: ProjectFolder, reviewed: SettledProjectPlan, run_keys: Sequence[RunKey], *, environment: Path | None,
     continues: Sequence[dict[str, JsonValue]] = (), until: int | None = None,
@@ -185,16 +145,32 @@ def freeze_saved_delegation(
     ``environment`` is the uv environment the project runs in, or None for Studio's own runtime. ``continues``
     names the attempts a Resume continues (``continued_attempts``); a resumed row needs no admission of its own.
     """
-    runnable = {
-        run.key for run in reviewed.plan.runs
-        if run.kind in SESSION_RUN_KINDS and (continues or run.admission_problem is None)
-    }
-    if len(set(run_keys)) != len(run_keys) or any(key not in runnable for key in run_keys):
+    selected = {run.key: run for run in reviewed.plan.runs if run.kind in SESSION_RUN_KINDS}
+    if (
+        not run_keys or len(set(run_keys)) != len(run_keys) or any(key not in selected for key in run_keys)
+        or not continues and any(selected[key].admission_problem is not None for key in run_keys)
+    ):
         raise SessionError("Machine approval requires distinct runnable saved Train and Evaluate rows.")
-    delegated = _saved_delegation(reviewed, run_keys, destination=True, continues=continues)
-    return _freeze_delegation(folders, delegated.model_copy(update={
-        "environment": str(environment) if environment is not None else None, "until": until,
-    }))
+    requests = tuple(selected[key].request_id for key in run_keys)
+    if continues and (
+        len(run_keys) != 1 or not requests[0].startswith("train:")
+        or any(attempt["request"] != requests[0] for attempt in continues)
+    ):
+        raise SessionError("The resumed run differs from the saved Plan.")
+    read = {
+        binding.member.reference.request_id
+        for key in run_keys for bindings in planned_input_groups(selected[key]).values() for binding in bindings
+        if isinstance(binding.member.reference, ProductRef)
+    }
+    text = folders.read_authored_snapshot(reviewed.project_id, revision=reviewed.revision)
+    return Delegation(
+        project=reviewed.project_id, revision=reviewed.revision, semantic_root=reviewed.semantic_root,
+        run_keys=tuple(run_keys), request_ids=requests,
+        files={name: b64encode(data).decode("ascii") for name, data in text.files.items()},
+        local_store=str(reviewed.store_path), project_root=str(reviewed.project_root),
+        environment=str(environment) if environment is not None else None,
+        upstream=tuple(sorted(read - set(requests))), until=until, continues=tuple(continues),
+    )
 
 
 def _create_journal(driver: SessionDriver) -> None:
@@ -443,17 +419,11 @@ class ApprovedSessionRuns:
             db.execute("UPDATE session_openings SET close_reason=NULL WHERE session=?", (str(session_id),))
         return submission
 
-    def resume(
-        self, folders: ProjectFolder, session_id: UUID, *, project: str | None = None,
-    ) -> StudioJobSubmission | None:
+    def resume(self, session_id: UUID) -> StudioJobSubmission | None:
+        """Open the machine of the approved opening ``session_id`` and deliver its runs; None when it is not one."""
         identity = str(session_id)
         with self.driver.connection() as db:
-            owned = db.execute(
-                """SELECT 1 FROM session_openings a
-                   JOIN session_delegations d ON d.session=a.session AND d.token=a.session
-                   WHERE a.session=? AND (? IS NULL OR json_extract(d.request, '$.project')=?)""",
-                (identity, project, project),
-            ).fetchone()
+            owned = db.execute("SELECT 1 FROM session_openings WHERE session=?", (identity,)).fetchone()
         if owned is None:
             return None
         with self.driver._exclusive(session_id, approval=True):
@@ -521,7 +491,7 @@ class ApprovedSessionRuns:
                 raise SessionError("The approved machine is closing.")
             session = self._attach(self.driver, session_id)
             recovered = session._recover_submission(identity, delegated) if record is not None else None
-            submission = recovered if recovered is not None else session._deliver(folders, identity, delegated)
+            submission = recovered if recovered is not None else session._deliver(identity, delegated)
             return self._complete(session, session_id, submission)
 
 
@@ -539,7 +509,6 @@ def admit_saved_delegation(
     if (resumed := request.resumed) is None:
         return jobs.admit_plan(
             folders, reviewed, run_keys=request.run_keys, token=token, placement=placement, until=request.until,
-            again=request.again,
         )
     for attempt in request.continues:
         jobs.mirror_session_attempt(
@@ -558,20 +527,14 @@ class CollectedAttempt(NamedTuple):
 
 
 class SessionJobs:
-    """A controller journal for the existing saved-plan Host admission path."""
+    """A controller journal for the saved-plan admission path of a venue."""
 
-    def __init__(
-        self, driver: SessionDriver, session_id: UUID, make_jobs: Callable[[HostClient], JobService] | None = None,
-        *, venue_jobs: VenueJobs | None = None,
-    ) -> None:
-        if (make_jobs is None) == (venue_jobs is None):
-            raise ValueError("Provide one saved-plan admission service.")
+    def __init__(self, driver: SessionDriver, session_id: UUID, venue_jobs: VenueJobs) -> None:
         self.driver = driver
         self.session_id = str(session_id)
         self.placement = driver.record(session_id).placement
-        self._access = driver.session_access(session_id) if venue_jobs is not None else None
+        self._access = driver.session_access(session_id)
         self.host = driver.attach(session_id, access=self._access)
-        self._jobs = make_jobs(self.host) if make_jobs is not None else None
         self._venue_jobs = venue_jobs
         _create_journal(driver)
         self.history = VenueHistory(driver)
@@ -580,67 +543,26 @@ class SessionJobs:
         """Return the exact destination Store captured by each saved delegation."""
         return self.history.destination_stores(self.session_id)
 
-    def delegate(
-        self, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
-        run_keys: Sequence[RunKey], token: str, continues: Sequence[dict[str, JsonValue]] = (),
-        again: Sequence[RunKey] = (),
-    ) -> StudioJobSubmission:
-        """Admit ``run_keys`` on the venue, reusing its current results except those of the runs ``again``."""
-        if not token:
-            raise SessionError("Delegation requires saved runs and a submission token.")
-        request = _saved_delegation(
-            reviewed, run_keys, destination=self._venue_jobs is not None, continues=continues, again=again,
+    def _deliver(self, token: str, request: Delegation) -> StudioJobSubmission:
+        assert request.local_store is not None
+        local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
+        _ship_upstream(local, venue, request.upstream)
+        _ship_continued(local, venue, request.continues)
+        submission = self._venue_jobs.admit(
+            request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token,
+            access=self._access, placement=self.placement,
         )
-        with self.driver.connection() as db:
-            select = "SELECT request, submission FROM session_delegations WHERE session=? AND token=?"
-            key = (self.session_id, token)
-            previous = db.execute(select, key).fetchone()
-            if previous is None:
-                pending = _freeze_delegation(folders, request) if self._venue_jobs is not None else request
-                db.execute(
-                    """INSERT INTO session_delegations(session, token, request) VALUES (?, ?, ?)
-                       ON CONFLICT(session, token) DO NOTHING""",
-                    (*key, pending.model_dump_json()),
-                )
-                previous = db.execute(select, key).fetchone()
-        assert previous is not None
-        stored, submission = previous
-        pending = strict_model_validate_json(Delegation, stored)
-        prior = pending.model_copy(update={"files": None})
-        if prior.request_ids is None and self._venue_jobs is None:
-            prior = prior.model_copy(update={"request_ids": request.request_ids})
-        if prior != request:
-            raise SessionError("This submission token belongs to a different saved delegation.")
-        if submission is not None:
-            return strict_model_validate_json(StudioJobSubmission, submission)
-        return self._record_submission(self._deliver(folders, token, pending))
-
-    def _deliver(self, folders: ProjectFolder, token: str, request: Delegation) -> StudioJobSubmission:
-        if self._venue_jobs is not None:
-            assert self._access is not None and request.local_store is not None
-            local, venue = ImmutableArtifactBlobProvider(Path(request.local_store)), self._venue_jobs.store(request.project)
-            _ship_upstream(local, venue, request.upstream)
-            _ship_continued(local, venue, request.continues)
-            submission = self._venue_jobs.admit(
-                request.model_copy(update={"local_store": None, "project_root": None, "environment": None}), token=token, access=self._access,
-                placement=self.placement,
-            )
-        else:
-            assert self._jobs is not None
-            submission = admit_saved_delegation(
-                self._jobs, folders, request, token=token, placement=self.placement,
-            )
         if submission.target != self.placement or submission.token != token:
             raise SessionError("The venue admission returned a different realized target.")
         return submission
 
     def _recover_submission(self, token: str, delegated: Delegation) -> StudioJobSubmission | None:
-        assert delegated.request_ids is not None and delegated.local_store is not None
-        store = str(self._venue_jobs.store(delegated.project).root) if self._venue_jobs is not None else delegated.local_store
+        assert delegated.request_ids is not None
         try:
             return JobService.recover_saved_submission(
                 self.host, token=token, project=delegated.project, revision=delegated.revision,
-                semantic_root=delegated.semantic_root, store=store, run_keys=delegated.run_keys,
+                semantic_root=delegated.semantic_root, store=str(self._venue_jobs.store(delegated.project).root),
+                run_keys=delegated.run_keys,
                 request_ids=delegated.request_ids, placement=self.placement, continues=delegated.resumed,
             )
         except JobConflict as error:
@@ -657,23 +579,14 @@ class SessionJobs:
             (submission.model_dump_json(), self.session_id, submission.token),
         )
 
-    def replay(self, folders: ProjectFolder) -> None:
-        """Send unfinished deliveries with the original tokens and job IDs."""
+    def send_stops(self) -> None:
+        """Send the stops queued for this session and not yet answered."""
         with self.driver.connection() as db:
-            submissions = db.execute(
-                """SELECT token, request FROM session_delegations d
-                   WHERE session=? AND submission IS NULL AND NOT EXISTS (
-                       SELECT 1 FROM session_openings a WHERE a.session=d.session AND a.session=d.token
-                   ) ORDER BY rowid""",
-                (self.session_id,),
-            ).fetchall()
             stops = db.execute(
                 """SELECT job, mode FROM session_stops
                    WHERE session=? AND reply IS NULL ORDER BY rowid""",
                 (self.session_id,),
             ).fetchall()
-        for token, request in submissions:
-            self._record_submission(self._deliver(folders, token, strict_model_validate_json(Delegation, request)))
         by_mode: dict[StopMode, list[str]] = {}
         for job_id, mode in stops:
             by_mode.setdefault(mode, []).append(job_id)
@@ -713,48 +626,36 @@ class SessionJobs:
 
     def _record_observation(
         self, observed: tuple[str, int, JobsSnapshot] | None, stream: str, cursor: int,
-        snapshot: JobsSnapshot, events: Sequence[Event] = (),
+        snapshot: JobsSnapshot, events: Sequence[Event],
     ) -> None:
         self.history.record(self.session_id, observed, stream, cursor, snapshot, events)
 
-    def collect_project(self, reviewed: SettledProjectPlan, *, observed_only: bool = False) -> tuple[CollectedAttempt, ...]:
-        """Take custody of this project's exact results in its reviewed local Store."""
-        project, store = reviewed.project_id, reviewed.store_path
-        if not store.is_absolute() or store.resolve() != store:
-            raise SessionError("The reviewed local Store path must be canonical.")
-        with self.driver.connection() as db:
-            rows = db.execute(
-                """SELECT json_extract(request, '$.local_store') FROM session_delegations
-                   WHERE session=? AND json_extract(request, '$.project')=?
-                   AND json_extract(request, '$.revision')=?""",
-                (self.session_id, project, reviewed.revision),
-            ).fetchall()
-        if any(bound is not None and Path(bound) != store for (bound,) in rows):
-            raise SessionError("The local Store differs from the saved delegation.")
-        return self._collect_to_store(project, store, observed_only=observed_only)
-
     def collect_delegated(
-        self, *, project: str, store: Path,
+        self, *, project: str, store: Path, pending: Mapping[str, str],
         progress: Callable[[str, StoreTransferProgress], None] | None = None,
-        pending: Mapping[str, str] | None = None,
     ) -> tuple[CollectedAttempt, ...]:
+        """Take custody in ``store`` of each attempt ``pending`` names at the entry it names, as last observed,
+        and acknowledge each that ended only after the destination committed custody."""
         if self.destination_stores().get(project) != store:
             raise SessionError("The local Store differs from the saved delegation.")
-        return self._collect_to_store(project, store, progress=progress, pending=pending)
-
-    def _collect_to_store(
-        self, project: str, store: Path, *, observed_only: bool = False,
-        progress: Callable[[str, StoreTransferProgress], None] | None = None,
-        pending: Mapping[str, str] | None = None,
-    ) -> tuple[CollectedAttempt, ...]:
-        if self._venue_jobs is None:
-            raise SessionError("Project collection requires a venue Store transport.")
+        _, snapshot = self.observation()
+        if snapshot is None:
+            raise SessionError("This controller has no recorded venue Jobs observation.")
         source = self._venue_jobs.store(project)
+        collected = []
+        for attempt in snapshot["jobs"]:
+            if attempt["project"] != project:
+                continue
+            try:
+                _, state, observed_ref = attempt_evidence(attempt, project=project)
+            except JobConflict:
+                continue
+            if pending.get(str(attempt["id"])) != observed_ref.sha256:
+                continue
 
-        def collect(attempt: JsonObject) -> CollectedAttempt:
-            def transferred(update: StoreTransferProgress) -> None:
+            def transferred(update: StoreTransferProgress, job: str = str(attempt["id"])) -> None:
                 assert progress is not None
-                progress(str(attempt["id"]), update)
+                progress(job, update)
 
             ref = take_custody(
                 source, attempt, project=project, store=store,
@@ -762,54 +663,10 @@ class SessionJobs:
             )
             taken = attempt if attempt["state"] == "succeeded" else attempt | {"train_entry": ref.model_dump(mode="json")}
             self.history.record_custody(self.session_id, taken, store=store, sha256=ref.sha256)
-            return CollectedAttempt(str(attempt["id"]), ref.sha256)
-
-        if pending is not None:
-            _, snapshot = self.observation()
-            if snapshot is None:
-                raise SessionError("This controller has no recorded venue Jobs observation.")
-            return self._collect(snapshot, collect, acknowledge=True, project=project, pending=pending)
-        read = self.collect_observed if observed_only else self.collect
-        return read(collect, project=project)
-
-    def collect(
-        self, collector: Callable[[JsonObject], CollectedAttempt], *, project: str | None = None,
-    ) -> tuple[CollectedAttempt, ...]:
-        """Acknowledge an exact attempt only after the destination committed custody."""
-        observed = self._observation()
-        stream = self._check_stream(observed)
-        snapshot = self.host.jobs_snapshot(include_launch=True)
-        self._record_observation(observed, stream, observed[1] if observed is not None else 0, snapshot)
-        return self._collect(snapshot, collector, acknowledge=True, project=project)
-
-    def collect_observed(
-        self, collector: Callable[[JsonObject], CollectedAttempt], *, project: str | None = None,
-    ) -> tuple[CollectedAttempt, ...]:
-        """Copy results from the last authenticated snapshot before reconnecting to acknowledge them."""
-        _, snapshot = self.observation()
-        if snapshot is None:
-            raise SessionError("This controller has no recorded venue Jobs observation.")
-        return self._collect(snapshot, collector, acknowledge=False, project=project)
-
-    def _collect(
-        self, snapshot: JobsSnapshot, collector: Callable[[JsonObject], CollectedAttempt], *,
-        acknowledge: bool, project: str | None, pending: Mapping[str, str] | None = None,
-    ) -> tuple[CollectedAttempt, ...]:
-        collected = []
-        for attempt in snapshot["jobs"]:
-            if project is not None and attempt["project"] != project:
-                continue
-            try:
-                _, state, observed_ref = attempt_evidence(attempt, project=attempt["project"])
-            except JobConflict:
-                continue
-            if pending is not None and pending.get(str(attempt["id"])) != observed_ref.sha256:
-                continue
-            result = collector(attempt)
             live = state in LIVE_STATES
-            if result.attempt_id != attempt["id"] or not live and result.sha256 != observed_ref.sha256:
+            if not live and ref.sha256 != observed_ref.sha256:
                 raise SessionError("Local custody differs from the observed attempt.")
-            if acknowledge and not live:
-                self.host.acknowledge_collection(result.attempt_id, result.sha256)
-            collected.append(result)
+            if not live:
+                self.host.acknowledge_collection(str(attempt["id"]), ref.sha256)
+            collected.append(CollectedAttempt(str(attempt["id"]), ref.sha256))
         return tuple(collected)

@@ -210,7 +210,7 @@ def _run(host: HostClient, tmp_path: Path, short: Path) -> None:
 
     def jobs(driver, session_id):
         directory = provider.directory(driver.record(session_id).venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             transfer.endpoint.connection, python=str(interpreter), cwd=repository, host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
