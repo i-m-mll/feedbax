@@ -30,7 +30,7 @@ from feedbax.host import HostError
 from feedbax.jobs import JobConflict, JobNotFound, JobService
 from feedbax.orchestration.session import ProviderUnreachable, SessionError
 from feedbax.orchestration.session_jobs import Delegation
-from feedbax.project_folder import ProjectFolder
+
 from feedbax.web.services.remote_runs import RemoteRunsOwner
 
 ROUTE = CONTROL_ROUTE + "/remote-runs"
@@ -326,10 +326,10 @@ class RemoteRunsClient:
             stream=stream, after=after, through=through, projects=list(projects),
         )))
 
-    def advance_openings(self, folders: ProjectFolder) -> None:
+    def advance_openings(self) -> None:
         """The owner advances its openings in the app's backend."""
 
-    def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
+    def observe(self, local_jobs: JobService) -> None:
         """The owner observes its machines in the app's backend."""
 
     def stop_collection(self) -> None:

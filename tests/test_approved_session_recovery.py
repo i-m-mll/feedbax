@@ -105,7 +105,7 @@ def _app(root: Path, action: str, native_proof=None):
         venue = driver.record(session_id).venue
         assert venue is not None
         directory = provider.directory(venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -224,7 +224,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
     app, _ = _app(tmp_path, "recover", lambda _launcher, challenge, _reason: challenge)
     failures = iter(())
 
-    def resume(folders, session_id, **kwargs):
+    def resume(session_id):
         if next(failures, None):
             raise OSError("Connection reset by peer")
         raise SessionError("The approved machine is closing.")
@@ -240,7 +240,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
         assert client.post(f"{API}/approve", json={"quote": quote.json()["id"]}).status_code == 202
 
         def reasons():
-            remote.advance_openings(folders)
+            remote.advance_openings()
             return [row.reason for opening in remote.state().openings for row in opening.rows]
 
         stalled = [OPENING_STALLED] * len(RUNS)
@@ -285,7 +285,7 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
                 assert not await asyncio.to_thread(
                     app.state.remote_runs.approve, app.state.project_folders, PROJECT, UUID(quote_id),
                 )
-                await asyncio.to_thread(app.state.remote_runs.advance_openings, app.state.project_folders)
+                await asyncio.to_thread(app.state.remote_runs.advance_openings)
                 assert driver.records() == () and driver.inventory() == (foreign,)
             await send(message)
         await app(scope, receive, observe)
@@ -771,7 +771,7 @@ def test_a_machine_that_is_still_opening_does_not_hold_up_the_next(tmp_path, mon
     first_saw_second: list[bool] = []
     calls: list[UUID] = []
 
-    def resume(_folders, session_id, **_kwargs):
+    def resume(session_id):
         calls.append(session_id)
         if session_id == second:
             second_acquired.set()
@@ -782,9 +782,9 @@ def test_a_machine_that_is_still_opening_does_not_hold_up_the_next(tmp_path, mon
     monkeypatch.setattr(openings, "pending", lambda: (first, second))
     monkeypatch.setattr(openings, "resume", resume)
     try:
-        remote.advance_openings(None)
+        remote.advance_openings()
         assert wait_until(lambda: first_saw_second) == [True]
-        remote.advance_openings(None)
+        remote.advance_openings()
         assert calls.count(first) == 1, "an opening already advancing is not started again"
     finally:
         first_released.set()

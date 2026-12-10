@@ -12,10 +12,8 @@ record_audit_hooks()
 from collections.abc import Callable, Iterator
 import itertools
 import logging.config
-import os
 from pathlib import Path
 import re
-import shutil
 
 from scripts.full_suite import PROCESS_MARKS, auto_worker_count, configure_native_threads
 
@@ -82,26 +80,6 @@ def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
     here = config.invocation_params.dir
     workers = auto_worker_count([here / arg.split("::", 1)[0] for arg in config.args])
     return min(workers, REAL_PROCESS_WORKERS) if runs_process_tests_only(config) else workers
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _isolated_repo_snapshot_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Keep sealed test snapshots out of the per-checkout production snapshot cache.
-
-    Tests that seal repo snapshots through a production entry point would otherwise share
-    one content-addressed tree with real runs and with every other worker on the machine.
-    Pytest's per-worker base temporary directory gives each xdist worker of each run its
-    own parent, and prunes it on later runs.
-    """
-    cache_dir = tmp_path_factory.mktemp("repo-snapshot-cache", numbered=False)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("FEEDBAX_REPO_SNAPSHOT_CACHE_DIR", str(cache_dir))
-        yield
-    # Sealed snapshot directories are read-only by design, which defeats pytest's own
-    # temporary-directory pruning, so restore owner write permission before removal.
-    for directory, _subdirectories, _files in os.walk(cache_dir, topdown=True):
-        os.chmod(directory, 0o700)
-    shutil.rmtree(cache_dir, ignore_errors=True)
 
 
 @pytest.fixture(scope="session", autouse=True)

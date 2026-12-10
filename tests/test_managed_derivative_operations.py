@@ -380,7 +380,7 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     with monkeypatch.context() as unchanged:
         unchanged.setattr(settings, "model_validate", unexpected_settings_validation)
         acknowledged = folders.read_plan(project, revision=review.revision)
-        unchanged_run = jobs.submit_plan(
+        unchanged_run = jobs.admit_plan(
             folders, acknowledged, run_keys=(selected[2],), token="reuse-unchanged-gain",
         )
     assert {item.disposition for item in unchanged_run.items} == {"reused"}
@@ -395,7 +395,7 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
     assert retained().status is JobStatus.SUCCEEDED
 
     def run_together(token):
-        submission = jobs.submit_plan(
+        submission = jobs.admit_plan(
             folders, review, run_keys=(selected[2],), token=token,
         )
         items = {item.run_key: item for item in submission.items}

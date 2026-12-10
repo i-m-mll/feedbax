@@ -6,7 +6,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,15 +14,12 @@ import feedbax
 import feedbax.orchestration.repo_snapshot as repo_snapshot_module
 from feedbax._distribution_provenance import PROVENANCE_PATH, provenance_for_distribution_build
 from feedbax.orchestration.repo_snapshot import (
-    REPO_SNAPSHOT_CACHE_DIR_ENV,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V1,
     REPO_SNAPSHOT_MANIFEST_SCHEMA_VERSION_V2,
     RepoSnapshotCacheFault,
     RepoSnapshotError,
     RepoSnapshotManifest,
     RepoSnapshotSourceFault,
-    default_repo_snapshot_cache_dir,
-    restore_repo_snapshots,
     seal_repo_snapshot,
     verify_repo_snapshot,
 )
@@ -86,14 +82,6 @@ def test_feedbax_snapshot_carries_verified_distribution_provenance(tmp_path: Pat
         == hashlib.sha256(provenance.read_bytes()).hexdigest()
     )
     assert json.loads(provenance.read_bytes())["revision"] == run_fixture_git(root, "rev-parse", "HEAD")
-
-    mismatched = snapshot.record.model_copy(update={"distribution_provenance_sha256": "0" * 64})
-    with pytest.raises(RepoSnapshotCacheFault, match="distribution provenance digest mismatch"):
-        restore_repo_snapshots(
-            {"provider": root},
-            RepoSnapshotManifest(repos={"provider": mismatched}),
-            snapshot_parent=tmp_path / "snapshots",
-        )
 
 
 @pytest.mark.parametrize(
@@ -264,24 +252,6 @@ def test_snapshot_preserves_unstaged_working_tree_type_and_executable_edits(
     regular = seal_repo_snapshot("repo", root, snapshot_parent=tmp_path / "snapshots")
     assert regular.staging_root.joinpath("tracked.txt").is_file()
     assert not regular.staging_root.joinpath("tracked.txt").is_symlink()
-
-
-def test_restored_snapshot_rejects_staging_byte_mutation(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    snapshot_parent = tmp_path / "snapshots"
-    snapshot = seal_repo_snapshot("repo", root, snapshot_parent=snapshot_parent)
-    snapshot.staging_root.chmod(0o755)
-    tracked = snapshot.staging_root / "tracked.txt"
-    tracked.chmod(0o644)
-    tracked.write_text("tampered\n", encoding="utf-8")
-    manifest = RepoSnapshotManifest(repos={"repo": snapshot.record})
-
-    with pytest.raises(RepoSnapshotCacheFault, match="cache entry is damaged"):
-        restore_repo_snapshots(
-            {"repo": root},
-            manifest,
-            snapshot_parent=snapshot_parent,
-        )
 
 
 def test_transferred_content_mismatch_is_not_reported_as_a_cache_fault(tmp_path: Path) -> None:
@@ -490,30 +460,3 @@ def test_damaged_cache_entry_is_repaired_by_a_later_run(tmp_path: Path, keep: in
         file_count=second.record.file_count,
     )
     assert not list(second.staging_root.parent.glob(".damaged-*"))
-
-
-def test_default_cache_dir_is_per_checkout_and_overridable(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv(REPO_SNAPSHOT_CACHE_DIR_ENV, str(tmp_path / "explicit cache"))
-    assert default_repo_snapshot_cache_dir() == tmp_path / "explicit cache"
-
-    monkeypatch.delenv(REPO_SNAPSHOT_CACHE_DIR_ENV)
-    default = default_repo_snapshot_cache_dir()
-    package_root = Path(feedbax.__file__).resolve().parents[1]
-    common_dir = Path(
-        subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=package_root,
-            check=True,
-            capture_output=True,
-            text=True,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
-        ).stdout.strip()
-    ).resolve()
-
-    assert default == common_dir / "feedbax_repo_snapshots"
-    system_temporary_root = Path(tempfile.gettempdir()).resolve()
-    assert system_temporary_root not in default.parents
-    assert default != system_temporary_root / "feedbax-repo-snapshots"

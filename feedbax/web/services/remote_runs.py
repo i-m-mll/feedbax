@@ -197,9 +197,9 @@ class RemoteRunsOwner(Protocol):
         self, stream: StudioVenueStream, *, after: int, through: int, projects: Sequence[str],
     ) -> StudioJobEventHistory: ...
 
-    def advance_openings(self, folders: ProjectFolder) -> None: ...
+    def advance_openings(self) -> None: ...
 
-    def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None: ...
+    def observe(self, local_jobs: JobService) -> None: ...
 
     def stop_collection(self) -> None: ...
 
@@ -695,7 +695,7 @@ class StudioRemoteRuns:
                         self._transfer_progress.pop((session_id, job.job_id), None)
                 self._version += 1
 
-    def advance_openings(self, folders: ProjectFolder) -> None:
+    def advance_openings(self) -> None:
         """Start advancing each pending opening on a thread of its own, so one machine's opening waits on no other."""
         for openings in self._openings.values():
             for session_id in openings.pending():
@@ -704,13 +704,13 @@ class StudioRemoteRuns:
                         continue
                     self._advancing.add(session_id)
                 Thread(
-                    target=self._advance_opening, args=(openings, folders, session_id),
+                    target=self._advance_opening, args=(openings, session_id),
                     name=f"opening-{session_id}", daemon=True,
                 ).start()
 
-    def _advance_opening(self, openings: ApprovedSessionRuns, folders: ProjectFolder, session_id: UUID) -> None:
+    def _advance_opening(self, openings: ApprovedSessionRuns, session_id: UUID) -> None:
         try:
-            openings.resume(folders, session_id)
+            openings.resume(session_id)
         except ApprovedRunClosed as error:
             self._opening_error(session_id, None)
             log.warning("Approved runs %s were not confirmed: %s", session_id, error)
@@ -858,7 +858,7 @@ class StudioRemoteRuns:
         with self._lock:
             self._sessions.pop(session_id, None)
 
-    def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
+    def observe(self, local_jobs: JobService) -> None:
         """Advance the durable Jobs observations even with no Studio window open."""
         self._local_host = local_jobs.host
         visible_openings = []
@@ -896,7 +896,7 @@ class StudioRemoteRuns:
                     continue
                 try:
                     session = self._session_jobs(venue, record)
-                    session.replay(folders)
+                    session.send_stops()
                     page = session.poll()
                     _, snapshot = session.observation()
                     assert snapshot is not None
@@ -1358,12 +1358,12 @@ class ProjectRemoteRuns:
     def acknowledge_opening(self, quote_id: UUID) -> None:
         self.owner.acknowledge_opening(quote_id)
 
-    def advance_openings(self, folders: ProjectFolder) -> None:
-        self.owner.advance_openings(folders)
+    def advance_openings(self) -> None:
+        self.owner.advance_openings()
 
     def observe(self, folders: ProjectFolder, local_jobs: JobService) -> None:
         """Advance the owner's observations, then make held results of this environment's projects local jobs."""
-        self.owner.observe(folders, local_jobs)
+        self.owner.observe(local_jobs)
         self.mirror_held(local_jobs, folders)
 
     def stop_collection(self) -> None:

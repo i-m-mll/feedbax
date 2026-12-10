@@ -18,11 +18,11 @@ import pytest
 from feedbax.host import HostClient, HostError
 from feedbax.host.client import StdioAttachment
 from feedbax.orchestration.runpod import SubprocessRunPodTransport
-from feedbax.orchestration.session_jobs import SessionJobs
 from feedbax.persistence.ssh_store import SSHStoreConnection
-from tests.support.session_venue import LocalVenueProvider
+from tests.support.session_venue import LocalVenueProvider, venue_attach
+from tests.support.store_transport import loopback_store
 from tests.support.host import admit, held_until_released, job_row, run_job, wait_until
-from tests.support.session_rehearsal import _authorization, _driver, _jobs, _request
+from tests.support.session_rehearsal import _authorization, _driver, _request
 from tests.support.hang import HANG_SECONDS
 
 
@@ -122,7 +122,8 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
             listener.listen(1)
             listener.settimeout(HANG_SECONDS)
             monkeypatch.setattr(provider, "client", lambda _resource, _access: ssh_client(port))
-            jobs = SessionJobs(driver, request.id, _jobs)
+            attach = venue_attach(provider, loopback_store(tmp_path / "transfer", tmp_path / "ssh").endpoint.connection)
+            jobs = attach(driver, request.id)
             worker = run_job("held", held_until_released(release) + 'print("finished", flush=True)\n')
             admit(jobs.host, "one-job", worker)
             wait_until(lambda: job_row(jobs.host, worker.id, "running"))
@@ -151,7 +152,7 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
 
             release.touch()
             wait_until(lambda: job_row(jobs.host, worker.id, "succeeded"))
-            reattached = SessionJobs(driver, request.id, _jobs)
+            reattached = attach(driver, request.id)
             page = reattached.poll()
             assert page["events"] and page["cursor"] > before[1]
             assert all(event["cursor"] > before[1] and event["job_id"] == worker.id for event in page["events"])

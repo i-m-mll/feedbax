@@ -2,7 +2,6 @@
 
 import json
 import os
-import secrets
 import signal
 import sys
 import time
@@ -47,6 +46,7 @@ from tests.support.session_venue import (
     ENVIRONMENT,
     LocalVenueProvider,
     evidence,
+    open_approved,
     verify_authorization,
 )
 from tests.support.store_transport import loopback_store
@@ -293,7 +293,7 @@ class _Machines:
 
     def venue_jobs(self, driver, session_id):
         directory = self.provider.directory(driver.record(session_id).venue)
-        return SessionJobs(driver, session_id, venue_jobs=VenueJobs(
+        return SessionJobs(driver, session_id, VenueJobs(
             self.transport, python=sys.executable, cwd=Path.cwd(), host_root=directory / "host",
             projects_root=directory / "projects", stores_root=directory / "stores",
         ))
@@ -303,6 +303,14 @@ class _Machines:
             self.profile.id, session_id=uuid4(), environment=ENVIRONMENT,
         )
         return request, _authorization(request, expires_at_ms=time.time_ns() // 1_000_000 + 600_000)
+
+    def open(self, folders, plan, run_keys):
+        """Open a machine for ``run_keys`` of ``plan`` and deliver them; its record and the delivered items."""
+        request, authorization = self.request()
+        _, submission = open_approved(
+            self.driver, self.venue_jobs, folders, plan, run_keys, request=request, authorization=authorization,
+        )
+        return self.driver.record(request.id), submission.items
 
 def _authorization(request, *, expires_at_ms):
     fields = {
@@ -336,9 +344,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
 
     gate = tmp_path / "gate"
     machines = _Machines(tmp_path, gate)
-    provider, driver, owner, remote = machines.provider, machines.driver, machines.owner, machines.remote
-    request, authorization = machines.request()
-    venue_jobs = machines.venue_jobs
+    provider, owner, remote = machines.provider, machines.owner, machines.remote
     service = ProjectPlanService(folders, local_jobs, remote.project_attempts, remote.opening_rows)
 
     def observe():
@@ -374,12 +380,9 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
     with ExitStack() as cleanup:
         cleanup.callback(owner.stop_collection)
         cleanup.callback(lambda: [provider.remove(resource) for resource in provider.inventory()])
-        state = driver.open(request, authorization, adoption_token=secrets.token_urlsafe())
-        session = venue_jobs(driver, request.id)
-
         # A Train held after update 2 on the machine: its update 2 is evaluated here while it runs, then it succeeds.
         (gate / "hold-2").touch()
-        (finishing,) = session.delegate(folders, plans["finish"], run_keys=(by_step["train"].key,), token="finish").items
+        _, (finishing,) = machines.open(folders, plans["finish"], (by_step["train"].key,))
         wait_until(lambda: (gate / "at-2").exists())
         wait_until(lambda: observe() or held_at("finish", finishing.job_id, 2))
         evaluate_here("finish", "held")
@@ -391,7 +394,7 @@ def test_evaluate_reads_a_held_checkpoint_of_a_train_running_on_a_machine(host, 
         # A Train held at update 4 after update 2 reached this Mac: 2 runs here, 4 waits on the machine.
         for update in (2, 4):
             (gate / f"hold-{update}").touch()
-        (cut,) = session.delegate(folders, plans["lost"], run_keys=(by_step["train"].key,), token="lost").items
+        state, (cut,) = machines.open(folders, plans["lost"], (by_step["train"].key,))
         wait_until(lambda: (gate / "at-2").exists())
         wait_until(lambda: observe() or held_at("lost", cut.job_id, 2))
         (gate / "hold-2").unlink()
@@ -464,12 +467,8 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
             read = service.read("continued", revision=plan.revision)
             return by_step[step].key not in run_refusals(run_selection(read, (by_step[step].key,)), LOCAL_TARGET_ID)
 
-        request, authorization = machines.request()
-        state = machines.driver.open(request, authorization, adoption_token=secrets.token_urlsafe())
         (gate / "hold-2").touch()
-        (lost,) = machines.venue_jobs(machines.driver, request.id).delegate(
-            folders, plan, run_keys=(by_step["train"].key,), token="lost",
-        ).items
+        state, (lost,) = machines.open(folders, plan, (by_step["train"].key,))
         wait_until(lambda: observe() or held_at(lost.job_id, 2))
         machines.provider.lose(state.venue)
         (gate / "hold-4").touch()
@@ -485,7 +484,7 @@ def test_evaluate_reads_the_lost_attempt_while_its_continuation_runs_on_a_machin
         assert approved.status_code == 202, approved.text
 
         def continuation():
-            machines.owner.advance_openings(folders)
+            machines.owner.advance_openings()
             observe()
             jobs = [job.job_id for machine in machines.owner.state().machines for job in machine.jobs
                     if job.continues == lost.job_id]
