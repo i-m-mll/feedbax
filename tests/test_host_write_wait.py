@@ -104,6 +104,7 @@ def _admit(client: HostClient):
     return client.admit(_TOKEN, [], record={})
 
 
+@pytest.mark.real_process("The client's wait windows end on the real clock, and each end sends a ping.")
 def test_an_admit_that_outlasts_the_hang_limit_returns_its_submission_while_the_host_writes(tmp_path, short_hang):
     """Caught: a write given up after `HANG_SECONDS` though the Host was still writing it, as rlrmp3's 67 s admit."""
     def admit(host: _Host, connection: socket.socket) -> None:
@@ -134,6 +135,7 @@ def test_an_admit_whose_answer_is_lost_before_the_host_committed_fails(tmp_path,
     assert raised.value.code == "disconnected"
 
 
+@pytest.mark.real_process("The client's wait windows end on the real clock, and each end sends a ping.")
 def test_an_admit_on_a_host_that_stops_answering_fails_with_an_unknown_outcome(tmp_path, short_hang):
     """Caught: a Host that stops answering waited on past its hang limit, or its admission reported as failed when
     it may have committed."""
