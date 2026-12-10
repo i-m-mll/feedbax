@@ -18,7 +18,7 @@ from feedbax.host.client import StdioAttachment
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
-from tests.support.host import held_until_released, restart, wait_until
+from tests.support.host import held_until_released, host_identity, restart, wait_until
 from tests.support.inline_host import inline_host_at
 
 SESSION = "venue-session"
@@ -67,11 +67,6 @@ def held_job(release: Path) -> Job:
     return Job("held", "project", "request", Launch((sys.executable, "-c", held_until_released(release))))
 
 
-def _identity(ping: dict) -> dict:
-    """A ping's reply without the write it names, which changes from one ping to the next."""
-    return {key: value for key, value in ping.items() if key != "writing"}
-
-
 @pytest.mark.real_process(
     "Stdio attachments start one real Host process for a venue, share it, and start a successor on the same"
     " stream after it exits."
@@ -88,7 +83,7 @@ def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
     pid = started["pid"]
     try:
         assert type(pid) is int and pid != os.getpid()
-        assert _identity(attached(root, access).ping()) == _identity(started)
+        assert host_identity(attached(root, access).ping()) == host_identity(started)
         stop_daemon(first, pid)
         reopened = attached(root, access).ping()
         pid = reopened["pid"]
@@ -134,7 +129,7 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             expect_code("session_fenced", old.acknowledge_collection, job.id, "a" * 64)
             expect_code("session_fenced", old.claim_session_close)
             current = scoped(root, SessionAccess(SESSION, epoch, token))
-            assert _identity(current.ping()) == _identity(old_ping)
+            assert host_identity(current.ping()) == host_identity(old_ping)
             assert current.jobs(job_id=job.id)[0]["worker_pid"] == running["worker_pid"]
             release.touch()
             wait_until(lambda: not current.session_status()["live_jobs"])
