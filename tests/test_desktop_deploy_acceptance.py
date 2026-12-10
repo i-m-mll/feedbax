@@ -320,6 +320,7 @@ def test_a_project_locking_the_release_feedbax_opens_through_merges_and_installs
 
     project_id = _start_runs(_ticket(paths, folder))
     fixture.commit("python")
+    assert fixture.deploy.post_merge.record(fixture.repository, fixture.state / "hooks.jsonl")
     assert _ticket(paths, folder)["ticket"]
     jobs = wait_until(lambda: (rows := host.jobs(project=project_id)) and all(row["outcome"] for row in rows) and rows)
     assert {row["state"] for row in jobs} == {"succeeded"}, jobs
