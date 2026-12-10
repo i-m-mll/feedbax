@@ -1905,7 +1905,7 @@ class JobService(PlanJobReader):
             try:
                 admission_record = record | {"runs": runs}
                 if any(item.deferred_reuse is not None for item in chosen):
-                    admission_record["deferred_projection"] = observer.projection.model_dump(mode="json")
+                    admission_record["deferred_roots"] = {name: str(path) for name, path in observer.roots.items()}
                 return self._admit(token, chosen, admission_record)
             except HostError as exc:
                 if exc.code != "admission_changed" or attempt == 2:

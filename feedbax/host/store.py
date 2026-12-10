@@ -1216,7 +1216,7 @@ class Store:
     ) -> dict:
         require_text(token, "submission token")
         record = dict(record)
-        deferred_projection = record.pop("deferred_projection", None)
+        deferred_roots = record.pop("deferred_roots", None)
         submitted_target = record.get("target")
         try:
             target = attempt_target(submitted_target)
@@ -1584,7 +1584,7 @@ class Store:
                         job_id, disposition = job["id"], "admitted"
                         row = self.insert_queued(job)
                         if deferred_reuse is not None:
-                            self.deferred.reserve(row, job, deferred_reuse, deferred_projection)
+                            self.deferred.reserve(row, job, deferred_reuse, deferred_roots)
                         inserted.append(job)
                         pending_parents[job_id] = tuple(
                             (aliases.get(edge["job_id"], edge["job_id"]), edge.get("authenticated_completion", False))

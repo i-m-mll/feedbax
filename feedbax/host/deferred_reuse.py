@@ -7,7 +7,6 @@ waits for them. It runs as soon as a job that reads it will execute, and is reus
 
 from __future__ import annotations
 
-from hashlib import sha256
 import json
 import sqlite3
 from datetime import timedelta
@@ -28,52 +27,52 @@ from feedbax.host.records import DeferredReuse
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView
 from feedbax.persistence.store_damage import inspect_without_recording
-from feedbax.validity.admission import validity_reason
-from feedbax.validity.admission_projection import AdmissionProjection
+from feedbax.validity.admission import decide_validity, validity_reason
 from feedbax.validity.project_admission import (
-    ProjectValidity, current_input_differences, is_long, is_quick, receipt_traces, request_kind, reuse_disposition,
+    current_input_differences, file_differences, is_long, is_quick, request_kind, reuse_disposition,
 )
+from feedbax.validity.source import SourceCatalog
 
 if TYPE_CHECKING:
     from feedbax.host.store import Store
 
 
 DEFERRED_REUSE_SCHEMA = """
-CREATE TABLE IF NOT EXISTS deferred_projections (
-    id TEXT PRIMARY KEY,
-    observation TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS deferred_reuses (
     job TEXT PRIMARY KEY REFERENCES jobs(id),
     attempt TEXT NOT NULL REFERENCES jobs(id),
     receipt TEXT NOT NULL,
     policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
     threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
-    projection TEXT REFERENCES deferred_projections(id),
+    roots TEXT NOT NULL,
     confirmed INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS reuse_projection ON deferred_reuses(projection);
 """
 
 _RESERVATION = TypeAdapter(DeferredReuse)
 
 
 def upgrade_deferred_reuses(db: sqlite3.Connection) -> None:
-    """Rebuild a reservation table whose policy check predates a policy, and add a column it lacks, keeping its
-    reservations."""
-    (table,) = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='deferred_reuses'").fetchone()
-    if "'unconfirmed'" in table:
-        if "confirmed INTEGER" not in table:
-            db.execute("ALTER TABLE deferred_reuses ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
+    """Rebuild a reservation table of an earlier form, keeping its reservations with the source roots of their
+    projections, and drop the projections."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(deferred_reuses)")}
+    if "roots" in columns:
         return
+    threshold = "threshold_seconds" if "threshold_seconds" in columns else "quick_seconds"
+    confirmed = "d.confirmed" if "confirmed" in columns else "0"
     db.executescript(
-        "BEGIN; ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before; DROP INDEX reuse_projection;"
+        "BEGIN; ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before; DROP INDEX IF EXISTS reuse_projection;"
         + DEFERRED_REUSE_SCHEMA
-        + "INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, projection)"
-        " SELECT job, attempt, receipt,"
-        " CASE policy WHEN 'unconfirmed_train' THEN 'unconfirmed' ELSE policy END, quick_seconds, projection"
-        " FROM deferred_reuses_before; DROP TABLE deferred_reuses_before; COMMIT;"
+        + "INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots, confirmed)"
+        " SELECT d.job, d.attempt, d.receipt,"
+        f" CASE d.policy WHEN 'unconfirmed_train' THEN 'unconfirmed' ELSE d.policy END, d.{threshold},"
+        f" COALESCE(json_extract(p.observation, '$.roots'), '{{}}'), {confirmed}"
+        " FROM deferred_reuses_before d LEFT JOIN deferred_projections p ON p.id=d.projection;"
+        " DROP TABLE deferred_reuses_before; DROP TABLE deferred_projections; COMMIT;"
     )
+
+
+_ROOTS = TypeAdapter(dict[str, Path])
 _UNAVAILABLE = (KeyError, OSError, TypeError, ValueError)
 
 
@@ -85,16 +84,18 @@ class DeferredAdmissions:
     def _reservation(self, job: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM deferred_reuses WHERE job=?", (job,)).fetchone()
 
-    def reserve(self, row: sqlite3.Row, job: dict, value: dict, observation: dict | None) -> None:
+    def reserve(self, row: sqlite3.Row, job: dict, value: dict, roots: dict | None) -> None:
+        """Reserve `value` for the queued `row`, with the source roots under which its result's traces recorded the
+        files they read."""
         try:
             pending = _RESERVATION.validate_python(value)
-            projection = AdmissionProjection.model_validate(observation)
+            sources = _ROOTS.validate_python(roots)
             seconds = timedelta(seconds=pending.threshold_seconds).total_seconds()
             if (
                 not job["launch"].get("project_root") or job["launch"]["warm_entrypoint"] not in MANAGED_ENTRYPOINTS
                 or job["continues"] is not None or any(edge["publication"] for edge in job["edges"])
                 or seconds < 0 or "run_key" not in job["data"]
-                or projection.roots.get("project") != Path(job["launch"]["project_root"]).resolve()
+                or sources.get("project") != Path(job["launch"]["project_root"]).resolve()
             ):
                 raise ValueError("Deferred reuse requires a managed queued request with exact producer edges.")
             source = self.store.get(pending.attempt)
@@ -106,13 +107,13 @@ class DeferredAdmissions:
                 raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
         except (*_UNAVAILABLE, OverflowError) as error:
             raise HostError("invalid_request", str(error)) from error
-        expected = projection.model_dump_json()
-        projection_id = sha256(expected.encode()).hexdigest()
-        self.db.execute("INSERT OR IGNORE INTO deferred_projections VALUES (?, ?)", (projection_id, expected))
         self.db.execute(
-            """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, projection)
+            """INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, roots)
                VALUES (?, ?, ?, ?, ?, ?)""",
-            (row["id"], pending.attempt, pending.receipt.model_dump_json(), pending.policy, seconds, projection_id),
+            (
+                row["id"], pending.attempt, pending.receipt.model_dump_json(), pending.policy, seconds,
+                _ROOTS.dump_json(sources).decode(),
+            ),
         )
 
     @staticmethod
@@ -158,19 +159,7 @@ class DeferredAdmissions:
         return success
 
     def discard(self, job: str) -> bool:
-        pending = self.db.execute("DELETE FROM deferred_reuses WHERE job=? RETURNING projection", (job,)).fetchone()
-        if pending is None:
-            return False
-        self._drop_projection(pending["projection"])
-        return True
-
-    def _drop_projection(self, projection: str | None) -> None:
-        if projection is not None:
-            self.db.execute(
-                """DELETE FROM deferred_projections WHERE id=?
-                   AND NOT EXISTS (SELECT 1 FROM deferred_reuses WHERE projection=?)""",
-                (projection, projection),
-            )
+        return self.db.execute("DELETE FROM deferred_reuses WHERE job=?", (job,)).rowcount > 0
 
     def execute(self, row: sqlite3.Row, *, occupied: set[str] | None = None) -> None:
         if not self.discard(row["id"]):
@@ -292,50 +281,29 @@ class DeferredAdmissions:
         if not equal:
             self._execute_or_block(row, pending, "an input it reads changed", quick=quick, long=long)
             return
-        projection_json = self.db.execute(
-            "SELECT observation FROM deferred_projections WHERE id=?", (pending["projection"],),
-        ).fetchone()
-        assert projection_json is not None
-        root = Path(launch["project_root"])
-        stale = "its result is out of date"
         try:
-            projection = AdmissionProjection.model_validate_json(projection_json[0])
-            traces = receipt_traces(view, published.receipt)
-            if projection.current(traces):
-                validity = ProjectValidity(root, projection).inspect(view, published, origins=origins)
-                disposition = reuse_disposition(validity, pending["policy"], quick=quick, long=long)
-                stale = validity_reason(validity) or stale
-            else:
-                disposition = "unavailable"
+            files = file_differences(view, published.receipt, SourceCatalog(_ROOTS.validate_json(pending["roots"])))
         except _UNAVAILABLE:
-            disposition = "unavailable"
-        match disposition:
+            self._execute_or_block(row, pending, "its result cannot be read", quick=quick, long=long)
+            return
+        validity = decide_validity(published.ref, file_differences=files)
+        match reuse_disposition(validity, pending["policy"], quick=quick, long=long):
             case "reuse" if self._released(row, published):
-                updated = self.db.execute(
-                    """UPDATE deferred_reuses SET projection=NULL, confirmed=1 WHERE job=? AND projection=?""",
-                    (row["id"], pending["projection"]),
-                )
-                if updated.rowcount:
-                    self._drop_projection(pending["projection"])
+                self.db.execute("UPDATE deferred_reuses SET confirmed=1 WHERE job=?", (row["id"],))
             case "reuse":
-                updated = self.db.execute(
-                    """UPDATE deferred_reuses SET projection=NULL WHERE job=? AND projection=?
-                       AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND state='queued' AND delivery=0
-                                   AND stop_mode IS NULL AND outcome IS NULL)""",
-                    (row["id"], pending["projection"], row["id"]),
-                )
-                if not updated.rowcount:
+                if self.db.execute(
+                    """SELECT 1 FROM jobs WHERE id=? AND state='queued' AND delivery=0
+                       AND stop_mode IS NULL AND outcome IS NULL""",
+                    (row["id"],),
+                ).fetchone() is None:
                     return
-                self._drop_projection(pending["projection"])
                 self.store.finished(row, {"outcome": "reused", "retained_attempt": pending["attempt"]})
             case "execute":
                 self.execute(row)
             case "explicit_run":
                 self._block(row, "explicit_run_required", "This request requires explicit Run.")
             case "unconfirmed":
-                self._block_unconfirmed(row, stale)
-            case "unavailable":
-                self._execute_or_block(row, pending, "the installed plugins changed", quick=quick, long=long)
+                self._block_unconfirmed(row, validity_reason(validity) or "its result is out of date")
 
     def _input_authority(
         self, row: sqlite3.Row, launch: dict, view: SuccessView,

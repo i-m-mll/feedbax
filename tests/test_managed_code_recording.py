@@ -225,7 +225,6 @@ def test_installing_an_unrelated_plugin_gives_a_retained_result_no_notice(task_r
     _install_plugin(site, "v2_new_plugin", "VALUE = 42\n")
     importlib.invalidate_caches()
 
-    assert original.projection.current((read_result_evidence(view.store, result.receipt).trace,))
     assert ProjectValidity(project, load_application().bundle).notice(view, result) is None
 
 

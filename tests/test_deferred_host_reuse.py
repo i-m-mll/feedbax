@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
-from pathlib import Path
 import sys
 
 import numpy as np
@@ -28,18 +27,17 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import publish_dataset
 from feedbax.persistence.effective_success import SuccessView, store_request
-from feedbax.validity.admission_projection import AdmissionProjection
 from feedbax.persistence.evidence import stage_evidence
 from tests.support.device_number import boot
 
 
 @pytest.mark.parametrize("action", [
-    "reuse", "rebooted", "stop", "rerun", "producer_stopped", "product_missing", "file_changed", "stamp_with_device",
+    "reuse", "rebooted", "stop", "rerun", "producer_stopped", "product_missing", "file_changed",
 ])
 def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatch, action):
-    """Caught, among others: a declaration stamp keeping its device number, which macOS assigns at boot, so no
-    reservation made before a reboot was reused; and a projection stored in that older shape raising in the Host."""
-    booted = boot(monkeypatch, tmp_path, Path(json.__file__).parent)
+    """Caught, among others: a file stamp keeping its device number, which macOS assigns at boot, so no reservation
+    made before a reboot was reused."""
+    booted = boot(monkeypatch, tmp_path)
     path = tmp_path / "jobs.sqlite3"
     store = Store(path)
     blobs = ImmutableArtifactBlobProvider(tmp_path / "products")
@@ -135,9 +133,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         )).to_payload(),
         AdmissionItem("report", dependent).to_payload(),
     ]
-    projection = AdmissionProjection.capture({"project": tmp_path}, (), {"json": "feedbax"})
-    assert projection.declarations["feedbax"]
-    record = {"project": "project", "deferred_projection": projection.model_dump(mode="json")}
+    record = {"project": "project", "deferred_roots": {"project": str(tmp_path)}}
     acknowledged = store.admit("joint", items, record)
     assert [row["id"] for row in store.ready()] == [new_series.id]
     store.db.close()
@@ -153,11 +149,6 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         configuration.write_text("three")
     elif action == "rebooted":
         booted.reboot()
-    elif action == "stamp_with_device":
-        stored = projection.model_dump(mode="json")
-        for observation in stored["declarations"]["feedbax"]:
-            observation["identity"] = [0, *observation["identity"]]
-        store.db.execute("UPDATE deferred_projections SET observation=?", (json.dumps(stored),))
     if action == "producer_stopped":
         store.stop([new_series.id], "force")
     else:
@@ -178,7 +169,7 @@ def test_deferred_reuse_keeps_exact_result_across_reopening(tmp_path, monkeypatc
         assert json.loads(reserved["outcome"])["retained_attempt"] == old_plot.id
         assert [row["id"] for row in store.ready()] == [dependent.id]
         assert store.light_origins(store.get(dependent.id)) == {plot.id: retained.model_dump(mode="json")}
-    elif action in {"rerun", "file_changed", "stamp_with_device"}:
+    elif action in {"rerun", "file_changed"}:
         assert [row["id"] for row in store.ready()] == [new_plot.id]
     else:
         assert reserved["state"] == ("stopped" if action == "stop" else "blocked")
