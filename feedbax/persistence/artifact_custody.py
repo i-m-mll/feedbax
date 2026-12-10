@@ -51,8 +51,6 @@ from feedbax.contracts.artifact_custody import (
     CONTENT_OBJECT_REF_PREFIX,
     ContentManifestConflictError,
     ContentManifestRef,
-    ContentGcReceipt,
-    ContentGcRequest,
     ContentHoldRecord,
     ContentLeaseRecord,
     ContentObjectRef,
@@ -1113,23 +1111,6 @@ class ImmutableArtifactBlobProvider:
         from feedbax.persistence.content_retention import schedule_lease_release
 
         return schedule_lease_release(self, lease_id, expires_at=expires_at)
-
-    def collect_garbage(
-        self,
-        request: ContentGcRequest | None = None,
-        *,
-        now: datetime | None = None,
-    ) -> ContentGcReceipt:
-        """Report candidates by default or execute one guarded manual sweep."""
-        from feedbax.persistence.content_retention import collect_garbage
-
-        return collect_garbage(self, request, now=now)
-
-    def recover_garbage_collection(self) -> ContentGcReceipt | None:
-        """Resume one interrupted marked generation idempotently."""
-        from feedbax.persistence.content_retention import recover_garbage_collection
-
-        return recover_garbage_collection(self)
 
     def store_object(
         self,

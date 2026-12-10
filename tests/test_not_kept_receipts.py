@@ -9,7 +9,7 @@ import json
 import numpy as np
 import pytest
 
-from feedbax.contracts.artifact_custody import ContentObjectRef
+from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget, ContentRootRecord
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.effective_success import INDEX_REF, NotKeptProduct, Product, custody_pair, decode_success_index
 from feedbax.contracts.request_identity import encode_request
@@ -17,6 +17,7 @@ from feedbax.contracts.request_refs import ContentRef, InputMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.canonical_evaluate import evaluation_manifest_id
 from feedbax.persistence.dataset import encode_dataset, publish_dataset
 from feedbax.persistence.reachability import measure_store
 from feedbax.persistence.effective_success import PublishedSuccess, SuccessView, store_request
@@ -26,6 +27,7 @@ from feedbax.persistence.retirement import (
 )
 from feedbax.persistence.store_check import check_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
+from tests.support.store_walk import walked
 
 
 def _dataset(gain: float) -> Dataset:
@@ -83,8 +85,8 @@ def test_a_not_kept_product_is_recorded_and_its_reader_carries_the_mark(fixture)
 
 def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> set[str]:
     index = decode_success_index(store.read_ref(INDEX_REF))
-    walked = ReceiptClosure(store, index).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
-    return {item.sha256 for item in walked}
+    reached = ReceiptClosure(store, index).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
+    return {item.sha256 for item in reached}
 
 
 def test_the_walkers_take_the_descriptor_and_not_the_bytes(fixture):
@@ -244,6 +246,29 @@ def test_releasing_a_kept_output_leaves_its_result_not_kept_and_its_earlier_read
 
     again = plan_release(store, Selection(selectors=("test",), attempts=(), releases={request: None}))
     assert [refusal.subject for refusal in again.refusals] == [request]  # Nothing is kept now.
+
+
+@pytest.mark.parametrize("attempt", ("producer-01", "unfinished-01"))
+def test_an_evaluate_staging_root_holds_an_output_only_until_its_attempt_commits(tmp_path, attempt):
+    """A Store whose Evaluate staging roots were never released: the root of a committed attempt holds nothing, so
+    the output is released and freed; the root of an attempt with no receipt still holds it."""
+    store = ImmutableArtifactBlobProvider(tmp_path / "store")
+    producer = _kept_producer(store, "linearisation", "producer-01")
+    (output,) = producer.receipt.products["output"]
+    store.register_root(ContentRootRecord(
+        root_id=evaluation_manifest_id(attempt), root_kind="run",
+        targets=(ContentRetentionTarget(ref_kind="object", object=_object(output)),),
+    ))
+    committed = attempt == "producer-01"
+    measured = measure_store(store, now=datetime.now(UTC), keep_superseded_days=14)
+    assert (f"legacy-root:{evaluation_manifest_id(attempt)}" in {root.name for root in measured.roots}) is not committed
+
+    planned, record = _release(store, producer.receipt.request.id)
+
+    freed = [ref.sha256 for ref in record.plan.objects]
+    assert freed == ([output.content.sha256] if committed else [])
+    assert store.object_path(_object(output)).exists() is not committed
+    assert check_store(store).findings == ()
 
 
 def test_an_output_another_kept_result_holds_survives_its_release(tmp_path):
@@ -550,20 +575,6 @@ def test_a_cold_plan_reads_each_committed_receipt_once_and_the_next_reads_none(t
     assert {digest: reads[digest] for digest in receipts - selected} == dict.fromkeys(receipts - selected, 0)
 
 
-def _walked(store: ImmutableArtifactBlobProvider) -> set[str]:
-    """Every object a forward walk from every root of the Store reaches."""
-    from feedbax.persistence.content_retention import _target_objects
-    from feedbax.persistence.reachability import store_roots
-
-    errors: list[str] = []
-    reached = {
-        ref.sha256 for root in store_roots(store, datetime.now(UTC), errors, retention_gaps=[])
-        for target in root.targets for ref in _target_objects(store, target)
-    }
-    assert errors == []
-    return reached
-
-
 @pytest.mark.parametrize("chosen", (
     ("release", ("linearisation",)), ("release", ("unique",)), ("release", ("linearisation", "twin")),
     ("retire", ("unique-01",)), ("retire", ("reader-02",)), ("retire", ("reader-02", "twin-01")),
@@ -622,7 +633,7 @@ def _matches_walk(
     assert planned.refusals == (), planned.refusals
     copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
     record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test")
-    reached = _walked(copy)
+    reached = walked(copy)
     removed = {ref.sha256 for ref in record.plan.objects}
     kept = {ref.sha256 for ref in record.shared}
     assert removed | kept and not removed & reached, removed & reached

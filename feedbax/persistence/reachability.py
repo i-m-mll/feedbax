@@ -1,7 +1,7 @@
 """Measure an immutable Store from a read-only snapshot of its known roots."""
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Container, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
@@ -19,6 +19,7 @@ from feedbax.contracts.artifact_custody import (
 from feedbax.contracts.effective_success import (
     INDEX_REF,
     Success,
+    SuccessIndex,
     decode_success_index,
 )
 from feedbax.contracts.dataset import DatasetProductRef
@@ -40,6 +41,7 @@ from feedbax.persistence.content_retention import (
     _inventory_stats,
     _read_index,
     _target_objects,
+    staging_attempt,
 )
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
@@ -292,16 +294,13 @@ def manifest_root(ref: ContentManifestRef) -> RootObservation:
 
 def _store_refs(
     store: ImmutableArtifactBlobProvider,
+    custody: SuccessIndex | None,
     gaps: list[str],
     *,
     retention_gaps: list[str],
     include_history: bool = False,
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
-    try:
-        custody = decode_success_index(store.read_ref(INDEX_REF))
-    except (ValueError, OSError):
-        custody = None  # Reported when the index is read as a root.
     closures = ReceiptClosure(store, visitors=visitors, custody=custody)
     index = None
     side_runs: dict[str, dict] = {}
@@ -340,12 +339,14 @@ def retention_roots(
     gaps: list[str],
     *,
     retention_gaps: list[str],
+    committed: Container[str],
 ) -> Iterator[tuple[str, RootObservation]]:
-    """The records of a retention index that protect objects, each with its record id."""
+    """The records of a retention index that protect objects, each with its record id. A staging root whose attempt
+    is in ``committed`` (has a committed receipt) protects nothing: the receipt holds what it held."""
     if index.pending_gc is not None:
         gaps.append("legacy Store collection has a pending generation")
     for record in index.roots:
-        if not record.released:
+        if not record.released and staging_attempt(record.root_id) not in committed:
             if record.nonterminal or record.restartable or record.root_kind == "migration":
                 retention_gaps.append(f"legacy root {record.root_id} is still open")
             yield record.root_id, RootObservation(f"legacy-root:{record.root_id}", record.targets)
@@ -363,12 +364,14 @@ def retention_roots(
 
 def _legacy_roots(
     store: ImmutableArtifactBlobProvider,
+    custody: SuccessIndex | None,
     now: datetime,
     gaps: list[str],
     *,
     retention_gaps: list[str],
 ) -> Iterator[RootObservation]:
-    for _, root in retention_roots(_read_index(store), now, gaps, retention_gaps=retention_gaps):
+    committed = custody.attempts if custody is not None else {}
+    for _, root in retention_roots(_read_index(store), now, gaps, retention_gaps=retention_gaps, committed=committed):
         yield root
 
 
@@ -384,11 +387,16 @@ def store_roots(
     """Observe stored root authorities while the caller holds the Store lock."""
     if os.path.lexists(store.root / "jobs"):
         errors.append("Store jobs namespace has no supported root contract")
+    try:
+        custody = decode_success_index(store.read_ref(INDEX_REF))
+    except (ValueError, OSError):
+        custody = None  # Reported when the index is read as a root.
     readers: tuple[Callable[[], Iterator[RootObservation]], ...] = (
         lambda: _store_refs(
-            store, errors, retention_gaps=retention_gaps, include_history=include_history, visitors=visitors,
+            store, custody, errors, retention_gaps=retention_gaps, include_history=include_history,
+            visitors=visitors,
         ),
-        lambda: _legacy_roots(store, now, errors, retention_gaps=retention_gaps),
+        lambda: _legacy_roots(store, custody, now, errors, retention_gaps=retention_gaps),
     )
     for read in readers:
         try:

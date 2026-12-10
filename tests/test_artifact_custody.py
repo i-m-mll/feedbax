@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
+from feedbax.persistence.content_retention import _inventory_stats, _read_index
+from tests.support.store_walk import walked
 
 import pytest
 
@@ -105,9 +107,8 @@ def test_rooted_tree_publication_reuses_objects_and_commits_one_complete_root(
     assert tree.directories == ("blobs",)
     assert by_path["blobs/reused.pkl"] == reused
     assert provider.get_object(by_path["latest.json"]) == source.read_bytes()
-    report = provider.collect_garbage()
-    assert report.root_ids == (root.root_id,)
-    assert not [decision for decision in report.decisions if decision.decision != "live"]
+    assert [record.root_id for record in _read_index(provider).roots] == [root.root_id]
+    assert walked(provider) == set(_inventory_stats(provider)[0])
 
 
 def test_invalid_rooted_tree_publication_leaves_no_partial_root(tmp_path: Path) -> None:
@@ -123,7 +124,7 @@ def test_invalid_rooted_tree_publication_leaves_no_partial_root(tmp_path: Path) 
             root_kind="logical-ref",
         )
 
-    assert provider.collect_garbage().root_ids == ()
+    assert _read_index(provider).roots == ()
 
 
 def test_concurrent_content_and_manifest_writers_converge_or_conflict(tmp_path: Path) -> None:

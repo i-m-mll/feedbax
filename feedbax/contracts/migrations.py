@@ -11,8 +11,6 @@ from typing import Any, Literal
 from feedbax.contracts.artifact_custody import (
     CONTENT_BINDING_SCHEMA_ID,
     CONTENT_BINDING_SCHEMA_VERSION,
-    CONTENT_GC_RECEIPT_SCHEMA_ID,
-    CONTENT_GC_RECEIPT_SCHEMA_VERSION,
     CONTENT_HOLD_RECORD_SCHEMA_ID,
     CONTENT_HOLD_RECORD_SCHEMA_VERSION,
     CONTENT_LEASE_RECORD_SCHEMA_ID,
@@ -1126,13 +1124,6 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                     CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
                     "feedbax.persistence.content_retention",
                     "Generation-guarded canonical retention state.",
-                ),
-                (
-                    "ContentGcReceipt",
-                    CONTENT_GC_RECEIPT_SCHEMA_ID,
-                    CONTENT_GC_RECEIPT_SCHEMA_VERSION,
-                    "ImmutableArtifactBlobProvider.collect_garbage",
-                    "Exact manual candidate, quarantine, and sweep receipt.",
                 ),
             )
         ),

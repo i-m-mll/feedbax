@@ -20,11 +20,12 @@ from feedbax.host import HostError
 from feedbax.jobs import JobService
 from feedbax.persistence.array_container import ArrayContainerError, ArrayContainerReader
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.content_retention import _read_index
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.persistence.canonical_evaluate import states_ref
+from feedbax.persistence.canonical_evaluate import evaluation_manifest_id, states_ref
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.trial_replay import trial_rows
 from tests.test_canonical_evaluate_admission import _save_project
@@ -188,6 +189,8 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
     result = wait_until(lambda: job_row(host, attempt, "succeeded"))
     committed = SuccessView(store).read_attempt(attempt)
     assert committed.receipt.supersedes.model_dump(mode="json") == prior["outcome"]["store_success"]
+    attempt_roots = {evaluation_manifest_id(first.job_id), evaluation_manifest_id(attempt)}
+    assert {root.root_id for root in _read_index(store).roots if root.root_id in attempt_roots and root.released} == attempt_roots
     subject = committed.receipt.inputs["subject"][0].evaluation_subject
     assert subject.terminal_checkpoint.run_id == train.job_id
     original = jobs.read_evaluation_result(store=plan.store_path, job_id=attempt)

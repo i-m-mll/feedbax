@@ -27,7 +27,7 @@ from feedbax.persistence.evaluation_subject import (
     read_terminal_train_subject, subject_tree, verify_initial_evaluation_states,
 )
 from feedbax.persistence.canonical_evaluate import (
-    BoundEvaluationJobInput, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
+    BoundEvaluationJobInput, evaluation_manifest_id, exact_evaluation_subject, read_resolved_evaluation, recorded_rollout_trials,
     states_product, states_ref, verify_evaluation_receipt,
 )
 from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates
@@ -42,198 +42,210 @@ def publish_evaluate_success(
     launch = BoundEvaluationJobInput.model_validate(payload)
     if (launch.project_id, launch.request_id) != (project, request_id):
         raise ValueError("Evaluate launch differs from the accepted attempt")
-    root = launch.manifest_root
-    store = ImmutableArtifactBlobProvider(root)
-    worker_receipt = JobReceipt.model_validate(receipt)
+    store = ImmutableArtifactBlobProvider(launch.manifest_root)
     with store._exclusive_lock():
-        view = SuccessView(store)
-        committed = view.attempt_ref(attempt)
-        existing = view.read_owned_success(committed) if committed is not None else None
-        if existing is None:
-            manifest_ref, _ = store.resolve_manifest("EvaluationRunManifest", worker_receipt.manifest_id)
-            manifest_object = manifest_ref.object
-        else:
-            manifest_object = existing.receipt.evaluation_manifest
-            if manifest_object is None:
-                raise ValueError("Published Evaluate attempt lacks its accepted worker receipt")
-        manifest, params, subject = verify_evaluation_receipt(
-            root, attempt=attempt, request_id=request_id, receipt=worker_receipt, binding=binding,
-            manifest_object=manifest_object,
+        ref = _publish(
+            store, launch, JobReceipt.model_validate(receipt), attempt=attempt, request_id=request_id, binding=binding,
+            target=target, execution_evidence=execution_evidence,
         )
+        store.release_root(evaluation_manifest_id(attempt))
+    return ref
+
+
+def _publish(
+    store: ImmutableArtifactBlobProvider, launch: BoundEvaluationJobInput, worker_receipt: JobReceipt, *, attempt: str,
+    request_id: str, binding: dict, target: AttemptTarget, execution_evidence: ContentObjectRef | None,
+) -> ContentObjectRef:
+    """Commit the attempt's receipt, or return the one already committed; the caller holds the Store lock."""
+    root = launch.manifest_root
+    view = SuccessView(store)
+    committed = view.attempt_ref(attempt)
+    existing = view.read_owned_success(committed) if committed is not None else None
+    if existing is None:
+        manifest_ref, _ = store.resolve_manifest("EvaluationRunManifest", worker_receipt.manifest_id)
+        manifest_object = manifest_ref.object
+    else:
+        manifest_object = existing.receipt.evaluation_manifest
+        if manifest_object is None:
+            raise ValueError("Published Evaluate attempt lacks its accepted worker receipt")
+    manifest, params, subject = verify_evaluation_receipt(
+        root, attempt=attempt, request_id=request_id, receipt=worker_receipt, binding=binding,
+        manifest_object=manifest_object,
+    )
+    if (
+        manifest.request != launch.canonical_request.request
+        or subject != launch.canonical_request.subject
+    ):
+        raise ValueError("Evaluate receipt differs from its admitted canonical request")
+    request = RequestObject(id=request_id, object=launch.canonical_request.request, documents=())
+    states = states_ref(manifest)
+    product = states_product(manifest)
+    decoded = view.read_request(request)
+    (member,) = decoded.inputs["subject"]
+    if existing is not None:
+        saved = existing.receipt
         if (
-            manifest.request != launch.canonical_request.request
-            or subject != launch.canonical_request.subject
+            saved.request != request or saved.evaluation_manifest != manifest_object or saved.target != target
+            or saved.products != {"states": (product,)}
         ):
-            raise ValueError("Evaluate receipt differs from its admitted canonical request")
-        request = RequestObject(id=request_id, object=launch.canonical_request.request, documents=())
-        states = states_ref(manifest)
-        product = states_product(manifest)
-        decoded = view.read_request(request)
-        (member,) = decoded.inputs["subject"]
-        if existing is not None:
-            saved = existing.receipt
-            if (
-                saved.request != request or saved.evaluation_manifest != manifest_object or saved.target != target
-                or saved.products != {"states": (product,)}
-            ):
-                raise ValueError("Published Evaluate attempt differs from its accepted result")
-            verify_execution_replay(saved, execution_evidence)
-            view.ensure_published_run_ref(existing.ref, existing.receipt)
-            _release_adopted_points(store, saved, binding)
-            return existing.ref
-        if execution_evidence is None:
-            raise ValueError("Managed Evaluate success lacks its execution evidence")
-        trace = read_execution_evidence(store, execution_evidence).trace
-        computation = trace.computation or trace.computation_unavailable
-        if isinstance(subject, ContentRef):
-            from feedbax.contracts.rollout_request import initial_evaluation_references
+            raise ValueError("Published Evaluate attempt differs from its accepted result")
+        verify_execution_replay(saved, execution_evidence)
+        view.ensure_published_run_ref(existing.ref, existing.receipt)
+        _release_adopted_points(store, saved, binding)
+        return existing.ref
+    if execution_evidence is None:
+        raise ValueError("Managed Evaluate success lacks its execution evidence")
+    trace = read_execution_evidence(store, execution_evidence).trace
+    computation = trace.computation or trace.computation_unavailable
+    if isinstance(subject, ContentRef):
+        from feedbax.contracts.rollout_request import initial_evaluation_references
 
-            verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded.inputs), params)
-            replicas = manifest.loaded_model.replicas if manifest.loaded_model else ("0",)
-            require_evaluation_coverage(computation, ((None, len(replicas), _trial_count(store, manifest)),))
-            _, bindings = view.bind(request, origins={})
-            return view.publish_bound(
-                request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
-                evaluation_manifest=manifest_object, target=target,
-                execution_evidence=execution_evidence,
-            ).ref
-
-        if is_synthesized_model_product(subject):
-            from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
-
-            source = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
-            require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
-            _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
-            return view.publish_bound(
-                request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
-                evaluation_manifest=manifest_object, target=target,
-                execution_evidence=execution_evidence,
-            ).ref
-
-        closure = None
-        terminal_receipt = None
-        terminal_checkpoint = None
-        selected = {}
-        publications = ()
-        checkpoints, trees = [], []
-        producer = None
-        if "terminal" in binding:
-            if not isinstance(subject, ProductRef):
-                raise ValueError("A ranked Evaluate cannot publish a terminal Store subject")
-            pin = TerminalTrainSubject.model_validate(binding["terminal"])
-            if launch.canonical_request.terminal not in (None, pin):
-                raise ValueError("Evaluate Store subject differs from its exact admitted pin")
-            train, _ = read_terminal_train_subject(store, pin, subject.request_id)
-            assert train.continuation is not None
-            producer = train.request
-            terminal_receipt = pin.receipt
-            terminal_checkpoint = train.continuation.provenance
-            coordinates = (train.continuation.clock.completed_updates,)
-            trees.append(success_content_ref(pin.model.content))
-        elif "held" in binding:
-            pin = HeldTrainSubject.model_validate(binding["held"])
-            if launch.canonical_request.held != pin:
-                raise ValueError("Evaluate held subject differs from its exact admitted pin")
-            producer = pin.producer
-            coordinates = tuple(source.pointer.completed_updates for source in pin.checkpoints)
-            for source in pin.checkpoints:
-                manifest_checkpoint, _ = read_retained_checkpoint(store, source, producer)
-                checkpoints.append(source)
-                trees.append(success_content_ref(model_product(manifest_checkpoint).content))
-        elif (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
-            selected = binding["checkpoint_selection"]
-            publications = selected["members"]
-            if settled := selected.get("closure"):
-                closure = retain_checkpoint_closure(store, settled)
-        else:
-            completion = binding["completion"]
-            terminal_receipt = retain_train_receipt(store, completion)
-            checkpoint = completion_checkpoint(root, completion["checkpoint"])
-            coordinates = (checkpoint.completed_updates,)
-            publications = (completion,)
-            selected = {}
-        if terminal_checkpoint is None and "held" not in binding:
-            verify_dependency_files(root, binding)
-            exact_evaluation_subject(subject, binding, root=root)
-        value = EvaluationSubjectValue(
-            axis="update" if isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember) else "checkpoint",
-            requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
-        )
-        members = value.resolved.members if value.resolved is not None else ()
-        trials = recorded_rollout_trials(value.resolved)
-        require_evaluation_coverage(computation, tuple(
-            (item.coordinate, len(item.replica_ids) or 1, len(trials)) for item in members
-        ))
-        observed = [item.coordinate for item in value.resolved.members] if value.resolved else []
-        with (
-            store.open_owned_object(states.object_ref) as path,
-            open_array_container(path, expected_descriptor_sha256=states.descriptor_sha256) as reader,
-        ):
-            descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
-            descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
-            if (
-                descriptor.schema_id != params.states_schema or reader.read_tensor(value.axis).tolist() != observed
-                or (observed and descriptor.coords["trial"].inline_values != trials)
-                or (not observed and descriptor.variables)
-            ):
-                raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
-
-        for publication in publications:
-            checkpoint = completion_checkpoint(root, publication["checkpoint"])
-            pinned = retain_checkpoint(store, checkpoint, publication)
-            current = checkpoint_producer(store, publication, pinned.train_binding)
-            if producer is not None and current != producer:
-                raise ValueError("Evaluate series changes the exact Train definition")
-            producer = current
-            model_slot = retain_checkpoint_model(store, checkpoint, publication, pinned, current)
-            tree = success_content_ref(model_slot.content)
-            checkpoints.append(pinned)
-            trees.append(tree)
-        if closure is not None:
-            closing = checkpoint_producer(store, selected["closure"]["product"], closure.checkpoint.train_binding)
-            if producer is not None and producer != closing:
-                raise ValueError("Evaluate closure changes the exact Train definition")
-            producer = closing
-        if producer is None:
-            raise ValueError("Evaluate result has no authenticated Train subject")
-        value_ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
-        tree = store.store_tree(subject_tree(store, value_ref, tuple(trees)))
-        ranked_candidates = []
-        for claim in binding.get("best_rank", {}).get("candidates", ()):
-            completion = claim["completion"]
-            checkpoint = completion_checkpoint(root, completion["checkpoint"])
-            source = retain_checkpoint(store, checkpoint, completion)
-            ranked_candidates.append(BestCandidateEvidence(
-                attempt=completion["producer_job_id"],
-                producer=checkpoint_producer(store, completion, source.train_binding),
-                receipt=retain_train_receipt(store, completion),
-                checkpoint=source,
-            ))
-        bound = BoundMember(
-            key=member.key, content=ContentRef(
-                sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes,
-                media_type=EVALUATION_SUBJECT_MEDIA_TYPE, tree=True,
-            ),
-            descriptor=value.model_dump(mode="json"),
-            evaluation_subject=EvaluationSubjectSource(
-                producer=producer, checkpoints=tuple(checkpoints), closure=closure,
-                terminal_receipt=terminal_receipt, terminal_checkpoint=terminal_checkpoint,
-                ranked_candidates=tuple(ranked_candidates),
-                metric_producer=ContentObjectRef.model_validate(binding["metric_producer"])
-                if terminal_checkpoint is None and "metric_producer" in binding else None,
-            ),
-        )
-        bounds = {"subject": (bound,)}
-        if explicit := decoded.inputs.get("objective"):
-            (objective,) = explicit
-            bounds["objective"] = (view.resolve(decoded, objective, None),)
-        result = view.publish_bound(
-            request, attempt=attempt, products={"states": (product,)}, bindings=bounds,
+        verify_initial_evaluation_states(store, manifest, initial_evaluation_references(decoded.inputs), params)
+        replicas = manifest.loaded_model.replicas if manifest.loaded_model else ("0",)
+        require_evaluation_coverage(computation, ((None, len(replicas), _trial_count(store, manifest)),))
+        _, bindings = view.bind(request, origins={})
+        return view.publish_bound(
+            request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
             evaluation_manifest=manifest_object, target=target,
             execution_evidence=execution_evidence,
-        )
-        _release_adopted_points(store, result.receipt, binding)
-        return result.ref
+        ).ref
+
+    if is_synthesized_model_product(subject):
+        from feedbax.persistence.canonical_evaluate import SynthesizedSubjectBinding
+
+        source = SynthesizedSubjectBinding.model_validate(binding["model_subject"])
+        require_evaluation_coverage(computation, ((None, 1, _trial_count(store, manifest)),))
+        _, bindings = view.bind(request, origins={subject.request_id: source.receipt})
+        return view.publish_bound(
+            request, attempt=attempt, products={"states": (product,)}, bindings=bindings,
+            evaluation_manifest=manifest_object, target=target,
+            execution_evidence=execution_evidence,
+        ).ref
+
+    closure = None
+    terminal_receipt = None
+    terminal_checkpoint = None
+    selected = {}
+    publications = ()
+    checkpoints, trees = [], []
+    producer = None
+    if "terminal" in binding:
+        if not isinstance(subject, ProductRef):
+            raise ValueError("A ranked Evaluate cannot publish a terminal Store subject")
+        pin = TerminalTrainSubject.model_validate(binding["terminal"])
+        if launch.canonical_request.terminal not in (None, pin):
+            raise ValueError("Evaluate Store subject differs from its exact admitted pin")
+        train, _ = read_terminal_train_subject(store, pin, subject.request_id)
+        assert train.continuation is not None
+        producer = train.request
+        terminal_receipt = pin.receipt
+        terminal_checkpoint = train.continuation.provenance
+        coordinates = (train.continuation.clock.completed_updates,)
+        trees.append(success_content_ref(pin.model.content))
+    elif "held" in binding:
+        pin = HeldTrainSubject.model_validate(binding["held"])
+        if launch.canonical_request.held != pin:
+            raise ValueError("Evaluate held subject differs from its exact admitted pin")
+        producer = pin.producer
+        coordinates = tuple(source.pointer.completed_updates for source in pin.checkpoints)
+        for source in pin.checkpoints:
+            manifest_checkpoint, _ = read_retained_checkpoint(store, source, producer)
+            checkpoints.append(source)
+            trees.append(success_content_ref(model_product(manifest_checkpoint).content))
+    elif (coordinates := evaluation_checkpoint_coordinates(subject)) is not None:
+        selected = binding["checkpoint_selection"]
+        publications = selected["members"]
+        if settled := selected.get("closure"):
+            closure = retain_checkpoint_closure(store, settled)
+    else:
+        completion = binding["completion"]
+        terminal_receipt = retain_train_receipt(store, completion)
+        checkpoint = completion_checkpoint(root, completion["checkpoint"])
+        coordinates = (checkpoint.completed_updates,)
+        publications = (completion,)
+        selected = {}
+    if terminal_checkpoint is None and "held" not in binding:
+        verify_dependency_files(root, binding)
+        exact_evaluation_subject(subject, binding, root=root)
+    value = EvaluationSubjectValue(
+        axis="update" if isinstance(subject, ProductRef) and isinstance(subject.select, UpdateSeriesMember) else "checkpoint",
+        requested=coordinates, gaps=selected.get("gaps", ()), resolved=read_resolved_evaluation(store, manifest),
+    )
+    members = value.resolved.members if value.resolved is not None else ()
+    trials = recorded_rollout_trials(value.resolved)
+    require_evaluation_coverage(computation, tuple(
+        (item.coordinate, len(item.replica_ids) or 1, len(trials)) for item in members
+    ))
+    observed = [item.coordinate for item in value.resolved.members] if value.resolved else []
+    with (
+        store.open_owned_object(states.object_ref) as path,
+        open_array_container(path, expected_descriptor_sha256=states.descriptor_sha256) as reader,
+    ):
+        descriptor = DatasetDescriptor.from_json_value(reader.descriptor.metadata)
+        descriptor.validate_tensor_shapes({name: value.shape for name, value in reader.descriptor.tensors.items()})
+        if (
+            descriptor.schema_id != params.states_schema or reader.read_tensor(value.axis).tolist() != observed
+            or (observed and descriptor.coords["trial"].inline_values != trials)
+            or (not observed and descriptor.variables)
+        ):
+            raise ValueError("Evaluate states differ from accepted checkpoint coverage or trials")
+
+    for publication in publications:
+        checkpoint = completion_checkpoint(root, publication["checkpoint"])
+        pinned = retain_checkpoint(store, checkpoint, publication)
+        current = checkpoint_producer(store, publication, pinned.train_binding)
+        if producer is not None and current != producer:
+            raise ValueError("Evaluate series changes the exact Train definition")
+        producer = current
+        model_slot = retain_checkpoint_model(store, checkpoint, publication, pinned, current)
+        tree = success_content_ref(model_slot.content)
+        checkpoints.append(pinned)
+        trees.append(tree)
+    if closure is not None:
+        closing = checkpoint_producer(store, selected["closure"]["product"], closure.checkpoint.train_binding)
+        if producer is not None and producer != closing:
+            raise ValueError("Evaluate closure changes the exact Train definition")
+        producer = closing
+    if producer is None:
+        raise ValueError("Evaluate result has no authenticated Train subject")
+    value_ref = store.store_object(canonical_json_v2_bytes(value.model_dump(mode="json")))
+    tree = store.store_tree(subject_tree(store, value_ref, tuple(trees)))
+    ranked_candidates = []
+    for claim in binding.get("best_rank", {}).get("candidates", ()):
+        completion = claim["completion"]
+        checkpoint = completion_checkpoint(root, completion["checkpoint"])
+        source = retain_checkpoint(store, checkpoint, completion)
+        ranked_candidates.append(BestCandidateEvidence(
+            attempt=completion["producer_job_id"],
+            producer=checkpoint_producer(store, completion, source.train_binding),
+            receipt=retain_train_receipt(store, completion),
+            checkpoint=source,
+        ))
+    bound = BoundMember(
+        key=member.key, content=ContentRef(
+            sha256=tree.descriptor.sha256, size=tree.descriptor.size_bytes,
+            media_type=EVALUATION_SUBJECT_MEDIA_TYPE, tree=True,
+        ),
+        descriptor=value.model_dump(mode="json"),
+        evaluation_subject=EvaluationSubjectSource(
+            producer=producer, checkpoints=tuple(checkpoints), closure=closure,
+            terminal_receipt=terminal_receipt, terminal_checkpoint=terminal_checkpoint,
+            ranked_candidates=tuple(ranked_candidates),
+            metric_producer=ContentObjectRef.model_validate(binding["metric_producer"])
+            if terminal_checkpoint is None and "metric_producer" in binding else None,
+        ),
+    )
+    bounds = {"subject": (bound,)}
+    if explicit := decoded.inputs.get("objective"):
+        (objective,) = explicit
+        bounds["objective"] = (view.resolve(decoded, objective, None),)
+    result = view.publish_bound(
+        request, attempt=attempt, products={"states": (product,)}, bindings=bounds,
+        evaluation_manifest=manifest_object, target=target,
+        execution_evidence=execution_evidence,
+    )
+    _release_adopted_points(store, result.receipt, binding)
+    return result.ref
 
 
 def _release_adopted_points(store: ImmutableArtifactBlobProvider, receipt: Success, binding: dict) -> None:
