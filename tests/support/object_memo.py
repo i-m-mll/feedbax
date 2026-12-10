@@ -7,15 +7,19 @@ import pytest
 from feedbax.persistence import artifact_custody
 
 
+def in_host_process() -> bool:
+    """Whether the current thread stands for the Host's process: an `inline_host`'s thread or a Host's own."""
+    return threading.current_thread().name.startswith(("inline-", "feedbax-host-"))
+
+
 class _ByProcess:
-    """One memo for the threads of an `inline_host`, which stand for the Host's process, and one for the rest."""
+    """One memo for the threads that stand for the Host's process, and one for the rest."""
 
     def __init__(self, new) -> None:
         self._host, self._client = new(), new()
 
     def __getattr__(self, name: str):
-        inline = threading.current_thread().name.startswith("inline-")
-        return getattr(self._host if inline else self._client, name)
+        return getattr(self._host if in_host_process() else self._client, name)
 
 
 def forget_read_objects(monkeypatch: pytest.MonkeyPatch) -> None:

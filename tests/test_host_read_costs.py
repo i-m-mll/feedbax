@@ -113,7 +113,7 @@ def collected(tmp_path, monkeypatch):
             jobs.mirror_session_attempt(row, project=local.project_id, store=local.store_path, project_root=local.project_root)
         items = jobs.admit_plan(
             folders, local, run_keys=tuple(keys[step] for step in ("short", "long", "read-short", "read-long")),
-            token=token("here"), reuse_completed=True,
+            token=token("here"),
         ).items
         reads = {}
         for item in items:

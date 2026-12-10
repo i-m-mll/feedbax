@@ -4,7 +4,6 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -30,7 +29,7 @@ from feedbax.persistence.store_damage import record_damage
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
-from tests.support.object_memo import forget_read_objects
+from tests.support.object_memo import forget_read_objects, in_host_process
 from tests.test_canonical_evaluate_admission import _save_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
 
@@ -41,12 +40,12 @@ def host(inline_host):
 
 @contextmanager
 def opened_objects(store: ImmutableArtifactBlobProvider):
-    """Count the Store's opens of its objects; the threads of an `inline_host` stand for the Host's process."""
+    """Count the Store's opens of its objects outside the threads that stand for the Host's process."""
     opens: Counter[str] = Counter()
     original = _secure_fs.open_existing_path
 
     def counted(path, **options):
-        if not threading.current_thread().name.startswith(("inline-", "feedbax-host-")):
+        if not in_host_process():
             opens[Path(path).name] += 1
         return original(path, **options)
 
