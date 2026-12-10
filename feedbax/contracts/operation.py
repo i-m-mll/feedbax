@@ -134,7 +134,8 @@ def common_coordinate_value_labels(
     """Keep agreed member names in the first source's member order."""
     sources = iter(candidates)
     first = next(sources, {})
-    others = tuple(sources)
+    # Stacked members share their ports, so a source repeated by identity is compared once.
+    others = tuple({id(source): source for source in sources if source is not first}.values())
     common = {}
     for field, members in first.items():
         other_members = [source.get(field, {}) for source in others]

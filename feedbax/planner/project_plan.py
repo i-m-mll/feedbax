@@ -120,7 +120,7 @@ from feedbax.contracts.result_address import (
     AddressProblem, ElementHolders, analyze_cards, payload_elements, shared_element_keys,
 )
 from feedbax.contracts.rollout import (
-    ROLLOUT_TYPE, CannotRun, RolloutParameters, RolloutSettings, VariationEdits,
+    ROLLOUT_TYPE, CannotRun, Retention, RolloutParameters, RolloutSettings, VariationEdits, retained_states_schema,
     authored_rollout_settings, authored_variation, resolve_trial_ids,
 )
 from feedbax.contracts.retained_state import RetainedStateField
@@ -225,6 +225,7 @@ if TYPE_CHECKING:
     from feedbax.execution.evaluation_fields import KeptSize
     from feedbax.contracts.dataset_readers import DatasetInputNames
     from feedbax.execution.trial_resolution import TrialPair, TrialPairs
+    from feedbax.objectives.document import ObjectiveExecutor
     from feedbax.planner.project_analyze import DatasetStepSource
     from feedbax.compiler.model_attachment import LoweredEvaluateAttachments
     from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
@@ -2015,12 +2016,8 @@ class _EvaluationObjective:
         authored = read_payload(StoredObjectiveDocument, source.payload)
         return cls(authored, authored.lower())
 
-    def problems(self, model: ModelDocument, pairing: TrialPair, functions: FunctionRegistry) -> tuple[RunProblem, ...]:
-        from feedbax.compiler.model_signals import model_measure_scope
-        from feedbax.execution.trial_resolution import compile_trial_objective
-
-        scope = model_measure_scope(model, pairing.model.signals)
-        compiled = compile_trial_objective(self.lowered, scope, pairing.task, functions)
+    def problems(self, model: ModelDocument, compiled: ObjectiveExecutor | tuple[Problem, ...]) -> tuple[RunProblem, ...]:
+        """The problems of this Objective ``compiled`` in the trials of ``model``."""
         if not isinstance(compiled, tuple):
             return ()
         authored = _authored_family_problems(compiled, objective=self.authored)
@@ -2096,14 +2093,15 @@ def _task_signal_labels(task: TaskDocument | PythonTaskSelection, labels: TaskFi
 
 
 def _evaluation_field_port(
-    pairing: TrialPair, model: ModelDocument, settings: RolloutSettings, update_axis: UpdateAxis | None, *,
-    components: ComponentRegistry, functions: FunctionRegistry, objective: ObjectiveDocument | None,
-    inherited: bool, trials: tuple[str, ...], task: TaskDocument | PythonTaskSelection,
+    pairing: TrialPair, model: ModelDocument, retention: Retention, update_axis: UpdateAxis | None, *,
+    components: ComponentRegistry, objective: ObjectiveDocument | None,
+    compiled: ObjectiveExecutor | tuple[Problem, ...] | None, trials: tuple[str, ...], task: TaskDocument | PythonTaskSelection,
     task_labels: TaskFieldLabels, variable_labels: Mapping[str, str],
     value_labels: Mapping[str, Mapping[str, str]], replicate: FieldDescriptor | None, copies: int,
 ) -> tuple[DatasetPort, Mapping[str, str], KeptSize]:
     """The Evaluate's planned dataset port, the labels of the per-step fields its retention list may name, and the
-    bytes the run stores for its ``copies`` Models (replicates times updates)."""
+    bytes the run stores for its ``copies`` Models (replicates times updates). Of the rollout settings it reads only
+    ``retention``, so runs that differ in the rest share it. ``compiled`` is ``objective`` compiled in its trials."""
     from feedbax.compiler.model_ports import ModelRegistryPorts
     from feedbax.compiler.model_signals import model_measure_scope
     from feedbax.planner.model_state import state_name
@@ -2111,46 +2109,40 @@ def _evaluation_field_port(
     from feedbax.execution.evaluation_fields import (
         KeptSize, UnkeepableFields, declare_evaluation_fields, rollout_places,
     )
-    from feedbax.execution.trial_resolution import compile_trial_objective
-    from feedbax.objectives.document import ObjectiveUse
 
     scope = model_measure_scope(model, pairing.model.signals)
-    compiled = None
     labels: dict[str, str] = {}
     units: dict[str, str | None] = {}
+    if isinstance(compiled, tuple):
+        problem = compiled[0]
+        raise CannotRun(pointer(("inputs", "objective", *problem.path)), problem.reason)
     if objective is not None:
-        compiled = compile_trial_objective(
-            objective, scope, pairing.task, functions, use=ObjectiveUse.INHERITED if inherited else ObjectiveUse.TRAIN,
-        )
-        if isinstance(compiled, tuple):
-            problem = compiled[0]
-            raise CannotRun(pointer(("inputs", "objective", *problem.path)), problem.reason)
         for term in objective.terms:
             if term.enabled:
                 labels.setdefault(term.report_key, term.name or f"Objective term {len(labels) + 1}")
                 units.setdefault(term.report_key, canonical_unit(term.measure_type.dimensions))
     places = rollout_places(compiled, pairing.task, model, components, scope)
 
-    def declare(retention: RolloutSettings):
+    def declare(retention: Retention):
         return declare_evaluation_fields(
-            pairing.task, retention.states_schema, update_axis,
+            pairing.task, retained_states_schema(retention), update_axis,
             documented_task=task if isinstance(task, TaskDocument) else None,
             trials=trials, objective=compiled, places=places,
-            scope=scope, raw_states=retention.retention == "raw_states",
-            model_states=pairing.model.retained_state_fields if retention.retention != "observations" else (),
+            scope=scope, raw_states=retention == "raw_states",
+            model_states=pairing.model.retained_state_fields if retention != "observations" else (),
             model_outputs=pairing.model.rollout_outputs,
             signal_labels=_task_signal_labels(task, task_labels), intervention_labels=task_labels.interventions,
             variable_labels=variable_labels, objective_labels=labels, objective_units=units,
             output_labels={port.id: port.name for port in model.ports.outputs}, value_labels=value_labels,
-            kept=retention.retention if isinstance(retention.retention, tuple) else None,
+            kept=retention if isinstance(retention, tuple) else None,
             opaque_owners=pairing.model.retained_state.opaque_owners,
         )
 
     try:
-        fields = declare(settings)
+        fields = declare(retention)
     except UnkeepableFields as error:
         raise CannotRun(pointer(("params", "retention", str(error.index))), str(error)) from error
-    offered = fields if settings.kept_fields is not None else declare(settings.model_copy(update={"retention": ()}))
+    offered = fields if isinstance(retention, tuple) else declare(())
     retainable = offered.retainable
     authority = ModelRegistryPorts(components)
     names = {
@@ -2734,7 +2726,7 @@ def _encode_row(
                     )
         params_from: dict[str, VariationEdits] = {}
         if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE and "trial_set" in spec.params:
-            settings = RolloutParameters.model_validate(spec.params)
+            settings = read_payload(RolloutParameters, spec.params)
             params_from["variation"] = settings.variation
 
             def patch_value(edit: OverridePatch) -> Payload:
@@ -4494,7 +4486,7 @@ class _Compiler:
         stored_task = model_source.stored_task
         try:
             if "task" in slots:
-                selected = _AUTHORED_EVALUATION_TASK.validate_python(slots["task"])
+                selected = read_payload(_AUTHORED_EVALUATION_TASK, slots["task"])
             else:
                 selected = stored_task
             if task_additions:
@@ -4787,7 +4779,9 @@ class _Compiler:
                             for problem, authored in zip(problems, authored_problems, strict=True)
                         )
             if objective is not None and not isinstance(paired, tuple) and not paired.problems:
-                refusals += objective.problems(runtime_model, paired, functions)
+                refusals += objective.problems(
+                    runtime_model, self.objective_in_trials(objective.lowered, runtime_model, paired, documents.get),
+                )
             cohort = paired.task if not isinstance(paired, tuple) and isinstance(paired.task, DocumentTask) else effective_task
             trials = resolve_trial_ids(raw["trial_set"], cohort, python_conditions=conditions)
             assert isinstance(trials, tuple)
@@ -4814,8 +4808,10 @@ class _Compiler:
                 labels = _task_variable_labels(paired.task.interface.variables, authored_task) | task_labels.variables
                 labels.update(axis_labels)
             port, retainable, kept_size = _evaluation_field_port(
-                paired, effective_model, settings, None, components=components, functions=functions,
-                objective=objective.lowered if objective is not None else None, inherited=False,
+                paired, effective_model, settings.retention, None, components=components,
+                objective=objective.lowered if objective is not None else None,
+                compiled=self.objective_in_trials(objective.lowered, effective_model, paired, documents.get)
+                if objective is not None else None,
                 trials=trials, task=effective_task, task_labels=task_labels,
                 variable_labels=labels, replicate=replica_coordinate(replica_ids) if len(replica_ids) > 1 else None,
                 copies=max(len(replica_ids), 1),
@@ -5037,7 +5033,9 @@ class _Compiler:
                     refusals = tuple(ProjectDiagnostic(
                         ResolutionCode.INVALID_PAYLOAD, problem.path, problem.detail, key.step,
                         row=key.row, variant=key.variant, model_address=problem.model_address,
-                    ) for problem in objective.problems(documents.model, pairing, functions))
+                    ) for problem in objective.problems(
+                        documents.model, self.objective_in_trials(objective.lowered, documents.model, pairing, read),
+                    ))
             compiled_task = paired_task if paired_task is not None else self.evaluation_task(model_source)
             variables = compiled_task.interface.variables if compiled_task is not None else ()
             if paired_task is not None:
@@ -5054,7 +5052,13 @@ class _Compiler:
                 signals = tuple(ScopedValue(id=name, name=name, type=type_, level=Level.STEP)
                                 for name, type_ in template.signals.items())
             cohort = paired_task if isinstance(paired_task, DocumentTask) else variant.task
-            trials = resolve_trial_ids(raw["trial_set"], cohort, python_conditions=conditions)
+            trial_rule = raw["trial_set"]
+            # A compiled Task is the pairing's own, kept with the trials so that its identity names it.
+            _, trials = self.share(
+                ("trial ids", content_key(trial_rule), id(cohort) if cohort is paired_task else content_key(cohort),
+                 content_key(conditions)),
+                read, lambda _: (cohort, resolve_trial_ids(trial_rule, cohort, python_conditions=conditions)),
+            )
             assert isinstance(trials, tuple)
             params = dict(raw)
             if authored is not None and isinstance(authored.task, TaskDocument):
@@ -5082,9 +5086,12 @@ class _Compiler:
             labels = _task_variable_labels(variables, authored_task) | task_labels.variables
             task_document = variant.task if isinstance(variant.task, TaskDocument) else None
             if task_document is not None:
+                names_key = (
+                    "trial names", key.variant, content_key(authored_task), content_key(task_document),
+                    content_key(fields),
+                )
                 axis_labels, trial_names, value_names = self.share(
-                    ("trial names", key.variant, content_key(authored_task), content_key(task_document),
-                     content_key(fields)),
+                    names_key,
                     read,
                     lambda read: (
                         listed_set_axis_labels(task_document, read, fields),
@@ -5094,21 +5101,37 @@ class _Compiler:
                 )
                 labels.update(axis_labels)
             else:
+                names_key = ("numbered trials", content_key(conditions))
                 trial_names, value_names = numbered_trial_parts(conditions), {}
+            value_labels = self.share(
+                ("trial value labels", names_key, content_key(trials)), read,
+                lambda _: trial_coordinate_value_names(value_names, dimension="trial", ids=trials, parts=trial_names),
+            )
             replicates = source.training_config.replicates if isinstance(source, DocumentTrainingRequestSpec) else 1
             updates = len(reference.select.updates) if (
                 isinstance(reference, ProductRef) and isinstance(reference.select, UpdateSeriesMember)
             ) else 1
-            port, retainable, kept_size = _evaluation_field_port(
-                pairing, documents.model, settings, update_axis,
-                components=self.components or _builtin_model_registry(), functions=functions,
-                objective=objective.lowered if objective is not None else source_documents.objective,
-                inherited=objective is None, trials=trials, task=variant.task, task_labels=task_labels,
-                variable_labels=labels, replicate=replicate, copies=replicates * updates,
-                value_labels=trial_coordinate_value_names(
-                    value_names, dimension="trial", ids=trials, parts=trial_names,
-                ),
-            ) if not isinstance(pairing, tuple) and not refusals else (None, {}, None)
+            if not isinstance(pairing, tuple) and not refusals:
+                scored = objective.lowered if objective is not None else source_documents.objective
+                compiled = self.objective_in_trials(
+                    scored, documents.model, pairing, read, inherited=objective is None,
+                ) if scored is not None else None
+                _, (port, retainable, kept_size) = self.share(
+                    ("evaluation port", id(pairing), content_key(documents.model), content_key(settings.retention),
+                     update_axis,
+                     content_key(scored), objective is None, content_key(trials), content_key(variant.task),
+                     to_json(task_labels), content_key(labels), names_key, replicates, updates),
+                    read,
+                    lambda _: (pairing, _evaluation_field_port(
+                        pairing, documents.model, settings.retention, update_axis,
+                        components=self.components or _builtin_model_registry(),
+                        objective=scored, compiled=compiled, trials=trials, task=variant.task,
+                        task_labels=task_labels, variable_labels=labels, replicate=replicate,
+                        copies=replicates * updates, value_labels=value_labels,
+                    )),
+                )
+            else:
+                port, retainable, kept_size = None, {}, None
             return _EvaluatePayload(
                 lowered, refusals,
                 port,
@@ -6504,6 +6527,27 @@ class _Compiler:
             except ValueError as error:
                 return refused(path, diagnostic_detail(error))
         return patched
+
+    def objective_in_trials(
+        self, objective: ObjectiveDocument, model: ModelDocument, pairing: TrialPair,
+        read: Callable[[str], Document | None], *, inherited: bool = False,
+    ) -> ObjectiveExecutor | tuple[Problem, ...]:
+        """``objective`` compiled in the trials of ``pairing`` and the outputs of ``model``, once in a compile;
+        ``inherited`` rebinds the Objective its subject was trained with."""
+        from feedbax.compiler.model_signals import model_measure_scope
+        from feedbax.execution.trial_resolution import compile_trial_objective
+        from feedbax.objectives.document import ObjectiveUse
+
+        use = ObjectiveUse.INHERITED if inherited else ObjectiveUse.TRAIN
+        # The share keeps `pairing`, so its identity names it for the whole compile.
+        _, compiled = self.share(
+            ("objective in trials", content_key(objective), content_key(model), id(pairing), use), read,
+            lambda _: (pairing, compile_trial_objective(
+                objective, model_measure_scope(model, pairing.model.signals), pairing.task,
+                self.functions or _builtin_expression_registry(), use=use,
+            )),
+        )
+        return compiled
 
     def share[T](
         self, key: Hashable, read_document: Callable[[str], Document | None],

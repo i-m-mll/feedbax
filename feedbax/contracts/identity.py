@@ -17,7 +17,7 @@ from itertools import count
 from typing import Any, Concatenate, cast
 from weakref import finalize
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import PydanticSerializationError, to_json
 
 from feedbax._recent import Recent
@@ -227,27 +227,36 @@ def optional_digest(value: Identified | None) -> str | None:
     return None if value is None else content_digest(value)
 
 
-_READS: Recent[tuple[type[BaseModel], bytes], BaseModel] = Recent(2048)
+_READS: Recent[tuple[object, bytes], BaseModel] = Recent(2048)
 
 
-def read_payload[ModelT: BaseModel](model: type[ModelT], payload: JsonValue) -> ModelT:
+def read_payload[ModelT: BaseModel](model: type[ModelT] | TypeAdapter[ModelT], payload: JsonValue) -> ModelT:
     """``model`` validated from ``payload``, once for each distinct payload; equal payloads share the value read.
 
-    A payload is known by its JSON spelling. Every read refuses a non-string key, which that spelling would merge with
-    a string key; text that cannot be spelled fails in the spelling, and a payload not read before is walked for it.
+    ``model`` is a frozen model, or an adapter whose values are frozen models. A payload is known by its JSON spelling.
+    Every read refuses a non-string key, which that spelling would merge with a string key; text that cannot be spelled
+    fails in the spelling, and a payload not read before is walked for it.
     """
-    _require_frozen(model)
+    if not isinstance(model, TypeAdapter):
+        _require_frozen(model)
     refuse_non_string_keys(payload)
     try:
         spelled = to_json(payload, inf_nan_mode="constants")
     except PydanticSerializationError:
         refuse_unspellable_text(payload)
         raise
-    key = model, sha256(spelled).digest()
-    if (value := _READS.get(key)) is None:
+    digest = sha256(spelled).digest()
+    if (value := _READS.get((model, digest))) is None:
         refuse_unspellable_text(payload)
-        value = model.model_validate(payload)
-        _READS.put(key, value)
+        if isinstance(model, TypeAdapter):
+            value = model.validate_python(payload)
+            # The value an adapter reads is the one its own type reads from the same payload.
+            value = _READS.get((type(value), digest)) or value
+            _READS.put((type(value), digest), value)
+        else:
+            value = model.model_validate(payload)
+        _require_frozen(type(value))
+        _READS.put((model, digest), value)
     return cast(ModelT, value)
 
 

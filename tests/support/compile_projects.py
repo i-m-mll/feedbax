@@ -206,3 +206,46 @@ def listed_subjects(rows: int) -> Project:
             "model": {"input": "subject"}, "seed": {"path": "params.seed", "values": list(range(rows))},
         }}},
     }})
+
+
+def swept_evaluate(entries: int, seeds: int, masses: int) -> Project:
+    """A Train, an Evaluate of its Model with its own Task and Objective over every condition, and an Analyze of every
+    Evaluate run.
+
+    The Evaluate's runs are a Set of `entries` entries across runs, each adding its own pulse to the Model's drive,
+    crossed with `seeds` rollout seeds and `masses` values of the plant's mass. The Task has a validation family of 16
+    trials. A seed changes no Model, Task or trial: work on those that grows with `seeds` is repeated.
+    """
+    from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
+
+    documents, train, _ = parts()
+    trial = train["base"]["inline"]["trial_documents"]
+    task, objective = trial["task"]["document"], trial["objective"]["document"]
+    documents[task]["payload"]["validation_trials"]["reach"] = {
+        "label": "Reach", "over": {"draw": "0..15"},
+        "variables": {"start": "polar(0.1 m, draw * 20°)", "target": "polar(0.3 m, draw * 20°)"},
+    }
+    window = {"spans": [{
+        "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},
+        "end": {"offset": "2 st"},
+    }]}
+    documents["bank"] = {"label": "Bank", "schema": SET_DOCUMENT_SCHEMA_ID, "payload": {"entries": {
+        f"pulse-{index}": {"label": f"Pulse {index}", "differences": {"/interior/wires/drive/attachments": {"value": {
+            "pulse": {
+                "kind": "intervention", "operation": "scale", "window": window,
+                "operands": {"factor": {"kind": "value", "value": index + 2}},
+            },
+        }}}}
+        for index in range(entries)
+    }}}
+    evaluate = evaluate_step("Evaluate", 0, {"step": "train", "checkpoint": "last"})
+    evaluate["base"]["inline"]["trial_documents"] = {"task": {"document": task}}
+    evaluate["inputs"]["objective"] = {"kind": "objective", "source": {"document": objective}}
+    evaluate["sweep"] = {"axes": {
+        "pulse": {"set": "bank"},
+        "seed": {"path": "params.seed", "values": list(range(seeds))},
+        "mass": {"path": "{component.plant.fields.mass}", "values": [1 + index / 4 for index in range(masses)]},
+    }}
+    return Project.model_validate({"documents": documents, "steps": {
+        "train": train, "evaluate": evaluate, "velocity": _analyze("velocity-analysis", "evaluate"),
+    }})

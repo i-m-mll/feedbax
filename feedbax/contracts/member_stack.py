@@ -10,6 +10,7 @@ from math import prod
 from pydantic import JsonValue
 
 from feedbax.contracts.dataset import FieldDescriptor, FieldDType
+from feedbax.contracts.identity import content_key
 from feedbax.contracts.operation import DatasetPort, common_coordinate_value_labels, with_coordinate_value_labels
 from feedbax.contracts.project_sweep import SweepCoordinate, SweepInputMember, sweep_axis_name, sweep_value_identity_bytes
 from feedbax.contracts.request_refs import InputMember
@@ -124,8 +125,11 @@ def shared_dataset_port(ports: Sequence[DatasetPort]) -> tuple[DatasetPort, dict
 
 
 def _same(left: SweepCoordinate, right: SweepCoordinate) -> bool:
-    return left.value_id == right.value_id and sweep_value_identity_bytes(left.value) == (
-        sweep_value_identity_bytes(right.value)
+    """Equal coordinates: equal content is the same value, and values that differ in content compare as the axis
+    identifies them."""
+    return left is right or left.value_id == right.value_id and (
+        content_key(left.value) == content_key(right.value)
+        or sweep_value_identity_bytes(left.value) == sweep_value_identity_bytes(right.value)
     )
 
 

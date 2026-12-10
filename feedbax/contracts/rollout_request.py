@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from feedbax.checkpoint_coordinates import finite_coordinates
 from feedbax.contracts.base import validation_failures
+from feedbax.contracts.identity import read_payload
 from feedbax.contracts.loaded_model import IMPORTED_MODEL_MEDIA_TYPE
 from feedbax.contracts.model_input import INITIAL_MODEL_MEDIA_TYPE, OBJECTIVE_INPUT_MEDIA_TYPE, TASK_INPUT_MEDIA_TYPE
 from feedbax.contracts.project_sources import pointer
@@ -65,7 +66,7 @@ def check_rollout_request(
     except ValueError as error:
         raise CannotRun("/inputs/subject/checkpoint", str(error)) from error
     try:
-        params = RolloutParameters.model_validate(spec.params)
+        params = read_payload(RolloutParameters, spec.params)
     except ValidationError as error:
         failure = validation_failures(error, "params")[0]
         path = pointer(tuple(map(str, failure.loc)))

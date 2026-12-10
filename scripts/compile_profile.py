@@ -97,6 +97,11 @@ COUNTED = (
     "feedbax.contracts.member_family:family_selections",
     "feedbax.compiler.set_fields:_Union.entry",
     f"{_PLAN}:_evaluation_field_port",
+    "feedbax.planner.trial_names:trial_coordinate_value_names",
+    "feedbax.contracts.task_document:StoredTaskDocument.lower",
+    "feedbax.contracts.rollout:resolve_trial_ids",
+    "feedbax.contracts.rollout:RolloutParameters.condition_id",
+    "feedbax.contracts.project_sweep:sweep_value_identity_bytes",
 )
 """Derivations whose calls and distinct inputs are counted."""
 
