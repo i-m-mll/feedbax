@@ -210,11 +210,6 @@ def _defer_or_raise(reason: str, *, strict: bool) -> dict[str, Any]:
     return {}
 
 
-def _lookup_output_prototype_fn(component_registry: ComponentRegistry, name: str) -> Any | None:
-    meta = component_registry.get(name)
-    return meta.output_prototype_fn if meta is not None else None
-
-
 def _registered_output_prototypes(
     node_name: str,
     node_spec: ComponentSpec,
@@ -223,7 +218,8 @@ def _registered_output_prototypes(
     *,
     strict: bool,
 ) -> dict[str, Any] | None:
-    output_prototype_fn = _lookup_output_prototype_fn(component_registry, node_spec.type)
+    meta = component_registry.get(node_spec.type)
+    output_prototype_fn = meta.output_prototype_fn if meta is not None else None
     if output_prototype_fn is None:
         return None
     node_inputs = {

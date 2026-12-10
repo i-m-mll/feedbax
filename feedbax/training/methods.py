@@ -14,7 +14,6 @@ from feedbax.plugins.declarations import (
     CallableDeclaration,
     DeclarationRegistry,
     DistributionSource,
-    ResolvedDeclaration,
     mark_callable,
 )
 
@@ -306,30 +305,17 @@ class RegisteredTrainingMethod:
         return input_driver(self.label or self.key, self.driven_inputs, settings)
 
 
-class TrainingMethodRegistry:
-    def __init__(self) -> None:
-        self._declarations = DeclarationRegistry[RegisteredTrainingMethod]("training method")
+TrainingMethodRegistry = DeclarationRegistry[RegisteredTrainingMethod]
 
-    def register_declaration(
-        self, function: MethodUpdate[Any], declaration: TrainingMethodDeclaration,
-        *, key: str, source: DistributionSource,
-    ) -> None:
-        entry = RegisteredTrainingMethod(
-            key=key, source=source, update=function, init=declaration.init,
-            settings_model=declaration.settings_model, label=declaration.label,
-            renamed_from=declaration.renamed_from, metrics=declaration.metrics, driven_inputs=declaration.driven_inputs,
-            inputs=declaration.inputs,
-        )
-        self._declarations.add(key, source, function, entry, renamed_from=declaration.renamed_from)
 
-    def keys(self) -> tuple[str, ...]:
-        return self._declarations.keys()
-
-    def declaration_record(self, key: str) -> ResolvedDeclaration[RegisteredTrainingMethod]:
-        return self._declarations.resolve(key)
-
-    def resolve(self, key: str) -> RegisteredTrainingMethod:
-        return self.declaration_record(key).value
-
-    def seal(self) -> None:
-        self._declarations.seal()
+def register_training_method(
+    registry: TrainingMethodRegistry, function: MethodUpdate[Any], declaration: TrainingMethodDeclaration,
+    *, key: str, source: DistributionSource,
+) -> None:
+    entry = RegisteredTrainingMethod(
+        key=key, source=source, update=function, init=declaration.init,
+        settings_model=declaration.settings_model, label=declaration.label,
+        renamed_from=declaration.renamed_from, metrics=declaration.metrics, driven_inputs=declaration.driven_inputs,
+        inputs=declaration.inputs,
+    )
+    registry.add(key, source, function, entry, renamed_from=declaration.renamed_from)

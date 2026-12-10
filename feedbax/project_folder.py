@@ -20,7 +20,7 @@ import stat
 from tempfile import TemporaryDirectory
 from threading import Lock
 from types import MappingProxyType
-from typing import Any, Literal, Protocol, TYPE_CHECKING
+from typing import Literal, Protocol, TYPE_CHECKING
 from weakref import WeakSet
 
 from pydantic import Field, JsonValue, TypeAdapter, ValidationError

@@ -44,7 +44,7 @@ class StoredRegionRegistries:
                 return StoredRegion(self.registries.operations.resolve(operation).value.parameter_model
                                     if isinstance(operation, str) else None)
             if isinstance(owner, PythonTaskSelection) and field == "params":
-                task = self.registries.python_tasks.resolve(owner.type)
+                task = self.registries.python_tasks.get(owner.type)
                 return StoredRegion(task.parameters if task is not None else None)
             if isinstance(owner, StoredLeafComponent) and field == "fields":
                 components = self.registries.components
@@ -70,7 +70,10 @@ class StoredRegionRegistries:
         for family in ("training_methods", "synthesis_methods", "operations", "python_tasks", "components"):
             registry = getattr(self.registries, family)
             for key in registry.names() if family == "components" else registry.keys():
-                record = registry.resolve(key) if family == "operations" else registry.declaration_record(key)
+                record = (
+                    registry.declaration_record(key) if family == "components"
+                    else registry.resolve(key) if family == "operations" else registry.record(key)
+                )
                 if record.source.distribution != "feedbax":
                     continue
                 value = record.value

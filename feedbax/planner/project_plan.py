@@ -41,7 +41,7 @@ from feedbax.contracts.matrix_core import apply_stored_patch_in_place, apply_val
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.stored_regions import StoredRegionResolver, step_inline_model
+from feedbax.contracts.stored_regions import step_inline_model
 from feedbax.contracts.model_input import (
     DocumentInput, InitialModelSource, authored_document_input, decode_document_input, encode_document_input,
     model_port_reference,
@@ -230,7 +230,7 @@ if TYPE_CHECKING:
     from feedbax.compiler.set_fields import SetFieldProblem, SetOrigins
     from feedbax.tasks.document import TrialSource
     from feedbax.execution.trial_resolution import ResolvedTrialExecution
-    from feedbax.analysis.operations import OperationRegistry, RegisteredOperation
+    from feedbax.analysis.operations import RegisteredOperation
     from feedbax.contracts.effective_success import TerminalTrainSubject
     from feedbax.contracts.request_specs import RequestSpec, TrialDocuments
     from feedbax.contracts.trial_bindings import InputDriver
@@ -239,8 +239,6 @@ if TYPE_CHECKING:
     from feedbax.training.methods import RegisteredTrainingMethod, TrainingMethodRegistry
     from feedbax.component_registry import ComponentRegistry
     from feedbax.compiler.model_document import LoweredModelDocument
-    from feedbax.contracts.expression_registry import FunctionRegistry
-    from feedbax.plot.templates import FigureTemplateRegistry
     from feedbax.synthesis.methods import SynthesisMethodRegistry
     from feedbax.application.bundle import ApplicationRegistryBundle
 

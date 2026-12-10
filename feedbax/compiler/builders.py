@@ -89,6 +89,7 @@ def build_component(
     if (refusal := component_refusal(node_name, node_type, component_registry)) is not None:
         raise refusal
     meta = component_registry.get(node_type)
+    assert meta is not None
     try:
         return (
             meta.params.build_resolved(params, config=config)

@@ -13,7 +13,7 @@ from feedbax.contracts.base import validation_failures
 from feedbax.contracts.expression_values import Problem, ProblemCode, Site, ValueType
 from feedbax.contracts.task_document import PythonTaskSelection
 from feedbax.plugins.declarations import (
-    CallableDeclaration, DeclarationRegistry, DistributionSource, ResolvedDeclaration, missing_declaration,
+    CallableDeclaration, DeclarationRegistry, DistributionSource, missing_declaration,
 )
 
 if TYPE_CHECKING:
@@ -66,50 +66,34 @@ class PythonTaskInstance[Parameters: BaseModel]:
         return self.definition.template(self.parameters)
 
 
-class PythonTaskRegistry:
-    def __init__(self) -> None:
-        self._declarations = DeclarationRegistry[PythonTaskDefinition[Any]]("Python task")
+PythonTaskRegistry = DeclarationRegistry[PythonTaskDefinition[Any]]
 
-    def register_declaration[Settings: BaseModel](
-        self, task: type[PythonTask[Settings]], *, key: str, source: DistributionSource,
-    ) -> None:
-        self._declarations.require_mutable()
-        metadata = vars(task)
-        declaration = CallableDeclaration(
-            key=key, label=metadata.get("label"), settings_model=task.settings_model,
-            renamed_from=metadata.get("renamed_from", ()),
-        )
-        entry = PythonTaskDefinition(
-            key=key,
-            label=declaration.label or task.__name__,
-            parameters=task.settings_model,
-            template=task.template,
-            parameter_sites=dict(task.parameter_sites),
-            source=source,
-            renamed_from=declaration.renamed_from,
-        )
-        self._declarations.add(key, source, task, entry, renamed_from=entry.renamed_from)
 
-    def keys(self) -> tuple[str, ...]:
-        return self._declarations.keys()
-
-    def declaration_record(self, key: str) -> ResolvedDeclaration[PythonTaskDefinition[Any]]:
-        return self._declarations.resolve(key)
-
-    def resolve(self, key: str) -> PythonTaskDefinition[Any] | None:
-        try:
-            return self.declaration_record(key).value
-        except KeyError:
-            return None
-
-    def seal(self) -> None:
-        self._declarations.seal()
+def register_python_task[Settings: BaseModel](
+    registry: PythonTaskRegistry, task: type[PythonTask[Settings]], *, key: str, source: DistributionSource,
+) -> None:
+    registry.require_mutable()
+    metadata = vars(task)
+    declaration = CallableDeclaration(
+        key=key, label=metadata.get("label"), settings_model=task.settings_model,
+        renamed_from=metadata.get("renamed_from", ()),
+    )
+    entry = PythonTaskDefinition(
+        key=key,
+        label=declaration.label or task.__name__,
+        parameters=task.settings_model,
+        template=task.template,
+        parameter_sites=dict(task.parameter_sites),
+        source=source,
+        renamed_from=declaration.renamed_from,
+    )
+    registry.add(key, source, task, entry, renamed_from=entry.renamed_from)
 
 
 def resolve_python_task_instance(
     selection: PythonTaskSelection, registry: PythonTaskRegistry,
 ) -> PythonTaskInstance[BaseModel] | tuple[Problem, ...]:
-    definition = registry.resolve(selection.type)
+    definition = registry.get(selection.type)
     if definition is None:
         return (Problem(code=ProblemCode.UNKNOWN_NAME, path=("python_task", "type"),
                         reason=missing_declaration("Python task", selection.type)),)
@@ -129,7 +113,7 @@ def python_task_parameter_site(path: str, trial_documents, registry: PythonTaskR
     selection = trial_documents.get("python_task")
     if not isinstance(selection, dict) or not isinstance(selection.get("type"), str):
         return None
-    definition = registry.resolve(selection["type"])
+    definition = registry.get(selection["type"])
     return definition.parameter_sites.get(path.removeprefix(prefix)) if definition else None
 
 

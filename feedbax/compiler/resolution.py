@@ -44,7 +44,6 @@ from feedbax.compiler.prototypes import (
     shape_from_proto,
     subgraph_input_prototypes,
     validate_or_add_input_shape,
-    _lookup_output_prototype_fn,
 )
 from feedbax.builtins.runtime.graph_channel_adapters import materialize_additive_channel_adapters
 
@@ -133,7 +132,7 @@ def _complete_component_node(
 
     if (meta := declarations[node.type]) is None:
         return node, None
-    params, lowering_metadata = _split_lowering_metadata(node, declarations)
+    params, lowering_metadata = _split_lowering_metadata(node, meta)
     if meta.is_composite:
         return node.model_copy(update={"params": lowering_metadata}), None
     context = {
@@ -150,7 +149,7 @@ def _complete_component_node(
         params,
         node.input_ports,
         node.output_ports,
-        component_registry=declarations,
+        declaration=meta,
     )
     return node.model_copy(
         update={
@@ -498,7 +497,7 @@ class _Completion:
             else:
                 outputs = {port: zeros_prototype(()) for port in node.output_ports}
         else:
-            fn = _lookup_output_prototype_fn(self.metadata, node.type)
+            fn = meta.output_prototype_fn if (meta := self.metadata.get(node.type)) is not None else None
             if fn is None:
                 if any(wire.source_node == name for wire in self.graph.wires):
                     raise ValueError(

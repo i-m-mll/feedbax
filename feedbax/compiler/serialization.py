@@ -66,6 +66,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from feedbax.component_registry import ComponentRegistry
+    from feedbax.component_registry.declarations import DeclaredComponent
 
 
 __all__ = ["graph_to_spec", "prototypes_from_task_bindings"]
@@ -354,7 +355,7 @@ def _instantiate_graph(
     for node_name, node_spec in spec.nodes.items():
         node_keys = keys_by_node.pop(node_name, {})
         node_type = node_spec.type
-        node_params, lowering_metadata = _split_lowering_metadata(node_spec, metadata_registry)
+        node_params, lowering_metadata = _split_lowering_metadata(node_spec, metadata_registry.get(node_type))
         if node_spec.revision is not None:
             from feedbax.compiler.trainability import component_training_mode
 
@@ -389,7 +390,7 @@ def _instantiate_graph(
             params,
             node_spec.input_ports,
             node_spec.output_ports,
-            component_registry=metadata_registry,
+            declaration=metadata_registry.get(node_type),
         )
 
         if required_domain is not None:
@@ -587,11 +588,10 @@ def _instantiate_graph(
 
 
 def _split_lowering_metadata(
-    node_spec: ComponentSpec,
-    component_registry: ComponentRegistry,
+    node_spec: ComponentSpec, declaration: DeclaredComponent | None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Separate graph-level controls from the component's own parameters."""
-    return split_lowering_metadata(node_spec.type, node_spec.params, component_registry.get(node_spec.type))
+    return split_lowering_metadata(node_spec.type, node_spec.params, declaration)
 
 
 def _validate_dynamic_component_ports(
@@ -601,9 +601,9 @@ def _validate_dynamic_component_ports(
     input_ports: Sequence[str],
     output_ports: Sequence[str],
     *,
-    component_registry: ComponentRegistry,
+    declaration: DeclaredComponent | None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    meta = component_registry.get(node_type)
+    meta = declaration
     if meta is None or meta.dynamic_port_policy is None:
         return tuple(input_ports), tuple(output_ports)
     layout = derive_dynamic_port_layout(meta.dynamic_port_policy, params)

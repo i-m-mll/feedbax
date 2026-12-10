@@ -74,7 +74,7 @@ from feedbax.contracts.studio_field import FieldResetEdit, TrainFieldRequest, Tr
 from feedbax.contracts.studio_project import AuthoredFileAddress, StudioProjectFilePatch
 from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.application.bundle import (
-    COMPONENTS, EXPRESSION_FUNCTIONS, OPERATIONS, ApplicationRegistryBundle, BootstrapState,
+    ApplicationRegistryBundle, BootstrapState,
 )
 from feedbax.plugins.declarations import ResolvedDeclaration
 from feedbax.studio.authoring_sweeps import SelectedValues, SweepTarget, FieldSweeps
@@ -126,7 +126,7 @@ def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
     AuthoringRegistry[StudioAuthoringDeclaration], AuthoringRegistry[StudioAuthoringDeclaration],
 ]:
     training = _declarations(
-        (bundle.training_methods.declaration_record(key) for key in bundle.training_methods.keys()),
+        (bundle.training_methods.record(key) for key in bundle.training_methods.keys()),
         lambda method: StudioAuthoringDeclaration(
             key=method.key,
             settings_schema=authored_train_settings_model(method.settings_model).model_json_schema(),
@@ -135,7 +135,7 @@ def _method_registries(bundle: ApplicationRegistryBundle) -> tuple[
         ),
     )
     synthesis = _declarations(
-        (bundle.synthesis_methods.declaration_record(key) for key in bundle.synthesis_methods.keys()),
+        (bundle.synthesis_methods.record(key) for key in bundle.synthesis_methods.keys()),
         lambda entry: StudioAuthoringDeclaration(
             key=entry.key, label=entry.declaration.label or entry.key,
             renamed_from=entry.declaration.renamed_from,
@@ -155,14 +155,14 @@ def _studio_catalog(
         training_methods=training,
         synthesis_methods=synthesis,
         python_tasks=_declarations(
-            (bundle.python_tasks.declaration_record(key) for key in bundle.python_tasks.keys()),
+            (bundle.python_tasks.record(key) for key in bundle.python_tasks.keys()),
             lambda task: StudioAuthoringDeclaration(
                 key=task.key, label=task.label,
                 renamed_from=task.renamed_from, settings_schema=task.parameters.model_json_schema(),
             ),
         ),
         figure_templates=_declarations(
-            (bundle.figure_templates.declaration_record(key) for key in bundle.figure_templates.keys()),
+            (bundle.figure_templates.record(key) for key in bundle.figure_templates.keys()),
             lambda entry: StudioAuthoringDeclaration(
                 key=entry.key, label=entry.label,
                 renamed_from=entry.renamed_from, settings_schema=entry.settings_model.model_json_schema(),
@@ -205,18 +205,18 @@ def authoring_surface(state: BootstrapState) -> AuthoringCatalog:
         tasks=editor.tasks,
         registries={
             **dict(editor.registries),
-            COMPONENTS.family: AuthoringRegistry(
+            "components": AuthoringRegistry(
                 entries=[
                     with_model_placement_reason(definition, bundle.components)
                     for definition in sorted(bundle.components.list_all(), key=lambda definition: definition.name)
                 ],
                 origins=_origins(bundle.components.declaration_record(key) for key in bundle.components.names()),
             ),
-            OPERATIONS.family: AuthoringRegistry(
+            "operations": AuthoringRegistry(
                 entries=list(bundle.operations.definitions()),
                 origins=_origins(bundle.operations.resolve(key) for key in bundle.operations.keys()),
             ),
-            EXPRESSION_FUNCTIONS.family: AuthoringRegistry(
+            "expression_functions": AuthoringRegistry(
                 entries=list(bundle.expression_functions.definitions()),
                 origins={},
             ),

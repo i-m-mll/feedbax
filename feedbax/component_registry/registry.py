@@ -143,7 +143,7 @@ class ComponentRegistry:
             {name: meta.revision for name, meta in components.items()},
         )
         for target in changed_targets.intersection(components.keys()):
-            state = components.resolve(target).value
+            state = components.record(target).value
             components.replace_value(
                 target, self._with_migrations(state, self._migration_infos_for_target(target, migrations.values())),
             )
@@ -191,7 +191,7 @@ class ComponentRegistry:
         self._components.seal()
 
     def declaration_record(self, key: str) -> ResolvedDeclaration[DeclaredComponent]:
-        return self._components.resolve(key)
+        return self._components.record(key)
 
     def _component(self, key: str) -> DeclaredComponent | None:
         try:
