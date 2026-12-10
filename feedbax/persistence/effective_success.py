@@ -28,6 +28,7 @@ from feedbax.contracts.effective_success import (
     UncommittedReceipt,
     decode_success_index,
     exact_model_checkpoint_input,
+    kept_form,
     read_committed_success,
     read_effective_request,
     select_bound_product,
@@ -568,6 +569,33 @@ class SuccessView:
             evaluation_manifest=evaluation_manifest, provider=provider, target=target,
             execution_evidence=execution_evidence, excluded=excluded,
         )
+
+    def keep(self, ref: ContentObjectRef) -> PublishedSuccess:
+        """Supersede the authored receipt `ref`, whose not-kept products' bytes are now in the Store, with the same
+        result kept: the same attempt, inputs and execution evidence, each product in its kept form. The products'
+        objects are verified first. Keeping a result kept already returns its receipt."""
+        with self.store._exclusive_lock():
+            receipt = self.read_receipt(ref)
+            if self._index.authored.get(receipt.request.id) != ref:
+                raise PublicationConflict(f"Receipt {ref.sha256} is no longer the authored result of its request")
+            products = kept_form(receipt.products)
+            if products == receipt.products:
+                return PublishedSuccess(ref, receipt)
+            kept = receipt.model_copy(update={"products": products, "supersedes": ref})
+            for members in products.values():
+                for product in members:
+                    verify_success_content(self.store, product)
+            kept_ref = self.store.store_object(canonical_json_v2_bytes(kept.model_dump(mode="json")))
+            self._commit_index(SuccessIndex(
+                authored={**self._index.authored, receipt.request.id: kept_ref},
+                effective={**self._index.effective, receipt.effective: kept_ref},
+                attempts={**self._index.attempts, receipt.attempt: kept_ref},
+                supersession_times={**self._index.supersession_times, kept_ref.sha256: datetime.now(UTC)},
+            ))
+            self._publish_run_ref(
+                receipt.request.id, StoreClosureRef(roots=(ReceiptRoot(receipt=kept_ref),)), previous=ref,
+            )
+        return PublishedSuccess(kept_ref, kept)
 
     def _publish(
         self, request: RequestObject, attempt: str, products: Products, *, bindings: Bindings | None,

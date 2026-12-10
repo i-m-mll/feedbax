@@ -40,7 +40,7 @@ from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutp
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
-from feedbax.host.records import KeptHeld, TerminalReuse
+from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
 
 if TYPE_CHECKING:
@@ -2223,13 +2223,33 @@ class Store:
     def record_get(self, key: str) -> dict | None:
         return self.record_get_many([key]).get(key)
 
-    def hold_output(self, store_id: str, request: str) -> None:
-        """Place or renew a viewer's hold on the output of `request` (`HeldOutputs.hold`)."""
-        self.held.hold(store_id, request)
+    def hold_output(self, store_id: str, request: str) -> str | None:
+        """Place or renew a viewer's hold on the output of `request`; the held object's path (`HeldOutputs.hold`)."""
+        return self.held.hold(store_id, request)
 
-    def keep_held_output(self, store_id: str, request: str, store_root: str) -> KeptHeld:
-        """Give the held output of `request` to the Store at `store_root` (`HeldOutputs.keep`)."""
-        return self.held.keep(store_id, request, Path(store_root))
+    def keep_success(self, job: str, receipt: dict) -> None:
+        """Name `receipt`, the kept receipt that supersedes the one job `job` published (`SuccessView.keep`), as
+        that job's success. Naming it again changes nothing."""
+        row = self.get(job)
+        if row is None or row["state"] != "succeeded":
+            raise HostError("invalid_request", f"Job {job} has no success to keep.")
+        outcome = json.loads(row["outcome"])
+        ref = ContentObjectRef.model_validate(receipt)
+        root = json.loads(row["launch"])["payload"]["manifest_root"]
+        self._require_completion_store(row, root)
+        kept = self._success_view(root).read_receipt(ref)
+        published = ContentObjectRef.model_validate(outcome["store_success"])
+        if ref == published:
+            return
+        if kept.attempt != job or kept.supersedes != published:
+            raise HostError("invalid_request", f"Receipt {ref.sha256} does not keep the success of job {job}.")
+        success = {"store_success": ref.model_dump(mode="json")}
+        with self.db:
+            self.db.execute(
+                "UPDATE jobs SET outcome=? WHERE id=?",
+                (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
+            )
+            self.append(row, "kept", success)
 
     def record_put(self, key: str, value: dict) -> None:
         with self.db:

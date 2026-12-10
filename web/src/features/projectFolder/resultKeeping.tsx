@@ -3,24 +3,17 @@ import { holdResults, keepHeldResults, ReadByStep, recomputeResults, resultKeepE
 import { studioBytes, studioName, studioReason } from '@/components/activity/studioVocabulary';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldRow } from '@/components/ui/FieldRow';
-import type { Step, StudioJobSubmission, StudioSavedLightResult, StudioSavedTrainKey } from '@/generated/studioContracts';
+import type { StudioJobSubmission, StudioPlanStep, StudioSavedLightResult, StudioSavedTrainKey } from '@/generated/studioContracts';
 import { bindStudioCommand, commandTip, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { ProjectEditController } from './projectEditController';
 
 /** How often a window showing an output the Store does not keep renews its hold on it. */
 const holdRenewal = 60_000;
 
-/** Whether step `id` keeps the outputs of its operations that set nothing: its own setting, else its base chain's. */
-export function stepKeeps(steps: Readonly<Record<string, Step>> | undefined, id: string) {
-  const seen = new Set<string>();
-  for (let at: string | undefined = id; at !== undefined && !seen.has(at);) {
-    seen.add(at);
-    const step: Step | undefined = steps?.[at];
-    if (step?.keep != null) return step.keep;
-    const base: Step['base'] | undefined = step?.base;
-    at = base && 'step' in base && !base.unresolved ? base.step : undefined;
-  }
-  return true;
+/** Whether a planned Analyze step keeps the outputs of its operations that set nothing, as the plan says; kept while
+ * the step is not planned. */
+export function stepKeeps(step: Pick<StudioPlanStep, 'keep'> | undefined) {
+  return step?.keep ?? true;
 }
 
 /** What a result shows where its size goes: the bytes it recorded, or Not kept once the Host has released them. */

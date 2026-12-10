@@ -475,7 +475,8 @@ export function useManagedAnalyze({
     }, { subject: key && labelOf(draft.steps, key.step), enabled: nameApplies && !!key && !refused && elements.length > 0 && elements.length < elementKeys.length });
   }
   /** Whether the Store keeps operation `name`'s output: its own setting, else the step's. */
-  const keeps = (name: string) => operations[name]?.keep ?? (!!key && stepKeeps(draft.steps, key.step));
+  const stepKeep = stepKeeps(projection?.window_map?.steps.find(({ step_id, variant }) => step_id === key?.step && variant === key?.variant));
+  const keeps = (name: string) => operations[name]?.keep ?? stepKeep;
   const stepLabel = (id: string) => labelOf(draft.steps, id);
   /** Keep Result or Stop Keeping Result on operation `name`, written in the shown document for the chosen steps. */
   const keepElement = (name: string) => keepCommand({

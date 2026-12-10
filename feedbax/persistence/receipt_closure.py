@@ -3,12 +3,15 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from pydantic import ValidationError
+
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     BoundMember,
     Product,
     Success,
     SuccessIndex,
+    UncommittedReceipt,
     read_committed_success,
     read_effective_request,
     read_success_object,
@@ -18,6 +21,7 @@ from feedbax.contracts.effective_success import (
 from feedbax.contracts.request_identity import DecodedRequest, retained_request_inputs
 from feedbax.contracts.request_refs import ConditionalProduct, ContentRef, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+from feedbax.contracts.strict_json import StrictJsonError
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.evaluation_subject import evaluation_subject_objects, verify_evaluation_success_evidence
 from feedbax.persistence.checkpoint_publication import checkpoint_model_objects, checkpoint_series_objects
@@ -70,6 +74,7 @@ class ReceiptClosure:
         self._owned: dict[str, tuple[ContentObjectRef, ...]] = {}
         self._ancestries: dict[str, _Ancestry] = {}
         self._documents: dict[str, bytes] = {}
+        self._newest: frozenset[str] | None = None
 
     def read(self, ref: ContentObjectRef) -> bytes:
         """The bytes of a receipt, request or document, read once per closure."""
@@ -110,6 +115,23 @@ class ReceiptClosure:
         if receipt.attempt != attempt:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
         return ref, receipt
+
+    def kept_predecessor(self, ref: ContentObjectRef) -> ContentObjectRef | None:
+        """The not-kept receipt that the committed receipt at ``ref`` keeps (`keeps`), when it keeps one."""
+        receipt = self.receipt_at(ref)
+        previous = receipt.supersedes
+        index = self.index
+        if previous is None or index is None or index.attempts.get(receipt.attempt) != ref:
+            return None
+        if self._newest is None:
+            self._newest = frozenset(item.sha256 for item in index.attempts.values())
+        if previous.sha256 in self._newest:
+            return None  # The newest receipt of another attempt.
+        try:
+            earlier = self.receipt_at(previous)
+        except (UncommittedReceipt, ValidationError, StrictJsonError):
+            return None  # Not committed, or in a format no kept receipt supersedes.
+        return previous if earlier.attempt == receipt.attempt else None
 
     def _request_at(self, ref: ContentObjectRef, receipt: Success) -> DecodedRequest:
         if ref.sha256 not in self._requests:

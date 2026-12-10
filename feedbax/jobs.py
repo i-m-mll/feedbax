@@ -131,7 +131,7 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
 _LIVE_STATES = frozenset({"queued", "assigned", "running", "stopping"})
-_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "dependency_rejected", "continued"})
+_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "dependency_rejected", "continued", "kept"})
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
     {

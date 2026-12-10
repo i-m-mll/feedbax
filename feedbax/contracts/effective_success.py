@@ -424,11 +424,9 @@ class SuccessIndex(ReferenceValue):
         exclude_if=lambda times: not times,
     )
 
-    @model_validator(mode="after")
-    def _committed_times(self) -> SuccessIndex:
-        if self.supersession_times.keys() - {ref.sha256 for ref in self.attempts.values()}:
-            raise ValueError("Supersession time names an uncommitted successor")
-        return self
+    """`attempts` names each attempt's newest receipt. A not-kept receipt that its attempt's newest receipt keeps
+    (`keeps`) stays committed with it, and keeps its own supersession time; reachability reports a time that names
+    neither."""
 
 
 def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
@@ -454,13 +452,37 @@ class UncommittedReceipt(ValueError):
     """The Store's committed index has no attempt for this receipt."""
 
 
+def kept_form(products: Products) -> Products:
+    """``products`` with each not-kept product in its kept form, its bytes then in the Store."""
+    return {
+        name: tuple(
+            Product(name=product.name, content=product.recorded, descriptor=product.descriptor) for product in members
+        )
+        for name, members in products.items()
+    }
+
+
+def keeps(newest: Success, ref: ContentObjectRef, receipt: Success) -> bool:
+    """Whether ``newest`` is the receipt ``receipt`` (at ``ref``) with its not-kept products kept: the same attempt,
+    request, inputs and evidence, superseding it. Such a pair is the only one an attempt has."""
+    return (
+        newest.supersedes == ref
+        and newest.products != receipt.products
+        and newest.products == kept_form(receipt.products)
+        and newest.model_copy(update={"products": receipt.products, "supersedes": receipt.supersedes}) == receipt
+    )
+
+
 def read_committed_success(
     index: SuccessIndex,
     ref: ContentObjectRef,
     read_object: Callable[[ContentObjectRef], bytes],
 ) -> Success:
+    """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or the not-kept receipt that one
+    keeps."""
     receipt = read_success_object(ref, read_object)
-    if index.attempts.get(receipt.attempt) != ref:
+    newest = index.attempts.get(receipt.attempt)
+    if newest != ref and (newest is None or not keeps(read_success_object(newest, read_object), ref, receipt)):
         raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
     return receipt
 

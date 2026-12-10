@@ -1173,7 +1173,7 @@ class Host:
                 | "mark_satisfied"
                 | "record_put"
                 | "hold_output"
-                | "keep_held_output"
+                | "keep_success"
                 | "mirror_collected_train"
                 | "mirror_collected_evaluate"
             ):

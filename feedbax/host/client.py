@@ -35,7 +35,7 @@ from feedbax.host.protocol import (
     StopMode,
 )
 from feedbax.host.python import python_argv
-from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot, KeptHeld
+from feedbax.host.records import Admission, AdmissionItem, JobsSnapshot
 from feedbax.host.source import host_source
 from feedbax.home import HOST_ROOT_VARIABLE, home_directory
 
@@ -425,17 +425,16 @@ class HostClient:
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
 
-    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> None:
+    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> str | None:
         """Place or renew a viewer's hold on the output of ``request`` in the Store ``store_id``, which the Host then
-        keeps for ten minutes, and while a job of the request is live, whether or not it is made yet."""
-        self._call("hold_output", start_host=start_host, store_id=store_id, request=request)
+        keeps for ten minutes, and while a job of the request is live, whether or not it is made yet. Returns the
+        held object's path, or None when the Host holds none."""
+        return cast(str | None, self._call("hold_output", start_host=start_host, store_id=store_id, request=request))
 
-    def keep_held_output(self, store_id: str, request: str, store_root: Path) -> KeptHeld:
-        """Give the output of ``request`` the Host holds to the Store at ``store_root``: moved into it, or left under a
-        viewer hold for the caller to copy. Starts no Host."""
-        return cast(KeptHeld, self._call(
-            "keep_held_output", start_host=False, store_id=store_id, request=request, store_root=str(store_root),
-        ))
+    def keep_success(self, job: str, receipt: Json) -> None:
+        """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success.
+        Starts no Host."""
+        self._call("keep_success", start_host=False, job=job, receipt=receipt)
 
     def mirror_collected_train(
         self, job: Job, *, state: str, receipt: Json, error: JsonObject | None, progress: JsonObject | None,

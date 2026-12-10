@@ -14,7 +14,7 @@ from feedbax.web.services.project_plan import plan_map
 from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
 from feedbax.web.services.trial_scope import preview_stored
 from tests.support.host import wait_until
-from tests.test_held_outputs import PRODUCER, _session, reader_fails  # noqa: F401
+from tests.test_held_outputs import PRODUCER, READER, _session, reader_fails  # noqa: F401
 from tests.test_train_dataset_inputs import _saved_budgets
 
 
@@ -87,32 +87,12 @@ def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path
     assert (held["bytes"], held["failed_bytes"]) == (len(b"viewed") + len(b"failed reader"), len(b"failed reader"))
 
 
-@pytest.mark.parametrize("case", ["alone", "read", "shared", "released"])
-def test_keeping_a_held_output_moves_it_into_the_store_only_when_nothing_else_reads_that_file(tmp_path, case):
+def test_a_hold_names_the_held_object_and_none_once_released(tmp_path):
     store, _ = _host_store(tmp_path)
-    results = tmp_path / "results"
     path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
-    if case == "read":
-        with store.db:
-            _job(store, "reader", "analyze:r", "queued", {"retained": {"analyze:p": ["x", 1]}})
-    if case == "shared":
-        _install(store, tmp_path, "analyze:twin", b"held", "ab" * 32)
-    if case == "released":
-        store.held.release()
-
-    given = store.keep_held_output("store", "analyze:p", str(results))
-
-    target = results / artifact_custody.content_object_relative_path("ab" * 32)
-    if case == "alone":
-        assert given == {"state": "moved", "path": str(target)}
-        assert target.read_bytes() == b"held" and os.stat(target).st_nlink == 1 and not path.exists()
-        assert store.held.held() == {}
-    elif case == "released":
-        assert given["state"] == "released"
-    else:
-        assert given == {"state": "held", "path": str(path)} and path.exists() and not target.exists()
-        assert ("store", "analyze:p") in store.held.held()
-        assert store.db.execute("SELECT 1 FROM viewer_holds WHERE request='analyze:p'").fetchone() is not None
+    assert store.hold_output("store", "analyze:p") == str(path)
+    assert store.db.execute("SELECT 1 FROM viewer_holds WHERE request='analyze:p'").fetchone() is not None
+    assert store.hold_output("store", "analyze:unmade") is None
 
 
 def _authored(session) -> Project:
@@ -125,7 +105,7 @@ def _keeping(session) -> ResultKeeping:
 
 
 @pytest.mark.usefixtures("reader_fails")
-def test_keep_result_on_a_held_output_puts_it_in_the_store_and_leaves_its_readers_current(
+def test_keep_result_on_a_held_output_keeps_the_same_result_and_its_readers_current(
     inline_host, tmp_path, monkeypatch,
 ):
     with _session(tmp_path, inline_host, monkeypatch) as session:
@@ -133,11 +113,19 @@ def test_keep_result_on_a_held_output_puts_it_in_the_store_and_leaves_its_reader
         producer = session.element(jobs, PRODUCER)
         product = session.produced(producer)
         assert session.held(product)
+        before, _ = session.shown(PRODUCER)
 
         _, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
 
         assert kept == (producer["request"],)
-        assert session.in_store(product) and not session.held(product)
+        assert session.in_store(product) and session.held(product)
+        after, _ = session.shown(PRODUCER)
+        assert after["result"]["job_id"] == producer["id"] and after["previous"] is None
+        assert after["result"]["receipt"] != before["result"]["receipt"]
+        for field in ("provenance", "size_bytes"):
+            assert after["result"][field] == before["result"][field]
+        assert after["result"]["validity"]["notice"] == before["result"]["validity"]["notice"]
+        assert after["result"]["validity"]["state"] == "current"
         stored = session.store.object_path(artifact_custody.ContentObjectRef((
             product.recorded.sha256, product.recorded.size,
         )))
@@ -148,6 +136,21 @@ def test_keep_result_on_a_held_output_puts_it_in_the_store_and_leaves_its_reader
         assert shown["status"] == "succeeded" and "not_kept" not in shown["result"]
         assert not [problem for problem in problems if problem["code"] == "not_reproducible"]
 
+        again = session.submit("upstream again", again_baseline=True)
+        assert [job["state"] for request, job in again.items() if request.startswith("evaluate:")] == ["succeeded"]
+        rerun = again.get(producer["request"])
+        assert rerun is not None and rerun["state"] == "reused", rerun
+        shown, problems = session.shown(PRODUCER)
+        assert shown["status"] == "succeeded" and shown["result"]["job_id"] == producer["id"]
+
+        for runs in (jobs, again):
+            seen = session.client.post(f"/api/jobs/{session.element(runs, READER)['id']}/seen")
+            assert seen.status_code == 200, seen.text
+        monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 0.0)
+        session.host.hold_output(session.store.store_id, producer["request"])
+        wait_until(lambda: not session.held(product))  # Kept, and needed by no reader or viewer, it is released.
+        assert session.in_store(product)
+
 
 def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_hold_lapses(
     inline_host, tmp_path, monkeypatch,
@@ -155,7 +158,7 @@ def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_
     with _session(tmp_path, inline_host, monkeypatch) as session:
         jobs = session.submit("first")
         product = session.produced(session.element(jobs, PRODUCER))
-        assert not session.held(product)
+        wait_until(lambda: not session.held(product))  # The Host releases it on its tick after the reader ends.
         shown, _ = session.shown(PRODUCER)
         assert shown["result"]["not_kept"] is True
         revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]

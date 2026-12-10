@@ -997,6 +997,7 @@ def plan_map(
                 exceptions=list(exceptions(variant, step_id)),
                 axes=axes(variant, step_id),
                 set_uses=list(set_uses(variant, step_id)),
+                keep=step.keep,
                 editors=step_editors(
                     project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
                     objective_required=any(
