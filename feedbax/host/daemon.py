@@ -54,14 +54,14 @@ _WAITING_OPERATIONS = {"events", "shutdown"}
 # Threads that answer reads, each with its own read-only connection.
 READERS = 4
 _READS = {
-    "jobs_snapshot", "jobs", "submissions", "record_get", "record_get_many", "checkpoint_producer",
+    "jobs_snapshot", "jobs", "submissions", "address_requests", "record_get", "record_get_many", "checkpoint_producer",
     "stopped_checkpoint", "checkpoint_for_export",
 }
 # Session operations answered before the caller authenticates.
 _UNAUTHENTICATED = {"session_epoch", "adopt_session", "recover_session_close"}
 _SESSION_READS = {
     "ping", "events", "jobs_snapshot", "stopped_checkpoint", "checkpoint_producer", "jobs", "submissions",
-    "record_get", "record_get_many", "checkpoint_for_export",
+    "address_requests", "record_get", "record_get_many", "checkpoint_for_export",
 }
 
 
