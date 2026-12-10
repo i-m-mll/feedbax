@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { regionPendingMs } from '@/components/activity/StudioRegion';
-import type { StudioSavedEvaluationResult, StudioSavedEvaluationRow } from '@/generated/studioContracts';
+import type { EvaluationResult, EvaluationRow } from './shownPlan';
 import { savedRunId } from './projectWindowPlan';
 import { focusedResult, SavedResults } from './SavedResults';
 
@@ -13,10 +13,10 @@ afterEach(() => {
 });
 
 const key = { variant: 'default', step: 'validation', row: 'default' };
-const evaluation: StudioSavedEvaluationRow = {
+const evaluation: EvaluationRow = {
   key, request_id: 'evaluate:validation', status: 'succeeded', reason: null, can_run: true, trials: 0,
   // Only the fields the Results read: the evaluation's job and the update it can replay.
-  result: { job_id: 'evaluation', checkpoint_sources: [{ completed_updates: 7 }] } as unknown as StudioSavedEvaluationResult,
+  result: { job_id: 'evaluation', checkpoint_sources: [{ completed_updates: 7 }] } as unknown as EvaluationResult,
   checkpoint_rule: [{ every: 7 }],
   checkpoint_series: { subject: { ...key, step: 'train-main' }, requested: [7] },
 };
@@ -37,12 +37,12 @@ it('keeps the Results of the plan on screen while the current plan is read, pend
 });
 
 it('heads an evaluation of a synthesized model with its origin and the step that made it', () => {
-  const synthesized: StudioSavedEvaluationRow = {
+  const synthesized: EvaluationRow = {
     ...evaluation, checkpoint_rule: null, checkpoint_series: null,
     result: { job_id: 'evaluation', origin: {
       kind: 'synthesized', key: { variant: 'default', step: 'synthesize', row: 'default' }, job_id: 'synthesis',
       request_id: `synthesize:${'0'.repeat(64)}`,
-    } } as unknown as StudioSavedEvaluationResult,
+    } } as unknown as EvaluationResult,
   };
   const plan = { revision: 'current', rows: [], window_map: { evaluations: [synthesized] } } as unknown as Parameters<typeof focusedResult>[0];
   const onShowStep = vi.fn();

@@ -1,9 +1,9 @@
 import { createContext } from 'react';
-import type { ShownPlan } from './shownPlan';
+import type { EvaluationRow, ShownPlan } from './shownPlan';
 import { studioUnit } from '@/components/activity/studioVocabulary';
 import type { TimeUnit } from '@/components/timeline/timeText';
 import type {
-  FigureLayoutMeta, FigureProduct, FigureRun, StudioSavedEvaluationRow,
+  FigureLayoutMeta, FigureProduct, FigureRun,
 } from '@/generated/studioContracts';
 
 /** The recorded run whose trials the clock shows: the job of the Evaluate result they were read from. */
@@ -48,7 +48,7 @@ export function declaredEvaluation(projection: ShownPlan | undefined, runs: Figu
 }
 
 /** The clock's run for a saved evaluation: the job of the result its trials are drawn from. */
-export const clockRun = (evaluation: StudioSavedEvaluationRow | undefined): ClockRun | undefined => {
+export const clockRun = (evaluation: EvaluationRow | undefined): ClockRun | undefined => {
   const result = evaluation?.result ?? evaluation?.previous;
   return result ? { job_id: result.job_id } : undefined;
 };

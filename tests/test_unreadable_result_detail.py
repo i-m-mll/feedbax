@@ -19,7 +19,7 @@ from feedbax.web.app import create_app
 from tests.support.host import wait_until
 from tests.support.object_memo import in_host_process
 from tests.support.populated_project import NAME, SMALL
-from tests.test_studio_costs import _plan, _studio
+from tests.test_studio_costs import _URL, _plan, _studio
 
 _EVALUATE = "evaluate-0"
 _ANALYSIS = "velocity-analysis-0"
@@ -62,10 +62,21 @@ def _status(client: TestClient, root: Path) -> str:
 
 
 def _shown(client: TestClient) -> dict:
-    """The Evaluate's row in the window map, whose result reads the detail."""
+    """The Evaluate's row in the window map: its status and its result's standing."""
     window = _plan(client, None)
     (row,) = (row for row in window["evaluations"] if row["key"]["step"] == _EVALUATE)
     return row
+
+
+def _detail(client: TestClient) -> dict:
+    """The detail of the Evaluate's results, as a window that shows its run reads it."""
+    revision = client.get(_URL).json()["revision"]
+    response = client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [{
+        "variant": "default", "step": _EVALUATE, "row": "default",
+    }]})
+    assert response.status_code == 200, response.text
+    (run,) = response.json()["runs"]
+    return run
 
 
 @contextmanager
@@ -88,7 +99,7 @@ def test_an_unreadable_detail_gives_one_status_in_every_reader_and_process_and_r
         unreadable.manifests.add(shown["result"]["receipt"]["manifest_sha256"])
         result_accounts._store_accounts.cache_clear()
 
-        assert _shown(client)["result"] is None
+        assert _detail(client).get("result") is None
         seen = {"window": _shown(client)["status"], "status": _status(client, tmp_path)}
         with _new_backend(tmp_path) as backend:
             seen |= {"new status": _status(backend, tmp_path), "new window": _shown(backend)["status"]}
@@ -157,8 +168,7 @@ def test_a_detail_whose_read_failed_is_read_again_by_the_next_request(tmp_path, 
             return original(self, ref, **options)
 
         monkeypatch.setattr(ImmutableArtifactBlobProvider, "get_object", get_object)
-        first = _shown(client)
-        assert not failing[0] and first["result"] is None
-        again = _shown(client)
-        assert again["status"] == "succeeded" and again["result"] is not None, again
+        first = _detail(client)
+        assert not failing[0] and first.get("result") is None
+        assert _shown(client)["status"] == "succeeded" and _detail(client).get("result") is not None
         assert not damage_records(ImmutableArtifactBlobProvider(store))

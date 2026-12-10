@@ -19,7 +19,7 @@ from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.checked_runs import whole_train_runs
+from tests.support.checked_runs import whole_train_runs, with_evaluation_details
 from tests.support.host import token, wait_until
 from tests.test_canonical_evaluate_admission import _save_project
 from tests.test_saved_light_run import _saved_light_definition
@@ -248,7 +248,7 @@ def test_loaded_model_evaluates_and_initializes_train_in_a_new_project(host, tmp
         assert next_result.continuation.clock.completed_updates == 1
         assert (next_result.continuation.clock.segment_start, next_result.continuation.clock.schedule_origin) == (0, 0)
         assert next_result.inputs["checkpoint"][0].selection is None
-        window = whole_train_runs(client, "receiver", revision)["window_map"]
+        window = with_evaluation_details(client, "receiver", whole_train_runs(client, "receiver", revision))["window_map"]
         assert any(item["step"] == "invalid-continue" for item in window["problems"])
         (selected,) = [row for row in window["evaluations"] if row["key"]["step"] == "baseline"]
         assert selected["result"]["loaded_model"]["kind"] == "imported"

@@ -179,11 +179,12 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
         ]
         planned = settled.evaluations[by_step[name].key].result
         assert planned.receipt == result.receipt
-        assert planned.checkpoint_source is None
-        assert [item.completed_updates for item in planned.checkpoint_sources] == coordinates
+        detail = settled.evaluations.detail(by_step[name].key).result
+        assert detail.checkpoint_source is None
+        assert [item.completed_updates for item in detail.checkpoint_sources] == coordinates
         recorded = service.step_trials(project, revision=plan.revision, variant=by_step[name].key.variant, step=name)
         trials = [trial.id for trial in recorded.recorded[recorded.results[row["id"]]]]
-        assert settled.evaluations[by_step[name].key].trials == planned.trials == len(trials)
+        assert settled.evaluations[by_step[name].key].trials == detail.trials == len(trials)
         with result.open_states() as dataset:
             assert dataset.descriptor.dimensions["checkpoint"] == 2
             assert dataset.descriptor.dimensions["state_time"] == 81
@@ -407,7 +408,8 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     settled = service.read(project, revision=plan.revision)
     planned = settled.evaluations[by_step["exact"].key].result
     assert planned.receipt == result.receipt
-    (source,) = planned.checkpoint_sources
+    detail = settled.evaluations.detail(by_step["exact"].key).result
+    (source,) = detail.checkpoint_sources
     assert source.job_id == producer.job_id and source.completed_updates == 3
     with result.open_states() as dataset:
         assert dataset.data("checkpoint").tolist() == [3]
@@ -415,7 +417,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
         project, revision=plan.revision, variant=by_step["exact"].key.variant, step="exact",
     )
     trials = recorded.recorded[recorded.results[exact.job_id]]
-    assert settled.evaluations[by_step["exact"].key].trials == planned.trials == len(trials)
+    assert settled.evaluations[by_step["exact"].key].trials == detail.trials == len(trials)
     trial = trials[0].id
     assert result.replay(ReplayTrial(kind="trial", id=trial)).drawn.trials[0]["id"] == trial
 

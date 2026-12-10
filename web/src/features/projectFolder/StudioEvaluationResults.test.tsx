@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { StudioSavedEvaluationRow } from '@/generated/studioContracts';
+import type { EvaluationRow } from './shownPlan';
 import { StudioEvaluationResults } from './StudioEvaluationResults';
 
 afterEach(cleanup);
 
 it('reports the pending Train update and shows overhead only for a measured over-budget attempt', () => {
   const key = { variant: 'default', step: 'validation', row: 'default' };
-  const evaluation: StudioSavedEvaluationRow = {
+  const evaluation: EvaluationRow = {
     key, request_id: 'evaluate:validation', status: 'queued', reason: null, can_run: true, trials: 0, result: null,
     checkpoint_rule: [{ every: 7 }],
     checkpoint_series: { subject: { ...key, step: 'train-main' }, requested: [7, 14] },

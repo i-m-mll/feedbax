@@ -1,6 +1,6 @@
 import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
-  StudioLastSeen, StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
+  StudioBoundBestSubject, StudioEvaluationResultDetail, StudioEvaluationRunDetail, StudioLastSeen, StudioSavedEvaluationResult, StudioPlanEdge, StudioPlanElement, StudioPlanElementRequest, StudioPlanEvaluationRow, StudioPlanInput, StudioPlanMap, StudioPlanMapRow,
   StudioPlanStep, StudioPlanStructure, StudioPlanTrainRow, StudioProjectWindowMapElement, StudioProjectWindowMapRequest,
   StudioProjectWindowMapRow, StudioSavedEvaluationRow, StudioSavedTrainKey, StudioSavedTrainRow, StudioSavedTrainRuns,
   StudioSeenRun,
@@ -13,7 +13,15 @@ export type ShownTrainRow = Shown<StudioPlanTrainRow, StudioSavedTrainRow>;
 /** A run on the map; only one whose results are unread can have the status it was last seen with. */
 export type ShownMapRow = StudioProjectWindowMapRow & { seen?: undefined }
   | Exclude<Shown<StudioPlanMapRow, StudioProjectWindowMapRow>, StudioProjectWindowMapRow> & { seen?: SeenRun };
-export type ShownEvaluationRow = Shown<StudioPlanEvaluationRow, StudioSavedEvaluationRow>;
+/** A saved Evaluate result: its standing, and what it recorded once a window that shows its run has read that. */
+export type EvaluationResult = StudioSavedEvaluationResult & Partial<StudioEvaluationResultDetail>;
+/** An Evaluate run's row: its status and its results, with their detail and its bound Best subject once read. */
+export type EvaluationRow = Omit<StudioSavedEvaluationRow, 'result' | 'previous'> & {
+  result: EvaluationResult | null;
+  previous?: EvaluationResult | null;
+  bound_subject?: StudioBoundBestSubject | null;
+};
+export type ShownEvaluationRow = Shown<StudioPlanEvaluationRow, EvaluationRow>;
 export type ShownRequest = Shown<StudioPlanElementRequest, StudioProjectWindowMapRequest>;
 /** An Analyze element, whose own status is read only when each of its requests' is. */
 export type ShownElement = Omit<StudioPlanElement, 'requests'>
@@ -43,6 +51,22 @@ export function resultsRead<T extends { status?: unknown }>(planned: T): planned
 const resultProblems: ReadonlySet<string> = new Set(['undeclared_metric', 'cannot_run', 'not_reproducible']);
 
 const keyId = ({ variant, step, row }: StudioSavedTrainKey) => JSON.stringify([variant, step, row]);
+
+/** `plan` with the detail of each Evaluate run `details` holds, by run ID, merged into its row. */
+export function withEvaluationDetails(plan: ShownPlan, details: ReadonlyMap<string, StudioEvaluationRunDetail>): ShownPlan {
+  const map = plan.window_map;
+  if (!map?.evaluations || !details.size) return plan;
+  return { ...plan, window_map: { ...map, evaluations: map.evaluations.map((row) => {
+    const detail = details.get(keyId(row.key));
+    if (!detail || !resultsRead(row)) return row;
+    return {
+      ...row,
+      result: row.result && detail.result ? { ...row.result, ...detail.result } : row.result,
+      previous: row.previous && detail.previous ? { ...row.previous, ...detail.previous } : row.previous,
+      bound_subject: detail.bound_subject,
+    };
+  }) } };
+}
 
 type PlannedRequests = Pick<StudioPlanMap, 'requests'> | null | undefined;
 
@@ -164,8 +188,8 @@ export function planWithKeptResults(structure: StudioPlanStructure, last: Studio
       evaluations: planned.evaluations?.map((row) => {
         const was = evaluations.get(keyId(row.key));
         if (!was || !kept(row.key)) return row;
-        const { status, reason, can_run, result, previous, checkpoint_attempt, bound_subject } = was;
-        return { ...row, status, reason, can_run, result, previous, checkpoint_attempt, bound_subject };
+        const { status, reason, can_run, result, previous, checkpoint_attempt } = was;
+        return { ...row, status, reason, can_run, result, previous, checkpoint_attempt };
       }),
       analysis_elements: planned.analysis_elements?.map((element) => {
         const was = elements.get(elementId(element));

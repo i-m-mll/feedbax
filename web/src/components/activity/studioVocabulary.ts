@@ -3,7 +3,7 @@ import type { ResultStatus, SeenRun } from '@/components/ui/StatusMark';
 import type {
   ValueType,
   CodeDifference, EnvironmentDifference, RegistryBinding, StudioActivityJob, StudioEvaluateValueSource, VersionNotice,
-  StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioSavedEvaluationResult,
+  StudioDefinitionChange, StudioPlanReviewSource, StudioProjectWindowMapProblem, StudioEvaluationResultDetail,
   StudioSavedTrainChange, ValidityReason, RunPodAccountProblem, GuardViolation,
 } from '@/generated/studioContracts';
 import { humanizeLabel } from '@/components/values/humanizeLabel';
@@ -263,7 +263,7 @@ export function studioDefinitionStatus(status: keyof typeof vocabulary.status.de
   return vocabulary.status.definition[status];
 }
 
-export function studioEvaluationPlacement(placement: NonNullable<StudioSavedEvaluationResult['placement']>) {
+export function studioEvaluationPlacement(placement: NonNullable<StudioEvaluationResultDetail['placement']>) {
   return vocabulary.status.evaluationPlacement[placement];
 }
 

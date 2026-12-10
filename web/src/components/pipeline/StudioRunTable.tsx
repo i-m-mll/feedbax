@@ -77,6 +77,8 @@ interface TableProps extends RunSelectionProps {
   axisMenu?: AxisMenu;
   /** While runs are picked for a rule: those picked, drawn as selected, and the toggle a press on a row takes. */
   picking?: { readonly runs: ReadonlySet<string>; toggle(runs: readonly string[]): void };
+  /** Hears the runs whose rows are drawn, by ID, as they change; what it returns ends their showing. */
+  onShown?: (runs: readonly string[]) => () => void;
 }
 
 /** A sweep's column head: the axis, the set it reads, and the axis's context menu. */
@@ -94,7 +96,7 @@ function AxisHead({ step, sweep, axisMenu }: { step: string; sweep: PlanSweepVie
   return authored?.commands.length ? <CommandContextMenu commands={() => authored.commands} trigger={head} /> : head;
 }
 
-export function StudioRunTable({ step, state, onSelectionChange, rows, related, fillSlot, runMenu, axisMenu, picking }: TableProps) {
+export function StudioRunTable({ step, state, onSelectionChange, rows, related, fillSlot, runMenu, axisMenu, picking, onShown }: TableProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const mountedRows = useRef(new Map<string, HTMLTableRowElement>());
   const pendingKeyboardFocus = useRef<{ id: string; column: number } | null>(null);
@@ -155,6 +157,8 @@ export function StudioRunTable({ step, state, onSelectionChange, rows, related, 
   }
   const relatedIds = related.get(step.id);
   const items = virtual.getVirtualItems();
+  const drawn = JSON.stringify(items.map(({ index }) => rows[index].id));
+  useEffect(() => onShown?.(JSON.parse(drawn) as string[]), [drawn, onShown]);
   const evaluates = step.kind === "evaluate";
   const width = sweeps.length + (showVariant ? 1 : 0) + (named ? 1 : 0) + (evaluates ? recordColumns.length + 2 : 3);
   const cellFocus = "outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-shell-accent";
