@@ -1858,9 +1858,11 @@ class ProjectPlanService:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
         of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
-        phases.mark("compile", steps=len(
-            settled.plan.steps if steps is None else {at for step in steps for at in settled.plan.closure(step)}
-        ))
+        phases.mark(
+            "compile",
+            steps=len(settled.plan.steps if steps is None else {at for step in steps for at in settled.plan.closure(step)}),
+            computed=sum(settled.computed.values()),
+        )
         checked = None if steps is None else admission_steps(settled.plan, steps)
         runs = sum(
             isinstance(row, PlannedAnalyzeRun | PlannedRun)

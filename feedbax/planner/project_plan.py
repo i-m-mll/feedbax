@@ -1478,8 +1478,10 @@ def _composed_digest(step: Step) -> str:
 
 
 class _AuthoredInputs:
-    def __init__(self, project: Project):
+    def __init__(self, project: Project, computed: Counter[tuple[str, str]]):
         self.project = project
+        self.computed = computed
+        """The compile's count of entries computed, by step; `_work` adds to it."""
 
     def document_stamp(self, name: str) -> str | None:
         return optional_digest(self.project.documents.get(name))
@@ -1505,7 +1507,7 @@ class _WorkEntry[T]:
     result: T
 
 
-def _work[K, T](
+def _work[K: RunKey | tuple[str, str], T](
     previous: Mapping[K, _WorkEntry[T]],
     current: dict[K, _WorkEntry[T]],
     key: K,
@@ -1514,8 +1516,9 @@ def _work[K, T](
     compute: Callable[[Callable[[str], Document | None], T | None], T],
 ) -> T:
     """The result kept for ``key``, this compile's or else ``previous``'s, while its stamp and every document it read
-    are unchanged; else computed and kept in ``current``. A result is computed at most once per compile, so a stamp
-    that holds it (a composition, compared by identity) matches it in this compile and in the next."""
+    are unchanged; else computed and kept in ``current``, and counted in ``inputs.computed`` under its step. A result
+    is computed at most once per compile, so a stamp that holds it (a composition, compared by identity) matches it in
+    this compile and in the next."""
     entry = current.get(key)
     if entry is None or entry.stamp != stamp:
         entry = previous.get(key)
@@ -1532,6 +1535,7 @@ def _work[K, T](
 
     result = compute(read_document, entry.result if entry is not None else None)
     current[key] = _WorkEntry(stamp, tuple(dependencies.items()), result)
+    inputs.computed[(key.variant, key.step) if isinstance(key, RunKey) else key] += 1
     return result
 
 
@@ -2887,6 +2891,8 @@ class _PlanWork:
     request_documents: RequestDocumentMemo = field(default_factory=RequestDocumentMemo)
     initial_rows: dict[RunKey, _WorkEntry[_InitialEvaluate]] = field(default_factory=dict)
     external_reads: dict[str, dict[object, object]] = field(default_factory=dict)
+    computed: Counter[tuple[str, str]] = field(default_factory=Counter)
+    """The work entries this compile computed rather than took from earlier work, by step. Not kept."""
 
     def copy(self) -> _PlanWork:
         """The work so far, in containers the compile that goes on writing this work does not change."""
@@ -3301,7 +3307,7 @@ class _Compiler:
         self.expand_variants()
         if self.previous is not None:
             self.authored_inputs.update(
-                (variant, _AuthoredInputs(project)) for variant, project in self.variants.items()
+                (variant, _AuthoredInputs(project, self.work.computed)) for variant, project in self.variants.items()
             )
         self.diagnostics.extend(self.shared_key_diagnostics())
 

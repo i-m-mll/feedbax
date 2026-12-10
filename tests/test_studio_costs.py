@@ -1608,25 +1608,14 @@ def _recorded_project(rows: int, others: int) -> Project:
 def _kept_misses(projects: Path, cache: Path, registries, project: str = "recorded") -> tuple[frozenset[str], Counter[str]]:
     """In a new folder service, as in a new process, the whole plan's request ids, and its work entries computed rather
     than reused, by step."""
-    from feedbax.planner import kept_compile, project_plan
-
-    work = project_plan._work
-    misses: Counter[str] = Counter()
-
-    def counted(previous, current, key, *arguments):
-        result = work(previous, current, key, *arguments)
-        if current[key] is not previous.get(key):
-            misses[kept_compile._step_of(key)[1]] += 1
-        return result
-
     folders = ProjectFolder(
         projects, components=registries.components, python_tasks=registries.python_tasks,
         operations=registries.operations, functions=registries.expression_functions,
         training_methods=registries.training_methods, compile_cache=cache,
     )
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(project_plan, "_work", counted)
-        plan = folders.read_plan(project, revision=None).plan
+    settled = folders.read_plan(project, revision=None)
+    plan = settled.plan
+    misses = Counter({step: count for (_, step), count in settled.computed.items() if count})
     folders.close()
     assert not plan.diagnostics, plan.diagnostics
     return frozenset(plan.requests), misses
@@ -1646,6 +1635,22 @@ def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pick
     (kept,) = (tmp_path / "cache").glob("*/*")
     assert len(list(kept.iterdir())) == len(project.steps) + 1, "one file per step, and the external reads"
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_a_read_of_one_step_reports_computed_entries_of_its_closure_only(kept_code, array_metric_bundle, tmp_path):
+    """Caught: a read of one step reports the entries computed for steps it did not ask for, or none for its own,
+    so a count test over a step reads the rest of the project's work or nothing."""
+    save_project(kept_code / "recorded", _recorded_project(1, 2))
+    registries = array_metric_bundle
+    folders = ProjectFolder(
+        kept_code, components=registries.components, python_tasks=registries.python_tasks,
+        operations=registries.operations, functions=registries.expression_functions,
+        training_methods=registries.training_methods, compile_cache=tmp_path / "cache",
+    )
+    settled = folders.read_plan("recorded", revision=None, steps=[("default", "plain-0")])
+    folders.close()
+    assert settled.computed.keys() == {("default", "plain-0")}
+    assert settled.computed[("default", "plain-0")] > 0
 
 
 def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
