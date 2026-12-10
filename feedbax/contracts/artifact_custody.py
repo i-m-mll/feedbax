@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Buffer, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 import unicodedata
@@ -361,7 +361,7 @@ class ArtifactBlobProvider(Protocol):
     def root(self) -> Path: ...
 
 
-    def store_object(self, data: bytes) -> ContentObjectRef: ...
+    def store_object(self, data: Buffer | Sequence[Buffer]) -> ContentObjectRef: ...
 
     def get_object(
         self,

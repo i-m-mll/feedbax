@@ -179,7 +179,7 @@ class SemanticModelWriter:
                 )
             except ArrayContainerError as exc:
                 raise ModelCheckpointError(path, str(exc)) from exc
-            members[path] = store.store_object(encoded.data)
+            members[path] = store.store_object(encoded.chunks)
             replicas.append(ModelReplica(id=replica_id, array_descriptor_sha256=encoded.descriptor_sha256))
         manifest = ModelReplicaManifest(
             replicas=tuple(replicas),
