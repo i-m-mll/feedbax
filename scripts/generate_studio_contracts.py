@@ -20,7 +20,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ImportedModelProvenance, ModelFitReport
+from feedbax.contracts.document_kinds import document_kinds
+from feedbax.contracts.loaded_model import ImportedModelProvenance, ModelFitReport
 from feedbax.contracts.project import LoadedModelDocument
 from feedbax.contracts.project_inputs import LoadedModelReference
 from feedbax.contracts.project_storage import stored_project_value
@@ -61,9 +62,9 @@ from feedbax.contracts.execution_target import (
     SessionTarget, SessionTargetProfile, TargetOption, TargetRealization, UnreachableTarget,
     NoAccountTarget,
 )
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA, AnalysisDocument
+from feedbax.contracts.analysis_document import AnalysisDocument
 from feedbax.contracts.figure_document import (
-    STORED_FIGURE_DOCUMENT_SCHEMA_ID, FigureDocument, StoredFigureDocument,
+    FigureDocument, StoredFigureDocument,
 )
 from feedbax.contracts.dataset import TrialFigureTime
 from feedbax.contracts.studio_figure import (
@@ -545,18 +546,18 @@ from feedbax.contracts.studio_loaded_model import (
     StudioLoadedModelExportRequest, StudioLoadedModelImportQuery, StudioLoadedModelImportResult,
 )
 from feedbax.contracts.objective_document import (
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument,
+    ObjectiveDocument, StoredObjectiveDocument,
 )
-from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument, SetEntry
+from feedbax.contracts.set_document import SetDocument, SetEntry
 from feedbax.contracts.stored_model import (
-    STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredGraphInterior, StoredModelDocument, StoredModelPorts,
+    StoredGraphInterior, StoredModelDocument, StoredModelPorts,
 )
 from feedbax.contracts.window import Window
 from feedbax.contracts.training_document import TrainingDocument
 from feedbax.contracts.request_specs import DocumentTrainingConfig, SynthesisRequestSpec, TrainContinuation, TrialDocuments
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.contracts.task_document import (
-    BLANK_STORED_TASK, BLANK_TASK, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, SetInterventionKey,
+    BLANK_STORED_TASK, BLANK_TASK, PythonTaskSelection, SetInterventionKey,
     StoredTaskDocument, TaskDocument,
 )
 from feedbax.contracts.studio_trials import (
@@ -1285,6 +1286,18 @@ MIGRATION_OR_NORMALIZATION_VALIDATORS = {
 }
 
 
+def _document_schema_ids() -> str:
+    """One constant per document kind, named after the kind."""
+    def camel(name: str) -> str:
+        head, *rest = name.split("_")
+        return head + "".join(part.title() for part in rest)
+
+    return "".join(
+        f"export const {camel(kind.name)}DocumentSchemaId = {json.dumps(kind.schema_id)};\n"
+        for kind in document_kinds().values()
+    )
+
+
 def _is_union(annotation: Any) -> bool:
     return get_origin(annotation) in (Union, types.UnionType)
 
@@ -1787,13 +1800,7 @@ def generate() -> str:
         f"export const blankStoredModel = {json.dumps(stored_project_value(blank_stored_model), indent=2)} as const satisfies StoredModelDocument;\n"
         f"export const blankStoredTask = {json.dumps(stored_project_value(BLANK_STORED_TASK), indent=2)} as const satisfies StoredTaskDocument;\n"
         f"export const blankStoredObjective = {json.dumps(stored_project_value(blank_stored_objective), indent=2)} as const satisfies StoredObjectiveDocument;\n\n"
-        f"export const modelDocumentSchemaId = {json.dumps(STORED_MODEL_DOCUMENT_SCHEMA_ID)};\n"
-        f"export const taskDocumentSchemaId = {json.dumps(STORED_TASK_DOCUMENT_SCHEMA_ID)};\n"
-        f"export const objectiveDocumentSchemaId = {json.dumps(STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID)};\n"
-        f"export const setDocumentSchemaId = {json.dumps(SET_DOCUMENT_SCHEMA_ID)};\n"
-        f"export const analysisDocumentSchemaId = {json.dumps(ANALYSIS_SCHEMA)};\n"
-        f"export const figureDocumentSchemaId = {json.dumps(STORED_FIGURE_DOCUMENT_SCHEMA_ID)};\n"
-        f"export const loadedModelDocumentSchemaId = {json.dumps(LOADED_MODEL_SCHEMA_ID)};\n\n"
+        f"{_document_schema_ids()}\n"
         f"export const gpuComputeSlots = {GPU_COMPUTE_SLOTS};\n\n"
         f"export const projectWindowViews = {json.dumps(get_args(ProjectWindowView.__value__))} as const;\n\n"
         f"export const firstTrainTask: Document = {json.dumps(first_train_task().model_dump(mode='json', by_alias=True), indent=2)};\n\n"

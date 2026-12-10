@@ -8,16 +8,11 @@ from typing import Any, cast
 
 from feedbax.application.stored_regions import compose_document
 from feedbax.compiler.model_assets import model_asset_refs
-from feedbax.contracts.acausal import ACAUSAL_GRAPH_SCHEMA_ID, AcausalGraphSpec
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionTarget
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import TerminalTrainSubject
-from feedbax.contracts.graph import GRAPH_SPEC_SCHEMA_ID, GraphSpec
-from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
-from feedbax.contracts.project import LoadedModelDocument
+from feedbax.contracts.document_kinds import NAMES_NOTHING, document_kinds
+from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import TextProject
-from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.planner.project_plan import compile_project
 from feedbax.contracts.project_resolution import BaseReaders, ProjectDiagnostic
 from feedbax.contracts.request_identity import decode_request
@@ -78,38 +73,27 @@ def _observed(name: str, *objects: ContentObjectRef) -> RootObservation:
     return RootObservation(name, tuple(object_target(ref) for ref in objects))
 
 
-def _document_roots(text: TextProject, errors: list[str], gaps: list[str]) -> list[RootObservation]:
-    """The objects the project's documents name directly, read from the authored snapshot without a compile."""
+def _document_roots(project: Project, errors: list[str]) -> list[RootObservation]:
+    """The objects the project's documents name directly, read from the authored snapshot without a compile.
+
+    A document of a kind that names objects whose objects cannot be read is an error, which retirement and release
+    refuse on."""
     roots = []
-    graph_schemas = {GRAPH_SPEC_SCHEMA_ID: GraphSpec, ACAUSAL_GRAPH_SCHEMA_ID: AcausalGraphSpec}
-    for name, document in text.project.documents.items():
-        if document.schema_id in (STORED_TASK_DOCUMENT_SCHEMA_ID, STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, TRAINING_DOCUMENT_SCHEMA_ID):
+    for name, document in project.documents.items():
+        traverse = document_kinds()[document.schema_id].store_roots
+        if traverse == NAMES_NOTHING:
             continue
-        model = graph_schemas.get(document.schema_id)
-        loaded = document.schema_id == LOADED_MODEL_SCHEMA_ID
-        if model is None and not loaded:
-            gaps.append(f"document {name}: no Store-root traversal for {document.schema_id}")
-            continue
-        composed = compose_document(text.project.documents.get, name)
+        composed = compose_document(project.documents.get, name)
         if isinstance(composed, ProjectDiagnostic):
             errors.append(f"document {name}: {composed.detail}")
             continue
         try:
-            if loaded:
-                source = LoadedModelDocument.model_validate(composed.payload).lower()
-                roots.append(RootObservation(f"document:{name}", (
-                    object_target(source.model), ContentRetentionTarget(ref_kind="tree", tree=source.weights),
-                )))
-                continue
-            assert model is not None
-            assets = tuple(
-                ref for _, ref in model_asset_refs(model.model_validate(composed.payload))
-            )
+            targets = traverse(composed.payload)
         except ValueError as error:
             errors.append(f"document {name}: {error}")
-        else:
-            if assets:
-                roots.append(_observed(f"document:{name}", *assets))
+            continue
+        if targets:
+            roots.append(RootObservation(f"document:{name}", targets))
     return roots
 
 
@@ -351,7 +335,7 @@ def project_observations(
     project = text.root.name
     errors: list[str] = []
     gaps: list[str] = []
-    roots = _document_roots(text, errors, gaps)
+    roots = _document_roots(text.project, errors)
     if requests is None:
         roots.extend(_compiled_roots(text, gaps))
     summaries = {}

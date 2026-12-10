@@ -159,9 +159,9 @@ class LoadedModelDocument(StrictModel):
 
 
 def check_document_schema(schema_id: str) -> None:
-    from feedbax.contracts.project_storage import stored_document_models
+    from feedbax.contracts.document_kinds import document_kinds
 
-    registry = stored_document_models()
+    registry = document_kinds()
     if schema_id in registry:
         return
     family = schema_id.rsplit(".v", 1)[0]
@@ -172,16 +172,13 @@ def check_document_schema(schema_id: str) -> None:
 
 
 def check_typed_payload(schema_id: str, payload: JsonValue) -> None:
-    from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID
-    from feedbax.contracts.project_storage import stored_document_models
-    from feedbax.contracts.report_document import ReportDocument
+    from feedbax.contracts.document_kinds import document_kinds
 
     check_document_schema(schema_id)
     if schema_id == ANALYSIS_SCHEMA:
         check_analysis_labels(payload)
-    elif schema_id not in ("subset", STORED_FIGURE_DOCUMENT_SCHEMA_ID, ReportDocument.model_fields["schema_version"].default):
-        if (model := stored_document_models()[schema_id]) is not None:
-            model.model_validate(payload)
+    elif not (kind := document_kinds()[schema_id]).drafts:
+        kind.stored.model_validate(payload)
 
 
 class RootDocument(SharedModel):

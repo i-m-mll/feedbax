@@ -27,7 +27,7 @@ from feedbax.contracts.matrix_core import (
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_attachment import MODEL_ATTACHMENTS, SetField
 from feedbax.contracts.project_storage import (
-    apply_document_differences, declared_basis, document_difference_basis, stored_document_models, stored_expression_site,
+    apply_document_differences, declared_basis, document_difference_basis, stored_document_model, stored_expression_site,
     stored_keyed_collection, stored_step_expression_site, stored_step_keyed_collection,
 )
 from feedbax.contracts.project import (
@@ -521,10 +521,6 @@ def composed_document_sources(project: Project, name: str, variant_sources: Any 
     return _Documents(project, variant_sources=variant_sources).shape(name)
 
 
-_SLOT_NAMES = {
-    "model": "Model", "task": "Task", "python_task": "Task", "objective": "Objective", "training": "Training",
-    "subset": "Subset", "set": "Set",
-}
 _INPUT_NAMES = {"loaded_model": "Loaded Model", "initial_model": "Model", "task": "Task", "objective": "Objective"}
 
 
@@ -535,11 +531,18 @@ def missing_document_detail(use: str) -> str:
 
 def missing_slot_detail(role: str) -> str:
     """What a Problem says of a step's ``role`` slot that names no document."""
-    return missing_document_detail(_SLOT_NAMES.get(role, "document"))
+    return missing_document_detail(_slot_name(role))
+
+
+def _slot_name(slot: str) -> str:
+    from feedbax.contracts.document_kinds import document_kinds_by_name
+
+    kind = document_kinds_by_name().get(slot)
+    return kind.label if kind is not None else "document"
 
 
 def _slot_use(path: str) -> str:
-    return _SLOT_NAMES.get(path.rsplit(".", 1)[-1], "document")
+    return _slot_name(path.rsplit(".", 1)[-1])
 
 
 _COMPOSED: Recent[tuple, tuple[JsonValue, tuple[str, ...]]] = Recent(1024)
@@ -1485,7 +1488,7 @@ class _Resolver:
         elif not state.root_pointer and (document := (self.read_document or self.project.documents.get)(
             state.root_document,
         )) is not None:
-            model = stored_document_models().get(document.schema_id)
+            model = stored_document_model(document.schema_id)
         else:
             model = None
         return declared_basis(model, payload, (path,), registries=self.readers.stored_regions) if model else payload

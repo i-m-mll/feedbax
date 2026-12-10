@@ -10,25 +10,16 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 from pydantic_core import to_jsonable_python
 
+from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.expression_values import LiteralValue, UnresolvedValue
 from feedbax.contracts.member_family import StoredFamilyMember
-from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
 from feedbax.contracts.project import (
     BasedDocument, OrderDocumentMembers, Project, RootDocument, Step, json_pointer_parts, step_set_fields, step_text,
 )
 from feedbax.contracts.project_resolution import ProjectDiagnostic, compose_document, compose_step
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.project_sweep import input_target
-from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument
 from feedbax.contracts.store_check import UnrolledFamilyAdvice
-from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
-
-
-_COLLECTIONS = {
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID: (StoredObjectiveDocument, "terms", "Objective terms"),
-    SET_DOCUMENT_SCHEMA_ID: (SetDocument, "entries", "Set entries"),
-    STORED_TASK_DOCUMENT_SCHEMA_ID: (StoredTaskDocument, "validation_trials", "validation trials"),
-}
 
 
 class _DraftMember(ValueError):
@@ -80,9 +71,10 @@ def _local_writes(document: BasedDocument, collection: str) -> dict[str | None, 
 def unrolled_family_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]:
     advice = []
     for name, document in project.documents.items():
-        if (entry := _COLLECTIONS.get(document.schema_id)) is None:
+        kind = document_kinds()[document.schema_id]
+        if kind.collection is None:
             continue
-        schema, collection, plural = entry
+        collection, plural = kind.collection.field, kind.collection.label
         if isinstance(document, BasedDocument):
             local = _local_writes(document, collection)
             if not local:
@@ -94,7 +86,7 @@ def unrolled_family_advice(project: Project) -> tuple[UnrolledFamilyAdvice, ...]
         if not isinstance(composed, RootDocument):
             continue
         try:
-            members = getattr(schema.model_validate(composed.payload), collection)
+            members = getattr(kind.stored.model_validate(composed.payload), collection)
         except ValidationError:
             continue
         for group in _groups(members):

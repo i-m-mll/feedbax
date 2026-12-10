@@ -1,8 +1,9 @@
 import { studioName } from '@/components/activity/studioVocabulary';
 import type { ShownElement, ShownPlan } from './shownPlan';
 import type { PlanRunView, PlanStepView } from '@/features/pipeline/planView';
-import type {
-  CreateNamedDocument, CreateNamedStep, ReportBlock, ReportDocument, StepReference,
+import {
+  reportDocumentSchemaId, type CreateNamedDocument, type CreateNamedStep, type ReportBlock, type ReportDocument,
+  type StepReference,
 } from '@/generated/studioContracts';
 import { ProjectEditConflictError, type ProjectEditController } from './projectEditController';
 
@@ -72,7 +73,7 @@ export function reportViewBlock(kind: ReportViewKind, role: string): ReportBlock
 }
 
 export function createReport(editor: ProjectEditController, revision: string, source: ReportViewSource, title: string) {
-  const schema = 'feedbax.report_document.v1';
+  const schema = reportDocumentSchemaId;
   const role = reportViewRole(source);
   const payload: ReportDocument = { title, blocks: [reportViewBlock(reportViewKind(source), role)] };
   return createManagedStep(editor, revision, source.key.step, {

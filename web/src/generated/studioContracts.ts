@@ -7760,12 +7760,16 @@ export const blankStoredObjective = {
 } as const satisfies StoredObjectiveDocument;
 
 export const modelDocumentSchemaId = "feedbax.spec.model.v2";
+export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
 export const taskDocumentSchemaId = "feedbax.spec.task_document.v2";
+export const pythonTaskDocumentSchemaId = "feedbax.spec.python_task";
 export const objectiveDocumentSchemaId = "feedbax.spec.objective_document.v2";
+export const trainingDocumentSchemaId = "feedbax.spec.training_document";
 export const setDocumentSchemaId = "feedbax.set_document.v2";
 export const analysisDocumentSchemaId = "feedbax.analysis_document.v2";
 export const figureDocumentSchemaId = "feedbax.figure_document.v2";
-export const loadedModelDocumentSchemaId = "feedbax.spec.loaded_model.v2";
+export const reportDocumentSchemaId = "feedbax.report_document.v1";
+export const subsetDocumentSchemaId = "subset";
 
 export const gpuComputeSlots = 1;
 

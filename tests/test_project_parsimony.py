@@ -22,6 +22,7 @@ from feedbax.application.stored_regions import StoredRegionRegistries, compose_d
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import CanonicalJsonError, canonical_json_v2_bytes
+from feedbax.contracts.document_kinds import document_kinds
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
@@ -32,9 +33,7 @@ from feedbax.contracts.project import (
 )
 from feedbax.contracts.project_io import ProjectConfiguration, parse_text_project_files, TextProjectManifest
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
-from feedbax.contracts.project_storage import (
-    stored_document_models, stored_keyed_collection, stored_project_value,
-)
+from feedbax.contracts.project_storage import stored_keyed_collection, stored_project_value
 from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
@@ -47,6 +46,7 @@ from feedbax.desktop.machines import MACHINES_SCHEMA, Machines
 from feedbax.desktop.venue_release import RUNPOD_PLATFORM
 from feedbax.examples import load_shipped_projects
 from feedbax.planner.project_plan import compile_project, project_variants
+from feedbax.project_retention import _document_roots
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime.graph import Graph
 from feedbax.studio.authoring import project_train_fields
@@ -316,15 +316,33 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
 
 
 @pytest.mark.usefixtures("reaching_python_task")
-@pytest.mark.parametrize("schema", sorted(stored_document_models()))
+@pytest.mark.parametrize("schema", sorted(document_kinds()))
 def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
-    assert stored_document_models()[schema] is not None, f"{schema} has no stored payload model"
     assert schema in _DOCUMENT_FIXTURES, f"Register a document harness fixture for {schema}."
     document = RootDocument(schema=schema, label="Fixture", payload=_DOCUMENT_FIXTURES[schema])
     files = verify_parsimony(tmp_path, Project(documents={"fixture": document}))
     if schema == STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
         term = json.loads(files["documents/fixture.json"])["payload"]["terms"]["effort"]
         assert type(term["measure"]) is int and term["measure"] == 2
+
+
+@pytest.mark.usefixtures("reaching_python_task")
+def test_documents_name_only_the_store_objects_their_payloads_pin():
+    """A Store report sees no gap for a document that names nothing, and a Loaded Model's model and weights as roots."""
+    documents = {
+        "model" if schema == STORED_MODEL_DOCUMENT_SCHEMA_ID else f"fixture-{index}": RootDocument(
+            schema=schema, label=f"Fixture {index}", payload=payload,
+        )
+        for index, (schema, payload) in enumerate(_DOCUMENT_FIXTURES.items())
+    }
+    errors = []
+    roots = _document_roots(Project(documents=documents), errors)
+    assert errors == []
+    loaded = next(name for name, document in documents.items() if document.schema_id == LOADED_MODEL_SCHEMA_ID)
+    assert [
+        (root.name, [(target.ref_kind, (target.object or target.tree.descriptor).sha256) for target in root.targets])
+        for root in roots
+    ] == [(f"document:{loaded}", [("object", _SHA), ("tree", "e" * 64)])]
 
 
 def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):

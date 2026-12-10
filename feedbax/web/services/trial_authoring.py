@@ -11,6 +11,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic_core import to_json
 
 from feedbax.application.stored_regions import compose_document
+from feedbax.contracts.document_kinds import document_kind_named, role_schemas
 from feedbax.contracts.base import diagnostic_detail, sha256_bytes, validation_failures
 from feedbax.execution.trial_resolution import TrialPair, compile_unpaired_task, pair_trial_source
 from feedbax.contracts.expression_storage import (
@@ -74,10 +75,10 @@ from feedbax.contracts.task_document import (
 )
 from feedbax.contracts.task_structure import RenameMember as RenameTaskMember
 from feedbax.contracts.model_document import ModelDocument
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, authored_model_payload
+from feedbax.contracts.stored_model import StoredModelDocument, authored_model_payload
 from feedbax.contracts.time_units import TimeValue, length_steps
 from feedbax.contracts.objective_document import (
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, StoredObjectiveDocument, StoredObjectiveTerm,
+    ObjectiveDocument, StoredObjectiveDocument, StoredObjectiveTerm,
 )
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.training import TrialDocuments, lower_stored_trial_documents
@@ -373,9 +374,6 @@ def _input_rows(documents, projection) -> list[StudioTrialInput]:
     ]
 
 
-_TASK_DOCUMENT_SCHEMAS = frozenset({STORED_TASK_DOCUMENT_SCHEMA_ID, PYTHON_TASK_SCHEMA_ID})
-
-
 def _authoring_task(task: StoredTaskDocument, *, first: bool = True) -> TaskDocument | StoredTaskDocument:
     try:
         return task.lower(first=first)
@@ -433,7 +431,7 @@ def _task_choices(
         ).problems
 
     for name, document in sorted(project.documents.items()):
-        if document.schema_id not in _TASK_DOCUMENT_SCHEMAS:
+        if document.schema_id not in role_schemas("task"):
             continue
         entry = compose_document(project.documents.get, name)
         if isinstance(entry, ProjectDiagnostic):
@@ -647,7 +645,7 @@ def _task_field(task):
 
 def _edit_value(value, change):
     raw = deepcopy(value)
-    schema = STORED_TASK_DOCUMENT_SCHEMA_ID if change.kind == "task" else STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
+    schema = document_kind_named(change.kind).schema_id
     apply_document_edits(raw, change.edits, keyed_collection=partial(stored_keyed_collection, schema))
     return raw
 
@@ -755,12 +753,9 @@ def _producer_trial_writes(change, project, definition, documents, projection):
     return _value_writes(f"{prefix}{field}", value, change)
 
 
-_DOCUMENT_SCHEMAS = {"model": STORED_MODEL_DOCUMENT_SCHEMA_ID, "objective": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID}
-
-
 def _chosen_document(project, document, role):
     entry = project.documents.get(document)
-    if entry is None or entry.schema_id != _DOCUMENT_SCHEMAS[role]:
+    if entry is None or entry.schema_id != document_kind_named(role).schema_id:
         raise ProjectFolderInvalid(
             f"{member_name(project.documents, document)} is not a{'n' if role == 'objective' else ''} {role.title()} document."
         )
@@ -768,7 +763,7 @@ def _chosen_document(project, document, role):
 
 def _chosen_task(project, document):
     entry = compose_document(project.documents.get, document)
-    if isinstance(entry, ProjectDiagnostic) or entry.schema_id not in _TASK_DOCUMENT_SCHEMAS:
+    if isinstance(entry, ProjectDiagnostic) or entry.schema_id not in role_schemas("task"):
         raise ProjectFolderInvalid(f"{member_name(project.documents, document)} is not a Task document.")
     return _task_payload(entry)
 
@@ -1937,10 +1932,8 @@ def _trial_member_orders(definition):
 
     slots, _ = trial_document_slots(definition.payload)
     return tuple(
-        (role, tuple(orders(payload, schema)))
-        for role, schema in (
-            ("task", STORED_TASK_DOCUMENT_SCHEMA_ID), ("objective", STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID),
-        )
+        (role, tuple(orders(payload, document_kind_named(role).schema_id)))
+        for role in ("task", "objective")
         if (payload := definition.input_documents[role].payload if role in definition.input_documents else slots.get(role))
         is not None
     )

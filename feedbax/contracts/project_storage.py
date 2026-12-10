@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from functools import cache, lru_cache, partial
-from types import MappingProxyType, UnionType
+from types import UnionType
 from typing import Annotated, Any, TYPE_CHECKING, TypeAliasType, Union, get_args, get_origin
 
 from pydantic import BaseModel, JsonValue, RootModel, TypeAdapter, ValidationError
@@ -16,7 +16,7 @@ from feedbax.contracts.authored_arrays import check_authored_array_budget
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes, validate_canonical_json_v2
 from feedbax.contracts.expression_storage import StoredExpression, StoredTime
 from feedbax.contracts.expression_values import LiteralValue
-from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureSource
+from feedbax.contracts.figure_document import StoredFigureSource
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.matrix_core import ExpressionSiteKind
 from feedbax.contracts.model_attachment import SetField
@@ -45,42 +45,18 @@ class StoredFigurePayload(RootModel[StoredFigureSource | ExternalBase]):
     """The authored Figure, template selection, or external pin in a Figure document."""
 
 
-@cache
-def stored_document_models() -> Mapping[str, type[BaseModel] | None]:
-    """The payload models used by the authored writer."""
-    from feedbax.contracts.analysis_document import StoredAnalysisPayload
-    from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
-    from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-    from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, StoredObjectiveDocument
-    from feedbax.contracts.project import LoadedModelDocument
-    from feedbax.contracts.project_inputs import SubsetTerms
-    from feedbax.contracts.report_document import ReportDocument
-    from feedbax.contracts.result_address import ANALYSIS_SCHEMA
-    from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID, SetDocument
-    from feedbax.contracts.task_document import (
-        PYTHON_TASK_SCHEMA_ID, STORED_TASK_DOCUMENT_SCHEMA_ID, PythonTaskSelection, StoredTaskDocument,
-    )
-    from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID, TrainingDocument
+def stored_document_model(schema_id: str) -> type[BaseModel] | None:
+    """The payload model the authored writer uses for a document of ``schema_id``, if it is a document kind."""
+    from feedbax.contracts.document_kinds import document_kinds
 
-    return MappingProxyType({
-        STORED_MODEL_DOCUMENT_SCHEMA_ID: StoredModelDocument,
-        STORED_TASK_DOCUMENT_SCHEMA_ID: StoredTaskDocument,
-        STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID: StoredObjectiveDocument,
-        TRAINING_DOCUMENT_SCHEMA_ID: TrainingDocument,
-        PYTHON_TASK_SCHEMA_ID: PythonTaskSelection,
-        LOADED_MODEL_SCHEMA_ID: LoadedModelDocument,
-        SET_DOCUMENT_SCHEMA_ID: SetDocument,
-        ANALYSIS_SCHEMA: StoredAnalysisPayload,
-        STORED_FIGURE_DOCUMENT_SCHEMA_ID: StoredFigurePayload,
-        ReportDocument.model_fields["schema_version"].default: ReportDocument,
-        "subset": SubsetTerms,
-    })
+    kind = document_kinds().get(schema_id)
+    return kind.stored if kind is not None else None
 
 
 @lru_cache(maxsize=4096)
 def stored_keyed_collection(schema_id: str, path: StoredPath) -> bool:
     """Whether a stored pointer names a typed member map whose authored order matters."""
-    model = stored_document_models().get(schema_id)
+    model = stored_document_model(schema_id)
     return model is not None and _keyed_collection_at(model, path)
 
 
@@ -111,7 +87,7 @@ def _keyed_collection_at(annotation: Any, path: StoredPath) -> bool:
 
 def stored_expression_site(schema_id: str, path: StoredPath) -> ExpressionSiteKind | None:
     """Identify a declared scalar expression or time, without inspecting its content."""
-    return _model_expression_site(stored_document_models().get(schema_id), path)
+    return _model_expression_site(stored_document_model(schema_id), path)
 
 
 @lru_cache(maxsize=4096)
@@ -145,24 +121,19 @@ def _expression_site_at(annotation: Any, path: StoredPath) -> ExpressionSiteKind
 
 
 def _step_patch_site(kind: str, path: StoredPath) -> tuple[type[BaseModel] | None, StoredPath]:
-    from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
     from feedbax.contracts.result_address import ANALYSIS_SCHEMA
-    from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
-    from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 
     if kind == "analyze":
-        return stored_document_models().get(ANALYSIS_SCHEMA), path
+        return stored_document_model(ANALYSIS_SCHEMA), path
     if kind == "synthesize":
         from feedbax.contracts.synthesis import SynthesisStepPayload
 
         return SynthesisStepPayload, path
     if kind in {"train", "evaluate"} and len(path) > 2 and path[0] == "trial_documents":
-        schema = {
-            "model": STORED_MODEL_DOCUMENT_SCHEMA_ID,
-            "task": STORED_TASK_DOCUMENT_SCHEMA_ID,
-            "objective": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID,
-        }.get(path[1])
-        return stored_document_models().get(schema) if schema is not None else None, path[2:]
+        from feedbax.contracts.document_kinds import document_kinds_by_name
+
+        slot = document_kinds_by_name().get(path[1])
+        return slot.stored if slot is not None else None, path[2:]
     return None, path
 
 
@@ -186,7 +157,7 @@ def _project_patch_site(project: Mapping[str, Any], path: StoredPath) -> tuple[t
         return None, path
     member = project.get(family, {}).get(name, {})
     if family == "documents" and member_path[0] == "payload":
-        return stored_document_models().get(member.get("schema", "")), tuple(member_path[1:])
+        return stored_document_model(member.get("schema", "")), tuple(member_path[1:])
     if family == "steps":
         if member_path[:2] == ["base", "inline"]:
             return _step_patch_site(member.get("kind", ""), tuple(member_path[2:]))
@@ -250,9 +221,10 @@ def _schema_inventory(extra_models: tuple[Any, ...] = ()) -> tuple[tuple[type[Ba
             for item in get_args(annotation):
                 visit(item)
 
-    for model in (*roots, *stored_document_models().values(), *extra_models):
-        if model is not None:
-            visit(model)
+    from feedbax.contracts.document_kinds import document_kinds
+
+    for model in (*roots, *(kind.stored for kind in document_kinds().values()), *extra_models):
+        visit(model)
     return tuple(sorted(models, key=_model_name)), tags
 
 
@@ -292,21 +264,16 @@ def stored_defaults_manifest(installed: Iterable[type[BaseModel]]) -> dict[str, 
 
 
 def validated_stored_payload(document: RootDocument) -> BaseModel | None:
-    model = stored_document_models().get(document.schema_id)
-    if model is None:
+    from feedbax.contracts.document_kinds import document_kinds
+
+    kind = document_kinds().get(document.schema_id)
+    if kind is None:
         return None
     validate_canonical_json_v2(document.payload)
     try:
-        return model.model_validate(document.payload)
+        return kind.stored.model_validate(document.payload)
     except ValidationError:
-        # These payloads can be saved in Studio with planner Problems.
-        from feedbax.contracts.result_address import ANALYSIS_SCHEMA
-        from feedbax.contracts.report_document import ReportDocument
-
-        if document.schema_id in (
-            ANALYSIS_SCHEMA, STORED_FIGURE_DOCUMENT_SCHEMA_ID, ReportDocument.model_fields["schema_version"].default,
-            "subset",
-        ):
+        if kind.drafts:
             return None
         raise
 
@@ -467,7 +434,7 @@ def document_difference_basis(
     schema_id: str, base: Payload, paths: Iterable[StoredPath], *, registries: StoredRegionResolver | None = None,
 ) -> Payload:
     """Expose the declared defaults at ``paths`` (and the objects that hold them) that ``base`` leaves unwritten."""
-    model = stored_document_models().get(schema_id)
+    model = stored_document_model(schema_id)
     return declared_basis(model, base, paths, registries=registries) if model is not None else base
 
 
