@@ -664,6 +664,42 @@ def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_rev
     assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
 
 
+def test_the_identity_table_follows_the_models_alive_however_many_revisions_are_saved(tmp_path):
+    """Caught: every model keyed stays held by the identity table, so a backend's memory grows with each revision saved."""
+    from feedbax.contracts import identity
+    from tests.support.compile_projects import branching
+
+    folders, project = _branching_folder(tmp_path)
+    edited = branching()
+    held = []
+    for number in range(4 * _SAVED_PLAN_CACHE_SIZE):
+        edited.steps["alone"].label = f"Alone {number}"
+        save_project(tmp_path / project, edited)
+        folders.read_plan(project, revision=folders.read(project).revision)
+        if number in (2 * _SAVED_PLAN_CACHE_SIZE, 4 * _SAVED_PLAN_CACHE_SIZE - 1):
+            gc.collect()
+            held.append((len(identity._MODELS), len(identity._SEQUENCES)))
+    assert held[1][0] == held[0][0] and held[1][1] <= held[0][1]
+
+
+def test_equal_models_keyed_either_side_of_a_collection_share_a_number_and_a_different_one_does_not():
+    """Caught: an entry outliving its model hands a new model that reuses its address the old model's number."""
+    from pydantic import BaseModel, ConfigDict
+
+    from feedbax.contracts.identity import content_key
+
+    class Point(BaseModel):
+        model_config = ConfigDict(frozen=True)
+        x: int
+
+    first = content_key(Point(x=1))
+    gc.collect()
+    others = [Point(x=number) for number in range(2, 50)]
+    assert [content_key(other) for other in others] == [content_key(Point(x=number)) for number in range(2, 50)]
+    assert first not in {content_key(other) for other in others}
+    assert content_key(Point(x=1)) == first
+
+
 def test_moving_a_group_composes_no_step(tmp_path):
     """Caught: renaming or moving a group composes again every step beneath it, though no derivation reads a group."""
     from tests.support.compile_projects import branching
