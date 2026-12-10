@@ -7,6 +7,7 @@ from the code a job would run. The listening socket belongs to the launcher, so 
 from __future__ import annotations
 
 import argparse
+import copy
 from collections.abc import Sequence
 from contextlib import ExitStack, closing, suppress
 from importlib.util import find_spec
@@ -110,11 +111,22 @@ def _preview(app: ASGIApp, path: Path) -> ASGIApp:
     return serve
 
 
+def log_config() -> dict:
+    """uvicorn's logging, with each line stamped with its time and process, since the Service and its backends share
+    one log."""
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config["formatters"]["default"]["fmt"] = "%(asctime)s %(process)d %(levelprefix)s %(message)s"
+    return config
+
+
 def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:
     import uvicorn
 
     config = uvicorn.Config(
         factory, factory=True, access_log=False, proxy_headers=False, timeout_graceful_shutdown=_GRACE_SECONDS,
+        log_config=log_config(),
     )
     server = uvicorn.Server(config)
     try:
