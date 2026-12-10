@@ -970,25 +970,26 @@ class Host:
                 self._delete_scratch(row["id"])
         if self.store.held.due():
             self.store.held.release()
-        idle: dict[str, list[Worker]] = {}
         for worker in self.workers.values():
             if worker.job_id is not None and worker.job_id not in live:
                 state = self.store.get(worker.job_id)["state"]
                 worker.job_id = None
                 if state != "succeeded" or worker.profile_key not in self.profiles:
                     self._close_control(worker)
-            if worker.job_id is None and worker.connected:
-                idle.setdefault(worker.profile_key, []).append(worker)
-        # Keep one idle worker per profile: one any project may use, then the one that has served most.
-        for workers in idle.values():
-            for extra in sorted(workers, key=lambda worker: (worker.project is None, worker.served))[:-1]:
-                self._close_control(extra)
         self.store.resolve_completions()
         self.store.settle_blocked()
         if self.session is None or self.session.accepts_work:
             self.store.deferred.settle()
         for row in self.store.ready():
             self._assign(row)
+        idle: dict[str, list[Worker]] = {}
+        for worker in self.workers.values():
+            if worker.job_id is None and worker.connected:
+                idle.setdefault(worker.profile_key, []).append(worker)
+        # Keep one idle worker per profile, after assigning: one any project may use, then the one that has served most.
+        for workers in idle.values():
+            for extra in sorted(workers, key=lambda worker: (worker.project is None, worker.served))[:-1]:
+                self._close_control(extra)
         running = self.store.active()
         if recovering:
             for row in running:

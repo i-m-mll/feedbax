@@ -1979,11 +1979,31 @@ class Store:
 
         With ``requests``, reads only the jobs made for those requests; with ``states``, only the jobs in those states,
         through ``jobs_by_state``."""
-        selection = "AND jobs.id IN (" + ",".join("?" * len(job_ids)) + ")" if job_ids else ""
+        conditions: list[str] = []
+        params: list = []
+        if project is not None:
+            if live_store_id is None:
+                conditions.append("jobs.project=?")
+                params.append(project)
+            else:
+                conditions.append(f"(jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))")
+                params += [project, live_store_id]
+        if request is not None:
+            conditions.append("jobs.request=?")
+            params.append(request)
+        ids = set(job_ids) if job_ids else None
+        if job_id is not None:
+            ids = {job_id} if ids is None else ids & {job_id}
+        if ids is not None:
+            conditions.append("jobs.id IN (" + ",".join("?" * len(ids)) + ")")
+            params += sorted(ids)
         if requests is not None:
-            selection += " AND jobs.request IN (SELECT value FROM json_each(?))"
+            conditions.append("jobs.request IN (SELECT value FROM json_each(?))")
+            params.append(dump(requests))
         if states is not None:
-            selection += " AND jobs.state IN (" + ",".join("?" * len(states)) + ")"
+            conditions.append("jobs.state IN (" + ",".join("?" * len(states)) + ")")
+            params += states
+        where = "WHERE " + " AND ".join(conditions) if conditions else ""
         rows = self.db.execute(
             f"""SELECT jobs.*, {_STUDIO_CONTINUATION} AS continued,
                        coalesce(
@@ -2005,13 +2025,8 @@ class Store:
                     AND kind=CASE WHEN jobs.state='reused' THEN 'reused' ELSE 'terminal' END
                     ORDER BY cursor LIMIT 1
                 )
-                WHERE (? IS NULL OR jobs.project=? OR (jobs.store_id=? AND jobs.state IN {LIVE}))
-                AND (? IS NULL OR jobs.request=?)
-                AND (? IS NULL OR jobs.id=?) {selection} ORDER BY jobs.seq""",
-            (
-                project, project, live_store_id, request, request, job_id, job_id, *(job_ids or ()),
-                *((dump(requests),) if requests is not None else ()), *(states or ()),
-            ),
+                {where} ORDER BY jobs.seq""",
+            params,
         )
         result = []
         for row in rows:
