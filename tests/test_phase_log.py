@@ -57,3 +57,26 @@ def test_a_slow_answer_is_logged_and_an_event_stream_is_not(monkeypatch, caplog)
             assert client.get(f"{CONTROL_ROUTE}/{path}").status_code == 200
     logged = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Slow request")]
     assert len(logged) == 1 and logged[0].startswith(f"Slow request GET {CONTROL_ROUTE}/answer:"), logged
+
+
+def test_the_results_store_part_of_a_cold_run_says_where_its_cpu_went(tmp_path, monkeypatch, inline_host, caplog):
+    """Caught: a `results store` part that gives one number, so a slow Store read cannot be told apart into standings
+    by kind, validity, the objects and bytes read and receipts read that no asked row shows; or attributed times that
+    count nested work twice and add up to more than the part took."""
+    from feedbax import result_accounts
+    from tests.support.trained_pairs import NAME, trained_pairs
+
+    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    trained_pairs(tmp_path, inline_host, pairs=2, history=True)
+    result_accounts._store_accounts.cache_clear()
+    with backend(tmp_path, host=inline_host) as state, caplog.at_level(logging.INFO, logger="uvicorn.error"):
+        code, out, _ = command(state, "run", ".", cwd=tmp_path / NAME)
+    assert code == 0, out
+    (line,) = [record.getMessage() for record in caplog.records if record.getMessage().startswith("Command run")]
+    (detail, cpu) = re.findall(r"results store \(([^)]*)\) [\d.]+ s \(CPU ([\d.]+) s", line)[0]
+    attributed = dict(re.findall(r"(standing \w+|validity) \d+ ([\d.]+) s", detail))
+    amounts = {name: int(amount) for amount, name in re.findall(r"(\d+) (objects|bytes|other receipts)", detail)}
+    assert attributed.keys() == {"standing train", "standing evaluate", "validity"}, line
+    assert amounts.keys() == {"objects", "bytes", "other receipts"} and amounts["objects"] and amounts["bytes"], line
+    assert sum(map(float, attributed.values())) <= float(cpu) + 0.005, line

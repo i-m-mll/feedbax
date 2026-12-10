@@ -2560,6 +2560,8 @@ def read_settled_project_plan(
     )
     if steps is None:
         view.finish_project_read()
+    current = {ref.root for request in requests if (ref := view.authored_ref(request)) is not None}
+    phases.count("other receipts", len(view.decoded_receipts - current))
     phases.mark("results store", rows=len(runs) + len(light), requests=len(requests))
     return ProjectPlanRead(
         settled,

@@ -18,6 +18,7 @@ from pathlib import Path
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from feedbax import phases
 from feedbax.contracts.artifact_custody import ArtifactBlobIntegrityError, ContentObjectRef
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
 from feedbax.contracts.code_validity import AttemptProvenance, ExecutionEvidenceRef, ReceiptEvidence, SourceSnapshot
@@ -182,6 +183,7 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         with self.reading(self.object_path(object_ref)):
             if source not in self._bytes:
                 self._bytes[source] = super().get_object(object_ref)
+                _counted(object_ref)
             return self._bytes[source]
 
     @contextmanager
@@ -189,12 +191,19 @@ class _ObservedStore(ImmutableArtifactBlobProvider):
         self, object_ref: ContentObjectRef, *, allow_damaged: bool = False,
     ) -> Iterator[Path]:
         with self.reading(), super().open_owned_object(object_ref, allow_damaged=allow_damaged) as path:
+            _counted(object_ref)
             yield path
 
     def verify_object(self, object_ref: ContentObjectRef, *, verifier: str = "object verification") -> None:
         with self.reading():
             if not self._computing or object_ref.root not in self._bytes:
                 super().verify_object(object_ref, verifier=verifier)
+                _counted(object_ref)
+
+
+def _counted(ref: ContentObjectRef) -> None:
+    phases.count("objects")
+    phases.count("bytes", ref.size_bytes)
 
 
 @dataclass
@@ -303,6 +312,8 @@ class ResultView(SuccessView):
         self._accounts = _store_accounts(self.store.root)
         self._request = self._accounts.begin()
         self.plan = plan
+        self.decoded_receipts: set[tuple[str, int]] = set()
+        """The receipts this view decoded from the Store rather than found kept."""
         self.lock = RLock()
         """Held while reading through this view, which reads in one thread at a time."""
 
@@ -370,7 +381,11 @@ class ResultView(SuccessView):
         self._accounts.finish_project_read(self._request)
 
     def read_receipt(self, ref: ContentObjectRef) -> Success:
-        receipt = self.keep(("receipt", ref.root), lambda: read_success_object(ref, self.store.get_object))
+        def decode() -> Success:
+            self.decoded_receipts.add(ref.root)
+            return read_success_object(ref, self.store.get_object)
+
+        receipt = self.keep(("receipt", ref.root), decode)
         if self.attempt_ref(receipt.attempt) != ref:
             raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
         return receipt
@@ -476,7 +491,8 @@ class ResultView(SuccessView):
 
         Raises ValueError or KeyError when the receipt is not a valid current receipt of the request.
         """
-        return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
+        with phases.attributed(f"standing {request.partition(':')[0]}"):
+            return self.keep(("standing", request, ref.root), lambda: self._standing(request, ref))
 
     def _standing(self, request: RequestId, ref: ContentObjectRef) -> ResultStanding | str:
         try:
