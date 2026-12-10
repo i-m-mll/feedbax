@@ -27,7 +27,7 @@ from feedbax.host import HostError
 from feedbax.jobs import JobService, host_absent
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
-from feedbax.planner.project_plan import ElementKey, ProjectPlan, RunKey, heavy_readers
+from feedbax.planner.project_plan import HEAVY_READERS, ElementKey, ProjectPlan, RunKey, authored_sources, heavy_readers
 from feedbax.studio.selection import StoredEdit
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection
@@ -37,11 +37,12 @@ from feedbax.web.services.trial_scope import document_write, lit_steps
 class ResultKeepingRefused(Exception):
     """A keep setting cannot be changed, for a reason stated on ``path``."""
 
-    def __init__(self, code: ResultKeepingRefusalCode, path: str, detail: str) -> None:
+    def __init__(self, code: ResultKeepingRefusalCode, path: str, detail: str, *, reader: str | None = None) -> None:
         super().__init__(detail)
         self.code: ResultKeepingRefusalCode = code
         self.path = path
         self.detail = detail
+        self.reader = reader
 
 
 @dataclass(frozen=True)
@@ -114,26 +115,33 @@ class ResultKeeping:
 
     def _refuse_heavy_readers(self, project_id: str, revision: str, project: Project, node: _Node) -> None:
         """Refuse Stop Keeping Result on a node, or on a step's nodes that take its setting, that a Train or an
-        Evaluate reads."""
+        Evaluate reads. Only the Train and Evaluate steps whose documents name the node's step are compiled."""
         document = analysis_document(project, node.step)
         operations = _operations(project, document) if document is not None else {}
         affected = {node.element} if node.element is not None else {
             name for name, operation in operations.items()
             if isinstance(operation, dict) and operation.get("keep") is None
         }
-        variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variants
-        for variant in variants:
-            plan = self.folders.read_variant_plan(project_id, revision=revision, variant=variant).plan
-            for (run, name), readers in heavy_readers(plan).items():
-                if run.step == node.step and name in affected:
-                    reader = min(readers)
-                    operation = operations.get(name)
-                    label = operation.get("label", name) if isinstance(operation, dict) else name
-                    raise ResultKeepingRefused(
-                        "read_by_heavy_step", f"/steps/{reader}/inputs",
-                        f"{member_name(project.steps, reader)} reads {label} from "
-                        f"{member_name(project.steps, node.step)}, so it is kept.",
-                    )
+        variants = self.folders.read_plan(project_id, revision=revision, steps=()).plan.variant_projects
+        readers = {
+            (variant, name) for variant, authored in variants.items() for name, step in authored.steps.items()
+            if step.kind in HEAVY_READERS and any(
+                source[1] == node.step for source in authored_sources(variants, variant, name)
+            )
+        }
+        if not affected or not readers:
+            return
+        plan = self.folders.read_plan(project_id, revision=revision, steps=readers).plan
+        for (run, name), steps in heavy_readers(plan.rows_of(readers)).items():
+            if run.step == node.step and name in affected:
+                reader = min(steps)  # The first by name, whatever the order compiled.
+                operation = operations.get(name)
+                label = operation.get("label", name) if isinstance(operation, dict) else name
+                raise ResultKeepingRefused(
+                    "read_by_heavy_step", f"/steps/{node.step}" + ("" if node.element is None else f"/{node.element}"),
+                    f"{member_name(project.steps, reader)} reads {label} from "
+                    f"{member_name(project.steps, node.step)}, so it is kept.", reader=reader,
+                )
 
     def keep_edit(
         self, project_id: str, revision: str, step: str, element: str | None, keep: bool,
@@ -209,8 +217,8 @@ class ResultKeeping:
         variants = self.folders.read_plan(project_id, revision=None, steps=()).plan.variants
         settled = self.folders.read_plan(project_id, revision=None, steps={(variant, step) for variant in variants})
         requests = dict.fromkeys(
-            node.request_id for key, node in settled.plan.elements.items()
-            if key.run.step == step and (element is None or key.name == element) and node.kind == "analyze" and node.keep
+            node.request_id for node in settled.plan.elements_of({(variant, step) for variant in variants})
+            if (element is None or node.key.name == element) and node.kind == "analyze" and node.keep
         )
         store = ImmutableArtifactBlobProvider(settled.store_path)
         kept = []
@@ -270,15 +278,17 @@ class ResultKeeping:
         when every one is held or kept."""
         read = self.plans.read(project_id, revision=revision, steps={(run.variant, run.step)})
         released = [
-            key for key, node in read.settled.plan.elements.items()
-            if key.run == run and node.request_id in requests
-            and (history := read.light.get(key)) is not None and history.result is not None and history.result.not_kept
+            node for node in read.settled.plan.elements_of({(run.variant, run.step)})
+            if node.key.run == run and node.request_id in requests
+            and (history := read.light.get(node.key)) is not None and history.result is not None
+            and history.result.not_kept
         ]
         if not released:
             return None
-        self.hold(project_id, [read.settled.plan.elements[key].request_id for key in released], start_host=True)
+        self.hold(project_id, [node.request_id for node in released], start_host=True)
         return admit_run_selection(
-            read, (run,), self.folders, self.jobs, token=token, named=(run,), again=released, actor=actor,
+            read, (run,), self.folders, self.jobs, token=token, named=(run,), again=[node.key for node in released],
+            actor=actor,
         )
 
     @staticmethod

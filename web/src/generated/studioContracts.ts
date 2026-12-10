@@ -630,6 +630,7 @@ export interface StudioResultKeepingRefusal {
   code: "unknown_result" | "not_an_operation" | "read_by_heavy_step";
   path: string;
   detail: string;
+  reader?: string | null;
 }
 
 export interface StudioResultNotKept {
@@ -6225,7 +6226,6 @@ export type StudioPlanElement = {
   "view"?: StepReference | null;
   "requests": Array<StudioPlanElementRequest>;
   "keep"?: boolean;
-  "required_by"?: Array<string>;
 };
 
 export type StudioPlanElementRequest = {
@@ -6479,7 +6479,6 @@ export type StudioProjectWindowMapElement = {
   "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
   "keep"?: boolean;
-  "required_by"?: Array<string>;
   "status": JobStatus;
   "reason"?: string | null;
 };
@@ -9048,6 +9047,7 @@ export const StudioResultKeepingRefusalSchema: z.ZodType<StudioResultKeepingRefu
       "code": z.union([z.literal("unknown_result"), z.literal("not_an_operation"), z.literal("read_by_heavy_step")]),
       "path": z.string(),
       "detail": z.string(),
+      "reader": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioResultKeepingRefusal>;
@@ -17720,7 +17720,6 @@ export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioPlanElementRequestSchema).min(1),
     "keep": z.boolean().optional(),
-    "required_by": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanElement>;
 
@@ -18038,7 +18037,6 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),
     "keep": z.boolean().optional(),
-    "required_by": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
     "status": JobStatusSchema,
     "reason": z.union([z.string(), z.null()]).optional(),
   }).strict()

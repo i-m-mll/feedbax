@@ -653,16 +653,16 @@ class PlannedRun(PlannedRow):
         return self.problems[0] if self.problems else None
 
 
-_HEAVY_READERS = frozenset({"train", "evaluate"})
+HEAVY_READERS = frozenset({"train", "evaluate"})
 """The row kinds whose workers read their inputs from the Store only, so not from an output the Store does not keep."""
 
 
-def heavy_readers(plan: ProjectPlan) -> dict[tuple[RunKey, str], frozenset[str]]:
-    """The Train and Evaluate steps that read each Analyze element of ``plan``'s compiled rows, by the element's run and
-    name. Such an element's output must be kept, since their workers read only from the Store."""
+def heavy_readers(rows: Iterable[PlannedRow]) -> dict[tuple[RunKey, str], frozenset[str]]:
+    """The steps of the Train and Evaluate ``rows`` that read each Analyze element, by the element's run and name.
+    Such an element's output must be kept, since their workers read only from the Store."""
     readers: dict[tuple[RunKey, str], set[str]] = {}
-    for row in plan.runs:
-        if row.kind not in _HEAVY_READERS:
+    for row in rows:
+        if not isinstance(row, PlannedRun) or row.kind not in HEAVY_READERS:
             continue
         for bindings in row.input_groups.values():
             for binding in bindings:
@@ -5786,7 +5786,7 @@ class _Compiler:
         omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     ) -> PlannedRun | None:
         row = self.rows[key]
-        if row.kind in _HEAVY_READERS and (refused := self.not_kept_inputs(inputs, repeated)):
+        if row.kind in HEAVY_READERS and (refused := self.not_kept_inputs(inputs, repeated)):
             lowered = replace(lowered, problems=(*lowered.problems, *refused))
         followed = lowered.followed_documents
         evaluated = None

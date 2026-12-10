@@ -2203,19 +2203,12 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   };
   /**
    * Keep Result or Stop Keeping Result on Analyze step `target`, for its operations that set nothing; Stop Keeping Result
-   * does not apply while a Train or Evaluate step reads one of them.
+   * is refused on the step if a Train or Evaluate step reads one of them.
    */
   function stepKeepCommand(target: PlanStepView) {
-    const authoredStep = saved.project.steps?.[target.id];
-    if (authoredStep?.kind !== 'analyze') return undefined;
-    const document = stepDocument(authoredStep.base);
-    const analysis = document ? AnalysisDocumentSchema.safeParse(documentPayload(saved.project.documents, saved.composed, document)) : undefined;
-    const operations = analysis?.success ? analysis.data.operations ?? {} : {};
-    const readers = [...new Set((shown?.window_map?.analysis_elements ?? [])
-      .filter(({ key, name }) => key.step === target.id && operations[name]?.keep == null)
-      .flatMap(({ required_by }) => required_by ?? []))].sort();
+    if (saved.project.steps?.[target.id]?.kind !== 'analyze') return undefined;
     return keepCommand({
-      keeps: stepKeeps(addressedStep({ step: target.id, variant: null })), readers, applies, subject: stepName(target), instance: target.id, stepLabel,
+      keeps: stepKeeps(addressedStep({ step: target.id, variant: null })), applies, subject: stepName(target), instance: target.id,
       perform: (keep) => void perform(() => storeKeep(editor, {
         step: target.id, keep, stepLabel, name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', stepName(target)),
       }), refuseStep(target.id)),

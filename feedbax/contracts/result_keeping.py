@@ -81,7 +81,10 @@ class StudioResultKeepingRefusal(StrictModel):
 
     code: ResultKeepingRefusalCode
     path: str
+    """The node or step refused."""
     detail: str
+    reader: ProjectName | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For ``read_by_heavy_step``, the Train or Evaluate step that reads the output."""
 
 
 class StudioResultNotKept(StrictModel):

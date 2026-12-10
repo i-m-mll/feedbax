@@ -127,7 +127,7 @@ from feedbax.planner.project_plan import (
     BlockedRow, DefinitionMember, ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedInput, PlannedRow, PlannedRun, PlannedSubset,
     ProjectPlan, RunKey, authored_sources,
     RunProblem,
-    authored_request_change, common_train_metrics, heavy_readers, planned_input_groups,
+    authored_request_change, common_train_metrics, planned_input_groups,
 )
 from feedbax.planner.compile_session import CompiledSteps, StepAt
 from feedbax.planner.figure_names import dataset_view_names
@@ -846,7 +846,6 @@ def plan_map(
     elements = tuple(
         element for element in plan.elements_of(steps) if variants is None or element.key.run.variant in variants
     )
-    readers = heavy_readers(plan)
     conditions = _task_conditions(plan, evaluation_tasks)
 
     def step_rows(at: tuple[str, str]) -> Sequence[PlannedRow]:
@@ -1131,7 +1130,6 @@ def plan_map(
                     for element in requests
                 ],
                 keep=requests[0].keep,
-                required_by=sorted(readers.get((run, name), ())),
             )
             for (run, name), requests in _by_element(elements).items()
         ],

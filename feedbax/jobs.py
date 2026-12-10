@@ -2499,7 +2499,8 @@ def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey | ElementK
     return tuple(dict.fromkeys((
         *(
             request
-            for row in plan.rows if row.key in selected
+            for row in plan.rows_of({(_run_of(key).variant, _run_of(key).step) for key in selected})
+            if row.key in selected
             for request in (
                 tuple(element.request_id for element in row.elements.values())
                 if isinstance(row, PlannedAnalyzeRun) else (row.request_id,) if isinstance(row, PlannedRun) else ()

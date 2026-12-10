@@ -2043,3 +2043,28 @@ def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_pat
         assert (retention["lock"], retention["_read_index"], retention["_write_index"]) == (1, 1, 1), retention
     assert len(asked["objects"]) > len(first["objects"])
     assert project == history == first
+
+
+
+def test_a_plan_reads_walk_of_each_steps_rows_does_not_grow_with_the_rest_of_the_project(tmp_path, monkeypatch):
+    """Caught: each step's share of a plan read walking the rows of every step compiled so far, such as to find which
+    Train or Evaluate reads an output, so that a whole read's cost grows with the square of the project's steps. Each
+    step's rows are walked as often at either size; only the number of steps walked grows, with the steps asked."""
+    from feedbax.planner.project_plan import PlannedRun
+
+    walked: Counter[tuple[str, str]] = Counter()
+    groups = PlannedRun.input_groups
+
+    def counted(self):
+        walked[self.key.variant, self.key.step] += 1
+        return groups.fget(self)
+
+    monkeypatch.setattr(PlannedRun, "input_groups", property(counted))
+    per_step = {}
+    for steps in (SMALL, LARGE):
+        walked.clear()
+        with _studio(tmp_path / str(steps), steps) as (client, _, revision):
+            _plan(client, revision)
+        assert walked
+        per_step[steps] = max(walked.values())
+    assert per_step[SMALL] == per_step[LARGE], per_step

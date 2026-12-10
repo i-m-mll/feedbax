@@ -23,21 +23,17 @@ export function resultSize(result: Pick<StudioSavedLightResult, 'size_bytes' | '
 
 /**
  * Keep Result or Stop Keeping Result on an Analyze node (`element`) or on an Analyze step: whichever changes `keeps`.
- * Stop Keeping Result does not apply while a Train or Evaluate step reads the output; `readers` names those steps.
+ * Stop Keeping Result is refused when invoked if a Train or Evaluate step reads the output.
  */
-export function keepCommand({ keeps, readers, applies, subject, instance, stepLabel, perform }: {
+export function keepCommand({ keeps, applies, subject, instance, perform }: {
   keeps: boolean;
-  readers: readonly string[];
   applies: boolean;
   subject: string;
   instance: string;
-  stepLabel(step: string): string;
   perform(keep: boolean): void;
 }): StudioCommand {
   return keeps
-    ? bindStudioCommand('stopKeepingResult', () => perform(false), {
-      subject, instance, enabled: applies, reason: readers.length ? studioReason('readBy', stepLabel(readers[0])) : undefined,
-    })
+    ? bindStudioCommand('stopKeepingResult', () => perform(false), { subject, instance, enabled: applies })
     : bindStudioCommand('keepResult', () => perform(true), { subject, instance, enabled: applies });
 }
 

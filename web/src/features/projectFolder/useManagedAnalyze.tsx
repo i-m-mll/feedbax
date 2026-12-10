@@ -480,8 +480,7 @@ export function useManagedAnalyze({
   const stepLabel = (id: string) => labelOf(draft.steps, id);
   /** Keep Result or Stop Keeping Result on operation `name`, written in the shown document for the chosen steps. */
   const keepElement = (name: string) => keepCommand({
-    keeps: keeps(name), readers: planned.get(name)?.required_by ?? [], applies: nameApplies, subject: shown(name), instance: name,
-    stepLabel, perform: (keep) => {
+    keeps: keeps(name), applies: nameApplies, subject: shown(name), instance: name, perform: (keep) => {
       if (!key) return;
       void perform(() => storeKeep(editor, {
         step: key.step, element: name, keep, chosen, stepLabel,

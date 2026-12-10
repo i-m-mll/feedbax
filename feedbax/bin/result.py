@@ -81,9 +81,10 @@ def _recompute(args: argparse.Namespace, output: CommandOutput, backend: Command
     if isinstance(targets, int):
         return targets
     runs: dict = {}
-    for key, node in plan.elements.items():
-        if node.kind == "analyze" and _addressed(key, targets, plan):
-            runs.setdefault(key.run, []).append(node.request_id)
+    named = {(variant, target.card) for variant, listed in (targets or {}).items() for target in listed}
+    for node in plan.elements_of(named):
+        if node.kind == "analyze" and _addressed(node.key, targets, plan):
+            runs.setdefault(node.key.run, []).append(node.request_id)
     if not runs:
         output.error("unknown_address", "The addresses name no Analyze operation.", path="/results", address="/results")
         return 2

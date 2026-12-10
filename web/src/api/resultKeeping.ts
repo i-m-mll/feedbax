@@ -25,7 +25,7 @@ async function post<K extends ContractName, S extends ContractName>(
   } catch (error) {
     const refusal = error instanceof ApiRequestError && error.status === 409
       ? StudioResultKeepingRefusalSchema.safeParse(error.detail) : undefined;
-    const reader = refusal?.success && refusal.data.code === 'read_by_heavy_step' ? /^\/steps\/([^/]+)\//.exec(refusal.data.path)?.[1] : undefined;
+    const reader = refusal?.success && refusal.data.code === 'read_by_heavy_step' ? refusal.data.reader ?? undefined : undefined;
     if (reader && refusal?.success) throw new ReadByStep(reader, refusal.data.detail);
     throw asApiRequestError(error, path);
   }

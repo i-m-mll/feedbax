@@ -7,15 +7,18 @@ from pathlib import Path
 import pytest
 
 from feedbax.contracts.project import Project, StepBase, step_keep
+from feedbax.contracts.project_resolution import compose_step
 from feedbax.host import held_outputs
 from feedbax.host.store import Store
 from feedbax.persistence import artifact_custody
-from feedbax.web.services.project_plan import plan_map
+from feedbax.planner.compile_counts import Derivation, counting
+from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
 from feedbax.web.services.trial_scope import preview_stored
 from tests.support.host import wait_until
 from tests.test_held_outputs import PRODUCER, READER, _session, reader_fails  # noqa: F401
-from tests.test_train_dataset_inputs import _saved_budgets
+from tests.test_canonical_evaluate_admission import _save_project
+from tests.test_train_dataset_inputs import _ARMS, budget_project
 
 
 class _Clock:
@@ -231,16 +234,29 @@ def test_keep_settings_are_written_only_where_they_differ_from_what_they_would_t
 
 
 @pytest.mark.parametrize("element", ["crossing", None])
-def test_stop_keeping_result_is_refused_on_an_output_a_train_reads(budget_bundle, tmp_path, element):
-    folders, review = _saved_budgets(budget_bundle, tmp_path)
+def test_stop_keeping_result_is_refused_on_an_output_a_train_reads_compiling_only_its_readers(
+    budget_bundle, tmp_path, element, monkeypatch,
+):
+    from feedbax.planner.compile_session import CompileSession
+
+    session = CompileSession.__init__
+    # A session compiles every step after the ones asked for; without that, the refusal's own demand is what compiles.
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    raw = budget_project(arms=_ARMS)
+    raw["steps"]["spare"] = raw["steps"]["calibration-low"] | {"label": "Spare"}
+    folders = ProjectFolderService(
+        tmp_path / "projects", operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
+    )
+    _save_project(folders, "budgets", Project.model_validate(raw))
+    revision = folders.read("budgets").revision
     keeping = ResultKeeping(folders, None, None)
 
-    with pytest.raises(ResultKeepingRefused) as refused:
-        keeping.keep_edit("budgets", review.revision, "calibration-low", element, False)
+    with counting(Derivation(compose_step, key=lambda arguments: arguments["step"])) as counts:
+        with pytest.raises(ResultKeepingRefused) as refused:
+            keeping.keep_edit("budgets", revision, "calibration-low", element, False)
 
-    assert (refused.value.code, refused.value.path) == ("read_by_heavy_step", "/steps/campaign/inputs")
-    (shown,) = (
-        item for item in plan_map(review).analysis_elements if item.key.step == "calibration-low"
-    )
-    assert shown.required_by == ["campaign"] and shown.keep
-    assert not keeping.keep_edit("budgets", review.revision, "calibration-low", element, True).files
+    node = "/steps/calibration-low" + ("" if element is None else f"/{element}")
+    assert (refused.value.code, refused.value.path, refused.value.reader) == ("read_by_heavy_step", node, "campaign")
+    composed = set(counts["compose_step"].inputs)
+    assert "campaign" in composed and "spare" not in composed, composed
+    assert not keeping.keep_edit("budgets", revision, "calibration-low", element, True).files

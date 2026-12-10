@@ -677,9 +677,6 @@ class StudioPlanElement(StrictModel):
     requests: list[StudioPlanElementRequest] = Field(min_length=1)
     keep: bool = Field(default=True, exclude_if=lambda value: value)
     """Whether the Store keeps the element's output: the operation's own setting, else its step's."""
-    required_by: list[ProjectName] = Field(default_factory=list, exclude_if=lambda value: not value)
-    """The Train and Evaluate steps that read the output, which keep it: Stop Keeping Result is disabled while there
-    are any."""
 
 
 class StudioProjectWindowMapElement(StudioPlanElement):

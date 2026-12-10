@@ -327,7 +327,7 @@ def _keeping_response[Result](
     try:
         return _project_response(response, lambda: operation(request.app.state.result_keeping))
     except ResultKeepingRefused as exc:
-        refusal = StudioResultKeepingRefusal(code=exc.code, path=exc.path, detail=exc.detail)
+        refusal = StudioResultKeepingRefusal(code=exc.code, path=exc.path, detail=exc.detail, reader=exc.reader)
         raise HTTPException(409, detail=refusal.model_dump(mode="json")) from exc
     except RunsUnconfirmed as exc:
         raise HTTPException(409, detail=exc.refusal.model_dump(mode="json")) from exc
