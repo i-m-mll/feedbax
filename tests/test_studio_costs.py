@@ -249,6 +249,10 @@ def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read
     for steps in (SMALL, LARGE):
         with _studio(tmp_path / str(steps), steps) as (client, _, revision):
             _plan(client, revision)
+            if read == "analysis":
+                # The read opens its producer's result, whose detail checks re-encode its request; that is not compile.
+                shown = client.post(f"{_URL}/evaluation-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
+                assert shown.status_code == 200, shown.text
             with _compiled(composed[steps]) as work:
                 response = client.post(f"{_URL}/{path}", json={
                     "revision": revision, ("key" if path.endswith("analyze") else "run"): _row(step),
