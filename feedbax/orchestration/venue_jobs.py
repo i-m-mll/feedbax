@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from base64 import b64decode
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 import json
@@ -35,6 +35,7 @@ from feedbax.host.client import HostClient
 from feedbax.host.io import private_directory
 from feedbax.host.protocol import HostError, SessionAccess
 from feedbax.jobs import JobService
+from feedbax.planner.compile_session import StepAt
 from feedbax.project_environment import WorkerRuntime
 from feedbax.orchestration.session import Nonempty, SessionError, SessionModel
 from feedbax.orchestration.session_jobs import Delegation, admit_saved_delegation
@@ -151,7 +152,9 @@ class _DelegatedProjectPlans:
     memo: SavedPlanMemo = field(default_factory=SavedPlanMemo, repr=False, compare=False)
 
     @contextmanager
-    def _review(self, project_id: str, *, write: bool) -> Iterator[SettledProjectPlan]:
+    def _review(
+        self, project_id: str, *, write: bool, steps: Collection[StepAt] | None = None,
+    ) -> Iterator[SettledProjectPlan]:
         if project_id != self.request.project:
             raise SessionError("The venue project differs from the authenticated delegation.")
         with _folder_lock(self.location, write=write) as folder:
@@ -164,7 +167,7 @@ class _DelegatedProjectPlans:
                 operations=self.bundle.operations, components=self.bundle.components,
                 functions=self.bundle.expression_functions, python_tasks=self.bundle.python_tasks,
                 training_methods=self.bundle.training_methods,
-                figure_templates=self.bundle.figure_templates, memo=self.memo,
+                figure_templates=self.bundle.figure_templates, memo=self.memo, steps=steps,
             )
 
     def read_plan(self, project_id: str, *, revision: str | None) -> SettledProjectPlan:
@@ -173,8 +176,10 @@ class _DelegatedProjectPlans:
         with self._review(project_id, write=False) as plan:
             return plan
 
-    def admission_plan(self, project_id: str) -> AbstractContextManager[SettledProjectPlan]:
-        return self._review(project_id, write=True)
+    def admission_plan(
+        self, project_id: str, *, steps: Collection[StepAt] | None = None,
+    ) -> AbstractContextManager[SettledProjectPlan]:
+        return self._review(project_id, write=True, steps=steps)
 
 
 def _serve(args: argparse.Namespace, call: _Admission) -> StudioJobSubmission:

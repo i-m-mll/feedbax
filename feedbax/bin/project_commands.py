@@ -86,9 +86,27 @@ class CommandBackend:
     cwd: Path
     environment: Mapping[str, str]
 
-    def read_project(self, project_dir: Path) -> ProjectPlanRead:
-        """The settled plan of the project at or above ``project_dir``, opened in this backend."""
-        return self.state.project_plan.read(self.open_project(project_dir), revision=None)
+    def read_project(self, project_dir: Path, selectors: Sequence[str] = ()) -> ProjectPlanRead:
+        """The settled plan of the project at or above ``project_dir``, opened in this backend: of the steps
+        ``selectors`` name in every variant that has them and the steps they read, or of every step when there are
+        none. A selector that does not parse names no step."""
+        from feedbax.contracts.result_address import ResultAddress
+
+        project = self.open_project(project_dir)
+        if not selectors:
+            return self.state.project_plan.read(project, revision=None)
+        names = set()
+        for selector in selectors:
+            try:
+                names.add(ResultAddress.parse(selector).name)
+            except ValueError:
+                continue
+        before = self.state.project_folders.read_plan(project, revision=None, steps=())
+        steps = {
+            (variant, name) for variant, authored in before.plan.variant_projects.items()
+            for name in names if name in authored.steps
+        }
+        return self.state.project_plan.read(project, revision=before.revision, steps=steps)
 
     def open_project(self, project_dir: Path) -> str:
         """The id of the project at or above ``project_dir``, opened in this backend."""

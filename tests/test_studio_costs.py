@@ -1268,3 +1268,68 @@ def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_co
         with _opened(store, monkeypatch) as opened:
             _plan(client, revision)
         assert opened[hashlib.sha256(record.stored()).hexdigest()] == 0
+
+
+_RUNS = {
+    "one step": (("velocity-analysis-0",), {"velocity-analysis-0", "evaluate-0"}),
+    "a Train": (("train-0",), None),
+    "no selector": ((), None),
+}
+"""Each Run's selectors and the steps it compiles and checks, or none for every step."""
+
+
+@pytest.mark.parametrize("route", ("command", "window"))
+@pytest.mark.parametrize("run", _RUNS)
+def test_a_run_compiles_and_checks_its_steps_and_what_they_read_unless_it_admits_a_train(run, route, tmp_path, monkeypatch):
+    """Caught: a Run of one step waits for every step of the project to compile, before or under the folder's lock,
+    or reads the saved results of steps it does not run; or a Run that admits a Train is admitted against part of
+    the plan, whose Train list and checkpoint catalogues it records."""
+    from feedbax.bin.project_commands import run_project_command
+    from feedbax.jobs import JobService
+    from feedbax.planner.compile_session import CompileSession
+    from feedbax.result_accounts import ResultView
+    from feedbax.web.services.project_plan import ProjectPlanService
+
+    selectors, closure = _RUNS[run]
+    if route == "window" and not selectors:
+        pytest.skip("A window's Run names its rows.")
+
+    class Admitted(Exception):
+        pass
+
+    locked: set[str] = set()
+
+    def admit(self, token, candidates, record, *, current, **_):
+        locked.update(row.key.step for row in current.plan.rows)
+        raise Admitted
+
+    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
+    monkeypatch.setattr(JobService, "_retry", lambda *_, **__: None)
+    monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
+    session = CompileSession.__init__
+    monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
+    with _studio(tmp_path, SMALL) as (client, store, revision):
+        project = client.get(_URL).json()["project_id"]
+        view = ResultView(store)
+        receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
+        composed: Counter[str] = Counter()
+        with _compiled(composed), _opened(store, monkeypatch) as opened, pytest.raises(Admitted):
+            if route == "command":
+                run_project_command(
+                    client.app.state, ["run", ".", *selectors, "--start-trains"], cwd=tmp_path / NAME, environment={},
+                    stdout=io.StringIO(), stderr=io.StringIO(),
+                )
+            else:
+                rows = [_row(step) for step in selectors]
+                client.post(f"/api/projects/{project}/train-runs", json={
+                    "revision": revision, "run_keys": rows, "start_trains": rows, "token": "run", "target": "local",
+                })
+        settled = client.app.state.project_folders.read_plan(project, revision=revision)
+    every = {row.key.step for row in settled.plan.rows}
+    assert composed.keys() == locked == (every if closure is None else closure), (composed, locked)
+    if closure is not None:
+        own = {
+            ref.sha256 for node in (*settled.plan.runs, *settled.plan.light_requests.values())
+            if _step_of(node.key)[1] in closure and (ref := view.authored_ref(node.request_id)) is not None
+        }
+        assert own and opened.keys() & receipts <= own

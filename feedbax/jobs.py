@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from feedbax.training.validation_placement import ValidationQualification
     from feedbax.component_registry import ComponentRegistry
     from feedbax.persistence.canonical_evaluate import EvaluationResult
+    from feedbax.planner.compile_session import StepAt
     from feedbax.project_folder import PlanEdit, ProjectFolder, SavedProjectPlans, SettledProjectPlan
 
 
@@ -693,9 +694,14 @@ class JobService(PlanJobReader):
         expanded: PlanRunAdmission | None = None,
         until: int | None = None,
         side_run: SideRunAdmission | None = None,
+        steps: Collection[StepAt] | None = None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
         with a current result is reused, except the rows ``again``, which execute.
+
+        With ``steps``, ``reviewed`` is compiled for those steps, which hold every selected row, and the plan under the
+        lock is compiled for them too; a selection that holds a Train is admitted against every step, since its
+        checkpoint catalogue and the authored Train plan read the whole plan.
 
         With ``side_run``, ``reviewed`` is the plan of its edit, compiled again under the lock, and its row is admitted
         at its own address, beside the rows: it advances no row's history.
@@ -709,6 +715,13 @@ class JobService(PlanJobReader):
             raise JobConflict("Plan admission requires selected runs and a submission token.")
         project = reviewed.project_id
         before = {run.key: run for run in reviewed.plan.runs}
+        kinds = {before[key].kind for key in selected.values() if key in before}
+        evaluate = "evaluate" in kinds
+        train = "train" in kinds
+        if train and steps is not None and side_run is None:
+            reviewed = folders.read_plan(project, revision=reviewed.revision)
+            before = {run.key: run for run in reviewed.plan.runs}
+            steps = None
         refused = expanded.refused if expanded is not None else {}
         targets = expanded.targets if expanded is not None else run_keys
         directly_selected = _selected_requests(reviewed.plan, set(targets) - refused.keys())
@@ -716,9 +729,6 @@ class JobService(PlanJobReader):
         light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
         light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
-        kinds = {before[key].kind for key in selected.values() if key in before}
-        evaluate = "evaluate" in kinds
-        train = "train" in kinds
         command = _saved_plan_command(
             "canonical_train" if train or not evaluate else "canonical_evaluate",
             reviewed.revision, reviewed.semantic_root, str(reviewed.store_path), {
@@ -758,7 +768,7 @@ class JobService(PlanJobReader):
         known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         with (
-            folders.admission_plan(project) if side_run is None else folders.admission_plan(project, side_run.edit)
+            folders.admission_plan(project, steps=steps) if side_run is None else folders.admission_plan(project, side_run.edit)
         ) as current:
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")

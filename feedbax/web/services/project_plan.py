@@ -1283,6 +1283,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
     for problem in (*plan.diagnostics, *read.evaluation_problems):
         if problem.variant is not None and problem.step is not None and problem.row is not None:
             problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
+    edges = read.upstream_edges_of(read.steps)
     seen = set()
     rows = []
     selected = set(targets)
@@ -1296,7 +1297,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
             rows.append(RunSelectionRow(key, "cannot", key in selected, None, key.step,
                                         "No saved run matches the selection."))
             return
-        prerequisites = tuple(producer for producer, settled in read.upstream_edges.get(key, {}).items() if not settled)
+        prerequisites = tuple(producer for producer, settled in edges.get(key, {}).items() if not settled)
         for producer in prerequisites:
             visit(producer)
         status = statuses[key]
@@ -1376,7 +1377,7 @@ def admit_run_selection(
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
         again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
-        side_run=side_run[1] if side_run is not None else None,
+        side_run=side_run[1] if side_run is not None else None, steps=read.steps,
     )
 
 
@@ -1670,16 +1671,20 @@ class ProjectPlanService:
             check.first.finish_project_read()
 
     def read(
-        self, project_id: str, *, revision: str, source_runs: Iterable[RunKey] = (),
-        maintain_validity: bool = False,
+        self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
+        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
     ) -> ProjectPlanRead:
-        """Read one saved revision and its request-scoped attempt evidence."""
+        """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
+        of every step. Waits for the compile of those steps only."""
         self._asked.add(project_id)
-        settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs)
+        settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
-        view = read_settled_project_plan(settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads)
+        view = read_settled_project_plan(
+            settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads,
+            steps=None if steps is None else {at for step in steps for at in settled.plan.closure(step)},
+        )
         if maintain_validity:
             self.jobs.admit_automatic(self.folders, settled, self.jobs.choose_automatic_runs(settled, view.jobs, reads))
         return view
@@ -1770,18 +1775,12 @@ class ProjectPlanService:
         is this request's own.
         """
         at = (variant, step)
-        settled = self.folders.read_plan(project_id, revision=revision, steps={at})
+        view = self.read(project_id, revision=revision, steps={at})
         kept = self._session_structure(self.folders.plan_progress(project_id, revision=revision).session)
         with kept.lock:
             part = kept.steps.get(at)
         if part is None:
             raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
-        view = read_settled_project_plan(
-            settled, self.jobs,
-            remote_attempts=self._remote_attempts(settled) if self._remote_attempts is not None else (),
-            openings=self._remote_openings(settled) if self._remote_openings is not None else None,
-            reads=self.jobs.open_store(settled.store_path, settled.project_root), steps=settled.plan.closure(at),
-        )
         return view.response(
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
             planned=part.window_map,

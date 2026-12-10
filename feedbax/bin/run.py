@@ -163,7 +163,7 @@ def run_saved_project(args: argparse.Namespace, output: CommandOutput, backend: 
     from feedbax.web.services.project_plan import admit_run_selection
 
     try:
-        view = backend.read_project(args.project_dir)
+        view = backend.read_project(args.project_dir, args.runs)
         plan = view.settled.plan
         chosen = select_runs(plan, args.runs, output)
         if isinstance(chosen, int):
