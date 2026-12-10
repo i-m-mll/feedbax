@@ -38,7 +38,7 @@ def write_pairs(folder: Path, pairs: int, *, updates: int = UPDATES, every: int 
         raw["steps"][f"train-{index}"] = step
         raw["steps"][f"evaluate-{index}"] = managed_evaluation_step(f"train-{index}") | {"label": f"Evaluate {index}"}
     for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=NAME, store="results"),
+        Project.model_validate(raw), ProjectConfiguration(project=folder.name, store="results"),
     ).items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(data)
@@ -51,12 +51,13 @@ def _settled(host: HostClient, job: str, state: str = "succeeded") -> None:
 
 def trained_pairs(
     root: Path, host: HostClient, *, pairs: int, history: bool, updates: int = UPDATES, every: int | None = None,
+    project: str = NAME,
 ) -> None:
     """Write the project of ``pairs`` pairs, each Train of ``updates`` updates with a checkpoint each ``every``, in
-    ``root / NAME`` and run every row on ``host``."""
-    write_pairs(root / NAME, pairs, updates=updates, every=every)
+    ``root / project`` and run every row on ``host``."""
+    write_pairs(root / project, pairs, updates=updates, every=every)
     folders = ProjectFolderService(root)
-    plan = folders.read_plan(NAME, revision=None)
+    plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, [(problem.path, problem.detail) for problem in plan.plan.diagnostics]
     keys: dict[str, RunKey] = {run.key.step: run.key for run in plan.plan.runs}
     jobs = JobService(host, new_application_registry_bundle())
