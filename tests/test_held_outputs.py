@@ -381,6 +381,38 @@ def test_released_outputs_in_a_chain_are_made_again_in_order(inline_host, tmp_pa
         assert [session.produced(job).recorded for job in (align, summary)] == [product.recorded for product in released]
 
 
+def test_an_automatic_reader_of_a_long_released_output_starts_nothing(inline_host, tmp_path, monkeypatch):
+    """The reader is made out of date and the released producer long by stubbing the two judgements; the automatic
+    run then blocks the producer, its reader ends blocked on it, and nothing runs."""
+    from feedbax.host import deferred_reuse
+    from feedbax.jobs import JobService
+
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        first = session.submit("first")
+        reader_request = session.element(first, READER)["request"]
+        made = session.succeeded()
+        reusable = JobService._reusable
+
+        def stale_reader(self, candidate, *args, **kwargs):
+            return "its input changed" if candidate.request == reader_request else reusable(self, candidate, *args, **kwargs)
+
+        monkeypatch.setattr(JobService, "_reusable", stale_reader)
+        monkeypatch.setattr(deferred_reuse, "is_quick", lambda *args: False)
+        state = session.client.app.state
+        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        key = RunKey("default", "analyze", "default")
+        admission = state.job_service.admit_plan(
+            state.project_folders, state.project_plan.read(session.project, revision=revision, steps={("default", "analyze")}).settled,
+            run_keys=[key], token=token("automatic"), automatic=True,
+        )
+        jobs = session.settle(admission.model_dump(mode="json"))
+
+        producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
+        assert producer["outcome"]["error"]["code"] == "explicit_run_required"
+        assert (reader["state"], reader["outcome"]["error"]["code"]) == ("blocked", "dependency_ended")
+        assert session.succeeded() == made
+
+
 def _held_store(tmp_path: Path) -> tuple[Store, HeldOutputs]:
     store = Store(tmp_path / "host.sqlite")
     return store, store.held
