@@ -293,6 +293,22 @@ class ProjectObservations:
     checkpoint_files: Size
     checkpoints: tuple[CheckpointSize, ...]
 
+    def live_reads(self) -> dict[str, str]:
+        """The requests whose outputs a live job reads, each with the label (else the id) of one such job: by an edge
+        to a job of the request, or by the request's receipt pinned in its delivery's ``retained``."""
+        if self.snapshot is None:
+            return {}
+        jobs = {job["id"]: job for job in self.snapshot["jobs"]}
+        found: dict[str, str] = {}
+        for job in jobs.values():
+            if job["state"] not in LIVE_STATES:
+                continue
+            requests = {jobs[edge["job_id"]]["request"] for edge in job.get("edges", ()) if edge["job_id"] in jobs}
+            requests.update(job.get("launch", {}).get("payload", {}).get("retained", {}))
+            for request in requests:
+                found.setdefault(request, job["data"].get("label") or job["id"])
+        return found
+
 
 def _snapshot(host: HostClient, project: str, store_id: str | None) -> JobsSnapshot:
     return host.jobs_snapshot(

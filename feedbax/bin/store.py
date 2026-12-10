@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from feedbax.bin.project_commands import CommandBackend, CommandOutput
-    from feedbax.persistence.retirement import Planned, RetirementRecord
+    from feedbax.persistence.retirement import Planned, RetirementRecord, Selection
     from feedbax.contracts.project_io import TextProject
     from feedbax.contracts.store_closure import StoreClosureRef
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -122,6 +122,19 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
         return
     items = plan.attempts
     output.write(f"Plan {plan.id}")
+    if planned.selection.releases is not None:
+        removed = {ref.sha256 for ref in plan.objects}
+        output.write(
+            f"Releases the kept output of {len(plan.releases)} results: removes {len(plan.objects)} objects "
+            f"({_size(sum(ref.size_bytes for ref in plan.objects))}); keeps {len(plan.shared)} shared objects "
+            f"({_size(sum(ref.size_bytes for ref in plan.shared))})"
+        )
+        for release in plan.releases:
+            size = sum(ref.size_bytes for ref in release.output if ref.sha256 in removed)
+            output.write(f"{release.request}\t{release.label or '-'}\t{_size(size)}")
+        for refusal in planned.refusals:
+            output.error("retirement_refused", refusal.detail, path=refusal.subject, address=refusal.subject)
+        return
     output.write(
         f"Removes {len(plan.objects)} objects ({_size(sum(ref.size_bytes for ref in plan.objects))}), "
         f"{sum(len(item.files) for item in items)} files, "
@@ -151,16 +164,17 @@ def _show_plan(planned: Planned, output: CommandOutput) -> None:
 def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> int:
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.persistence.retirement import (
-        PlanChanged, RetirementRefused, apply_retirement, finish_retirement, plan_retirement, retired_attempts,
-        select_attempts, unfinished_retirement,
+        finish_retirement, plan_release, plan_retirement, retired_attempts, select_attempts, unfinished_retirement,
     )
     from feedbax.project_retention import project_observations
     from feedbax.host.protocol import LIVE_STATES
 
     if (args.since or args.until) and args.host_db is None:
         raise ValueError("--since and --until select jobs of --host-db")
-    if not (args.attempt or args.request or args.host_db):
-        raise ValueError("Name the attempts to retire with --attempt, --request or --host-db")
+    if args.not_kept is not None and (args.attempt or args.request or args.host_db):
+        raise ValueError("--not-kept selects results by the project's marks, not by --attempt, --request or --host-db")
+    if not (args.attempt or args.request or args.host_db or args.not_kept is not None):
+        raise ValueError("Name the attempts to retire with --attempt, --request or --host-db, or use --not-kept")
     if args.apply is not None and not args.reason:
         raise ValueError("--apply requires --reason")
     store = ImmutableArtifactBlobProvider(text.store_path)
@@ -170,6 +184,18 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         finished = finish_retirement(store, observations=observed.roots)
         if finished is not None:
             output.write(f"Finished the interrupted retirement of {len(finished.plan.attempts)} attempts")
+    if args.not_kept is not None:
+        released = _not_kept(args, output, backend)
+        if isinstance(released, int):
+            return released
+        observed = project_observations(text, host, retired=retired_attempts(store))
+        return _decide(
+            plan_release(
+                store, released, observations=observed.roots, observation_errors=observed.errors,
+                live_reads=observed.live_reads(),
+            ),
+            args, output,
+        )
     host_jobs = ()
     if args.host_db is not None:
         from feedbax.host.store import jobs_written_to_store
@@ -196,6 +222,14 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         store, selection, observations=observed.roots, observation_errors=observed.errors, live_jobs=live,
         labels=labels,
     )
+    return _decide(planned, args, output)
+
+
+def _decide(planned: Planned, args: argparse.Namespace, output: CommandOutput) -> int:
+    """Show the plan, or apply it when ``--apply`` names it."""
+    from feedbax.persistence.retirement import PlanChanged, RetirementRefused, apply_retirement
+
+    store = planned.snapshot.store
     if args.apply is None:
         _show_plan(planned, output)
         return 2 if planned.refusals else 0
@@ -216,6 +250,41 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     return 0
 
 
+def _not_kept(args: argparse.Namespace, output: CommandOutput, backend: CommandBackend) -> Selection | int:
+    """The current kept results whose nodes are now marked not kept, by the function `feedbax result list
+    --marked-not-kept` lists them with, narrowed to ``--not-kept``'s address when it names one; 2 after refusing an
+    address of a node marked kept."""
+    from feedbax.persistence.retirement import Selection
+    from feedbax.web.services.result_keeping import marks_kept
+
+    from .project_plan import _addressed, _targets
+
+    plan, marked = backend.state.result_keeping.marked_not_kept(backend.open_project(args.project_dir))
+    address = args.not_kept
+    if address:
+        targets = _targets(output, plan, [address], None)
+        if isinstance(targets, int):
+            return targets
+        marked = [item for item in marked if _addressed(item.key, targets, plan)]
+        kept = [
+            target for variant, found in (targets or {}).items() for target in found
+            if plan.variant_projects[variant].steps.get(target.card) is not None
+            and plan.variant_projects[variant].steps[target.card].kind == "analyze"
+            and marks_kept(plan.variant_projects[variant], target.card, target.element)
+        ]
+        if kept and not marked:
+            output.error(
+                "retirement_refused",
+                f"{address} is marked kept, so its output stays in the Store; Stop Keeping Result first.",
+                path=address, address=address,
+            )
+            return 2
+    return Selection(
+        selectors=(f"--not-kept {address}".rstrip(),), attempts=(),
+        releases={item.request: item.label for item in marked},
+    )
+
+
 def _show_record(
     store: ImmutableArtifactBlobProvider, record: RetirementRecord, output: CommandOutput, name: str | None = None,
 ) -> None:
@@ -229,8 +298,9 @@ def _show_record(
             **plan_listing(store, plan, record.shared),
         }, indent=2), file=output.stdout)
         return
+    subjects = f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
     output.write(
-        f"{record.retired_at.isoformat()}\t{len(plan.attempts)} attempts\t{len(plan.objects)} objects "
+        f"{record.retired_at.isoformat()}\t{subjects}\t{len(plan.objects)} objects "
         f"({_size(sum(ref.size_bytes for ref in plan.objects))})\t{record.reason}"
         + (f"\t{name}" if name else "")
     )
@@ -251,6 +321,8 @@ def _retired(text: TextProject, args: argparse.Namespace, output: CommandOutput)
         if not output.json:
             for item in record.plan.attempts:
                 output.write(f"{item.attempt}\t{item.request or '-'}")
+            for release in record.plan.releases:
+                output.write(f"{release.attempt}\t{release.request}\t{release.label or '-'}\treleased")
         return 0
     for name, record in records:
         _show_record(store, record, output, name[:16])

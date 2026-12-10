@@ -350,6 +350,11 @@ class ArrayContainerReader:
     def descriptor(self) -> ArrayContainerDescriptor:
         return self._descriptor
 
+    @property
+    def descriptor_bytes(self) -> bytes:
+        """The canonical descriptor the container's header holds, whose digest it was opened with."""
+        return self._descriptor_json.encode("utf-8")
+
     def _open_payload(self) -> safe_open:
         if self._scope is None:
             raise ArrayContainerError("array container reader is closed")

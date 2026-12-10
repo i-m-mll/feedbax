@@ -1,6 +1,8 @@
 """Retire chosen attempts from a Store: what only they own leaves it whole, with a record of what and why.
 
-A retirement names a set of attempts. `OWNERSHIP` declares, per namespace, how to find what an attempt owns; a new
+A retirement names a set of attempts, or releases the kept output of results whose nodes are now marked not kept: each
+such result's newest receipt is superseded by the same result not kept, and the output's objects that nothing else
+holds leave the Store. A retirement names a set of attempts. `OWNERSHIP` declares, per namespace, how to find what an attempt owns; a new
 attempt-keyed namespace adds a row there. The plan is computed without the Store lock from a snapshot of the Store's
 root authorities; `apply_retirement` takes the lock only to walk the roots that changed since the scan and commit.
 """
@@ -110,8 +112,26 @@ class AttemptRetirement(StrictModel):
         return not (self.index or self.refs or self.files or self.retention or self.manifest_rows)
 
 
+class Release(StrictModel):
+    """The kept output of one result released: its newest receipt ``kept`` is superseded by ``released``, the same
+    result not kept, which names the output's descriptor objects ``descriptors``. The producer is not retired."""
+
+    attempt: str
+    request: str
+    label: str | None = None
+    """The step and node of the result, as Studio shows them."""
+    kept: ContentObjectRef
+    released: ContentObjectRef
+    descriptors: tuple[ContentObjectRef, ...]
+    output: tuple[ContentObjectRef, ...]
+    """The output's objects; those no remaining root holds are among the plan's ``objects``."""
+    index: tuple[IndexEntry, ...] = ()
+    refs: tuple[RefEntry, ...] = ()
+
+
 class RetirementPlan(StrictModel):
-    attempts: tuple[AttemptRetirement, ...]
+    attempts: tuple[AttemptRetirement, ...] = ()
+    releases: tuple[Release, ...] = Field(default=(), exclude_if=lambda releases: not releases)
     import_roots: tuple[str, ...] = ()
     objects: tuple[ContentObjectRef, ...] = ()
     damage: tuple[str, ...] = ()
@@ -141,13 +161,16 @@ class Refusal:
 
 @dataclass(frozen=True)
 class Selection:
-    """The attempts a command's selectors name, with what the Host knew of each."""
+    """The attempts a command's selectors name, with what the Host knew of each, or the results whose kept outputs it
+    releases."""
 
     selectors: tuple[str, ...]
     attempts: tuple[str, ...]
     requests: Mapping[str, str] = field(default_factory=dict)
     live: tuple[str, ...] = ()
     """Attempts the selecting Host database still has queued or running."""
+    releases: Mapping[str, str | None] | None = None
+    """For a release, the requests whose current results' kept outputs are released, each with its step and node."""
 
 
 @dataclass(frozen=True)
@@ -242,12 +265,15 @@ def _format_error(error: BaseException) -> bool:
 
 
 class _Walker:
-    """Resolves roots to object digests in one snapshot, sharing receipt derivations across roots."""
+    """Resolves roots to object digests in one snapshot, sharing receipt derivations across roots. ``staged`` holds
+    receipts the snapshot names that are not yet written, by digest."""
 
-    def __init__(self, snapshot: StoreSnapshot) -> None:
+    def __init__(self, snapshot: StoreSnapshot, staged: dict[str, bytes] | None = None) -> None:
         self.store = snapshot.store
         self.index = snapshot.index
         self.closures = ReceiptClosure(self.store).committed(self.index)
+        if staged:
+            self.closures.stage(staged)
         self.unreadable: set[str] = set()
 
     def receipt(self, ref: ContentObjectRef) -> Success | None:
@@ -260,14 +286,19 @@ class _Walker:
             self.unreadable.add(ref.sha256)
             return None
 
-    def kept_predecessor(self, ref: ContentObjectRef) -> ContentObjectRef | None:
-        """The not-kept receipt the receipt at ``ref`` keeps; None also when that receipt fails the current format."""
-        return self.closures.kept_predecessor(ref) if self.receipt(ref) is not None else None
+    def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
+        """The earlier custody receipts of the attempt whose newest receipt is at ``ref``; none when that receipt fails
+        the current format."""
+        return self.closures.earlier_receipts(ref) if self.receipt(ref) is not None else ()
 
     def receipt_closure(self, ref: ContentObjectRef) -> set[str]:
+        """What the attempt whose newest receipt is at ``ref`` reaches, through each of its custody receipts."""
         if self.receipt(ref) is not None:
             try:
-                selection = StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True)
+                selection = StoreClosureRef(
+                    roots=tuple(ReceiptRoot(receipt=item) for item in (ref, *self.earlier_receipts(ref))),
+                    include_ancestry=True,
+                )
                 return {item.sha256 for item in self.closures.walk(selection)}
             except (ValueError, OSError) as error:
                 if not _format_error(error):
@@ -333,13 +364,12 @@ def _ref(entry: ContentObjectRef | None) -> JsonValue:
 
 def _fallback(context: _Context, ref: ContentObjectRef, key: str | None) -> ContentObjectRef | None:
     """The nearest remaining receipt down ``ref``'s supersession chain, with effective key ``key`` if given."""
-    committed = {item.sha256: item for item in context.snapshot.index.attempts.values()}
+    committed = {item.sha256 for item in context.snapshot.index.attempts.values()}
+    committed.update(item.sha256 for item in context.walker.earlier_receipts(ref))
     receipt = context.walker.receipt(ref)
-    at = ref
     while receipt is not None and (previous := receipt.supersedes) is not None:
-        if previous.sha256 not in committed and context.walker.kept_predecessor(at) != previous:
+        if previous.sha256 not in committed:
             return None
-        at = previous
         receipt = context.walker.receipt(previous)
         if previous.sha256 in context.retired_receipts:
             continue
@@ -369,8 +399,8 @@ def _index_entries(context: _Context, owned: _Owned) -> None:
                 field="effective", key=key, before=_ref(ref), after=_ref(_fallback(context, ref, key)),
             ))
     raw = context.snapshot.refs[INDEX_REF][1]
-    for receipt_ref in (ref, context.walker.kept_predecessor(ref)):
-        if receipt_ref is not None and (when := raw.get("supersession_times", {}).get(receipt_ref.sha256)) is not None:
+    for receipt_ref in (ref, *context.walker.earlier_receipts(ref)):
+        if (when := raw.get("supersession_times", {}).get(receipt_ref.sha256)) is not None:
             owned.index.append(IndexEntry(field="supersession_times", key=receipt_ref.sha256, before=when))
 
 
@@ -646,13 +676,12 @@ def _remaining_roots(
 
 
 def _retired_receipts(walker: _Walker, retired: Iterable[str]) -> frozenset[str]:
-    """The receipts of the `retired` attempts: each one's newest, and the not-kept receipt that one keeps."""
+    """The receipts of the `retired` attempts: each one's newest, and its earlier custody receipts."""
     found = set()
     for attempt in retired:
         if (ref := walker.index.attempts.get(attempt)) is not None:
             found.add(ref.sha256)
-            if (kept := walker.kept_predecessor(ref)) is not None:
-                found.add(kept.sha256)
+            found.update(earlier.sha256 for earlier in walker.earlier_receipts(ref))
     return frozenset(found)
 
 
@@ -815,6 +844,171 @@ def _owned_plans(
             yield key
 
 
+# Releasing kept outputs
+
+
+def plan_release(
+    store: ImmutableArtifactBlobProvider,
+    selection: Selection,
+    *,
+    observations: tuple[RootObservation, ...] = (),
+    observation_errors: tuple[str, ...] = (),
+    live_reads: Mapping[str, str] | None = None,
+) -> Planned:
+    """Plan the release of the kept output of each current result of ``selection.releases``, without the Store lock.
+
+    Each result's receipt is superseded by the same result not kept; the plan removes the output's objects that no
+    root holds once it is, as the walk of the Store with the superseding receipts in place finds. ``live_reads`` names,
+    by request, a live job that reads that request's output from the Store; its release is refused."""
+    with inspect_without_recording():
+        snapshot = read_snapshot(store)
+        refusals = [Refusal("Store", error) for error in snapshot.errors]
+        refusals.extend(Refusal("project", error) for error in observation_errors)
+        if RETIRING_REF in snapshot.refs:
+            refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
+        walker = _Walker(snapshot)
+        index = snapshot.index
+        releases: list[Release] = []
+        staged: dict[str, bytes] = {}
+        for request, label in (selection.releases or {}).items():
+            if (reader := (live_reads or {}).get(request)) is not None:
+                refusals.append(Refusal(request, f"{reader} is running and reads this output from the Store"))
+                continue
+            try:
+                release, raw = _release(snapshot, walker, index, request, label)
+            except ValueError as error:
+                refusals.append(Refusal(request, str(error)))
+                continue
+            releases.append(release)
+            staged[release.released.sha256] = raw
+
+        after = _released_snapshot(snapshot, releases)
+        released = _Walker(after, staged)
+        refused: list[Refusal] = []
+        kept = _walk_remaining(
+            _remaining_roots(
+                after, released, retired=frozenset(), owned_refs=set(), owned_manifests=set(),
+                skipped_retention=set(), observations=observations,
+            ),
+            released, frozenset(), refused, {},
+        )
+        refusals.extend(refused)
+        objects, shared = [], []
+        for digest, ref in sorted({ref.sha256: ref for release in releases for ref in release.output}.items()):
+            if not store.object_path(ref).exists():
+                continue
+            (shared if digest in kept else objects).append(ref)
+        plan = RetirementPlan(
+            releases=tuple(releases), objects=tuple(objects),
+            damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
+            shared=tuple(shared),
+        )
+    return Planned(plan, selection, snapshot, tuple(refusals), frozenset(kept))
+
+
+def _release(
+    snapshot: StoreSnapshot, walker: _Walker, index: SuccessIndex, request: str, label: str | None,
+) -> tuple[Release, bytes]:
+    """The release of the current result of ``request``, and the bytes of the receipt it publishes."""
+    from feedbax.contracts.effective_success import not_kept_form, releasable
+    from feedbax.persistence.array_container import open_array_container
+    from feedbax.persistence.receipt_content import success_content_objects
+
+    from feedbax.persistence.effective_success import run_ref_name
+
+    store = snapshot.store
+    ref = index.authored.get(request)
+    if ref is None and (found := snapshot.refs.get(run_ref_name(request))) is not None:
+        (root, *rest) = read_store_closure_ref(found[1]).roots
+        if not rest and isinstance(root, ReceiptRoot) and root.product is None:
+            ref = root.receipt  # An imported result: its run ref names it, and its attempt's entry its custody.
+    receipt = None if ref is None else walker.receipt(ref)
+    if ref is None or receipt is None:
+        raise ValueError("has no current result in the Store")
+    if index.attempts.get(receipt.attempt) != ref:
+        raise ValueError("its current result is not its attempt's newest receipt")
+    outputs = [product for members in receipt.products.values() for product in members if releasable(product)]
+    if not outputs:
+        raise ValueError("its result keeps no dataset output")
+    descriptors: dict[str, ContentObjectRef] = {}
+    output: list[ContentObjectRef] = []
+    for product in outputs:
+        digest = str(product.descriptor["descriptor_sha256"])  # type: ignore[index]
+        (content,) = success_content_objects(store, product)
+        try:
+            with open_array_container(store.object_path(content), expected_descriptor_sha256=digest) as reader:
+                header = reader.descriptor_bytes
+        except FileNotFoundError:
+            raise ValueError("its output is not in the Store") from None
+        descriptors[digest] = ContentObjectRef((sha256(header).hexdigest(), len(header)))
+        output.append(content)
+    released = receipt.model_copy(update={
+        "products": not_kept_form(receipt.products, descriptors), "supersedes": ref,
+    })
+    raw = canonical_json_v2_bytes(released.model_dump(mode="json"))
+    released_ref = ContentObjectRef((sha256(raw).hexdigest(), len(raw)))
+    entries = [IndexEntry(field="attempts", key=receipt.attempt, before=_ref(ref), after=_ref(released_ref))]
+    entries.extend(
+        IndexEntry(field="authored", key=key, before=_ref(ref), after=_ref(released_ref))
+        for key, value in index.authored.items() if value == ref
+    )
+    entries.extend(
+        IndexEntry(field="effective", key=key, before=_ref(ref), after=_ref(released_ref))
+        for key, value in index.effective.items() if value == ref
+    )
+    refs = []
+    if (found := snapshot.refs.get(name := run_ref_name(request))) is not None:
+        if read_store_closure_ref(found[1]) == StoreClosureRef(roots=(ReceiptRoot(receipt=ref),)):
+            refs.append(RefEntry(
+                name=name, before=found[1],
+                after=StoreClosureRef(roots=(ReceiptRoot(receipt=released_ref),)).model_dump(mode="json"),
+            ))
+    return Release(
+        attempt=receipt.attempt, request=request, label=label, kept=ref, released=released_ref,
+        descriptors=tuple(descriptors.values()), output=tuple(output), index=tuple(entries), refs=tuple(refs),
+    ), raw
+
+
+def _released_snapshot(snapshot: StoreSnapshot, releases: Iterable[Release]) -> StoreSnapshot:
+    """``snapshot`` with each release's index entries and refs as the release leaves them."""
+    value = snapshot.refs[INDEX_REF][1] if INDEX_REF in snapshot.refs else SuccessIndex().model_dump(mode="json")
+    tables = {key: dict(value.get(key, {})) for key in ("attempts", "authored", "effective")}
+    refs = dict(snapshot.refs)
+    for release in releases:
+        for entry in release.index:
+            tables[entry.field][entry.key] = entry.after
+        for ref in release.refs:
+            assert ref.after is not None
+            refs[ref.name] = (canonical_json_v2_bytes(ref.after), ref.after)
+    index = SuccessIndex.model_validate({**value, **tables}).model_dump(mode="json")
+    refs[INDEX_REF] = (canonical_json_v2_bytes(index), index)
+    return StoreSnapshot(
+        snapshot.store, refs, snapshot.manifest_refs, snapshot.retention, snapshot.retention_bytes, snapshot.errors,
+    )
+
+
+def _write_release(store: ImmutableArtifactBlobProvider, walker: _Walker, release: Release, at: datetime) -> Release:
+    """Store the release's descriptor objects and its receipt, read again from the Store, and add the receipt's
+    supersession time ``at`` to its index entries. Raises when the Store no longer gives the planned receipt."""
+    from feedbax.contracts.effective_success import not_kept_form
+    from feedbax.persistence.array_container import open_array_container
+
+    receipt = walker.closures.receipt_at(release.kept)
+    by_digest = {ref.sha256: ref for ref in release.descriptors}
+    for product in (product for members in receipt.products.values() for product in members):
+        digest = product.descriptor.get("descriptor_sha256") if isinstance(product.descriptor, dict) else None
+        if digest in by_digest:
+            content = ContentObjectRef((product.recorded.sha256, product.recorded.size))
+            with open_array_container(store.object_path(content), expected_descriptor_sha256=digest) as reader:
+                store.store_object(reader.descriptor_bytes, expected=by_digest[digest])
+    released = receipt.model_copy(update={"products": not_kept_form(receipt.products, by_digest), "supersedes": release.kept})
+    store.store_object(canonical_json_v2_bytes(released.model_dump(mode="json")), expected=release.released)
+    when = SuccessIndex(supersession_times={release.released.sha256: at}).model_dump(mode="json")["supersession_times"]
+    return release.model_copy(update={"index": (*release.index, IndexEntry(
+        field="supersession_times", key=release.released.sha256, before=None, after=when[release.released.sha256],
+    ))})
+
+
 # The commit
 
 
@@ -848,12 +1042,14 @@ def apply_retirement(
             if (record := next((r for r in current.retention.roots if r.root_id == key), None)) is not None
             and walker.targets(RootObservation(key, record.targets)) <= left
         )
+        retired_at = datetime.now(UTC)
         committed = plan.model_copy(update={
             "objects": objects, "import_roots": import_roots,
             "damage": tuple(digest for digest in plan.damage if digest in left),
+            "releases": tuple(_write_release(store, walker, release, retired_at) for release in plan.releases),
         })
         record = RetirementRecord(
-            retired_at=datetime.now(UTC), source=source, reason=reason, selectors=planned.selection.selectors,
+            retired_at=retired_at, source=source, reason=reason, selectors=planned.selection.selectors,
             plan=committed, shared=(*plan.shared, *(ref for ref in plan.objects if ref.sha256 in kept)),
         )
         ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
@@ -870,7 +1066,7 @@ def apply_retirement(
 def _changed_roots(planned: Planned, current: StoreSnapshot, retired: frozenset[str]) -> set[str]:
     """Walk the roots that are new or changed since the scan; refuse if one uses a retired result."""
     plan = planned.plan
-    owned_refs = {entry.name for item in plan.attempts for entry in item.refs}
+    owned_refs = {entry.name for item in (*plan.attempts, *plan.releases) for entry in item.refs}
     owned_manifests = {file.path for item in plan.attempts for file in item.files} & current.manifest_refs.keys()
     owned_retention = {key for item in plan.attempts for key in item.retention}
     imports = {record.root_id for record in current.retention.roots if record.root_kind == "import"}
@@ -891,15 +1087,19 @@ def _changed_roots(planned: Planned, current: StoreSnapshot, retired: frozenset[
         now = _owned(context, item.attempt)
         if (tuple(now.index), tuple(now.refs)) != (item.index, item.refs):
             refusals.append(Refusal(item.attempt, "its index entries or refs changed since the plan"))
+    for release in plan.releases:
+        if current.index.attempts.get(release.attempt) != release.kept:
+            refusals.append(Refusal(release.request, "its result changed since the plan"))
     if refusals:
         raise RetirementRefused(tuple(refusals))
     return kept
 
 
 def _remove_roots(store: ImmutableArtifactBlobProvider, record: RetirementRecord) -> None:
-    """Make each retired root and index entry absent, or restore what it superseded; safe to repeat."""
+    """Make each retired root and index entry absent, or restore what it superseded, and name each released result's
+    receipt; safe to repeat."""
     plan = record.plan
-    entries = [entry for item in plan.attempts for entry in item.index]
+    entries = [entry for item in (*plan.attempts, *plan.releases) for entry in item.index]
     if entries:
         value = read_ref_file(store, INDEX_REF, store._ref_path(INDEX_REF))[1]
         updated = {key: dict(value.get(key, {})) for key in ("attempts", "authored", "effective", "supersession_times")}
@@ -913,7 +1113,7 @@ def _remove_roots(store: ImmutableArtifactBlobProvider, record: RetirementRecord
         replacement = SuccessIndex.model_validate({**value, **updated}).model_dump(mode="json")
         if replacement != value and not store.compare_and_swap_ref(INDEX_REF, expected=value, replacement=replacement):
             raise RetirementRefused((Refusal(f"refs/{INDEX_REF}", "moved during the commit"),))
-    for item in plan.attempts:
+    for item in (*plan.attempts, *plan.releases):
         for entry in item.refs:
             store.compare_and_swap_ref(entry.name, expected=entry.before, replacement=entry.after)
             _prune(store.root / "refs", store._ref_path(entry.name).parent)
@@ -1023,6 +1223,15 @@ def plan_listing(store: ImmutableArtifactBlobProvider, plan: RetirementPlan, sha
             size = None
         return _entry("damage record", relative.as_posix(), size)
 
+    removed = {ref.sha256 for ref in plan.objects}
+
+    def release(item: Release) -> dict[str, JsonValue]:
+        return {
+            "attempt": item.attempt, "request": item.request, "label": item.label,
+            "size": sum(ref.size_bytes for ref in item.output if ref.sha256 in removed),
+            "supersedes": item.kept.sha256, "receipt": item.released.sha256,
+        }
+
     attempts = [attempt(item) for item in plan.attempts]
     removes = [
         *(_object(ref) for ref in plan.objects),
@@ -1039,6 +1248,7 @@ def plan_listing(store: ImmutableArtifactBlobProvider, plan: RetirementPlan, sha
         "plan": plan.id,
         "totals": totals,
         "attempts": attempts,
+        **({"releases": [release(item) for item in plan.releases]} if plan.releases else {}),
         "removes": removes,
         "keeps": [_object(ref) for ref in shared],
     }

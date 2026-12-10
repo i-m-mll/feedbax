@@ -9,9 +9,11 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import (
     BoundMember,
     Product,
+    Products,
     Success,
     SuccessIndex,
-    UncommittedReceipt,
+    custody_pair,
+    kept_form,
     read_committed_success,
     read_effective_request,
     read_success_object,
@@ -64,10 +66,12 @@ class ReceiptClosure:
 
     def __init__(
         self, store: ImmutableArtifactBlobProvider, index: SuccessIndex | None = None, *,
-        visitors: ClosureVisitors | None = None,
+        visitors: ClosureVisitors | None = None, custody: SuccessIndex | None = None,
     ) -> None:
         self.store = store
         self.index = index
+        self.custody = index if custody is None else custody
+        """The index whose newest receipt of each attempt states where its output is; ``index`` when given."""
         self.visitors = visitors
         self._receipts: dict[str, tuple[ContentObjectRef, Success]] = {}
         self._requests: dict[str, DecodedRequest] = {}
@@ -75,6 +79,7 @@ class ReceiptClosure:
         self._ancestries: dict[str, _Ancestry] = {}
         self._documents: dict[str, bytes] = {}
         self._newest: frozenset[str] | None = None
+        self._chains: dict[str, tuple[ContentObjectRef, ...]] = {}
 
     def read(self, ref: ContentObjectRef) -> bytes:
         """The bytes of a receipt, request or document, read once per closure."""
@@ -82,6 +87,10 @@ class ReceiptClosure:
         if raw is None:
             raw = self._documents[ref.sha256] = self.store.get_object(ref)
         return raw
+
+    def stage(self, documents: dict[str, bytes]) -> None:
+        """Read ``documents``, by digest, as Store objects: receipts of a generation planned and not yet written."""
+        self._documents.update(documents)
 
     def committed(self, index: SuccessIndex) -> "ReceiptClosure":
         """A closure in the same snapshot that reads only receipts ``index`` commits, sharing what this one has
@@ -116,22 +125,45 @@ class ReceiptClosure:
             raise ValueError(f"Receipt differs from the indexed attempt {attempt!r}")
         return ref, receipt
 
-    def kept_predecessor(self, ref: ContentObjectRef) -> ContentObjectRef | None:
-        """The not-kept receipt that the committed receipt at ``ref`` keeps (`keeps`), when it keeps one."""
+    def earlier_receipts(self, ref: ContentObjectRef) -> tuple[ContentObjectRef, ...]:
+        """The earlier custody receipts of the attempt whose newest committed receipt is at ``ref``, newest first: each
+        superseded by the one before it as the same result in another product form (`custody_pair`)."""
+        index = self.custody
         receipt = self.receipt_at(ref)
-        previous = receipt.supersedes
-        index = self.index
-        if previous is None or index is None or index.attempts.get(receipt.attempt) != ref:
-            return None
+        if index is None or index.attempts.get(receipt.attempt) != ref:
+            return ()
         if self._newest is None:
             self._newest = frozenset(item.sha256 for item in index.attempts.values())
-        if previous.sha256 in self._newest:
-            return None  # The newest receipt of another attempt.
-        try:
-            earlier = self.receipt_at(previous)
-        except (UncommittedReceipt, ValidationError, StrictJsonError):
-            return None  # Not committed, or in a format no kept receipt supersedes.
-        return previous if earlier.attempt == receipt.attempt else None
+        found: list[ContentObjectRef] = []
+        while (previous := receipt.supersedes) is not None and previous.sha256 not in self._newest:
+            try:
+                earlier = read_success_object(previous, self.read)
+            except (ValidationError, StrictJsonError, OSError):
+                break  # A receipt in a format no custody receipt supersedes.
+            if not custody_pair(receipt, previous, earlier):
+                break
+            self._receipts.setdefault(previous.sha256, (previous, earlier))
+            found.append(previous)
+            receipt = earlier
+        return tuple(found)
+
+    def custody_receipts(self, ref: ContentObjectRef, receipt: Success) -> tuple[ContentObjectRef, ...]:
+        """The custody receipts of the attempt of the receipt at ``ref``, newest first, when ``ref`` is one of them."""
+        custody = self.custody
+        if custody is None or (newest := custody.attempts.get(receipt.attempt)) is None:
+            return ()
+        chain = self._chains.get(newest.sha256)
+        if chain is None:
+            chain = self._chains[newest.sha256] = (newest, *self.earlier_receipts(newest))
+        return chain if ref in chain else ()
+
+    def held_products(self, receipt: Success) -> Products:
+        """``receipt``'s products in the form its attempt's newest receipt states: what the Store holds of them."""
+        custody = self.custody
+        if custody is None or (newest := custody.attempts.get(receipt.attempt)) is None:
+            return receipt.products
+        products = self.receipt_at(newest).products
+        return products if kept_form(products) == kept_form(receipt.products) else receipt.products
 
     def _request_at(self, ref: ContentObjectRef, receipt: Success) -> DecodedRequest:
         if ref.sha256 not in self._requests:
@@ -143,9 +175,13 @@ class ReceiptClosure:
         receipt = self.receipt_at(ref)
         return result_objects(self.store, ref, receipt, receipt_evidence_objects(self.store, receipt))
 
-    def walk(self, closure: StoreClosureRef) -> tuple[ContentObjectRef, ...]:
-        """Return the closure, visiting exact objects and array anchors."""
-        return self._walk(closure)
+    def walk(
+        self, closure: StoreClosureRef, *, carried: dict[str, tuple[ContentObjectRef, ...]] | None = None,
+    ) -> tuple[ContentObjectRef, ...]:
+        """Return the closure, visiting exact objects and array anchors. ``carried`` receives, by attempt, the custody
+        receipts of each attempt the walk reaches, newest first (the receipt reached alone when ``custody`` does not
+        name its attempt)."""
+        return self._walk(closure, carried=carried)
 
     def for_admission(self, ref: ContentObjectRef) -> SuccessClosure:
         """Resolve whole receipts for the exact attempt, its inputs and superseded results."""
@@ -156,6 +192,7 @@ class ReceiptClosure:
 
     def _walk(
         self, closure: StoreClosureRef, *, admitted: dict[str, tuple[ContentObjectRef, Success]] | None = None,
+        carried: dict[str, tuple[ContentObjectRef, ...]] | None = None,
     ) -> tuple[ContentObjectRef, ...]:
         visitors = self.visitors
         objects: dict[str, ContentObjectRef] = {}
@@ -186,6 +223,11 @@ class ReceiptClosure:
             for ref in root.validity_records:
                 add(ref)
             receipt = self.receipt_at(root.receipt)
+            chain = self.custody_receipts(root.receipt, receipt)
+            for ref in chain:
+                add(ref)
+            if carried is not None:
+                carried.setdefault(receipt.attempt, chain or (root.receipt,))
             if admitted is not None and root.receipt.sha256 not in admitted:
                 admitted[root.receipt.sha256] = root.receipt, receipt
                 if root.product is not None:
@@ -197,12 +239,14 @@ class ReceiptClosure:
             if root.product is None:
                 key = root.receipt.sha256, None, None, None
                 products = tuple(
-                    product for group in receipt.products.values() for product in group
+                    product for group in self.held_products(receipt).values() for product in group
                 )
             else:
                 if consumer is None:
-                    product = select_success_product(root.product, receipt)
+                    held = receipt.model_copy(update={"products": self.held_products(receipt)})
+                    product = select_success_product(root.product, held)
                     projection = None
+                    products = (product,)
                 else:
                     request, binding = consumer
                     product, occurrence = select_bound_product(request, root.product, receipt)
@@ -223,8 +267,11 @@ class ReceiptClosure:
                     ):
                         raise ValueError(f"Receipt input provenance differs for {binding.key!r}")
                     projection = product.model_dump_json().encode()
+                    held = self.held_products(receipt)
+                    if held != receipt.products:  # The output's form changed since it was bound.
+                        product = next(item for item in held[root.product.role] if item.name == product.name)
+                    products = (product,)
                 key = root.receipt.sha256, root.product.role, product.name, projection
-                products = (product,)
             if key in visited:
                 continue
             visited.add(key)

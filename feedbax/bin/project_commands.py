@@ -424,6 +424,10 @@ def configure_store_parser(parser: argparse.ArgumentParser) -> None:
     )
     retire.add_argument("--since", metavar="TIME", help="With --host-db, jobs queued at or after this ISO time.")
     retire.add_argument("--until", metavar="TIME", help="With --host-db, jobs queued at or before this ISO time.")
+    retire.add_argument(
+        "--not-kept", nargs="?", const="", metavar="ADDRESS",
+        help="Release the kept output of each result whose node is now marked not kept, or of those of ADDRESS.",
+    )
     retire.add_argument("--apply", metavar="PLAN_ID", help="Remove what the plan with this id lists.")
     retire.add_argument("--reason", help="Why the results are retired; required with --apply.")
     json_argument(retire)

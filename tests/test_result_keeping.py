@@ -11,6 +11,8 @@ from feedbax.contracts.project_resolution import compose_step
 from feedbax.host import held_outputs
 from feedbax.host.store import Store
 from feedbax.persistence import artifact_custody
+from feedbax.persistence.effective_success import SuccessView
+from feedbax.persistence.store_check import check_store
 from feedbax.planner.compile_counts import Derivation, counting
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
@@ -341,3 +343,59 @@ def test_keep_result_on_a_shared_document_puts_the_held_output_of_every_step_it_
         assert reached == {"analyze", "twin"}
         assert sorted(kept) == sorted(job["request"] for job in producers)
         assert all(session.in_store(product) for product in products)
+
+
+def test_stop_keeping_removes_nothing_and_retire_not_kept_releases_the_output_with_its_readers_current(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: a mark alone removing stored bytes, a plan that changes the Store, a release that leaves its readers out
+    of date or its run showing a status not checked, and a new reader that does not make the released output again."""
+    from tests.support.commands import command
+
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=True) as session:
+        jobs = session.submit("first")
+        producer, reader = session.element(jobs, PRODUCER), session.element(jobs, READER)
+        view = SuccessView(session.store)
+        ((output,),) = view.read_receipt(view.attempt_ref(producer["id"])).products.values()
+        stored = session.store.object_path(artifact_custody.ContentObjectRef((output.content.sha256, output.content.size)))
+        project = tmp_path / session.project
+        state = session.client.app.state
+
+        def retire(*argv):
+            return command(state, "store", "retire", project, "--not-kept", *argv)
+
+        _keeping(session).set_keep(session.project, "analyze", PRODUCER, False)
+        assert stored.is_file()  # The mark alone removes nothing.
+
+        before = sorted((path.relative_to(session.store.root), path.stat().st_size) for path in session.store.root.rglob("*"))
+        code, out, err = retire(PRODUCER, "--json")
+        assert code == 0, err
+        listing = json.loads(out)
+        (release,) = listing["releases"]
+        assert release["request"] == producer["request"] and release["label"] == producer["data"]["label"]
+        assert release["size"] == output.content.size and listing["refusals"] == []
+        after = sorted((path.relative_to(session.store.root), path.stat().st_size) for path in session.store.root.rglob("*"))
+        assert after == before  # The plan changes nothing.
+
+        code, _, err = retire(READER)
+        assert code == 2 and "marked kept" in err
+
+        code, out, err = retire("--apply", listing["plan"], "--reason", "released by test")
+        assert code == 0, err
+        assert not stored.exists()
+        assert check_store(session.store).findings == ()
+        shown, problems = session.shown(PRODUCER)
+        assert shown["result"]["job_id"] == producer["id"] and shown["result"]["not_kept"] is True
+        read, _ = session.shown(READER)
+        assert read["result"]["job_id"] == reader["id"] and read["result"]["validity"]["state"] == "current"
+        code, out, _ = command(state, "result", "list", "--marked-not-kept", "--project-dir", project, "--json")
+        assert code == 0 and json.loads(out)["results"] == []
+
+        session.edit(f"/payload/operations/{READER}/params/ddof", 0)
+        again = session.submit("new reader")
+        remade, new_reader = session.element(again, PRODUCER), session.element(again, READER)
+        assert (remade["state"], new_reader["state"]) == ("succeeded", "succeeded") and remade["id"] != producer["id"]
+        assert remade["id"] in {edge["job_id"] for edge in new_reader["edges"]}
+        assert session.produced(remade).recorded == output.content
+        _, problems = session.shown(PRODUCER)
+        assert not [problem for problem in problems if problem["code"] == "not_reproducible"]

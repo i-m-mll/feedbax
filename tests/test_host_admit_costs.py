@@ -197,7 +197,7 @@ def test_a_reused_result_whose_receipt_was_replaced_is_refused(tmp_path):
 
 def test_an_imported_packet_changes_no_result_that_a_reuse_could_have_read(tmp_path):
     """A packet import appends no Host event, so the admit's recheck relies on it changing no success index entry and
-    no existing run ref: it only gives a request with no result a run ref."""
+    no existing run ref: it only gives a request with no result a run ref, and names the attempts it carries."""
     source, packet = (ImmutableArtifactBlobProvider(tmp_path / name) for name in ("source", "packet"))
     request, theirs = _publish(source, 0, "theirs")
     sync_store(source, packet, StoreClosureRef(roots=(ReceiptRoot(receipt=theirs),)), destination_ref="packets/export")
@@ -213,5 +213,5 @@ def test_an_imported_packet_changes_no_result_that_a_reuse_could_have_read(tmp_p
     _publish(lacking, 1, "ours")
     index = lacking.read_ref(INDEX_REF)
     import_packet(packet, lacking, packet_ref="packets/export", name="theirs")
-    assert lacking.read_ref(INDEX_REF) == index
+    assert lacking.read_ref(INDEX_REF) == index | {"attempts": index["attempts"] | {"theirs": theirs.model_dump(mode="json")}}
     assert lacking.read_ref(run_ref_name(request)) is not None

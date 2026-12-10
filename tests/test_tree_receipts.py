@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.effective_success import INDEX_REF, Product, Selection, success_content_ref
+from feedbax.contracts.effective_success import decode_success_index, INDEX_REF, Product, Selection, success_content_ref
 from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.model_checkpoint import (
     MODEL_TREE_GRAPH_PATH,
@@ -189,7 +189,8 @@ def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, 
     for ref in members.values():
         assert destination.get_object(ref) == source.get_object(ref)
     for store in (packet, destination):
-        assert store.read_ref(INDEX_REF) is None
+        carried = decode_success_index(store.read_ref(INDEX_REF))
+        assert carried.attempts == {"train-proof": published.ref} and not carried.authored and not carried.effective
         with pytest.raises(FileNotFoundError):
             store.verify_object(optimizer_ref)
 

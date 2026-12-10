@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypeGuard
 
 from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
 
@@ -424,9 +424,9 @@ class SuccessIndex(ReferenceValue):
         exclude_if=lambda times: not times,
     )
 
-    """`attempts` names each attempt's newest receipt. A not-kept receipt that its attempt's newest receipt keeps
-    (`keeps`) stays committed with it, and keeps its own supersession time; Store check reports a time that names
-    neither."""
+    """`attempts` names each attempt's newest receipt, which states where its output is. The attempt's earlier
+    custody receipts, each superseded by one that differs only in its products' form (`custody_pair`), stay committed
+    behind it with their own supersession times; Store check reports a time that names no committed receipt."""
 
 
 def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
@@ -462,14 +462,40 @@ def kept_form(products: Products) -> Products:
     }
 
 
-def keeps(newest: Success, ref: ContentObjectRef, receipt: Success) -> bool:
-    """Whether ``newest`` is the receipt ``receipt`` (at ``ref``) with its not-kept products kept: the same attempt,
-    request, inputs and evidence, superseding it. Such a pair is the only one an attempt has."""
+def not_kept_form(products: Products, descriptors: Mapping[Sha256, ContentObjectRef]) -> Products:
+    """``products`` with each kept dataset in its not-kept form, naming its descriptor object from ``descriptors``
+    (by descriptor digest). Other products stay as they are."""
+    return {
+        name: tuple(
+            NotKeptProduct(
+                name=product.name, content=product.content, descriptor=product.descriptor,
+                descriptor_object=descriptors[product.descriptor["descriptor_sha256"]],  # type: ignore[index]
+                kept=False,
+            )
+            if releasable(product) else product
+            for product in members
+        )
+        for name, members in products.items()
+    }
+
+
+def releasable(product: ReceiptProduct) -> TypeGuard[Product]:
+    """Whether ``product`` is a kept dataset, whose bytes the Store can release keeping only its descriptor."""
     return (
-        newest.supersedes == ref
-        and newest.products != receipt.products
-        and newest.products == kept_form(receipt.products)
-        and newest.model_copy(update={"products": receipt.products, "supersedes": receipt.supersedes}) == receipt
+        isinstance(product, Product) and product.content.media_type == DATASET_MEDIA_TYPE and not product.content.tree
+        and isinstance(product.descriptor, dict) and product.descriptor.keys() == {"descriptor_sha256"}
+    )
+
+
+def custody_pair(newer: Success, ref: ContentObjectRef, older: Success) -> bool:
+    """Whether ``newer`` supersedes ``older`` (at ``ref``) as the same result with its products in another form, kept
+    or not kept: the same attempt, request, inputs and evidence. An attempt's custody receipts form a chain of such
+    pairs, and the newest states where its output is."""
+    return (
+        newer.supersedes == ref
+        and newer.products != older.products
+        and kept_form(newer.products) == kept_form(older.products)
+        and newer.model_copy(update={"products": older.products, "supersedes": older.supersedes}) == older
     )
 
 
@@ -478,12 +504,18 @@ def read_committed_success(
     ref: ContentObjectRef,
     read_object: Callable[[ContentObjectRef], bytes],
 ) -> Success:
-    """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or the not-kept receipt that one
-    keeps."""
+    """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or one of that attempt's earlier
+    custody receipts."""
     receipt = read_success_object(ref, read_object)
-    newest = index.attempts.get(receipt.attempt)
-    if newest != ref and (newest is None or not keeps(read_success_object(newest, read_object), ref, receipt)):
-        raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+    at = index.attempts.get(receipt.attempt)
+    while at != ref:
+        newer = None if at is None else read_success_object(at, read_object)
+        if newer is None or newer.supersedes is None:
+            raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+        older = receipt if newer.supersedes == ref else read_success_object(newer.supersedes, read_object)
+        if not custody_pair(newer, newer.supersedes, older):
+            raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
+        at = newer.supersedes
     return receipt
 
 
