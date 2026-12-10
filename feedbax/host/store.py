@@ -38,7 +38,6 @@ from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmission
 from feedbax.host.held_outputs import DISMISSED_PREFIX, HeldOutputs
 from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
-from feedbax.host.plan_history import advance_plan, plan_ref_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
 from feedbax.host.records import TerminalReuse
 from feedbax.persistence.store_damage import inspect_without_recording
@@ -1488,7 +1487,6 @@ class Store:
                 raise HostError("admission_failed", _admission_failure(item)) from error
             for job in inserted:
                 self._bind_edges(job, aliases)
-            self._advance_authored_train_plan(record, results)
             response = {"id": uuid4().hex, "token": token, "record": record, "items": results}
             self.db.execute(
                 "INSERT INTO submissions VALUES (?,?,?)", (response["id"], token, dump(response))
@@ -1574,68 +1572,6 @@ class Store:
                 raise ValueError("The reused Evaluate binds a different Train model.")
         except (OSError, ValueError, KeyError, TypeError) as error:
             raise HostError("admission_changed", str(error)) from error
-
-    def _advance_authored_train_plan(self, record: dict, results: list[dict]) -> None:
-        plan = record.get("authored_train_plan")
-        if plan is None:
-            return
-        admitted = [
-            (item, self.get(item["job_id"])) for item in results if item["job_id"] is not None
-        ]
-        trains = [(item, job) for item, job in admitted if job["request"].startswith("train:")]
-        if not trains:
-            return
-        command = record.get("command") or {}
-        if command.get("kind") != "canonical_train":
-            raise HostError("invalid_request", "An authored Train Plan requires canonical admission.")
-        project = require_text(record["project"], "project")
-        root = require_text(command.get("store"), "store")
-        try:
-            store_id = self._success_view(root).store.read_store_id()
-        except (OSError, ValueError) as error:
-            raise HostError("invalid_request", "The authored Train Plan Store cannot be authenticated.") from error
-        current = plan["requests"]
-        if not isinstance(current, dict) or not all(
-            isinstance(key, str) and isinstance(value, str) and TRAIN_REQUEST_ID.fullmatch(value)
-            for key, value in current.items()
-        ):
-            raise HostError("invalid_request", "Invalid authored Train Plan request map.")
-        for item, job in trains:
-            payload = json.loads(job["launch"])["payload"]
-            launch_root = payload.get("manifest_root")
-            if (
-                store_id is None or job["store_id"] != store_id
-                or job["request"] != current.get(item["run_key"])
-                or (payload.get("project_id"), payload.get("request_id")) != (job["project"], job["request"])
-                or not isinstance(launch_root, str) or json.loads(job["data"]).get("manifest_root") != launch_root
-                or payload.get("canonical_request") is None
-                or (item["disposition"] != "attached" and (job["project"], launch_root) != (project, root))
-            ):
-                raise HostError("invalid_request", "Admitted Train does not match the authored Plan.")
-            if launch_root != root:
-                try:
-                    self._require_completion_store(job, launch_root)
-                except CompletionFileError as error:
-                    raise HostError("invalid_request", "Admitted Train does not match the authored Plan.") from error
-        key = plan_ref_key(project, root)
-        previous = self.record_get(key)
-        requests = {row["request_id"] for row in previous["rows"].values()} if previous else set()
-        successes = {
-            request_id: {"request_id": request_id, "job_id": job_id}
-            for request_id, job_id in self.db.execute(
-                """SELECT j.request, j.id FROM jobs j
-                   WHERE j.project=? AND j.state='succeeded'
-                   AND j.request IN (SELECT value FROM json_each(?))
-                   AND json_extract(j.data, '$.manifest_root')=?
-                   AND json_type(j.outcome, '$.store_success')='array'
-                   AND json_extract(j.outcome, '$.completion.request_id')=j.request
-                   AND json_extract(j.outcome, '$.completion.producer_job_id')=j.id
-                   ORDER BY j.seq""",
-                (project, dump(sorted(requests)), root),
-            )
-        }
-        value = advance_plan(plan["object"], current, previous, successes)
-        self._write_record(key, value)
 
     def _require_admission_current(self, job: dict | sqlite3.Row, checked_through: int | None) -> None:
         if checked_through is None:
@@ -2058,7 +1994,7 @@ class Store:
         return succeeded, tuple(sorted(held))
 
     def jobs_snapshot(
-        self, *, record_keys: list[str] | None = None, checkpoint_progress_root: str | None = None,
+        self, *, checkpoint_progress_root: str | None = None,
         checkpoint_objective_root: str | None = None, terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
@@ -2076,8 +2012,6 @@ class Store:
                     and job["data"].get("placement_detail") is not None
                 ):
                     self._checkpoint_progress(job, include_objective=checkpoint_objective_root is not None)
-        if record_keys:
-            snapshot["records"] = self.record_get_many(record_keys)
         if terminal_train is not None:
             root, requests = terminal_train
             requested = frozenset(requests)
@@ -2109,7 +2043,7 @@ class Store:
         return snapshot
 
     def _attempt_addresses(self, project: str, root: str, addresses: list[str]) -> dict[str, list[str]]:
-        """Read which authored rows were given each exact attempt, including attached aliases."""
+        """Read which authored rows were given each exact attempt, including attached aliases and reused results."""
         result: dict[str, list[str]] = {}
         for job, address in self.db.execute(
             """
@@ -2117,8 +2051,11 @@ class Store:
             FROM submission_projects p
             JOIN submissions s ON s.id=p.submission
             JOIN json_each(s.response, '$.record.runs') run
-            JOIN json_each(s.response, '$.items') item ON json_extract(item.value, '$.run_key')=run.key
-            JOIN jobs j ON j.id=json_extract(item.value, '$.job_id')
+            JOIN jobs j ON j.id IN (
+                SELECT json_extract(item.value, '$.job_id') FROM json_each(s.response, '$.items') item
+                WHERE json_extract(item.value, '$.run_key')=run.key
+                UNION SELECT json_extract(run.value, '$.reused_job_id')
+            )
             WHERE p.project=? AND j.project=p.project
               AND json_extract(s.response, '$.record.project')=p.project
               AND json_extract(s.response, '$.record.command.store')=?

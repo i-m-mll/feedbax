@@ -454,7 +454,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     assert {reason.kind for reason in now.result.validity.reasons} == {"input"}
 
     (fresh,) = jobs.admit_plan(
-        folders, plan, run_keys=(future_run.key,), token=token("evaluate-current-sibling"), reuse_completed=True,
+        folders, plan, run_keys=(future_run.key,), token=token("evaluate-current-sibling"),
     ).items
     assert fresh.disposition == "admitted"
     future_selection = terminal(fresh.job_id, "succeeded")["edges"][0]["binding"]["checkpoint_selection"]
@@ -516,7 +516,8 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host,
 
     def submit(name, *runs, reuse=False):
         return jobs.admit_plan(
-            folders, saved, run_keys=tuple(run.key for run in runs), token=token(name), reuse_completed=reuse,
+            folders, saved, run_keys=tuple(run.key for run in runs), token=token(name),
+            again=() if reuse else tuple(run.key for run in runs),
         ).items
 
     def succeed(item):

@@ -6,7 +6,7 @@ import pytest
 
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_sweep import CHECKPOINT_RULE_TARGET, model_field_path
+from feedbax.contracts.project_sweep import SUBJECT_CHECKPOINT, model_field_path
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
@@ -261,7 +261,7 @@ def _invalid_checkpoint(studio):
     assert any(problem["path"] == "inputs.subject.checkpoint" for problem in prepared["problems"])
     reopened = studio.reopen(studio.write(prepared["files"]), "step", "baseline")
     [exception] = reopened["project"]["steps"]["baseline"]["sweep"]["exceptions"].values()
-    assert exception["patches"][CHECKPOINT_RULE_TARGET]["value"] == held["text"]
+    assert exception["patches"][SUBJECT_CHECKPOINT]["value"] == held["text"]
     assert any(
         (problem["address"], problem["path"]) == ("steps/baseline.json", "inputs.subject.checkpoint")
         and (problem.get("authored_path") or "").endswith("/value")

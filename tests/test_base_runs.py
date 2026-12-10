@@ -193,6 +193,20 @@ def test_a_based_step_takes_its_bases_own_runs_and_a_new_optional_axis_does_not_
     assert len(_runs(plans[0], "fit")) < len(_runs(plans[1], "fit")) < len(_runs(plans[2], "fit"))
 
 
+def test_an_optional_axis_a_based_step_does_not_take_cannot_conflict_with_its_own_axes():
+    """Caught: an untaken optional axis of the base still crosses the based step's axes, so a field both write
+    refuses every run of the based step."""
+    child = _train({"step": "fit"}, sweep={"axes": {"batch": {"values": {
+        "small": {"patches": {_BATCH: {"value": 16}}}, "large": {"patches": {_BATCH: {"value": 64}}},
+    }}}})
+    plain = _project(child=child)
+    dosed = _with_optional(plain, dose=_optional("double"))
+    before, after = (compile_project(Project.model_validate(data)) for data in (plain, dosed))
+    assert not before.diagnostics and not after.diagnostics
+    assert _runs(after, "child") == _runs(before, "child")
+    assert sorted(_runs(after, "child")) == ["arm=a--batch=large", "arm=a--batch=small", "arm=b--batch=large", "arm=b--batch=small"]
+
+
 def test_a_based_step_that_asks_takes_every_run_of_its_base():
     """Caught: `optional` drops or renames the base's optional runs."""
     data = _with_optional(_project(child=_train({"step": "fit", "optional": True}, sweep={"axes": _RATES})),

@@ -36,7 +36,7 @@ def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatc
     folders = ProjectFolderService(projects)
     _save_project(folders, "partial", Project.model_validate(definition))
 
-    code, out, err = command_on(host, projects, "run", projects / "partial", "--start-trains", "--json")
+    code, out, err = command_on(host, projects, "run", projects / "partial", "--start-long", "--json")
     assert code == 1
     problems = [json.loads(line) for line in err.splitlines()]
     assert {(problem["step"], problem["path"]) for problem in problems} == {("unbound", "seed")}

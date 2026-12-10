@@ -126,7 +126,7 @@ from feedbax.contracts.retained_state import RetainedStateField
 from feedbax.contracts.member_stack import shared_dataset_port
 from feedbax.contracts.rollout_dataset import UpdateAxis, rollout_update_axis
 from feedbax.contracts.project_sweep import (
-    CHECKPOINT_RULE_TARGET,
+    SUBJECT_CHECKPOINT,
     CheckpointRuleAxis,
     DEFAULT_SWEEP_ROW,
     ExpandedRow,
@@ -143,12 +143,12 @@ from feedbax.contracts.project_sweep import (
     SweepInputMember,
     TrialSetField,
     axis_coordinates,
-    checkpoint_rule_write,
     checkpoint_sweep_refusal,
-    numbered_run_name, sweep_row_name,
+    names_kept_run, numbered_run_name, sweep_row_name,
     sweep_value_name,
     expand_sweep,
     input_binding_write,
+    input_member_write,
     input_target,
     set_field_patches,
     model_field_target,
@@ -563,6 +563,8 @@ class PlannedRow:
     """Each input axis's member on this row; ``axes`` terms select it by its key."""
     kept_axes: tuple[str, ...] = field(default=(), kw_only=True)
     """Optional axes for which this row is the unvalued member."""
+    own_values: Mapping[str, SweepCoordinate] = field(default_factory=dict, kw_only=True)
+    """The row's own value of each update axis's field that gives it no value, which a rule reads."""
     set_entries: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     """The authored Set entry that owns this row's selected value on each axis."""
 
@@ -576,7 +578,7 @@ class PlannedRow:
 
     @property
     def selection_coordinates(self) -> dict[str, SweepCoordinate]:
-        return axis_coordinates(self.coordinates, self.input_axes, self.kept_axes)
+        return axis_coordinates(self.coordinates, self.input_axes, self.kept_axes, self.own_values)
 
     document_ids: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     document_uses: frozenset[str] = field(default=frozenset(), kw_only=True)
@@ -847,7 +849,7 @@ class PlanSourceIndex:
             sweep = self.snapshot.sweeps.get((variant, step), SourceSweep())
             rows = expand_sweep(
                 template.sweep, inputs=sweep.inputs, integer_site=sweep.integer_sites.__getitem__,
-                checkpoint_subject=project.steps[step].kind == "evaluate", sets=sweep.sets,
+                sets=sweep.sets,
             )
             return template, {row.id: row for row in rows}
         return template
@@ -1022,6 +1024,8 @@ class ProjectPlan:
     variant_projects: Mapping[str, Project] = field(default_factory=dict, repr=False, compare=False)
     """Each variant's project, its row applied; a variant whose row does not apply has none."""
     variant_labels: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    uncompiled: frozenset[tuple[str, str]] = field(default=frozenset(), repr=False, compare=False)
+    """The steps of a plan published mid-compile that it does not hold yet."""
 
     _definition_reader: Callable[[RunKey], SelectedRunDefinition | None] | None = field(
         default=None, repr=False, compare=False,
@@ -1104,6 +1108,10 @@ class ProjectPlan:
         return frozenset(row.evaluated_model for row in self.rows if row.evaluated_model is not None)
 
     def document_users(self, variant: str, document: str) -> frozenset[str]:
+        """The steps of ``variant`` whose rows read ``document``. The plan must hold every step of ``variant``: a
+        reader asks for them (`ProjectFolder.read_variant_plan`) before it asks for their users."""
+        if any(at[0] == variant for at in self.uncompiled):
+            raise AssertionError(f"A plan without every step of variant {variant!r} cannot list a document's users.")
         return frozenset(
             row.key.step for row in self.rows
             if row.key.variant == variant and document in row.document_uses - row.followed_documents
@@ -1317,6 +1325,18 @@ def _checkpoint(
             return BarrierMember(name=name)
         case UnresolvedValue():
             raise ValueError("Expected a checkpoint rule.")
+
+
+def _own_checkpoint(rule: CheckpointRule | None) -> JsonValue:
+    """A selection's checkpoint as a rule on an update axis reads it: ``last``, or its one update."""
+    match rule:
+        case None | "last":
+            return "last"
+        case BatchCheckpoint(at=update):
+            return update
+        case (UpdateCheckpoint(at=update),):
+            return update
+    return None
 
 
 def _update_outside_run(rule: CheckpointRule | None, first: int, total: int) -> int | None:
@@ -3249,7 +3269,10 @@ class _Compiler:
                 name: _variant_label(self.variant_rows[name], number)
                 for number, name in enumerate(self.variant_order, 1) if name in self.variant_rows
             }),
-            (definitions or self.run_definition) if self.retain_definitions or self.wanted_sources else None,
+            _definition_reader=(
+                (definitions or self.run_definition) if self.retain_definitions or self.wanted_sources else None
+            ),
+            uncompiled=frozenset(at for at in self.order() if at not in self.runs),
         )
 
     def holders(self, variant: str) -> ElementHolders:
@@ -3388,18 +3411,26 @@ class _Compiler:
         document role in ``documents``."""
         sweep = sweep if sweep is not None else composition.sweep
         kind = self.variants[variant].steps[name].kind
-        checkpoint_axis = kind == "evaluate" and composition.sweep is not None and any(
-            isinstance(axis, CheckpointRuleAxis) for axis in composition.sweep.axes.values()
-        )
+        update_roles = {
+            axis.role for axis in composition.sweep.axes.values() if isinstance(axis, CheckpointRuleAxis)
+        } if composition.sweep is not None else set()
+
         def member(role: str, item: PlannedInput, producer: PlannedRow | None) -> SweepInputMember:
+            updated = role in update_roles
             horizon = producer.train.target_total \
-                if checkpoint_axis and role == "subject" and producer is not None and producer.train is not None else None
+                if updated and producer is not None and producer.train is not None else None
+            own = _own_checkpoint(item.selection.checkpoint) if updated and item.selection is not None else None
+            step = item.producer.step if item.producer is not None else None
             if producer is not None and item.producer is not None:
-                return SweepInputMember(item.member.key, item.coordinates, produced[role][producer.key], horizon)
+                return SweepInputMember(
+                    item.member.key, item.coordinates, produced[role][producer.key], horizon, step=step, checkpoint=own,
+                )
             group = {
                 axis: producer.coordinates[axis] for axis in item.member.reference.group
             } if producer is not None and isinstance(item.member.reference, BestRank) else {}
-            return SweepInputMember(item.member.key, group, _member_label(item, group, printed[role]), horizon)
+            return SweepInputMember(
+                item.member.key, group, _member_label(item, group, printed[role]), horizon, step=step, checkpoint=own,
+            )
 
         printed = {role: _role_printed_names(item for item, _ in bindings) for role, bindings in members.items()}
         produced = {
@@ -3598,8 +3629,11 @@ class _Compiler:
                 choices = axis_coordinates(coordinates, row.input_axes, row.kept_axes)
                 assert sweep is not None
                 label = sweep_row_name(
-                    choices[axis] for axis in sweep.axes
-                    if axis in choices and (axis in row.axis_value_ids or axis in row.kept_axes)
+                    choices[axis] for axis, authored in sweep.axes.items()
+                    if axis in choices and (
+                        axis in row.axis_value_ids or axis in row.kept_axes and authored is not None
+                        and names_kept_run(authored)
+                    )
                 )
                 return replace(row, coordinates=coordinates, label=label)
 
@@ -3652,15 +3686,13 @@ class _Compiler:
                 rows = expand_sweep(
                     sweep, inputs=fanout,
                     integer_site=capture_site if self.source_sweeps is not None else integer_site,
-                    checkpoint_subject=kind == "evaluate",
                     exception_matches=exception_matches, sets=sets, unruled=unruled,
                 )
                 rows = tuple(with_field_presentation(row) for row in rows)
                 if self.source_sweeps is not None:
                     axes = sweep.axes if sweep is not None else {}
                     roles = {axis.input for axis in axes.values() if isinstance(axis, InputAxis)}
-                    if checkpoint_axis:
-                        roles.add("subject")
+                    roles |= update_roles
                     source = SourceSweep({
                         role: tuple(
                             replace(member, coordinates=dict(member.coordinates))
@@ -3672,7 +3704,7 @@ class _Compiler:
                         self.source_sweeps[variant, name] = source
                 return _ExpandedSweep(
                     rows, exception_matches, unexpanded_titles(rows), exception_field_labels(),
-                    tuple((row.id, axis_coordinates(row.coordinates, row.input_axes, row.kept_axes)) for row in unruled)
+                    tuple((row.id, axis_coordinates(row.coordinates, row.input_axes, row.kept_axes, row.own_values)) for row in unruled)
                     if unruled is not None else None,
                 )
             except SweepExpansionError as error:
@@ -3695,7 +3727,10 @@ class _Compiler:
                     tuple(subject.stamp if subject is not None else None for subject in subjects),
                     to_json(tuple(
                         (role, tuple(
-                            (member.key, tuple(member.coordinates.items()), member.label, member.checkpoint_horizon)
+                            (
+                                member.key, tuple(member.coordinates.items()), member.label, member.checkpoint_horizon,
+                                member.step, member.document, member.checkpoint,
+                            )
                             for member in bindings
                         ))
                         for role, bindings in sorted(fanout.items())
@@ -5316,9 +5351,6 @@ class _Compiler:
         }
         by_key = {item.member.key: item for item, _ in members}
         subject = template.inputs.get("subject") if kind == "evaluate" else None
-        has_checkpoint_axis = kind == "evaluate" and sweep is not None and any(
-            isinstance(axis, CheckpointRuleAxis) for axis in sweep.axes.values()
-        )
         paired_step = _paired_checkpoint_step(authored, template.inputs.get(role.name))
         if any(subset.conditional for subset in subsets.values()):
             sweep = sweep or Sweep()
@@ -5340,7 +5372,7 @@ class _Compiler:
                 ))
                 return ()
             documents[role.name] = tuple(
-                SweepInputMember(key, label=member_name(project.documents, subject.source.document))
+                SweepInputMember(key, label=member_name(project.documents, subject.source.document), document=True)
                 for key, subject in zip(document_member_keys(listed), listed, strict=True)
             )
         rows = self.expand_rows(
@@ -5399,11 +5431,11 @@ class _Compiler:
             self.rows[run_key] = PlannedRow(
                 run_key, kind, row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
-                kept_axes=row.kept_axes,
+                kept_axes=row.kept_axes, own_values=row.own_values,
                 set_entries=MappingProxyType(dict(row.set_entries)),
             )
             if initial:
-                if has_checkpoint_axis:
+                if SUBJECT_CHECKPOINT in row.patches:
                     self.diagnostics.append(ProjectDiagnostic(
                         ResolutionCode.BAD_REFERENCE, "inputs.subject", "Initial models have no checkpoint axis",
                         name, variant=variant,
@@ -5453,27 +5485,17 @@ class _Compiler:
                 | {role_: (binding,) for role_, binding in bound_datasets.items()},
             ):
                 if kind == "evaluate" and isinstance(
-                    problem := self.checkpoint_selector(variant, name, row, chosen, subject, has_checkpoint_axis),
+                    problem := self.checkpoint_selector(variant, name, row, chosen, patched.get("subject", subject)),
                     ProjectDiagnostic,
                 ):
                     self.diagnostics.append(problem)
-                continue
-            if (
-                chosen is not None and isinstance(chosen.member.reference, BestRank)
-                and CHECKPOINT_RULE_TARGET in row.patches
-            ):
-                self.diagnostics.append(ProjectDiagnostic(
-                    ResolutionCode.BAD_REFERENCE, "inputs.subject.checkpoint",
-                    "Best requires the selected Train's last checkpoint without row overrides.",
-                    name, row=row.id, variant=variant,
-                ))
                 continue
             if (
                 kind == "evaluate" and chosen is not None
                 and isinstance(chosen.member.reference, ProductRef) and chosen.member.reference.role == "checkpoint"
             ):
                 reference = chosen.member.reference
-                selector = self.checkpoint_selector(variant, name, row, chosen, subject, has_checkpoint_axis)
+                selector = self.checkpoint_selector(variant, name, row, chosen, patched.get("subject", subject))
                 if isinstance(selector, ProjectDiagnostic):
                     self.diagnostics.append(selector)
                     continue
@@ -5507,22 +5529,27 @@ class _Compiler:
 
     def checkpoint_selector(
         self, variant: str, name: str, row: ExpandedRow, chosen: PlannedInput, subject: InputBinding | None,
-        has_checkpoint_axis: bool,
     ) -> ProductSelector | None | ProjectDiagnostic:
         """The selector an Evaluate row's checkpoint rule makes, or why the rule does not parse or asks for an update
-        outside its producer's run. Both need only the rule and the producer's extent, so a blocked row has them too."""
+        outside its producer's run. Both need only the rule and the producer's extent, so a blocked row has them too.
+
+        ``subject`` is the row's binding, with any checkpoint its sweep writes."""
         path = f"{_selection_path(subject, 'subject', chosen.selection)}.checkpoint"
-        origin = row.patch_origins.get(CHECKPOINT_RULE_TARGET)
+        origin = row.patch_origins.get(SUBJECT_CHECKPOINT)
         authored_path = None
         if origin is not None:
             match origin:
                 case ("sweep_value", axis, value):
-                    authored_path = pointer(("sweep", "axes", axis, "values", value, "patches", CHECKPOINT_RULE_TARGET, "value"))
+                    authored = self.variants[variant].steps[row.patch_authors.get(SUBJECT_CHECKPOINT, name)].sweep
+                    if authored is not None and isinstance(authored.axes.get(axis), CheckpointRuleAxis):
+                        authored_path = pointer(("sweep", "axes", axis, "checkpoint_rule"))
+                    else:
+                        authored_path = pointer(("sweep", "axes", axis, "values", value, "patches", SUBJECT_CHECKPOINT, "value"))
                 case ("exception", exception):
-                    authored_path = pointer(("sweep", "exceptions", exception, "patches", CHECKPOINT_RULE_TARGET, "value"))
+                    authored_path = pointer(("sweep", "exceptions", exception, "patches", SUBJECT_CHECKPOINT, "value"))
                 case ("row", row_id):
-                    authored_path = pointer(("sweep", "rows", row_id, "patches", CHECKPOINT_RULE_TARGET, "value"))
-        author = row.patch_authors.get(CHECKPOINT_RULE_TARGET, name)
+                    authored_path = pointer(("sweep", "rows", row_id, "patches", SUBJECT_CHECKPOINT, "value"))
+        author = row.patch_authors.get(SUBJECT_CHECKPOINT, name)
 
         def problem(detail: str, span: TextSpan | None = None) -> ProjectDiagnostic:
             return ProjectDiagnostic(
@@ -5531,20 +5558,13 @@ class _Compiler:
                 authored_path=authored_path or pointer(tuple(path.split("."))),
             )
 
-        try:
-            write = row.patches.get(CHECKPOINT_RULE_TARGET)
-            chosen_subject = chosen.selection if chosen.selection is not None else subject
-            selected_subject = checkpoint_rule_write(chosen_subject, write) if write is not None else chosen_subject
-            rule = (
-                selected_subject.checkpoint if isinstance(selected_subject, StepReference)
-                else "last" if isinstance(selected_subject, RunReference) else None
-            )
-            if rule is None and has_checkpoint_axis:
-                raise ValueError("The selected row has no checkpoint rule")
-            if isinstance(rule, UnresolvedValue):
-                return problem("Expected a checkpoint rule.", TextSpan(start=0, end=len(rule.text)))
-        except (OSError, ValueError) as error:
-            return problem(diagnostic_detail(error))
+        selected_subject = chosen.selection if chosen.selection is not None else subject
+        rule = (
+            selected_subject.checkpoint if isinstance(selected_subject, StepReference)
+            else "last" if isinstance(selected_subject, RunReference) else None
+        )
+        if isinstance(rule, UnresolvedValue):
+            return problem("Expected a checkpoint rule.", TextSpan(start=0, end=len(rule.text)))
         facts = self.rows[chosen.producer].train if chosen.producer is not None else None
         if facts is not None and facts.origin is not None and facts.target_total is not None and (
             outside := _update_outside_run(rule, first_update(facts.origin), facts.target_total)
@@ -5597,6 +5617,7 @@ class _Compiler:
         self.rows[key] = BlockedRow(
             planned.key, planned.kind, planned.label, planned.coordinates, MappingProxyType(dict(inputs)), producer,
             axis_keys=planned.axis_keys, input_axes=planned.input_axes, kept_axes=planned.kept_axes,
+            own_values=planned.own_values,
             set_entries=planned.set_entries, followed_values=planned.followed_values,
             resolved=not isinstance(resolved, ProjectDiagnostic),
             **({} if isinstance(resolved, ProjectDiagnostic) else {
@@ -5720,7 +5741,7 @@ class _Compiler:
             MappingProxyType(dict(inputs)), MappingProxyType(dict(omissions)),
             axis_keys=row.axis_keys,
             input_axes=row.input_axes,
-            kept_axes=row.kept_axes,
+            kept_axes=row.kept_axes, own_values=row.own_values,
             set_entries=row.set_entries,
             problems=lowered.problems,
             document_ids=lowered.document_ids,
@@ -5810,7 +5831,7 @@ class _Compiler:
             self.rows[key] = PlannedRow(
                 key, "report", row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
-                kept_axes=row.kept_axes,
+                kept_axes=row.kept_axes, own_values=row.own_values,
             )
             patched = self.patched_inputs(template, key, row, axis_roles, roles)
             if isinstance(patched, ProjectDiagnostic):
@@ -6208,7 +6229,7 @@ class _Compiler:
             self.rows[key] = PlannedRow(
                 key, "analyze", row.label, coordinates, axis_keys=MappingProxyType(dict(row.axis_value_ids)),
                 input_axes=MappingProxyType(dict(row.input_axes)),
-                kept_axes=row.kept_axes,
+                kept_axes=row.kept_axes, own_values=row.own_values,
             )
             patched = self.patched_inputs(template, key, row, axis_roles, declarations.keys())
             if isinstance(patched, ProjectDiagnostic):
@@ -6316,10 +6337,28 @@ class _Compiler:
         roles: Collection[str],
     ) -> dict[str, InputBinding] | ProjectDiagnostic:
         """The bindings the row's sweep patches set, by role. A patch that does not bind is left to the row's
-        resolution, which refuses it."""
+        resolution, which refuses it.
+
+        A patch to a member of a binding (``inputs.<role>.checkpoint``) writes the selections of the run's binding,
+        after any patch of the whole binding: the one place a run's checkpoint is written."""
         patched = {}
+        members = []
+
+        def refused(path: str, detail: str) -> ProjectDiagnostic:
+            problem = ProjectDiagnostic(
+                ResolutionCode.INVALID_SWEEP, path, detail, key.step, row=key.row, variant=key.variant,
+            )
+            origin = template.bind(
+                self.variants[key.variant], variant_sources=self.variant_sources.get(key.variant),
+            ).sweep_source(row, path)
+            return self.locate_authored_problem(problem, origin)
+
         for path, write in row.patches.items():
-            if (role := input_target(path)) is None:
+            if (target := input_target(path)) is None:
+                continue
+            role = target.role
+            if target.member is not None:
+                members.append((path, target.role, target.member, write))
                 continue
             try:
                 binding = input_binding_write(role, write)
@@ -6334,14 +6373,17 @@ class _Compiler:
             ):
                 detail = "A sweep cannot change a subject between a step and a document."
             if detail is not None:
-                problem = ProjectDiagnostic(
-                    ResolutionCode.INVALID_SWEEP, path, detail, key.step, row=key.row, variant=key.variant,
-                )
-                origin = template.bind(
-                    self.variants[key.variant], variant_sources=self.variant_sources.get(key.variant),
-                ).sweep_source(row, path)
-                return self.locate_authored_problem(problem, origin)
+                return refused(path, detail)
             patched[role] = binding
+        for path, role, member, write in members:
+            if role not in roles:
+                return refused(path, "The step has no such input.")
+            if member != "checkpoint" and (role in axis_roles or role in row.input_keys):
+                return refused(path, "An input axis binds this input, so a sweep cannot set it.")
+            try:
+                patched[role] = input_member_write(patched.get(role, template.inputs.get(role)), member, write)
+            except ValueError as error:
+                return refused(path, diagnostic_detail(error))
         return patched
 
     def share[T](
@@ -6628,7 +6670,7 @@ class _Compiler:
             model_selector_choices=MappingProxyType(model_selector_choices),
             axis_keys=original.axis_keys,
             input_axes=original.input_axes,
-            kept_axes=original.kept_axes,
+            kept_axes=original.kept_axes, own_values=original.own_values,
             document_ids=MappingProxyType(dict(resolved.document_ids)),
             document_uses=resolved.document_uses,
             followed_values=original.followed_values,
@@ -6642,9 +6684,7 @@ class _Compiler:
         path = f"{at}.where"
         if role.name != "subject":
             reason = "Best currently binds saved Evaluate subjects."
-        elif reference.checkpoint not in (None, "last") or (
-            template.sweep is not None and any(isinstance(axis, CheckpointRuleAxis) for axis in template.sweep.axes.values())
-        ):
+        elif reference.checkpoint not in (None, "last"):
             reason = "Best requires the selected Train's last checkpoint."
         else:
             return self.rank_groups(name, template, role, members, subset, reference, f"{path}.rule")
@@ -7138,14 +7178,6 @@ class _Compiler:
                 )
             return (), {role.name: reference.not_applicable} if reference else {}, None
         if isinstance(reference, RunReference) and role.name == "subject":
-            if template.sweep is not None and any(
-                isinstance(axis, CheckpointRuleAxis) for axis in template.sweep.axes.values()
-            ):
-                return ProjectDiagnostic(
-                    ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint",
-                    "An existing Train run supplies only its terminal model; checkpoint sweeps need a Train step.",
-                    name,
-                )
             try:
                 terminal = self.read_terminal_train(reference.run)
                 if terminal is None:
@@ -7302,11 +7334,7 @@ class _Compiler:
         if len(product_roles) != 1:
             return ProjectDiagnostic(ResolutionCode.BAD_REFERENCE, path, "The selected steps publish different products.", name)
         product_role, = product_roles
-        if product_role == "model" and (
-            reference.checkpoint is not None or role.name == "subject" and template.sweep is not None and any(
-                isinstance(axis, CheckpointRuleAxis) for axis in template.sweep.axes.values()
-            )
-        ):
+        if product_role == "model" and reference.checkpoint is not None:
             return ProjectDiagnostic(
                 ResolutionCode.BAD_REFERENCE, f"{path}.checkpoint", "Synthesize publishes one model without checkpoints.", name,
             )

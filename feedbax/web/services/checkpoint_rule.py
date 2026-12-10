@@ -14,7 +14,7 @@ from feedbax.contracts.project_io import project_declaration_name
 from feedbax.contracts.project_inputs import InputBinding, StepReference, document_subject, stored_checkpoint_rule
 from feedbax.planner.project_plan import BlockedRow, PlannedRun, PlanSourceIndex, ProjectPlan, RunKey
 from feedbax.contracts.project_sweep import (
-    CHECKPOINT_RULE_TARGET, CheckpointRuleAxis, NamedAxis, authored_row, checkpoint_sweep_refusal,
+    SUBJECT_CHECKPOINT, CheckpointRuleAxis, NamedAxis, authored_row, checkpoint_sweep_refusal,
 )
 from feedbax.contracts.studio_checkpoint_rule import (
     StudioCheckpointRuleEdit, StudioCheckpointRuleRequest, StudioCheckpointRuleSet, StudioCheckpointRuleToSweep,
@@ -50,7 +50,7 @@ class _CheckpointSource:
             target = target[part]
         patches = target.get("patches", {})
         return file_value(address, raw, (*self.parts, "patches"), patches | {
-            CHECKPOINT_RULE_TARGET: {"op": "replace", "value": rule},
+            SUBJECT_CHECKPOINT: {"op": "replace", "value": rule},
         })
 
 
@@ -125,8 +125,8 @@ def _checkpoint_sources(project: Project, plan: ProjectPlan) -> dict[RunKey, _Ch
         key = row.key
         template, rows = index.expanded_step(key.variant, key.step)
         expansion = rows[key.row]
-        origin = expansion.patch_origins.get(CHECKPOINT_RULE_TARGET)
-        owner = expansion.patch_authors.get(CHECKPOINT_RULE_TARGET, key.step)
+        origin = expansion.patch_origins.get(SUBJECT_CHECKPOINT)
+        owner = expansion.patch_authors.get(SUBJECT_CHECKPOINT, key.step)
         source = None
         if origin is None:
             source = _step_source(project, plan.variant_projects[key.variant], plan, key, template.inputs.get("subject"))
@@ -209,7 +209,7 @@ def _choose_checkpoint_store(
         step = project.steps[key.step]
         raw = step.model_dump(mode="json", by_alias=True, exclude_unset=True)
         file = row_exception_file(AuthoredFileAddress(kind="step", id=key.step), raw, keys, [
-            OverridePatch(path=CHECKPOINT_RULE_TARGET, op="replace", value=rule),
+            OverridePatch(path=SUBJECT_CHECKPOINT, op="replace", value=rule),
         ])
         reached = frozenset(item for item, owner in sources.items()
             if item.step in reached_steps(project, {key.step}) and item.row in keys

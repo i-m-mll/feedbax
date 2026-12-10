@@ -119,7 +119,8 @@ type _Shape = dict[_Unit, str]
 def _binding_unit(path: _Unit) -> bool:
     """Whether ``path`` is an input binding: a step's own, or the value of a sweep patch that sets one."""
     return path[:1] == ("inputs",) and len(path) == 2 or (
-        len(path) >= 2 and path[-1] == "value" and input_target(path[-2]) is not None
+        len(path) >= 2 and path[-1] == "value" and (target := input_target(path[-2])) is not None
+        and target.member is None
     )
 
 
@@ -506,7 +507,7 @@ def _listed(items: list[str]) -> str:
 
 def _place(unit: _Unit) -> str:
     if _binding_unit(unit):
-        return f"input {unit[1] if unit[0] == 'inputs' else input_target(unit[-2])}"
+        return f"input {unit[1] if unit[0] == 'inputs' else input_target(unit[-2]).role}"
     site = _site(unit)
     return ".".join(site if site is not None else unit)
 

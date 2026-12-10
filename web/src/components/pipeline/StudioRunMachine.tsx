@@ -149,9 +149,9 @@ export function StudioMachineApproval({ quote, busy, error, onApprove, onCancel 
     action="approve" onConfirm={onApprove} onCancel={onCancel} />;
 }
 
-/** The Trains a Run would start upstream of its targets, on This Mac, with how long each took when it last ran. */
-export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel }: {
-  trains: readonly { readonly id: string; readonly label: string; readonly lastSeconds?: number }[];
+/** The long runs a Run would start upstream of its targets, on This Mac, with how long each took when it last ran. */
+export function StudioLongRunConfirmation({ runs, busy, error, onStart, onCancel }: {
+  runs: readonly { readonly id: string; readonly label: string; readonly lastSeconds?: number }[];
   busy: boolean;
   error?: string;
   onStart: () => void;
@@ -160,7 +160,7 @@ export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel
   const values: [StudioNameId, ReactNode][] = [
     ['machine', <StudioName id="thisMac" />],
     ['runs', <ol className="list-decimal ps-5">
-      {trains.map(({ id, label, lastSeconds }) => <li key={id} data-run-id={id}>
+      {runs.map(({ id, label, lastSeconds }) => <li key={id} data-run-id={id}>
         {label}
         <span className="ms-2 text-shell-muted">
           {lastSeconds === undefined ? studioFormat('notRunBefore')
@@ -169,7 +169,7 @@ export function StudioTrainConfirmation({ trains, busy, error, onStart, onCancel
       </li>)}
     </ol>],
   ];
-  return <RunConfirmation heading={studioName('startTraining')} values={values} busy={busy} error={error}
+  return <RunConfirmation heading={studioName('startLongRuns')} values={values} busy={busy} error={error}
     action="start" onConfirm={onStart} onCancel={onCancel} />;
 }
 

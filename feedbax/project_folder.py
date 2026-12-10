@@ -545,10 +545,12 @@ class PlanEdit:
 
 
 class SavedProjectPlans(Protocol):
-    def read_plan(self, project_id: str, *, revision: str | None) -> SettledProjectPlan: ...
+    def read_plan(
+        self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
+    ) -> SettledProjectPlan: ...
 
     def admission_plan(
-        self, project_id: str, edit: PlanEdit | None = None,
+        self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,
     ) -> AbstractContextManager[SettledProjectPlan]: ...
 
 
@@ -1728,6 +1730,16 @@ class ProjectFolder:
         text = self._read_authored_snapshot(location, revision=revision, declaration=declaration)
         return self._compile(location, text, source_runs, publish_models=publish_models, steps=steps)
 
+    def read_variant_plan(
+        self, project_id: str, *, revision: str | None, variant: str, source_runs: Iterable[RunKey] | None = (),
+    ) -> SettledProjectPlan:
+        """The plan once every step of ``variant`` is compiled, for a reader of what all of them read, such as a
+        document's users."""
+        order = self.plan_progress(project_id, revision=revision).order
+        return self.read_plan(
+            project_id, revision=revision, source_runs=source_runs, steps={at for at in order if at[0] == variant},
+        )
+
     def plan_progress(self, project_id: str, *, revision: str | None) -> PlanProgress:
         """At once: the revision's plan before any step, and its steps in compile order. Starts its compile."""
         location = self._folder(project_id)
@@ -1782,12 +1794,17 @@ class ProjectFolder:
         return RevisionPlan(self, project_id, revision)
 
     @contextmanager
-    def admission_plan(self, project_id: str, edit: PlanEdit | None = None) -> Iterator[SettledProjectPlan]:
+    def admission_plan(
+        self, project_id: str, edit: PlanEdit | None = None, *, steps: Collection[StepAt] | None = None,
+    ) -> Iterator[SettledProjectPlan]:
         """Hold the project folder's writer lock through comparison and Host admission; with ``edit``, the plan is
-        the edited project's."""
+        the edited project's, of its steps; with ``steps``, the plan waits for those steps and the steps they read."""
         with self._locked_folder(project_id) as folder:
             text = self._load(folder.path)
-            plan = self._compile(folder.location, text) if edit is None else self._compile_edited(folder.location, text, edit)
+            plan = (
+                self._compile(folder.location, text, steps=steps) if edit is None
+                else self._compile_edited(folder.location, text, edit)
+            )
             folder.check()
             yield plan
 

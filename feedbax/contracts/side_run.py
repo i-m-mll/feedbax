@@ -73,13 +73,13 @@ class StudioSideRunLaunch(StrictModel):
     note: Annotated[str, Field(min_length=1)] | None = Field(default=None, exclude_if=lambda value: value is None)
     token: Token
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
-    start_trains: list[StudioSavedTrainKey] = Field(default_factory=list)
+    confirmed: list[StudioSavedTrainKey] = Field(default_factory=list)
 
 
 class StudioSideRunRerun(StrictModel):
     token: Token
     until: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
-    start_trains: list[StudioSavedTrainKey] = Field(default_factory=list)
+    confirmed: list[StudioSavedTrainKey] = Field(default_factory=list)
 
 
 class StudioSideRun(StrictModel):

@@ -73,7 +73,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     review = folders.read_plan("driven", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
 
-    assert command_on(host, projects, "run", projects / "driven", "--start-trains")[0] == 0
+    assert command_on(host, projects, "run", projects / "driven", "--start-long")[0] == 0
     jobs = wait_until(lambda: (
         jobs if (jobs := host.jobs(project=review.project_id)) and all(job["outcome"] for job in jobs) else None
     ))

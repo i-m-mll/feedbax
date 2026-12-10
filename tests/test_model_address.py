@@ -6,7 +6,7 @@ import pytest
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import (
-    CHECKPOINT_RULE_TARGET, CheckpointRuleAxis, ListedAxis, SetValue, model_field_path, model_field_target, sweep_patch,
+    SUBJECT_CHECKPOINT, CheckpointRuleAxis, ListedAxis, NamedAxis, SetValue, model_field_path, model_field_target, sweep_patch,
 )
 
 
@@ -115,10 +115,15 @@ def test_sweep_targets_round_trip_compact_typed_fields():
 
 def test_checkpoint_rule_target_is_disjoint_and_legacy_sweep_addresses_are_refused():
     axis = CheckpointRuleAxis(checkpoint_rule=[{"every": 2}])
-    assert axis.path == CHECKPOINT_RULE_TARGET == "{@subject.checkpoint}"
+    assert axis.path == SUBJECT_CHECKPOINT == "inputs.subject.checkpoint"
     assert model_field_target(axis.path) is None
     assert model_field_target("trainer.settings.seed") is None
     address = ModelAddress.from_authored_text("component.plant.fields.mass")
     for target in (address.to_text(), f"documents.reach-model.{address.to_text()}"):
         with pytest.raises(ValidationError):
             ListedAxis(path=target, values=[2])
+    assert "path" not in axis.model_dump(mode="json")
+    with pytest.raises(ValidationError):
+        CheckpointRuleAxis(path="{@subject.checkpoint}", checkpoint_rule=[{"every": 2}])
+    with pytest.raises(ValidationError):
+        NamedAxis(values={"early": {"patches": {"{@subject.checkpoint}": {"value": [{"at": 2}]}}}})

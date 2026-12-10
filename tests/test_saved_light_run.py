@@ -33,7 +33,6 @@ from feedbax.examples import load_shipped_projects
 from feedbax.host import AdmissionItem, HostError
 from feedbax.host.light_worker import replay_light
 from feedbax.host.light_jobs import dataset_member
-from feedbax.host.plan_history import plan_ref_key
 from feedbax.host.store import Store
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
@@ -351,7 +350,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
             name: (item["request_id"], item["result"]["job_id"]) for name, item in before.items()
         }
 
-        assert command(client.app.state, "run", tmp_path / "stack", "plot")[0] == 0
+        assert command(client.app.state, "run", tmp_path / "stack", "plot", "--again")[0] == 0
         started = {job["id"] for job in host.jobs(project=folders.open("stack").snapshot.project_id)} - {item["job_id"] for item in submitted.json()["items"]}
         succeeded(started)
         _, _, rerun = current()
@@ -471,7 +470,7 @@ def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeyp
         def run(*steps):
             response = client.post(path, json={
                 "revision": snapshot.revision, "token": token("-".join(steps)), "run_keys": [key(step) for step in steps],
-                "start_trains": [key("broken-train"), key("train")],
+                "confirmed": [key("broken-train"), key("train")],
             })
             assert response.status_code == 202, response.text
             return response.json()["items"]
@@ -518,8 +517,6 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
     first = folders.open("first").snapshot
     second = folders.open("second").snapshot
     assert first.project_id != second.project_id
-    first_ref = plan_ref_key(first.project_id, str(store.resolve()))
-    second_ref = plan_ref_key(second.project_id, str(store.resolve()))
 
     release = tmp_path / "release-gate"
     gate = inline_job("gate", held_until_released(release))
@@ -542,13 +539,9 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
             assert admitted["disposition"] == "admitted"
             jobs.insert(0, admitted["job_id"])
             assert job_row(host, admitted["job_id"], "queued")
-            original_plan = host.record_get(first_ref)
-            assert original_plan is not None and host.record_get(second_ref) is None
 
             attached = run("second", second)
             assert (attached["disposition"], attached["job_id"]) == ("attached", admitted["job_id"])
-            assert host.record_get(first_ref) == original_plan
-            assert host.record_get(second_ref) is not None
             assert [
                 row["id"]
                 for row in host.jobs(request=job_row(host, admitted["job_id"])["request"])
@@ -576,10 +569,10 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
         def plan():
             return {row["key"]["step"]: row for row in whole_train_runs(client, "reaching", revision)["window_map"]["rows"]}
 
-        def run(name, step, *, start_trains=()):
+        def run(name, step, *, confirmed=()):
             response = client.post(path, json={
                 "revision": revision, "token": token(name), "run_keys": [key(step)],
-                "start_trains": [key(train) for train in start_trains],
+                "confirmed": [key(train) for train in confirmed],
             })
             assert response.status_code == 202, response.text
             return response.json()["items"]
@@ -613,7 +606,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
         rows = plan()
         assert (rows["train"]["status"], rows["train"]["on_run"]) == ("failed", "submit")
         assert (rows["baseline"]["status"], rows["baseline"]["on_run"]) == ("blocked", "submit")
-        retry = run("retry-evaluate", "baseline", start_trains=("train",))
+        retry = run("retry-evaluate", "baseline", confirmed=("train",))
         assert [item["disposition"] for item in retry] == ["admitted", "admitted"]
         assert {item["job_id"] for item in retry}.isdisjoint({train["job_id"], evaluate["job_id"]})
         for item in retry:
@@ -719,7 +712,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
 
         monkeypatch.setattr(host, "admit", admit_after_live_binding)
         ran = (run(target), run("independent"))
-        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, start_trains=(run("train"),))
+        submitted = admit_run_selection(read, ran, folders, jobs, token=token(edge), named=ran, confirmed=(run("train"),))
         (independent,) = [item for item in submitted.items if item.run_key == name("independent")]
         assert independent.disposition == "admitted"
 
@@ -904,14 +897,14 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert {row["on_run"] for row in cold["rows"]} == {"submit"}
         body = {"revision": rev, "token": token("run-report"), "run_keys": [key("report")]}
         refused = expect(client.post(runs, json=body), 409)
-        assert refused.json()["detail"] == {"code": "trains_unconfirmed", "run_keys": [key("train")]}
+        assert refused.json()["detail"] == {"code": "runs_unconfirmed", "run_keys": [key("train")]}
         problem = cli_json("analyze", code=2)
-        assert problem["code"] == "trains_unconfirmed"
-        assert "train" in problem["detail"] and "--start-trains" in problem["detail"]
+        assert problem["code"] == "runs_unconfirmed"
+        assert "train" in problem["detail"] and "--start-long" in problem["detail"]
         assert not host.jobs(project=project_id)
         assert not (projects / project / "results").exists()
 
-        started = cli_json("report", "--start-trains")
+        started = cli_json("report", "--start-long")
         assert [item["disposition"] for item in started] == ["admitted"] * 6, started
         assert_actions(cold, started)
         jobs = terminal(6)
@@ -1031,7 +1024,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
             assert historic.headers["Content-Security-Policy"] == policy
             assert expect(client.get(previous_report_url.replace("report.html", "plotly.min.js"))).content == script.content
 
-        named = cli_json("analyze")
+        named = cli_json("analyze", "--again")
         assert [item["disposition"] for item in named] == ["reused"] * 2 + ["admitted"] * 3, named
         assert {item["job_id"] for item in named[2:]}.isdisjoint(rerun_jobs)
         rerun_jobs = {job["id"]: job for job in terminal(12)}
@@ -1043,11 +1036,11 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert code == 0 and out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
 
-        code, out, _ = command(client.app.state, "run", folder, "train")
+        code, out, _ = command(client.app.state, "run", folder, "train", "--again")
         assert code == 0 and " admitted " in out
         (new_train,) = [job for job in terminal(13) if job["id"] not in rerun_jobs]
         assert new_train["request"] == by_kind["train"]["request"]
-        assert command(client.app.state, "run", folder, "baseline")[0] == 0
+        assert command(client.app.state, "run", folder, "baseline", "--again")[0] == 0
         (new_evaluate,) = [
             job for job in terminal(14)
             if job["request"] == by_kind["evaluate"]["request"] and job["id"] not in rerun_jobs

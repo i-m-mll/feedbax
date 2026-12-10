@@ -5,7 +5,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -22,6 +22,7 @@ from feedbax.host.client import default_root
 from feedbax.host.io import private_directory
 from feedbax.jobs import DEFAULT_AUTOMATIC_RUN, AutomaticRun, JobService, SessionSubmission
 from feedbax.orchestration.targets import TargetRegistry
+from feedbax.planner.compile_session import answering
 from feedbax.application.composition import compose_application
 from feedbax.validity.admission import QUICK_RECEIPT_DURATION
 from feedbax.project_environment import PackageAvailability, running_environment
@@ -63,9 +64,9 @@ async def _maintain_remote_runs(advance: Callable[[], None], failure: str, inter
         await asyncio.sleep(interval)
 
 
-class _DirectoryOperation:
-    """Make each HTTP request one directory operation, which ends when its response starts: a streamed body
-    holds no directory between its reads."""
+class _Answering:
+    """Make each HTTP request, until its response starts, one directory operation and a request being answered
+    (`answering`): a streamed body holds no directory between its reads and does not hold the background compile."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -75,13 +76,17 @@ class _DirectoryOperation:
             await self.app(scope, receive, send)
             return
 
-        async def started(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                end_directory_operation()
-            await send(message)
+        with ExitStack() as answered:
+            answered.enter_context(answering())
 
-        with directory_operation():
-            await self.app(scope, receive, started)
+            async def started(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    end_directory_operation()
+                    answered.close()
+                await send(message)
+
+            with directory_operation():
+                await self.app(scope, receive, started)
 
 
 def create_app(
@@ -185,7 +190,7 @@ def create_app(
         description="API for Feedbax model construction and training",
         lifespan=_lifespan,
     )
-    app.add_middleware(_DirectoryOperation)
+    app.add_middleware(_Answering)
     app.state.project_folders = ProjectFolderService(project_root, load_examples=load_shipped_examples)
     app.state.launcher = launcher
     app.state.rules = rules

@@ -554,7 +554,7 @@ def test_run_with_a_collected_succeeded_train_evaluates_its_last_checkpoint(host
 
         def evaluate(name):
             items = local_jobs.admit_plan(
-                folders, local, run_keys=(keys["train"], keys["baseline"]), token=token(name), reuse_completed=True,
+                folders, local, run_keys=(keys["train"], keys["baseline"]), token=token(name),
             ).items
             by_key = {item.run_key: item for item in items}
             train_name = plan_run_key(keys["train"].variant, keys["train"].step, keys["train"].row)
@@ -630,7 +630,7 @@ def test_run_that_reuses_a_collected_train_reads_its_held_updates(probe, tmp_pat
         def run(name, *steps):
             items = probe.jobs.admit_plan(
                 probe.folders, local, run_keys=tuple(keys[step] for step in steps), token=token(name),
-                reuse_completed=True,
+               
             ).items
             return {json.loads(item.run_key.split("/")[0])[1]: item for item in items}
 

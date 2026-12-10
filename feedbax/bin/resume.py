@@ -25,7 +25,7 @@ def resume_saved_project(args: argparse.Namespace, output: CommandOutput, backen
         client="cli", label=args.label if args.label is not None else backend.environment.get("FEEDBAX_ACTOR_LABEL"),
     )
     try:
-        view = backend.read_project(args.project_dir)
+        view = backend.read_project(args.project_dir, args.runs)
     except (HostError, OSError, ProjectFolderInvalid, ProjectReadError) as error:
         output.failure(error, path=args.project_dir)
         return 2

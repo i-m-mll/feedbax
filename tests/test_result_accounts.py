@@ -276,7 +276,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
         result_accounts._store_accounts.cache_clear()
         with opened_objects(store) as opens:
             reused = jobs.admit_plan(
-                service.folders, settled, run_keys=keys, token=token("reuse"), reuse_completed=True,
+                service.folders, settled, run_keys=keys, token=token("reuse"),
             )
         assert {item.disposition for item in reused.items} == {"reused"}
         assert {opened: opens[opened] for opened in receipts | evidence} == dict.fromkeys(receipts | evidence, 1)
@@ -298,7 +298,7 @@ def test_a_figure_read_and_a_run_read_only_the_results_they_need(host, tmp_path,
 
         monkeypatch.setattr(jobs, "_admit", damage_first)
         rerun = jobs.admit_plan(
-            service.folders, settled, run_keys=keys, token=token("damaged"), reuse_completed=True,
+            service.folders, settled, run_keys=keys, token=token("damaged"),
         )
         assert refused == ["admission_changed"]
         admitted = [item.job_id for item in rerun.items if item.disposition == "admitted"]

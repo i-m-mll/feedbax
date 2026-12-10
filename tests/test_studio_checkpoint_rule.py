@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_inputs import StepReference
 from feedbax.contracts.expression_values import UnresolvedValue
-from feedbax.contracts.project_sweep import CHECKPOINT_RULE_TARGET
+from feedbax.contracts.project_sweep import SUBJECT_CHECKPOINT
 from feedbax.contracts.request_refs import UpdateSeriesMember
 from feedbax.contracts.studio_checkpoint_rule import StudioCheckpointRuleRequest
 from feedbax.web.app import create_app
@@ -93,7 +93,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
             assert persisted.inputs["subject"].where.rule == text
         else:
             [exception] = persisted.sweep.exceptions.values()
-            assert exception.patches[CHECKPOINT_RULE_TARGET].value == text
+            assert exception.patches[SUBJECT_CHECKPOINT].value == text
         plan = reopened.read_plan(project, revision=revision).plan
         assert {run.kind for run in plan.runs} == {"train"}
         [problem] = plan.diagnostics
@@ -111,7 +111,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
             files[0]["patches"] = [{"op": "replace", "path": "/inputs/subject/where/rule", "value": ""}]
         else:
             [exception] = step["exceptions"]
-            assert exception["rule"]["patches"][CHECKPOINT_RULE_TARGET]["value"] == text
+            assert exception["rule"]["patches"][SUBJECT_CHECKPOINT]["value"] == text
             response = prepare(revision, {"at": 2})
             assert response.status_code == 200, response.text
             assert response.json()["problems"] == []
@@ -231,7 +231,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
 
     inherited = definition([{"every": 2}])
     inherited["steps"]["baseline"]["sweep"] = {"rows": {
-        "chosen": {"patches": {CHECKPOINT_RULE_TARGET: {"value": [{"at": 3}]}}},
+        "chosen": {"patches": {SUBJECT_CHECKPOINT: {"value": [{"at": 3}]}}},
     }}
     inherited["steps"]["child"] = {"label": "Child", "kind": "evaluate", "base": {"step": "baseline", "row": "chosen"}}
     _save_project(folders, "series", Project.model_validate(inherited))

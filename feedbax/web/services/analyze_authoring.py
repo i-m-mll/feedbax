@@ -713,8 +713,10 @@ def analyze_authoring(
         if isinstance(change, StudioAnalyzeAddFigureLayer):
             created_layer, change = _add_figure_layer(project, saved_document, change)
         if change:
+            # The edit chooses its document by the steps that read it, which every step of the variant may.
+            users_plan = service.folders.read_variant_plan(project_id, revision=body.revision, variant=key.variant).plan
             stored, plan = analyze_edit(
-                project, plan, key, saved_document, change, frozenset(body.chosen_steps), registry, states,
+                project, users_plan, key, saved_document, change, frozenset(body.chosen_steps), registry, states,
                 compile_candidate=lambda candidate: preview_plan(service.folders, settled, candidate),
             )
             if stored.files or stored.created:

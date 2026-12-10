@@ -412,8 +412,8 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
 
     _, problems = call(["run", str(walkthrough), "report", "--json"], 2)
     (unconfirmed,) = problems
-    assert (unconfirmed.code, unconfirmed.address) == ("trains_unconfirmed", "/runs")
-    assert "train" in unconfirmed.detail and "--start-trains" in unconfirmed.detail
+    assert (unconfirmed.code, unconfirmed.address) == ("runs_unconfirmed", "/runs")
+    assert "train" in unconfirmed.detail and "--start-long" in unconfirmed.detail
     assert not host.jobs(project=ProjectFolderLocation.selected(walkthrough).project_id)
 
     _edit(
@@ -427,7 +427,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     project_errors = {}
     for name in cases.keys() - {"describe", "check"}:
         if name == "run":
-            submission, problems = call([name, str(walkthrough), "--json", "--start-trains"], 1, StudioJobSubmission)
+            submission, problems = call([name, str(walkthrough), "--json", "--start-long"], 1, StudioJobSubmission)
             refused = {item.run_key for item in submission.items if item.disposition == "rejected"}
             assert refused == {'["default","analyze","default"]'}, submission.items
             problems = [problem for problem in problems if problem.code != "admission_rejected"]

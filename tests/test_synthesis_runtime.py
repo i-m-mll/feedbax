@@ -302,7 +302,7 @@ def test_a_host_without_job_history_reuses_a_synthesize_and_its_evaluate(host, t
     with inline_host_at(tmp_path / "empty") as empty:
         assert not empty.jobs()
         items = JobService(empty, registry).admit_plan(
-            folders, plan, run_keys=(synthesize, evaluate), token=token("reuse"), reuse_completed=True,
+            folders, plan, run_keys=(synthesize, evaluate), token=token("reuse"),
         ).items
     assert [item.disposition for item in items] == ["reused", "reused"], items
 

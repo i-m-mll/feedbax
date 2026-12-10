@@ -186,3 +186,78 @@ def test_an_analyze_model_input_lists_two_train_steps():
     problems = plan_of(["train", "train-b"], axis=False).diagnostics
     assert problems and {problem.path for problem in problems} == {"inputs.model"}
     assert all("train" in problem.detail and "train-b" in problem.detail for problem in problems)
+
+
+def _checkpointed(definition):
+    """``definition`` with one Evaluate over both Trains, each saving every second of eight updates."""
+    for step in ("train", "train_b"):
+        definition["steps"][step]["base"]["inline"]["training_config"].update(n_batches=8, checkpoints=[{"every": 2}])
+    del definition["steps"]["conditions_b"]
+    definition["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions"}]
+    return definition
+
+
+def _evaluations(definition):
+    plan = compile_project(Project.model_validate(definition), operations=_operations())
+    rows = {row.key.row: row for row in plan.rows if row.key.step == "conditions"}
+    problems = [problem for problem in plan.diagnostics if problem.step == "conditions"]
+    assert not problems, problems
+    return plan, {row: run.request_id for row, run in rows.items()}
+
+
+def test_an_update_axis_on_some_subjects_keeps_every_run_and_adds_one_per_update():
+    """Caught: the write goes to the step's list and is refused, an existing run changes its id or request, a run of
+    a subject the rule does not pick is divided, an added run reads another checkpoint than its update, a step name
+    does not choose its runs, or a consumer reading the trained runs by rule sees the added runs."""
+    base = _checkpointed(_two_model_definition())
+    _, before = _evaluations(base)
+    swept = deepcopy(base)
+    swept["steps"]["conditions"]["sweep"]["axes"]["update"] = {
+        "optional": True, "where": {"rule": "model=train_b"}, "checkpoint_rule": [{"at": 2}, {"at": 4}],
+    }
+    plan, after = _evaluations(swept)
+    assert {row: after[row] for row in before} == before
+    added = {row for row in after if row not in before}
+    picked = {row for row in before if "model=default" not in row}
+    assert added == {f"{row}--update={update}" for row in picked for update in (2, 4)}
+
+    for update in (2, 4):
+        direct = deepcopy(base)
+        direct["steps"]["conditions"]["inputs"]["subject"][1]["checkpoint"] = [{"at": update}]
+        _, at_update = _evaluations(direct)
+        assert {row: after[f"{row}--update={update}"] for row in picked} == {row: at_update[row] for row in picked}
+
+    def analyzed(definition, rule):
+        definition = deepcopy(definition)
+        definition["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions"} | (
+            {"where": {"rule": rule}} if rule is not None else {}
+        )]
+        plan = compile_project(Project.model_validate(definition), operations=_operations())
+        assert not plan.diagnostics, plan.diagnostics
+        return {element.key.name: element.request_id for element in plan.elements.values() if element.key.run.step == "analyze"}
+
+    trained = analyzed(base, None)
+    assert analyzed(swept, "update=last") == analyzed(swept, "without update") == trained
+    chosen = {binding.producer.row for run in plan.rows if isinstance(run, PlannedAnalyzeRun)
+              for binding in run.inputs["states"]}
+    assert len(chosen) == len(after)
+    swept["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions", "where": {"rule": "model=train_b update=4"}}]
+    plan = compile_project(Project.model_validate(swept), operations=_operations())
+    (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
+    assert {binding.producer.row for binding in run.inputs["states"]} == {f"{row}--update=4" for row in picked}
+
+
+def test_an_update_axis_over_every_run_keeps_its_ids_and_reads_each_update():
+    """Caught: moving the update axis onto the shared expansion renames its runs or changes what they read."""
+    base = _checkpointed(_two_model_definition())
+    swept = deepcopy(base)
+    swept["steps"]["conditions"]["sweep"]["axes"]["update"] = {"checkpoint_rule": [{"every": 4}]}
+    _, before = _evaluations(base)
+    _, after = _evaluations(swept)
+    assert set(after) == {f"{row}--update={update}" for row in before for update in (4, 8)}
+    for update in (4, 8):
+        direct = deepcopy(base)
+        for subject in direct["steps"]["conditions"]["inputs"]["subject"]:
+            subject["checkpoint"] = [{"at": update}]
+        _, at_update = _evaluations(direct)
+        assert {row: after[f"{row}--update={update}"] for row in before} == at_update

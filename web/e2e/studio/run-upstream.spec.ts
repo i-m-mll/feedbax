@@ -22,7 +22,7 @@ test('Run on an Analyze with nothing run asks once about its Train, then brings 
     const run = page.getByRole('button', { name: studioName('run'), exact: true }).first();
     await expect(run).toBeEnabled();
 
-    const confirmation = page.getByRole('dialog', { name: studioName('startTraining'), exact: true });
+    const confirmation = page.getByRole('dialog', { name: studioName('startLongRuns'), exact: true });
     await run.click();
     const trains = confirmation.locator('li[data-run-id]');
     await expect(trains).toHaveCount(1);

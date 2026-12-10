@@ -1569,7 +1569,9 @@
   },
   "feedbax.contracts.project_sweep.CheckpointRuleAxis": {
     "label": null,
-    "path": "{@subject.checkpoint}"
+    "where": null,
+    "optional": false,
+    "path": "inputs.subject.checkpoint"
   },
   "feedbax.contracts.project_sweep.CooccurringSetTrials": {
     "weights": {}
@@ -1580,7 +1582,8 @@
   },
   "feedbax.contracts.project_sweep.ListedAxis": {
     "label": null,
-    "where": null
+    "where": null,
+    "optional": false
   },
   "feedbax.contracts.project_sweep.ListedSetTrials": {},
   "feedbax.contracts.project_sweep.ManualCombination": {},
@@ -1591,7 +1594,8 @@
   },
   "feedbax.contracts.project_sweep.RangeAxis": {
     "label": null,
-    "where": null
+    "where": null,
+    "optional": false
   },
   "feedbax.contracts.project_sweep.RangeValues": {
     "scale": "linear"
@@ -1609,6 +1613,7 @@
   "feedbax.contracts.project_sweep.SampledAxis": {
     "label": null,
     "where": null,
+    "optional": false,
     "draws": null
   },
   "feedbax.contracts.project_sweep.SetAxis": {

@@ -494,8 +494,8 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     assert session.host.policy()["compute"] == 6
     assert opened.realization.probe["placement"]["compute_slots"] == 6
 
-    def submit_to_venue(selected, folders, reviewed, *, run_keys, token, reuse_completed):
-        assert selected == profile and not reuse_completed
+    def submit_to_venue(selected, folders, reviewed, *, run_keys, token, again):
+        assert selected == profile and not again
         return session.delegate(folders, reviewed, run_keys=run_keys, token=token)
 
     typed_jobs = JobService(

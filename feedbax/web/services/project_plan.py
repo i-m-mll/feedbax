@@ -25,7 +25,7 @@ from feedbax.contracts.base import StrictModel, diagnostic_detail
 from feedbax.analysis.report_document import PLOTLY_SCRIPT_NAME, REPORT_HTML_NAME, report_content_security_policy
 from feedbax.execution.trial_resolution import evaluation_conditions
 from feedbax.contracts._request_codec import same_typed_value
-from feedbax.contracts.artifact_custody import ContentObjectRef, ContentTreeRef
+from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
     Success, read_effective_request, success_content_ref,
@@ -159,12 +159,12 @@ from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.host import HostError
-from feedbax.host.plan_history import PlanRowRef, PlanSuccess, plan_run_key, settled_results
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
+    admission_steps,
     AutomaticRuns,
     StepGuards,
     JobConflict,
@@ -1283,6 +1283,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
     for problem in (*plan.diagnostics, *read.evaluation_problems):
         if problem.variant is not None and problem.step is not None and problem.row is not None:
             problems.setdefault(RunKey(problem.variant, problem.step, problem.row), problem.detail)
+    edges = read.upstream_edges_of(read.steps)
     seen = set()
     rows = []
     selected = set(targets)
@@ -1296,7 +1297,7 @@ def run_selection(read: ProjectPlanRead, targets: Collection[RunKey]) -> tuple[R
             rows.append(RunSelectionRow(key, "cannot", key in selected, None, key.step,
                                         "No saved run matches the selection."))
             return
-        prerequisites = tuple(producer for producer, settled in read.upstream_edges.get(key, {}).items() if not settled)
+        prerequisites = tuple(producer for producer, settled in edges.get(key, {}).items() if not settled)
         for producer in prerequisites:
             visit(producer)
         status = statuses[key]
@@ -1341,14 +1342,16 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
-    token: str, named: Collection[RunKey], start_trains: Collection[RunKey] = (), rerun_targets: bool = False,
+    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey] = (),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
 ) -> StudioJobSubmission:
-    """Admit ``targets`` and the rows they wait for, starting only the Trains the user ``named`` or confirmed in
-    ``start_trains``. With ``side_run``, the one target is the row a side run was launched from, and the side run's
-    row in its edited plan is admitted in its place."""
+    """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
+    rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it. With ``side_run``, the one
+    target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
+    place."""
     named = set(named)
+    again = set(again)
     selected = run_selection(read, targets)
     reviewed = read.settled
     if side_run is not None:
@@ -1360,21 +1363,21 @@ def admit_run_selection(
         )
         targets = (admission.row,)
         named = {admission.row} if origin in named else set()
+        again = {admission.row} if origin in again else set()
     labels = {option.profile.id: option.profile.label for option in jobs.execution_targets().targets}
     refused = run_refusals(selected, LOCAL_TARGET_ID, labels)
     keys = tuple(row.key for row in selected)
-    confirmed = set(start_trains).intersection(keys)
+    confirmed = set(confirmed).intersection(keys)
     trains = {row.key for row in reviewed.plan.runs if row.kind == "train"}
-    trains_to_confirm = tuple(
+    to_confirm = tuple(
         row.key for row in selected
         if row.action == "submit" and not row.live_target
         and row.key in trains and row.key not in refused and row.key not in named and row.key not in confirmed
     )
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
-        reuse_completed=not rerun_targets,
-        expanded=PlanRunAdmission(targets, named, confirmed, refused, trains_to_confirm), until=until,
-        side_run=side_run[1] if side_run is not None else None,
+        again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
+        side_run=side_run[1] if side_run is not None else None, steps=read.steps,
     )
 
 
@@ -1668,16 +1671,20 @@ class ProjectPlanService:
             check.first.finish_project_read()
 
     def read(
-        self, project_id: str, *, revision: str, source_runs: Iterable[RunKey] = (),
-        maintain_validity: bool = False,
+        self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
+        source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
     ) -> ProjectPlanRead:
-        """Read one saved revision and its request-scoped attempt evidence."""
+        """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
+        of every step. Waits for the compile of those steps only."""
         self._asked.add(project_id)
-        settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs)
+        settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
-        view = read_settled_project_plan(settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads)
+        view = read_settled_project_plan(
+            settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads,
+            steps=None if steps is None else admission_steps(settled.plan, steps),
+        )
         if maintain_validity:
             self.jobs.admit_automatic(self.folders, settled, self.jobs.choose_automatic_runs(settled, view.jobs, reads))
         return view
@@ -1768,18 +1775,12 @@ class ProjectPlanService:
         is this request's own.
         """
         at = (variant, step)
-        settled = self.folders.read_plan(project_id, revision=revision, steps={at})
+        view = self.read(project_id, revision=revision, steps={at})
         kept = self._session_structure(self.folders.plan_progress(project_id, revision=revision).session)
         with kept.lock:
             part = kept.steps.get(at)
         if part is None:
             raise LookupError(f"The plan of revision {revision} has no step {step} in variant {variant}.")
-        view = read_settled_project_plan(
-            settled, self.jobs,
-            remote_attempts=self._remote_attempts(settled) if self._remote_attempts is not None else (),
-            openings=self._remote_openings(settled) if self._remote_openings is not None else None,
-            reads=self.jobs.open_store(settled.store_path, settled.project_root), steps=settled.plan.closure(at),
-        )
         return view.response(
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
             planned=part.window_map,
@@ -2746,7 +2747,6 @@ def _train_history(
     settled: SettledProjectPlan, jobs: PlanJobAttempts, view: ResultView, runs: Iterable[PlannedRun] | None = None,
 ) -> Mapping[RunKey, TrainRowHistory]:
     """The history of each Train of ``runs``, or of the plan."""
-    ref_rows = _history_rows(jobs, view)
     successful = {
         request: tuple(
             attempt for attempt in attempts
@@ -2766,30 +2766,13 @@ def _train_history(
         if run.kind != "train":
             continue
         attempts = jobs.by_request.get(run.request_id, ())
-        row = ref_rows.get(plan_run_key(run.key.variant, run.key.step, run.key.row))
         results = successful.get(run.request_id, ())
-        last, prior = None, None
-        if row is not None:
-            admitted_results = successful.get(row["request_id"], ())
-            admitted = _success(row["request_id"], admitted_results[-1]) if admitted_results else None
-            last, prior = settled_results(row, admitted)
-        current = _success(run.request_id, results[-1]) if results else None
-        if last is not None and last["request_id"] != run.request_id:
-            previous = last
-        elif len(results) > 1:
-            previous = _success(run.request_id, results[-2])
-        else:
-            previous = prior
-        if previous is None:
-            addressed = jobs.by_address.get(plan_attempt_key(run.key), ())
-            former = next((
-                attempt for attempt in reversed(addressed)
-                if attempt.request_id is not None and attempt.request_id != run.request_id
-                and (attempt.request_id, attempt.job_id) in by_attempt
-            ), None)
-            if former is not None and former.request_id is not None:
-                previous = _success(former.request_id, former)
-        older = _result(previous, by_attempt)
+        previous = (run.request_id, results[-2]) if len(results) > 1 else next((
+            (attempt.request_id, attempt) for attempt in reversed(jobs.by_address.get(plan_attempt_key(run.key), ()))
+            if attempt.request_id is not None and attempt.request_id != run.request_id
+            and (attempt.request_id, attempt.job_id) in by_attempt
+        ), None)
+        older = _result(previous)
         change = None
         if older is not None and older.request_id != run.request_id:
             key = (older.job_id, run.request_id)
@@ -2802,39 +2785,20 @@ def _train_history(
             attempts, success=results[-1] if results else None,
             refused=run.admission_problem is not None, changed=change is not None,
         )
-        history[run.key] = TrainRowHistory(status, reason, _result(current, by_attempt), older, change)
+        history[run.key] = TrainRowHistory(
+            status, reason, _result((run.request_id, results[-1]) if results else None), older, change,
+        )
     return MappingProxyType(history)
 
 
-def _history_rows(jobs: PlanJobAttempts, view: ResultView) -> Mapping[str, PlanRowRef]:
-    ref = jobs.plan_ref
-    if ref is None:
-        return {}
-    try:
-        plan = json.loads(view.read_source(ContentObjectRef.model_validate(ref["plan"])))
-        rows = ref["rows"]
-        if plan["requests"] != {key: row["request_id"] for key, row in rows.items()}:
-            raise ValueError("Authored Train Plan request map differs from its ref")
-    except (KeyError, OSError, TypeError, ValueError) as error:
-        raise ProjectFolderInvalid(f"Saved Train Plan history is unavailable: {diagnostic_detail(error)}") from error
-    return rows
-
-
-def _success(request_id: str, attempt: PlanJobAttempt) -> PlanSuccess:
-    return {"request_id": request_id, "job_id": attempt.job_id}
-
-
-def _result(
-    pointer: PlanSuccess | None, attempts: Mapping[tuple[str, str], PlanJobAttempt]
-) -> StudioSavedTrainResult | None:
-    if pointer is None:
+def _result(found: tuple[str, PlanJobAttempt] | None) -> StudioSavedTrainResult | None:
+    """The saved result of an attempt of a request."""
+    if found is None:
         return None
-    attempt = attempts.get((pointer["request_id"], pointer["job_id"]))
-    if attempt is None:
-        return None
+    request_id, attempt = found
     assert attempt.successful_receipt is not None
     return StudioSavedTrainResult(
-        request_id=pointer["request_id"], job_id=attempt.job_id,
+        request_id=request_id, job_id=attempt.job_id,
         receipt=attempt.successful_receipt, progress=attempt.progress, revision=attempt.revision,
         validity=attempt.validity, provenance=attempt.provenance,
     )

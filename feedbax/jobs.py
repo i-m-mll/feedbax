@@ -70,7 +70,7 @@ from feedbax.contracts.manifest import (
 )
 from feedbax.project_environment import WorkerRuntime
 from feedbax.planner.project_plan import (
-    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey,
+    ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey, authored_sources,
     planned_input_groups,
 )
 from feedbax.contracts.request_identity import decode_request, encode_request
@@ -88,7 +88,7 @@ from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
 from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, Job, Launch
 from feedbax.host.live_evaluate import DELEGATION_EVENT
-from feedbax.host.plan_history import AuthoredTrainPlanRef, plan_ref_key, plan_run_key
+from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
 from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
@@ -97,7 +97,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
-from feedbax.validity.admission import QUICK_RECEIPT_DURATION, validity_reason
+from feedbax.validity.admission import LONG_RECEIPT_DURATION, QUICK_RECEIPT_DURATION, validity_reason
 from feedbax.persistence.canonical_evaluate import ROLLOUT_JAX_BACKEND, ROLLOUT_JAX_ENABLE_X64
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput,
@@ -118,6 +118,7 @@ if TYPE_CHECKING:
     from feedbax.training.validation_placement import ValidationQualification
     from feedbax.component_registry import ComponentRegistry
     from feedbax.persistence.canonical_evaluate import EvaluationResult
+    from feedbax.planner.compile_session import StepAt
     from feedbax.project_folder import PlanEdit, ProjectFolder, SavedProjectPlans, SettledProjectPlan
 
 
@@ -228,29 +229,31 @@ class JobConflict(ValueError):
     pass
 
 
-class TrainsUnconfirmed(JobConflict):
-    """Trains that would start without having been confirmed, each with why it has no current result."""
+class RunsUnconfirmed(JobConflict):
+    """Long runs that would start without having been named or confirmed, each with why it has no current result."""
 
     def __init__(self, keys: Sequence[RunKey], reasons: Mapping[RunKey, str] | None = None) -> None:
         reasons = reasons or {}
-        super().__init__("Confirm Trains to start: " + "; ".join(
+        super().__init__("Confirm long runs to start: " + "; ".join(
             key.step if (reason := reasons.get(key)) is None else f"{key.step} ({reason})" for key in keys
         ))
-        self.refusal = StudioRunRefusal(code="trains_unconfirmed", run_keys=[
+        self.refusal = StudioRunRefusal(code="runs_unconfirmed", run_keys=[
             StudioSavedTrainKey.model_validate(key, from_attributes=True) for key in keys
         ])
 
 
 @dataclass(frozen=True)
 class PlanRunAdmission:
-    """Decisions for one explicit Run after selecting its upstream rows. A Train may start only when it is ``named``
-    (the user ran it or its step) or in ``confirmed_trains``; a current result is reused either way."""
+    """Decisions for one explicit Run after selecting its upstream rows. A long run (see `is_long`) may start only
+    when it is ``named`` (the user ran it or its step) or ``confirmed``; a current result is reused either way.
+    ``to_confirm`` are the unnamed, unconfirmed Trains the plan already shows to start; other long runs are found at
+    admission, from their last receipts."""
 
     targets: Collection[RunKey]
     named: Collection[RunKey]
-    confirmed_trains: Collection[RunKey]
+    confirmed: Collection[RunKey]
     refused: Mapping[RunKey, str]
-    trains_to_confirm: tuple[RunKey, ...]
+    to_confirm: tuple[RunKey, ...]
 
 
 @dataclass(frozen=True)
@@ -311,7 +314,6 @@ class PlanJobAttempts:
     by_request: Mapping[RequestId, tuple[PlanJobAttempt, ...]]
     host_answered: bool
     """Whether a Host answered; without one, only results the Store holds are known."""
-    plan_ref: AuthoredTrainPlanRef | None = None
     checkpoint_producers: frozenset[RequestId] = frozenset()
     checkpoint_catalogs: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     finished_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
@@ -323,7 +325,7 @@ class PlanJobAttempts:
         """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s."""
         return PlanJobAttempts(
             later.cursor, MappingProxyType({**self.by_request, **later.by_request}),
-            self.host_answered and later.host_answered, later.plan_ref,
+            self.host_answered and later.host_answered,
             self.checkpoint_producers | later.checkpoint_producers,
             MappingProxyType({**self.checkpoint_catalogs, **later.checkpoint_catalogs}),
             MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
@@ -375,14 +377,13 @@ class PlanJobReader:
         self.host = host
         self._evaluation_components = components
         self._validity_registries = registries
-        self._quick_duration = QUICK_RECEIPT_DURATION
         self._result_locks: dict[Path, Lock] = {}
 
     def _validity_observer(self, root: Path) -> ProjectValidity:
         from feedbax.validity.project_admission import RequestValidity
 
         assert self._validity_registries is not None
-        return RequestValidity(root, self._validity_registries, quick_duration=self._quick_duration)
+        return RequestValidity(root, self._validity_registries)
 
     def evaluation_parameters(
         self, plan: ProjectPlan, run: PlannedRun,
@@ -418,12 +419,11 @@ class PlanJobReader:
         reading = self._result_locks.setdefault(view.store.root, Lock())
         manifest_root = str(store)
         store_id = view.store.read_store_id()
-        key = plan_ref_key(project, manifest_root)
         include_producers = any(request.startswith("evaluate:") for request in requests)
         host_answered = True
         try:
             snapshot = self.host.jobs_snapshot(
-                project=project, start_host=False, record_keys=(key,), include_launch=include_producers,
+                project=project, start_host=False, include_launch=include_producers,
                 checkpoint_progress_root=manifest_root if include_producers else None,
                 checkpoint_admission=(manifest_root, sorted(requests)),
                 attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
@@ -434,14 +434,7 @@ class PlanJobReader:
                 raise
             host_answered = False
             snapshot = JobsSnapshot(cursor=0, oldest_cursor=0, jobs=[])
-        plan_ref = cast(AuthoredTrainPlanRef | None, snapshot.get("records", {}).get(key))
         wanted = set(requests)
-        if plan_ref is not None and any(request.startswith("train:") for request in requests):
-            for address, row in plan_ref["rows"].items():
-                if addresses and address not in addresses:
-                    continue
-                wanted.add(row["request_id"])
-                wanted.update(result["request_id"] for result in (row["last"], row["prior"]) if result)
         attempts: dict[RequestId, list[PlanJobAttempt]] = {}
         addressed_attempts: dict[str, list[PlanJobAttempt]] = {}
         by_id = {
@@ -451,6 +444,10 @@ class PlanJobReader:
         }
         catalogs = {request: tuple(catalog) for request, catalog in snapshot.get("checkpoint_catalogs", {}).items()}
         admitted_addresses = snapshot.get("attempt_addresses", {})
+        wanted |= {
+            job["request"] for job in by_id.values()
+            if admitted_addresses.get(job["id"]) or job["data"].get("run_key") in addresses
+        }
         for job in by_id.values():
             if job["state"] == "reused":
                 continue
@@ -557,7 +554,6 @@ class PlanJobReader:
             snapshot["cursor"],
             MappingProxyType({request: tuple(rows) for request, rows in attempts.items()}),
             host_answered,
-            plan_ref,
             frozenset(catalogs),
             MappingProxyType(catalogs),
             finished_checkpoints=MappingProxyType({
@@ -580,7 +576,7 @@ def _checkpoint_differences(snapshot: JobsSnapshot, attempt: str) -> tuple[Input
 class SessionSubmission(Protocol):
     def __call__(
         self, profile: SessionTargetProfile, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
-        run_keys: Sequence[RunKey], token: str, reuse_completed: bool,
+        run_keys: Sequence[RunKey], token: str, again: Collection[RunKey],
     ) -> StudioJobSubmission: ...
 
 
@@ -597,12 +593,14 @@ class JobService(PlanJobReader):
         submit_session: SessionSubmission | None = None,
         automatic_run: AutomaticRun = DEFAULT_AUTOMATIC_RUN,
         quick_duration: timedelta = QUICK_RECEIPT_DURATION,
+        long_duration: timedelta = LONG_RECEIPT_DURATION,
         runtime: WorkerRuntime | None = None,
     ) -> None:
         """``runtime`` is what workers run in; by default this process's own environment."""
         super().__init__(host, components=registries.components, registries=registries)
         self._automatic_run = automatic_run
         self._quick_duration = quick_duration
+        self._long_duration = long_duration
         self.registries = registries
         self.targets = targets if targets is not None else TargetRegistry()
         self._submit_session = submit_session
@@ -647,10 +645,10 @@ class JobService(PlanJobReader):
 
     def submit_plan(
         self, folders: ProjectFolder, reviewed: SettledProjectPlan, *,
-        run_keys: Sequence[RunKey], token: str, target: str = LOCAL_TARGET_ID, reuse_completed: bool = False,
+        run_keys: Sequence[RunKey], token: str, target: str = LOCAL_TARGET_ID, again: Collection[RunKey] = (),
     ) -> StudioJobSubmission:
         if target == LOCAL_TARGET_ID:
-            return self.admit_plan(folders, reviewed, run_keys=run_keys, token=token, reuse_completed=reuse_completed)
+            return self.admit_plan(folders, reviewed, run_keys=run_keys, token=token, again=again)
         selected = set(run_keys)
         kinds: dict[RunKey, TargetRunKind] = {
             row.key: cast(TargetRunKind, row.kind) for row in reviewed.plan.rows
@@ -665,7 +663,7 @@ class JobService(PlanJobReader):
         if self._submit_session is None:
             raise JobConflict("Session submission is not configured.")
         submission = self._submit_session(
-            profile, folders, reviewed, run_keys=run_keys, token=token, reuse_completed=reuse_completed,
+            profile, folders, reviewed, run_keys=run_keys, token=token, again=again,
         )
         match submission.target:
             case SessionTarget(profile=selected_profile, driver=driver) if (
@@ -684,17 +682,23 @@ class JobService(PlanJobReader):
         token: str,
         checkpoint_catalog: tuple[int, ...] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
-        reuse_completed: bool = False,
+        again: Collection[RunKey] = (),
         placement: AttemptTarget = LOCAL_TARGET,
         automatic: bool = False,
         expanded: PlanRunAdmission | None = None,
         until: int | None = None,
         side_run: SideRunAdmission | None = None,
+        steps: Collection[StepAt] | None = None,
     ) -> StudioJobSubmission:
-        """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``.
+        """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
+        with a current result is reused, except the rows ``again``, which execute.
+
+        With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
+        A Train that may launch also waits for the steps that read it and what those read, whose fixed updates its
+        checkpoint catalogue holds; the plan under the lock is compiled for the same steps.
 
         With ``side_run``, ``reviewed`` is the plan of its edit, compiled again under the lock, and its row is admitted
-        at its own address, beside the rows: it advances no row's history.
+        at its own address, beside the rows.
         """
         selected = {
             side_run.address if side_run is not None and key == side_run.row
@@ -705,15 +709,16 @@ class JobService(PlanJobReader):
             raise JobConflict("Plan admission requires selected runs and a submission token.")
         project = reviewed.project_id
         before = {run.key: run for run in reviewed.plan.runs}
-        refused = expanded.refused if expanded is not None else {}
-        targets = expanded.targets if expanded is not None else run_keys
-        directly_selected = _selected_requests(reviewed.plan, set(run_keys if reuse_completed else targets) - refused.keys())
-        light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
-        light = {key: node for key, node in light.items() if _run_of(key) not in refused}
-        light_rows = {key.run for key in light if isinstance(key, ElementKey)}
         kinds = {before[key].kind for key in selected.values() if key in before}
         evaluate = "evaluate" in kinds
         train = "train" in kinds
+        refused = expanded.refused if expanded is not None else {}
+        targets = expanded.targets if expanded is not None else run_keys
+        directly_selected = _selected_requests(reviewed.plan, set(targets) - refused.keys())
+        again_requests = frozenset(_selected_requests(reviewed.plan, set(again) - refused.keys()))
+        light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
+        light = {key: node for key, node in light.items() if _run_of(key) not in refused}
+        light_rows = {key.run for key in light if isinstance(key, ElementKey)}
         command = _saved_plan_command(
             "canonical_train" if train or not evaluate else "canonical_evaluate",
             reviewed.revision, reviewed.semantic_root, str(reviewed.store_path), {
@@ -721,15 +726,15 @@ class JobService(PlanJobReader):
                 for name, key in selected.items() if key not in light_rows and key not in light
             } | {plan_attempt_key(key): node.request_id for key, node in light.items()},
         )
-        if reuse_completed:
-            command["reuse_completed"] = True
+        if again:
+            command["again"] = sorted(plan_attempt_key(key) for key in again)
         if until is not None:
             command["until"] = until
         if automatic:
             command["automatic"] = True
-        if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed_trains):
+        if expanded is not None and (tuple(targets) != tuple(run_keys) or expanded.confirmed):
             command["targets"] = [plan_attempt_key(key) for key in targets]
-            command["start_trains"] = sorted(plan_attempt_key(key) for key in expanded.confirmed_trains)
+            command["confirmed"] = sorted(plan_attempt_key(key) for key in expanded.confirmed)
         if expanded is not None and set(expanded.named) != set(targets):
             command["named"] = sorted(plan_attempt_key(key) for key in expanded.named)
         if light:
@@ -741,8 +746,19 @@ class JobService(PlanJobReader):
             command["checkpoint_catalog"] = list(checkpoint_catalog)
         if previous := self._retry(token, project=project, continues=None, command=command, placement=placement):
             return previous
-        if expanded is not None and expanded.trains_to_confirm:
-            raise TrainsUnconfirmed(expanded.trains_to_confirm)
+        if expanded is not None and expanded.to_confirm:
+            raise RunsUnconfirmed(expanded.to_confirm)
+        launched = {
+            (key.variant, key.step) for key in selected.values()
+            if key in before and before[key].kind == "train" and key not in refused
+            and (expanded is None or key in expanded.named or key in expanded.confirmed)
+        }
+        if steps is not None and side_run is None and launched:
+            waited = admission_steps(reviewed.plan, steps, launched)
+            if waited != frozenset(steps):
+                reviewed = folders.read_plan(project, revision=reviewed.revision, steps=waited)
+                before = {run.key: run for run in reviewed.plan.runs}
+            steps = waited
 
         items = {plan_attempt_key(key): _rejected(plan_attempt_key(key), reason) for key, reason in refused.items()}
         runs = {}
@@ -753,7 +769,7 @@ class JobService(PlanJobReader):
         known_anchors: dict[RequestId, str | None] = {}
         reviewed_catalogs = _planned_checkpoint_catalogs(reviewed.plan) if train else {}
         with (
-            folders.admission_plan(project) if side_run is None else folders.admission_plan(project, side_run.edit)
+            folders.admission_plan(project, steps=steps) if side_run is None else folders.admission_plan(project, side_run.edit)
         ) as current:
             if current.store_path != reviewed.store_path:
                 raise JobConflict("The saved project's store changed since the reviewed Plan.")
@@ -1031,25 +1047,6 @@ class JobService(PlanJobReader):
                 "actor": actor.model_dump(mode="json"),
                 "target": placement.model_dump(mode="json"),
             }
-            if side_run is None and train and any(
-                item.job and item.job.request.startswith("train:") for item in items.values()
-            ):
-                requests = {
-                    plan_run_key(key.variant, key.step, key.row): run.request_id
-                    for key, run in after.items()
-                    if run.kind == "train"
-                }
-                plan = store.store_rooted_object(
-                    canonical_json_v2_bytes({
-                        "revision": current.revision,
-                        "semantic_root": current.semantic_root,
-                        "requests": requests,
-                    }),
-                    namespace="studio-train-plan",
-                )
-                record["authored_train_plan"] = {
-                    "object": plan.model_dump(mode="json"), "requests": requests,
-                }
             candidates = []
             for name in order:
                 item = _with_project_root(items[name], current.project_root)
@@ -1057,19 +1054,22 @@ class JobService(PlanJobReader):
                     side = {"side_run": side_run.record} if side_run is not None and name == side_run.address else {}
                     job = replace(item.job, data=item.job.data | {"revision": current.revision} | side)
                     item = replace(item, job=job)
-                if not reuse_completed and item.job is not None and item.job.request in directly_selected:
+                if item.job is not None and item.job.request in again_requests:
                     item = replace(item, force_execution=True)
                 candidates.append(item)
             admitted = (
-                self._admit_with_reuse(
-                    token, candidates, record, reuse_completed=reuse_completed,
+                self._admit(token, candidates, record)
+                if not light and expanded is None and all(item.force_execution for item in candidates if item.job)
+                else self._admit_with_reuse(
+                    token, candidates, record, again=again_requests,
                     current=current, automatic=automatic, directly_selected=directly_selected, pins=pins,
-                    unconfirmed_trains={
-                        name: key for name, key in heavy_selection.items()
-                        if key not in expanded.named and key not in expanded.confirmed_trains
+                    unconfirmed={
+                        name: _run_of(key) for name, key in (
+                            *heavy_selection.items(), *((plan_attempt_key(key), key) for key in light),
+                        )
+                        if _run_of(key) not in expanded.named and _run_of(key) not in expanded.confirmed
                     } if expanded is not None else None,
                 )
-                if light or reuse_completed or expanded is not None else self._admit(token, candidates, record)
             )
         return self._submission_for_action(
             admitted, project=project, continues=None, command=command, placement=placement,
@@ -1498,7 +1498,7 @@ class JobService(PlanJobReader):
             "revision": plan.revision, "receipts": dict(runs.receipts), "reasons": dict(runs.reasons),
         })).hexdigest()
         self.admit_plan(
-            folders, plan, run_keys=list(runs.keys), token=f"automatic:{identity}", reuse_completed=True, automatic=True,
+            folders, plan, run_keys=list(runs.keys), token=f"automatic:{identity}", automatic=True,
         )
 
     def _admit_with_reuse(
@@ -1506,10 +1506,12 @@ class JobService(PlanJobReader):
         token: str,
         candidates: list[AdmissionItem],
         record: dict[str, Any],
-        *, reuse_completed: bool, current: SettledProjectPlan, automatic: bool,
+        *, again: Collection[RequestId], current: SettledProjectPlan, automatic: bool,
         directly_selected: Collection[RequestId], pins: _HeldPins,
-        unconfirmed_trains: Mapping[str, RunKey] | None = None,
+        unconfirmed: Mapping[str, RunKey] | None = None,
     ) -> Admission:
+        """Admit ``candidates``, reusing every current result except those of the requests ``again``. A run in
+        ``unconfirmed`` that is long and not current refuses the whole admission."""
         from feedbax.persistence.canonical_evaluate import EvaluationRequestBinding
 
         terminal_inputs = {}
@@ -1631,7 +1633,7 @@ class JobService(PlanJobReader):
                     for edge in job.edges
                 ))
                 selected = job.request in directly_selected
-                eligible = reuse_completed or not selected
+                eligible = job.request not in again
                 terminal = terminal_inputs.get(job.id)
                 receipt = None
                 anchor = None
@@ -1659,16 +1661,13 @@ class JobService(PlanJobReader):
                         item.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
                     ))
                     continue
-                unconfirmed = (
-                    unconfirmed_trains is not None and item.run_key in unconfirmed_trains
-                    and job.request.startswith("train:")
-                )
+                unstated = unconfirmed is not None and item.run_key in unconfirmed
                 reusable = None
                 stale = "it is selected to run again"
                 if eligible:
                     policy = (
-                        "unconfirmed_train" if unconfirmed
-                        else "prerequisite" if not selected and unconfirmed_trains is None
+                        "unconfirmed" if unstated
+                        else "prerequisite" if not selected and unconfirmed is None
                         else "automatic" if automatic else "selected"
                     )
                     reusable = self._reusable(
@@ -1708,16 +1707,16 @@ class JobService(PlanJobReader):
                         item.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
                     ))
                 else:
-                    if unconfirmed and reusable is None and not any(
+                    if unstated and reusable is None and not any(
                         row["state"] in _LIVE_STATES for row in history.get(job.request, ())
-                    ):
-                        needs_confirmation[unconfirmed_trains[item.run_key]] = stale
+                    ) and self._long(job.request, view):
+                        needs_confirmation[unconfirmed[item.run_key]] = stale
                     chosen.append(replace(
                         item, job=job, checked_through=snapshot["cursor"] if eligible else None,
                         deferred_reuse=reusable,
                     ))
             if needs_confirmation:
-                raise TrainsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
+                raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
             try:
                 admission_record = record | {"runs": runs}
                 if any(item.deferred_reuse is not None for item in chosen):
@@ -1727,6 +1726,18 @@ class JobService(PlanJobReader):
                 if exc.code != "admission_changed" or attempt == 2:
                     raise
         raise AssertionError("Admission retry exhausted without an outcome")
+
+    def _long(self, request: RequestId, view: ResultView) -> bool:
+        """Whether ``request`` is long by its kind or by its last success, which is read only for a run not a Train."""
+        from feedbax.validity.project_admission import is_long, request_kind
+
+        kind = request_kind(request)
+        latest = None if kind == "train" else view.authored_ref(request)
+        try:
+            receipt = view.read_receipt(latest) if latest is not None else None
+        except (KeyError, OSError, ValueError):
+            receipt = None
+        return is_long(kind, receipt, self._long_duration, view)
 
     def _admit(self, token: str, items: list[AdmissionItem], record: dict[str, Any]) -> Admission:
         with self._launch_lock:
@@ -2242,7 +2253,7 @@ class JobService(PlanJobReader):
         """The retained result to reuse, a reservation to decide once its producers finish, or why it is not reused."""
         from feedbax.persistence.effective_success import PublishedSuccess
         from feedbax.validity.admission import validity_reason
-        from feedbax.validity.project_admission import is_quick, reuse_disposition
+        from feedbax.validity.project_admission import is_long, is_quick, request_kind, reuse_disposition
 
         parents = tuple(edge for edge in candidate.edges if not edge.authenticated_completion)
         parent_ids = {edge.job_id for edge in parents}
@@ -2281,7 +2292,8 @@ class JobService(PlanJobReader):
         if pending:
             if job is None:
                 return "its result was made by another Host"
-            return DeferredReuse(retained.attempt, ref, policy, self._quick_duration.total_seconds())
+            threshold = self._long_duration if policy == "unconfirmed" else self._quick_duration
+            return DeferredReuse(retained.attempt, ref, policy, threshold.total_seconds())
         if requires_terminal_receipt and terminal_receipt is None:
             return "its trained subject is not settled"
         if terminal_receipt is not None:
@@ -2306,10 +2318,13 @@ class JobService(PlanJobReader):
             view, published, origins=origins,
             checkpoint_differences=_checkpoint_differences(snapshot, retained.attempt),
         )
-        match reuse_disposition(result, policy, quick=lambda: is_quick(retained, self._quick_duration, view)):
+        match reuse_disposition(
+            result, policy, quick=lambda: is_quick(retained, self._quick_duration, view),
+            long=lambda: is_long(request_kind(candidate.request), retained, self._long_duration, view),
+        ):
             case "reuse":
                 return published
-            case "explicit_run" | "execute" | "unconfirmed_train":
+            case "explicit_run" | "execute" | "unconfirmed":
                 return validity_reason(result) or "its result is out of date"
 
     def _activity_rows(
@@ -2623,6 +2638,18 @@ def _project_event(
 
 def _seen_key(job_id: str) -> str:
     return f"activity/seen/{job_id}"
+
+
+def admission_steps(
+    plan: ProjectPlan, asked: Collection[StepAt], trains: Collection[StepAt] = (),
+) -> frozenset[StepAt]:
+    """The steps an admission of ``asked`` waits for: they and the steps they read, and for each Train step of
+    ``trains``, the steps of every variant that read it directly and the steps those read."""
+    readers = [
+        (variant, name) for variant, project in plan.variant_projects.items() for name in project.steps
+        if trains and not set(trains).isdisjoint(authored_sources(plan.variant_projects, variant, name))
+    ]
+    return frozenset(at for step in (*asked, *readers) for at in plan.closure(step))
 
 
 def _planned_checkpoint_catalogs(plan: ProjectPlan) -> dict[RequestId, set[int]]:

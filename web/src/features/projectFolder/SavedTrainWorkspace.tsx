@@ -25,7 +25,7 @@ import { InspectorRow, StudioRunControls, StudioRuns, StudioStepInspector, type 
 import type { RunMenu, StepMenu } from '@/components/pipeline/CommandContextMenu';
 import type { ActivityResultState } from '@/components/activity/StudioActivity';
 import { useFollowingQuery } from '@/hooks/useFollowingQuery';
-import { StudioMachineApproval, studioRunMachineControl, StudioTrainConfirmation } from '@/components/pipeline/StudioRunMachine';
+import { StudioLongRunConfirmation, StudioMachineApproval, studioRunMachineControl } from '@/components/pipeline/StudioRunMachine';
 import { SweepExceptions } from '@/components/pipeline/SweepExceptions';
 import { useDrawerSections, useFieldFocus, type FieldFocusRequest } from '@/features/projectWindow/DrawerForms';
 import { FieldIntent } from '@/components/values/fieldIntent';
@@ -88,7 +88,7 @@ import {
 import { createCheckpointTrain } from './createCheckpointTrain';
 import { analyzeInput, createAnalyze, createReport, isReportViewSource, type ReportViewSource } from './createManagedStep';
 import { createSynthesize, createTrain } from './createModelStep';
-import { runBlockReason, runExpansion, runHold, runReadiness } from './runReadiness';
+import { againBlock, runBlockReason, runExpansion, runHold, runReadiness } from './runReadiness';
 import { trainingDocumentId } from './trainingDocument';
 import {
   authoredTrialDomain, checkpointLabel, createEvaluation, editableCheckpointRule, storedCheckpointRule, objectiveEdits, evaluateSubject, statedObjective, evaluateSubjectEdits, exactCheckpoint,
@@ -310,7 +310,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   const stepInputs = authoringCatalog?.step_inputs;
   const [machineQuote, setMachineQuote] = useState<StudioMachineQuote>();
   /** The upstream Trains a Run waits for the user to confirm, by run ID, and what starts them once confirmed. */
-  const [trainConfirmation, setTrainConfirmation] = useState<{ trains: readonly string[]; start(confirmed: readonly string[]): void }>();
+  const [longConfirmation, setLongConfirmation] = useState<{ runs: readonly string[]; start(confirmed: readonly string[]): void }>();
   const [rename, setRename] = useState<{ name: string; revision: string }>();
   /** The update a Run Until or Resume Until being asked for stops at, while its dialog is open. */
   const [until, setUntil] = useState<{ command: 'runUntil' | 'resumeUntil'; update: number | null }>();
@@ -1103,7 +1103,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     select: (next) => selection.select(next),
     hold: sideRunStep && variant !== null ? runHold([plans.stepCheck(variant, sideRunStep.id)]) : undefined,
     run: selectedOne.length === 1 ? selectedOne[0] : undefined,
-    confirmTrains: (trains, start) => setTrainConfirmation({ trains, start }),
+    confirmLong: (runs, start) => setLongConfirmation({ runs, start }),
     stop, resume: (jobId) => actions.resume(jobId), refresh: actions.refresh,
     describe: (patches) => exceptionPatchTexts(patches, {}, trainLabels, trainClasses, (id) => labelOf(saved.project.steps, id)),
     openResults: () => {
@@ -1165,18 +1165,19 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
   }
 
   /**
-   * Run on its targets; `confirmed` are the upstream Trains the user agreed to start. With `until`, each Train stops at
-   * that update with a checkpoint.
+   * Run on its targets; `confirmed` are the upstream long runs the user agreed to start. With `until`, each Train stops
+   * at that update with a checkpoint. With `again`, the targets run even if their results are current.
    */
-  function run(confirmed?: readonly string[], until?: number) {
-    if (!ready || !shown || !runChecked || !readiness || readiness.block || machineQuote || !machineReady) return;
+  function run(confirmed?: readonly string[], until?: number, again = false) {
+    if (!ready || !shown || !runChecked || !readiness || machineQuote || !machineReady) return;
+    if (again ? againBlock(readiness.block) : readiness.block) return;
     if (!confirmed && readiness.confirm.length) {
-      setTrainConfirmation({ trains: readiness.confirm.map(({ run }) => run.id), start: (trains) => run(trains, until) });
+      setLongConfirmation({ runs: readiness.confirm.map(({ run }) => run.id), start: (runs) => run(runs, until, again) });
       return;
     }
-    setTrainConfirmation(undefined);
+    setLongConfirmation(undefined);
     const keys = runTargets.map(({ runId }) => savedRunKey(runId));
-    const startTrains = (confirmed ?? []).map(savedRunKey);
+    const startLong = (confirmed ?? []).map(savedRunKey);
     const { revision } = shown;
     setRunSending(true);
     // Run is acknowledged until the plan read after the submission shows what it did.
@@ -1187,19 +1188,20 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         setMachineQuote(await quoteSavedRun(project, { revision, run_keys: keys, target: remoteMachine, until }));
         return;
       }
-      const intent = JSON.stringify([revision, keys, startTrains, until]);
+      const intent = JSON.stringify([revision, keys, startLong, until, again]);
       const token = submission.current?.intent === intent ? submission.current.token : crypto.randomUUID();
       submission.current = { intent, token };
       const result = await runSavedTrain(project, {
-        revision, run_keys: keys, token, ...(startTrains.length ? { start_trains: startTrains } : {}),
-        ...until !== undefined && { until },
+        revision, run_keys: keys, token, ...(startLong.length ? { confirmed: startLong } : {}),
+        ...until !== undefined && { until }, ...again && { again },
       });
       submission.current = undefined;
       if (!result.refused) applySubmission(result.answer);
       else {
-        // The plan changed between the read and the click: the Service names the Trains to confirm now.
+        // The plan changed between the read and the click, or a run is long by its last duration: the Service names
+        // the runs to confirm now.
         await refetchPlan();
-        setTrainConfirmation({ trains: result.refusal.run_keys.map(savedRunId), start: (trains) => run(trains, until) });
+        setLongConfirmation({ runs: result.refusal.run_keys.map(savedRunId), start: (runs) => run(runs, until, again) });
       }
     }, refuseRuns(runTargets.map(({ runId }) => runId))).then(() => refetchPlan()).finally(() => setRunSending(false));
   }
@@ -2298,8 +2300,14 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     name: selectedJobs.length === 1 && selectedJobs[0].target?.kind === 'session' && selectedJobs[0].status === 'failed'
       ? 'rerun' : 'run',
   });
+  const blockAgain = applies ? againBlock(readiness?.block) : undefined;
+  const runAgainCommand = bindStudioCommand('runAgain', () => run(undefined, undefined, true), {
+    enabled: applies && !machineQuote && !remoteMachine && (runHeld === 'wait' || !!readiness && !blockAgain),
+    hold: runHeld === 'wait' && !(applies && !machineQuote && !remoteMachine) ? undefined : runHeld,
+    reason: blockAgain && runBlockReason(blockAgain),
+  });
   const nextStep = newStepCommand();
-  const runCommands: StudioCommand[] = [runCommand];
+  const runCommands: StudioCommand[] = [runCommand, runAgainCommand];
   for (const [id, mode] of [['stop', 'checkpoint'], ['forceStop', 'force']] as const) {
     const eligible = selectedJobs.filter((job) => jobAllowsCommand(job, id)).map(({ job_id }) => job_id);
     if (!eligible.length && id === 'forceStop') continue;
@@ -2444,8 +2452,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
           {focusedDetail?.overlay}
           {analyze.overlay}
           {report.overlay}
-          {trainConfirmation && <StudioTrainConfirmation busy={busy}
-            trains={trainConfirmation.trains.flatMap((id) => {
+          {longConfirmation && <StudioLongRunConfirmation busy={busy}
+            runs={longConfirmation.runs.flatMap((id) => {
               const owner = plan.steps.find((item) => item.runs.some((candidate) => candidate.id === id));
               const found = owner?.runs.find((candidate) => candidate.id === id);
               if (!owner || !found) return [];
@@ -2455,7 +2463,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
                 lastSeconds: provenance ? (Date.parse(provenance.ended_at) - Date.parse(provenance.started_at)) / 1000 : undefined,
               }];
             })}
-            onStart={() => trainConfirmation.start(trainConfirmation.trains)} onCancel={() => setTrainConfirmation(undefined)} />}
+            onStart={() => longConfirmation.start(longConfirmation.runs)} onCancel={() => setLongConfirmation(undefined)} />}
           {sideRuns.dialog}
           {until && <Dialog ariaLabel={studioName(until.command)} manageFocus
             onClose={() => { if (!busy) setUntil(undefined); }} panelClassName="w-[min(18rem,90vw)]">

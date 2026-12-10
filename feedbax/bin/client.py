@@ -19,49 +19,73 @@ def forward(name: str, argv: Sequence[str], *, home: Path | None, project: Path,
     import httpx
 
     from feedbax.desktop.connection import SessionRefused, open_window
-    from feedbax.desktop.control import TicketRefused
+    from feedbax.desktop.control import TicketFault, TicketRefused
     from feedbax.desktop.release import SERVICE_PROTOCOL, addressed_home
-    from feedbax.desktop.service import ServiceFailed, StudioNotRunning, service_at
+    from feedbax.desktop.service import ServiceFailed, StudioNotRunning, await_install, service_at
 
     output = CommandOutput(name, json=json)
     cwd = Path.cwd()
     where = str(cwd / project)
+    addressed = addressed_home(home)
 
     def refuse(code: str, detail: str) -> int:
         output.error(code, detail, path=where, address=where)
         return 2
 
+    states: list[str] = []
+
+    def notice(text: str) -> None:
+        if not json:
+            print(f"feedbax {name}: {text}", file=sys.stderr)
+
     def relay(state: str) -> None:
-        if not json:
-            print(f"feedbax {name}: Studio is {state} the project's backend.", file=sys.stderr)
+        states.append(state)
+        notice(f"Studio is {state} the project's backend.")
 
-    def busy() -> None:
-        if not json:
-            print(f"feedbax {name}: Studio is busy; waiting.", file=sys.stderr)
-
-    try:
-        with service_at(addressed_home(home), on_busy=busy) as service:
+    def send() -> httpx.Response | int:
+        """The backend's response, or the protocol the Service speaks when it is not this command's."""
+        states.clear()
+        with service_at(addressed, on_busy=lambda: notice("Studio is busy; waiting.")) as service:
             protocol = service.health["protocol"]
             if protocol != SERVICE_PROTOCOL:
-                return refuse(
-                    "protocol_differs",
-                    f"the Studio Service speaks protocol {protocol}; this command speaks {SERVICE_PROTOCOL}.",
-                )
+                return protocol
             with open_window(
-                service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS, on_state=relay,
+                service.control, {"project_path": where}, client=f"feedbax {name}", timeout=_TICKET_SECONDS,
+                on_state=relay,
             ) as window:
-                response = window.client.post(
+                return window.client.post(
                     COMMAND_ROUTE, json={"argv": [name, *argv], "cwd": str(cwd), "environment": client_environment()},
                     timeout=httpx.Timeout(60, read=None),
                 )
+
+    try:
+        try:
+            response = send()
+        except (StudioNotRunning, TicketRefused) as stopped:
+            if isinstance(stopped, TicketRefused) and stopped.fault != TicketFault.STOPPING:
+                raise
+            if not await_install(addressed.paths, lambda: notice("Studio is installing an update; waiting.")):
+                raise
+            response = send()
     except StudioNotRunning as error:
         return refuse("studio_not_running", str(error))
     except ServiceFailed as error:
         return refuse("service_failed", str(error))
     except TicketRefused as error:
-        return refuse(f"ticket_{error.fault}", f"Studio refused the project: {error.fault}.")
+        return refuse(f"ticket_{error.fault}", f"Studio refused the project: {error}.")
+    except TimeoutError as error:
+        if not states:
+            return refuse("studio_unreachable", f"Studio did not answer: {error}")
+        return refuse(
+            "ticket_waiting",
+            f"Studio was still {states[-1]} the project's backend after {_TICKET_SECONDS} s without a word.",
+        )
     except (SessionRefused, httpx.HTTPError, OSError) as error:
         return refuse("studio_unreachable", f"Studio did not answer: {error}")
+    if isinstance(response, int):
+        return refuse(
+            "protocol_differs", f"the Studio Service speaks protocol {response}; this command speaks {SERVICE_PROTOCOL}.",
+        )
     if response.status_code != 200:
         return refuse("command_failed", f"the project's backend answered HTTP {response.status_code}: {response.text}")
     result = response.json()

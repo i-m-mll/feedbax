@@ -20,6 +20,7 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_sweep import Sweep, model_field_path
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
+from feedbax.host.plan_history import plan_run_key
 from feedbax.jobs import JobService
 from feedbax.persistence import retirement
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -73,7 +74,7 @@ def _copy(store: Path, to: Path) -> Path:
 def _run(jobs: JobService, host, folders, name: str, step: str, label: str) -> list[str]:
     plan = folders.read_plan(name, revision=None)
     row = next(row for row in plan.plan.rows if row.key.step == step)
-    items = jobs.admit_plan(folders, plan, run_keys=(row.key,), token=token(label)).items
+    items = jobs.admit_plan(folders, plan, run_keys=(row.key,), token=token(label), again=(row.key,)).items
     for item in items:
         assert item.disposition == "admitted", item
         wait_until(lambda job=item.job_id: job_row(host, job, "succeeded"))
@@ -124,6 +125,11 @@ def stores(module_inline_host, tmp_path_factory) -> Stores:
     _save(folders, "wide", wide, plan_results)
     plan = folders.read_plan("wide", revision=None)
     first, second = (row.key for row in plan.plan.rows if row.key.step == "train")
+    # A Store written while admissions recorded every Train row's request in a plan root.
+    ImmutableArtifactBlobProvider(plan_results).store_rooted_object(canonical_json_v2_bytes({
+        "revision": plan.revision, "semantic_root": plan.semantic_root,
+        "requests": {plan_run_key(run.key.variant, run.key.step, run.key.row): run.request_id for run in plan.plan.runs},
+    }), namespace="studio-train-plan")
     ran = []
     for key, stage in ((first, "plan"), (second, "plan-both")):
         (item,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(stage)).items
