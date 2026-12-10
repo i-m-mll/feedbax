@@ -589,6 +589,65 @@ export interface StudioSideRuns {
   side_runs: StudioSideRun[];
 }
 
+export interface StudioResultKeepRequest {
+  revision: string;
+  step: string;
+  element?: string | null;
+  keep: boolean;
+  chosen_steps?: string[];
+}
+
+export interface StudioResultKeepEdit {
+  files?: StudioProjectFilePatch[];
+  created?: CreateNamedDocument[];
+}
+
+export interface StudioResultKeepHeldRequest {
+  step: string;
+  element?: string | null;
+}
+
+export interface StudioResultsKept {
+  kept: string[];
+}
+
+export interface StudioResultRecomputeRequest {
+  revision: string;
+  token: string;
+  key: StudioSavedTrainKey;
+  request_ids: string[];
+}
+
+export interface StudioResultRecomputed {
+  submissions?: StudioJobSubmission[];
+}
+
+export interface StudioResultHoldRequest {
+  request_ids: string[];
+}
+
+export interface StudioResultKeepingRefusal {
+  code: "unknown_result" | "not_an_operation" | "read_by_heavy_step";
+  path: string;
+  detail: string;
+  reader?: string | null;
+}
+
+export interface StudioResultNotKept {
+  code?: "not_kept";
+  descriptor: DatasetDescriptor;
+}
+
+export interface StudioMarkedNotKept {
+  results: StudioMarkedNotKeptResult[];
+}
+
+export interface StudioMarkedNotKeptResult {
+  address: string;
+  request_id: string;
+  size_bytes: number;
+}
+
 export interface StudioMachineApproval {
   quote: string;
 }
@@ -4341,6 +4400,7 @@ export type OperationElement = {
   "label": string;
   "inputs": Record<string, StepInput | OperationDataset>;
   "params"?: Record<string, AuthoredValue>;
+  "keep"?: boolean | null;
 };
 
 export type OrderDocumentMembers = {
@@ -5079,6 +5139,7 @@ export type Step = {
   "note"?: StepNote | null;
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
+  "keep"?: boolean | null;
 };
 
 export type StepBase = {
@@ -5562,6 +5623,7 @@ export type StudioAnalyzeStep = {
   "note"?: StepNote | null;
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
+  "keep"?: boolean | null;
 };
 
 export type StudioAnalyzeTableColumnValues = {
@@ -5844,6 +5906,7 @@ export type StudioEvaluateStep = {
   "note"?: StepNote | null;
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
+  "keep"?: boolean | null;
 };
 
 export type StudioEvaluationCheckpointAttempt = {
@@ -6162,6 +6225,7 @@ export type StudioPlanElement = {
   "kind": "analyze" | "render";
   "view"?: StepReference | null;
   "requests": Array<StudioPlanElementRequest>;
+  "keep"?: boolean;
 };
 
 export type StudioPlanElementRequest = {
@@ -6246,6 +6310,7 @@ export type StudioPlanStep = {
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
   "set_uses"?: Array<StudioSetUse>;
+  "keep"?: boolean;
 };
 
 export type StudioPlanSubset = {
@@ -6413,6 +6478,7 @@ export type StudioProjectWindowMapElement = {
   "kind": "analyze" | "render";
   "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
+  "keep"?: boolean;
   "status": JobStatus;
   "reason"?: string | null;
 };
@@ -6516,6 +6582,7 @@ export type StudioProjectWindowMapStep = {
   "axes"?: Array<StudioProjectWindowMapAxis>;
   "editors"?: Array<"trials" | "subject_runs" | "objective">;
   "set_uses"?: Array<StudioSetUse>;
+  "keep"?: boolean;
   "status_counts": Record<string, number>;
   "rule_metrics"?: Array<string>;
 };
@@ -6583,6 +6650,7 @@ export type StudioReportStep = {
   "note"?: StepNote | null;
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
+  "keep"?: boolean | null;
 };
 
 export type StudioReportValues = {
@@ -6645,6 +6713,8 @@ export type StudioSavedLightResult = {
   "origin"?: ModelOrigin | null;
   "validity"?: ReceiptValidity | null;
   "provenance"?: AttemptProvenance | null;
+  "size_bytes": number;
+  "not_kept"?: boolean;
 };
 
 export type StudioSetChange = {
@@ -6850,6 +6920,7 @@ export type StudioSynthesizeStep = {
   "note"?: StepNote | null;
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
+  "keep"?: boolean | null;
 };
 
 export type StudioTaskCatalog = {
@@ -6934,6 +7005,7 @@ export type StudioTrainStep = {
   "note"?: StepNote | null;
   "group"?: Array<string>;
   "guards"?: Array<Guard>;
+  "keep"?: boolean | null;
 };
 
 export type StudioTrainingPlace = {
@@ -8903,6 +8975,109 @@ export const StudioSideRunsSchema: z.ZodType<StudioSideRuns> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<StudioSideRuns>;
+
+export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
+      "keep": z.boolean(),
+      "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepRequest>;
+
+export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.lazy(() =>
+  z
+    .object({
+      "files": z.array(StudioProjectFilePatchSchema).optional(),
+      "created": z.array(CreateNamedDocumentSchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepEdit>;
+
+export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest> = z.lazy(() =>
+  z
+    .object({
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepHeldRequest>;
+
+export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept> = z.lazy(() =>
+  z
+    .object({
+      "kept": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultsKept>;
+
+export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "token": z.string().min(1).max(128),
+      "key": StudioSavedTrainKeySchema,
+      "request_ids": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))).min(1),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultRecomputeRequest>;
+
+export const StudioResultRecomputedSchema: z.ZodType<StudioResultRecomputed> = z.lazy(() =>
+  z
+    .object({
+      "submissions": z.array(StudioJobSubmissionSchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultRecomputed>;
+
+export const StudioResultHoldRequestSchema: z.ZodType<StudioResultHoldRequest> = z.lazy(() =>
+  z
+    .object({
+      "request_ids": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))).min(1),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultHoldRequest>;
+
+export const StudioResultKeepingRefusalSchema: z.ZodType<StudioResultKeepingRefusal> = z.lazy(() =>
+  z
+    .object({
+      "code": z.union([z.literal("unknown_result"), z.literal("not_an_operation"), z.literal("read_by_heavy_step")]),
+      "path": z.string(),
+      "detail": z.string(),
+      "reader": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepingRefusal>;
+
+export const StudioResultNotKeptSchema: z.ZodType<StudioResultNotKept> = z.lazy(() =>
+  z
+    .object({
+      "code": z.literal("not_kept").optional(),
+      "descriptor": DatasetDescriptorSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultNotKept>;
+
+export const StudioMarkedNotKeptSchema: z.ZodType<StudioMarkedNotKept> = z.lazy(() =>
+  z
+    .object({
+      "results": z.array(StudioMarkedNotKeptResultSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioMarkedNotKept>;
+
+export const StudioMarkedNotKeptResultSchema: z.ZodType<StudioMarkedNotKeptResult> = z.lazy(() =>
+  z
+    .object({
+      "address": z.string(),
+      "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+      "size_bytes": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioMarkedNotKeptResult>;
 
 export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
   z
@@ -15091,6 +15266,7 @@ export const OperationElementSchema: z.ZodType<OperationElement> = z.lazy(() =>
     "label": z.string().min(1),
     "inputs": z.record(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")), z.union([StepInputSchema, OperationDatasetSchema])),
     "params": z.record(z.string(), AuthoredValueSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<OperationElement>;
 
@@ -16071,6 +16247,7 @@ export const StepSchema: z.ZodType<Step> = z.lazy(() =>
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict().superRefine((value, ctx) => { if (('inline' in value.base && value.base.inline != null && 'model_attachments' in value.base.inline) || (value.deltas ?? []).some((delta) => (delta.patches ?? []).some((patch) => patch.path === 'model_attachments' || patch.path.startsWith('model_attachments.')))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "A step holds no model_attachments; a Model change is a document based on the Model" }); })
 ) as unknown as z.ZodType<Step>;
 
@@ -16742,6 +16919,7 @@ export const StudioAnalyzeStepSchema: z.ZodType<StudioAnalyzeStep> = z.lazy(() =
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioAnalyzeStep>;
 
@@ -17118,6 +17296,7 @@ export const StudioEvaluateStepSchema: z.ZodType<StudioEvaluateStep> = z.lazy(()
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioEvaluateStep>;
 
@@ -17540,6 +17719,7 @@ export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioPlanElementRequestSchema).min(1),
+    "keep": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanElement>;
 
@@ -17640,6 +17820,7 @@ export const StudioPlanStepSchema: z.ZodType<StudioPlanStep> = z.lazy(() =>
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
     "set_uses": z.array(StudioSetUseSchema).optional(),
+    "keep": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanStep>;
 
@@ -17855,6 +18036,7 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),
+    "keep": z.boolean().optional(),
     "status": JobStatusSchema,
     "reason": z.union([z.string(), z.null()]).optional(),
   }).strict()
@@ -17974,6 +18156,7 @@ export const StudioProjectWindowMapStepSchema: z.ZodType<StudioProjectWindowMapS
     "axes": z.array(StudioProjectWindowMapAxisSchema).optional(),
     "editors": z.array(z.union([z.literal("trials"), z.literal("subject_runs"), z.literal("objective")])).optional(),
     "set_uses": z.array(StudioSetUseSchema).optional(),
+    "keep": z.boolean().optional(),
     "status_counts": z.record(z.string(), z.number().int().safe()),
     "rule_metrics": z.array(z.string()).optional(),
   }).strict()
@@ -18061,6 +18244,7 @@ export const StudioReportStepSchema: z.ZodType<StudioReportStep> = z.lazy(() =>
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioReportStep>;
 
@@ -18141,6 +18325,8 @@ export const StudioSavedLightResultSchema: z.ZodType<StudioSavedLightResult> = z
     "origin": z.union([ModelOriginSchema, z.null()]).optional(),
     "validity": z.union([ReceiptValiditySchema, z.null()]).optional(),
     "provenance": z.union([AttemptProvenanceSchema, z.null()]).optional(),
+    "size_bytes": z.number().int().safe().min(0),
+    "not_kept": z.boolean().optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSavedLightResult>;
 
@@ -18404,6 +18590,7 @@ export const StudioSynthesizeStepSchema: z.ZodType<StudioSynthesizeStep> = z.laz
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioSynthesizeStep>;
 
@@ -18508,6 +18695,7 @@ export const StudioTrainStepSchema: z.ZodType<StudioTrainStep> = z.lazy(() =>
     "note": z.union([StepNoteSchema, z.null()]).optional(),
     "group": z.array(z.string().min(1)).optional(),
     "guards": z.array(GuardSchema).optional(),
+    "keep": z.union([z.boolean(), z.null()]).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioTrainStep>;
 
@@ -19354,6 +19542,17 @@ export const contractSchemas = {
   StudioSideRunRefusal: StudioSideRunRefusalSchema,
   StudioSideRunRerun: StudioSideRunRerunSchema,
   StudioSideRuns: StudioSideRunsSchema,
+  StudioResultKeepRequest: StudioResultKeepRequestSchema,
+  StudioResultKeepEdit: StudioResultKeepEditSchema,
+  StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
+  StudioResultsKept: StudioResultsKeptSchema,
+  StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
+  StudioResultRecomputed: StudioResultRecomputedSchema,
+  StudioResultHoldRequest: StudioResultHoldRequestSchema,
+  StudioResultKeepingRefusal: StudioResultKeepingRefusalSchema,
+  StudioResultNotKept: StudioResultNotKeptSchema,
+  StudioMarkedNotKept: StudioMarkedNotKeptSchema,
+  StudioMarkedNotKeptResult: StudioMarkedNotKeptResultSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioSpendingBudget: StudioSpendingBudgetSchema,
@@ -19633,6 +19832,17 @@ export interface ContractTypeMap {
   StudioSideRunRefusal: StudioSideRunRefusal;
   StudioSideRunRerun: StudioSideRunRerun;
   StudioSideRuns: StudioSideRuns;
+  StudioResultKeepRequest: StudioResultKeepRequest;
+  StudioResultKeepEdit: StudioResultKeepEdit;
+  StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
+  StudioResultsKept: StudioResultsKept;
+  StudioResultRecomputeRequest: StudioResultRecomputeRequest;
+  StudioResultRecomputed: StudioResultRecomputed;
+  StudioResultHoldRequest: StudioResultHoldRequest;
+  StudioResultKeepingRefusal: StudioResultKeepingRefusal;
+  StudioResultNotKept: StudioResultNotKept;
+  StudioMarkedNotKept: StudioMarkedNotKept;
+  StudioMarkedNotKeptResult: StudioMarkedNotKeptResult;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioSpendingBudget: StudioSpendingBudget;

@@ -6,6 +6,11 @@ from pathlib import Path
 from feedbax.bin.project_commands import CommandOutput
 
 
+_FINDING_WORDS = {
+    "damaged_object": "Damaged", "check_incomplete": "Incomplete", "uncommitted_supersession_time": "Uncommitted",
+}
+
+
 def _absent(path: Path) -> bool:
     """Distinguish an absent Store path from an existing path with broken contents."""
     try:
@@ -97,8 +102,7 @@ def run(args: argparse.Namespace, output: CommandOutput) -> int:
     for finding in report.findings:
         output.error(
             finding.code, finding.detail, path=finding.path, address=finding.address,
-            text=f"{'Damaged' if finding.code == 'damaged_object' else 'Incomplete'} "
-                 f"{finding.address} ({finding.path}): {finding.detail}",
+            text=f"{_FINDING_WORDS[finding.code]} {finding.address} ({finding.path}): {finding.detail}",
         )
     if any(finding.code == "damaged_object" for finding in report.findings):
         return 1

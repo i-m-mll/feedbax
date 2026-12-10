@@ -1,4 +1,9 @@
-"""Resolve queued reuse reservations against the exact admitted inputs."""
+"""Resolve queued reuse reservations against the exact admitted inputs.
+
+A reservation whose result has an output the Store does not keep and the Host no longer holds settles in two parts.
+When its own inputs confirm the result, it is *confirmed*: its readers settle against the reserved receipt, and it
+waits for them. It runs as soon as a job that reads it will execute, and is reused once none will.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +18,7 @@ from typing import TYPE_CHECKING
 from pydantic import TypeAdapter
 
 from feedbax.contracts.artifact_custody import ContentObjectRef
-from feedbax.contracts.effective_success import ExcludedProduct, LightOrigins, TerminalTrainSubject
+from feedbax.contracts.effective_success import ExcludedProduct, LightOrigins, NotKeptProduct, Success, TerminalTrainSubject
 from feedbax.contracts.execution_target import attempt_target
 from feedbax.contracts.request_refs import BestRank
 from feedbax.persistence.checkpoint_selection import requested_checkpoint_selection
@@ -44,7 +49,8 @@ CREATE TABLE IF NOT EXISTS deferred_reuses (
     receipt TEXT NOT NULL,
     policy TEXT NOT NULL CHECK (policy IN ('selected','automatic','prerequisite','unconfirmed')),
     threshold_seconds REAL NOT NULL CHECK (threshold_seconds >= 0),
-    projection TEXT REFERENCES deferred_projections(id)
+    projection TEXT REFERENCES deferred_projections(id),
+    confirmed INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS reuse_projection ON deferred_reuses(projection);
 """
@@ -53,14 +59,18 @@ _RESERVATION = TypeAdapter(DeferredReuse)
 
 
 def upgrade_deferred_reuses(db: sqlite3.Connection) -> None:
-    """Rebuild a reservation table whose policy check predates a policy, keeping its reservations."""
+    """Rebuild a reservation table whose policy check predates a policy, and add a column it lacks, keeping its
+    reservations."""
     (table,) = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='deferred_reuses'").fetchone()
     if "'unconfirmed'" in table:
+        if "confirmed INTEGER" not in table:
+            db.execute("ALTER TABLE deferred_reuses ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
         return
     db.executescript(
         "BEGIN; ALTER TABLE deferred_reuses RENAME TO deferred_reuses_before; DROP INDEX reuse_projection;"
         + DEFERRED_REUSE_SCHEMA
-        + "INSERT INTO deferred_reuses SELECT job, attempt, receipt,"
+        + "INSERT INTO deferred_reuses(job, attempt, receipt, policy, threshold_seconds, projection)"
+        " SELECT job, attempt, receipt,"
         " CASE policy WHEN 'unconfirmed_train' THEN 'unconfirmed' ELSE policy END, quick_seconds, projection"
         " FROM deferred_reuses_before; DROP TABLE deferred_reuses_before; COMMIT;"
     )
@@ -82,7 +92,7 @@ class DeferredAdmissions:
             seconds = timedelta(seconds=pending.threshold_seconds).total_seconds()
             if (
                 not job["launch"].get("project_root") or job["launch"]["warm_entrypoint"] not in MANAGED_ENTRYPOINTS
-                or job["continues"] is not None or not job["edges"] or any(edge["publication"] for edge in job["edges"])
+                or job["continues"] is not None or any(edge["publication"] for edge in job["edges"])
                 or seconds < 0 or "run_key" not in job["data"]
                 or projection.roots.get("project") != Path(job["launch"]["project_root"]).resolve()
             ):
@@ -90,6 +100,10 @@ class DeferredAdmissions:
             source = self.store.get(pending.attempt)
             if not self._same_request(row, source) or source["state"] != "succeeded":
                 raise ValueError("Deferred reuse must name a successful attempt of the same request.")
+            if not job["edges"] and not _not_kept(
+                self.store._success_view(job["launch"]["payload"]["manifest_root"]).read_receipt(pending.receipt),
+            ):
+                raise ValueError("Deferred reuse requires exact producer edges or a result the Store does not keep.")
         except (*_UNAVAILABLE, OverflowError) as error:
             raise HostError("invalid_request", str(error)) from error
         expected = projection.model_dump_json()
@@ -108,9 +122,13 @@ class DeferredAdmissions:
         ) == (row["project"], row["request"], json.loads(row["data"]).get("manifest_root"))
 
     def exact_source(self, row: sqlite3.Row) -> sqlite3.Row:
-        if row["state"] != "reused":
+        """The attempt whose result `row` stands for: its reserved attempt when it was reused or is a confirmed
+        reservation, else itself."""
+        if row["state"] not in ("reused", "queued"):
             return row
         reservation = self._reservation(row["id"])
+        if row["state"] == "queued" and (reservation is None or not reservation["confirmed"]):
+            return row
         if reservation is None:
             raise ValueError("The retained admission has no exact result reference.")
         view = self.store._success_view(json.loads(row["data"])["manifest_root"])
@@ -172,17 +190,76 @@ class DeferredAdmissions:
 
     @inspect_without_recording()
     def settle(self) -> None:
-        rows = self.db.execute(
-            """SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id
-               WHERE state='queued' AND delivery=0 AND stop_mode IS NULL
-               AND NOT EXISTS (SELECT 1 FROM edges WHERE job=jobs.id AND NOT satisfied)
-               ORDER BY seq"""
+        """Settle every reservation that can be settled now, until none changes: a settled reservation can let its
+        producer or its readers settle."""
+        while True:
+            before = self._reservations()
+            for row in self.db.execute(
+                """SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id
+                   WHERE NOT d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM edges e WHERE e.job=jobs.id AND NOT e.satisfied
+                       AND NOT (NOT e.authenticated_completion AND EXISTS (
+                           SELECT 1 FROM deferred_reuses p JOIN jobs producer ON producer.id=p.job
+                           WHERE p.job=e.parent AND p.confirmed AND producer.state='queued'
+                       ))
+                   )
+                   ORDER BY seq"""
+            ).fetchall():
+                launch = json.loads(row["launch"])
+                store = ImmutableArtifactBlobProvider(Path(launch["payload"]["manifest_root"]))
+                with store._exclusive_lock(), self.db:
+                    self._settle(row, launch, SuccessView(store))
+            for row in self.db.execute(
+                """SELECT jobs.* FROM jobs JOIN deferred_reuses d ON d.job=jobs.id
+                   WHERE d.confirmed AND state='queued' AND delivery=0 AND stop_mode IS NULL ORDER BY seq DESC"""
+            ).fetchall():
+                launch = json.loads(row["launch"])
+                store = ImmutableArtifactBlobProvider(Path(launch["payload"]["manifest_root"]))
+                with store._exclusive_lock(), self.db:
+                    self._settle_on_demand(row, SuccessView(store))
+            if self._reservations() == before:
+                return
+
+    def _reservations(self) -> set[tuple[str, int]]:
+        return {(row[0], row[1]) for row in self.db.execute("SELECT job, confirmed FROM deferred_reuses")}
+
+    def _released(self, row: sqlite3.Row, published: PublishedSuccess) -> bool:
+        """Whether the reserved result has an output the Store does not keep and the Host does not hold."""
+        return _not_kept(published.receipt) and self.db.execute(
+            "SELECT 1 FROM held_outputs WHERE store_id=? AND request=? AND job=?",
+            (row["store_id"], row["request"], published.receipt.attempt),
+        ).fetchone() is None
+
+    def _settle_on_demand(self, row: sqlite3.Row, view: SuccessView) -> None:
+        """Run the confirmed reservation `row` if a job that reads it will execute, under its own policy, as a stale
+        prerequisite runs; reuse it once none will."""
+        readers = self.db.execute(
+            """SELECT reader.state, reader.stop_mode, EXISTS (SELECT 1 FROM deferred_reuses WHERE job=reader.id)
+               FROM edges JOIN jobs reader ON reader.id=edges.job WHERE edges.parent=?""",
+            (row["id"],),
         ).fetchall()
-        for row in rows:
-            launch = json.loads(row["launch"])
-            store = ImmutableArtifactBlobProvider(Path(launch["payload"]["manifest_root"]))
-            with store._exclusive_lock(), self.db:
-                self._settle(row, launch, SuccessView(store))
+        if any(
+            state in ("assigned", "running", "stopping", "succeeded")
+            or state == "queued" and stop_mode is None and not reserved
+            for state, stop_mode, reserved in readers
+        ):
+            pending = self._reservation(row["id"])
+            assert pending is not None
+            threshold = timedelta(seconds=pending["threshold_seconds"])
+            try:
+                receipt = view.read_receipt(ContentObjectRef.model_validate_json(pending["receipt"]))
+            except _UNAVAILABLE:
+                receipt = None
+            self._execute_or_block(
+                row, pending, "its result is not kept",
+                quick=lambda: receipt is not None and is_quick(receipt, threshold, view),
+                long=lambda: is_long(request_kind(row["request"]), receipt, threshold, view),
+            )
+        elif not any(state == "queued" and stop_mode is None for state, stop_mode, _ in readers):
+            pending = self._reservation(row["id"])
+            assert pending is not None
+            self.store.finished(row, {"outcome": "reused", "retained_attempt": pending["attempt"]})
 
     def _settle(self, row: sqlite3.Row, launch: dict, view: SuccessView) -> None:
         pending = self._reservation(row["id"])
@@ -233,6 +310,13 @@ class DeferredAdmissions:
         except _UNAVAILABLE:
             disposition = "unavailable"
         match disposition:
+            case "reuse" if self._released(row, published):
+                updated = self.db.execute(
+                    """UPDATE deferred_reuses SET projection=NULL, confirmed=1 WHERE job=? AND projection=?""",
+                    (row["id"], pending["projection"]),
+                )
+                if updated.rowcount:
+                    self._drop_projection(pending["projection"])
             case "reuse":
                 updated = self.db.execute(
                     """UPDATE deferred_reuses SET projection=NULL WHERE job=? AND projection=?
@@ -316,3 +400,7 @@ class DeferredAdmissions:
 
     def _block(self, row: sqlite3.Row, code: str, message: str) -> None:
         self.store.finished(row, {"outcome": "blocked", "error": {"code": code, "message": message}})
+
+
+def _not_kept(receipt: Success) -> bool:
+    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)

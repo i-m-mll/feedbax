@@ -28,7 +28,7 @@ from feedbax.contracts._request_codec import same_typed_value
 from feedbax.contracts.artifact_custody import ContentTreeRef
 from feedbax.contracts.dataset import DATASET_MEDIA_TYPE, DatasetDescriptor
 from feedbax.contracts.effective_success import (
-    Success, read_effective_request, success_content_ref,
+    NotKeptProduct, ReceiptProduct, Success, read_effective_request, success_content_ref,
 )
 from feedbax.contracts.expression_values import Expression
 from feedbax.contracts.execution_target import LOCAL_TARGET_ID, SessionTarget, TargetId
@@ -157,9 +157,10 @@ from feedbax.contracts.task_document import PythonTaskSelection, TaskDocument
 from feedbax.contracts.trial_clock import StudioSavedFigureMeanRequest
 from feedbax.contracts.trial_record import StudioTrialReplayResponse
 from feedbax.dataset import Dataset
-from feedbax.persistence.dataset import open_stored_dataset
+from feedbax.persistence.dataset import open_stored_dataset, read_descriptor_object
 from feedbax.host import HostError
 from feedbax.host.job_completion import read_stored_training_binding
+from feedbax.host.held_outputs import HELD_DIRECTORY
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
 from feedbax import phases
@@ -230,6 +231,15 @@ class PlanStatusRow:
         yield from self.requests
 
 
+class ResultNotKept(Exception):
+    """A values read found an output the Store did not keep and the Host no longer holds; ``descriptor`` is its
+    shape."""
+
+    def __init__(self, descriptor: DatasetDescriptor) -> None:
+        super().__init__("The Store did not keep this output.")
+        self.descriptor = descriptor
+
+
 @dataclass(frozen=True)
 class LightHistory:
     status: JobStatus
@@ -237,6 +247,8 @@ class LightHistory:
     result: StudioSavedLightResult | None
     previous: StudioSavedLightResult | None
     changed: StudioDefinitionChange | None = None
+    problem: StudioProjectWindowMapProblem | None = None
+    """A Problem on the node's result that does not keep it from running: ``not_reproducible``."""
 
 
 @dataclass(frozen=True)
@@ -542,6 +554,10 @@ class ProjectPlanRead:
             problems=[
                 *planned.problems,
                 *(problem for problem in self.evaluation_problems if includes(problem.variant, problem.step)),
+                *(
+                    problem for history in self.light.values()
+                    if (problem := history.problem) is not None and includes(problem.variant, problem.step)
+                ),
                 *(StudioProjectWindowMapProblem(
                     code="undeclared_metric", path="method", detail=attempts[-1].metric_problem,
                     variant=row.key.variant, step=row.key.step, row=row.key.row,
@@ -1048,6 +1064,7 @@ def plan_map(
                 exceptions=list(exceptions(variant, step_id)),
                 axes=axes(variant, step_id),
                 set_uses=list(set_uses(variant, step_id)),
+                keep=step.keep,
                 editors=step_editors(
                     project.steps.get(step_id) if (project := plan.variant_projects.get(variant)) else None,
                     objective_required=any(
@@ -1112,6 +1129,7 @@ def plan_map(
                     )
                     for element in requests
                 ],
+                keep=requests[0].keep,
             )
             for (run, name), requests in _by_element(elements).items()
         ],
@@ -1405,7 +1423,7 @@ def saved_step_guards(folders: ProjectFolderService) -> StepGuards:
 
 def admit_run_selection(
     read: ProjectPlanRead, targets: Sequence[RunKey], folders: SavedProjectPlans, jobs: JobService, *,
-    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey] = (),
+    token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey | ElementKey] = (),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
     status: Callable[[str], None] = lambda text: None,
@@ -2046,25 +2064,48 @@ class ProjectPlanService:
             raise JobConflict("The saved product could not be authenticated.") from error
 
 
+    def _operation_product(
+        self, project: str, revision: str, job_id: str, role: str,
+    ) -> tuple[_SavedLightReceipt, ReceiptProduct]:
+        saved = self._saved_light_receipt(project, revision, job_id, role)
+        if not saved.receipt.request.id.startswith(("analyze:", "synthesize:")):
+            raise JobNotFound(job_id)
+        try:
+            product, = saved.receipt.products[role]
+        except (TypeError, ValueError, KeyError) as error:
+            raise JobConflict("The saved operation product could not be authenticated.") from error
+        return saved, product
+
     @contextmanager
     def _operation_dataset(
         self, project: str, revision: str, job_id: str, role: str,
     ) -> Iterator[tuple[Dataset, DatasetDescriptor]]:
-        saved = self._saved_light_receipt(project, revision, job_id, role)
-        store, receipt = saved.store, saved.receipt
-        if not receipt.request.id.startswith(("analyze:", "synthesize:")):
-            raise JobNotFound(job_id)
+        """The product's values, from the Store, or from the Host's custody when the Store did not keep it; an output
+        the Host no longer holds is `ResultNotKept`."""
+        saved, product = self._operation_product(project, revision, job_id, role)
+        store = saved.store
+        if isinstance(product, NotKeptProduct):
+            store = ImmutableArtifactBlobProvider(self.jobs.host.root / HELD_DIRECTORY)
         try:
-            product, = receipt.products[role]
             with open_stored_dataset(store, dataset_member(product)) as dataset:
-                yield dataset, _labelled_operation_descriptor(
-                    saved.plan, saved.elements, dataset.descriptor,
-                )
+                yield dataset, _labelled_operation_descriptor(saved.plan, saved.elements, dataset.descriptor)
+        except FileNotFoundError as error:
+            if not isinstance(product, NotKeptProduct):
+                raise JobConflict("The saved operation product could not be authenticated.") from error
+            raise ResultNotKept(self.operation_dataset(project, revision, job_id, role)) from error
         except (OSError, TypeError, ValueError, KeyError) as error:
             raise JobConflict("The saved operation product could not be authenticated.") from error
 
     def operation_dataset(self, project: str, revision: str, job_id: str, role: str) -> DatasetDescriptor:
-        """Read the descriptor of a visible Analyze product, its coordinates read by name."""
+        """Read the descriptor of a visible Analyze product, its coordinates read by name. The descriptor of an output
+        the Store did not keep is read from its descriptor object, held or not."""
+        saved, product = self._operation_product(project, revision, job_id, role)
+        if isinstance(product, NotKeptProduct):
+            try:
+                descriptor = read_descriptor_object(saved.store, product.descriptor_object)
+            except (OSError, TypeError, ValueError, KeyError) as error:
+                raise JobConflict("The saved operation product could not be authenticated.") from error
+            return _labelled_operation_descriptor(saved.plan, saved.elements, descriptor)
         with self._operation_dataset(project, revision, job_id, role) as (_, descriptor):
             return descriptor
 
@@ -2614,7 +2655,61 @@ def _light_history(
         attempts, success=current, changed=changed is not None,
         refused=isinstance(node, PlannedRun) and node.admission_problem is not None,
     )
-    return LightHistory(status, reason, _light_result(settled, current), _light_result(settled, prior), changed)
+    released = current is not None and _released(current, jobs)
+    result = _light_result(settled, current, released=released)
+    if released and isinstance(node, PlannedElement) and node.keep and status in {JobStatus.SUCCEEDED, JobStatus.STALE}:
+        status, reason, result = JobStatus.NOT_RUN, None, None
+    return LightHistory(
+        status, reason, result, _light_result(settled, prior), changed,
+        _not_reproducible(node, current, successes[-2] if len(successes) > 1 else None),
+    )
+
+
+def _released(attempt: PlanJobAttempt, jobs: PlanJobAttempts) -> bool:
+    """Whether a result's output was not kept and the Host no longer holds it."""
+    assert attempt.light_success is not None
+    return attempt.request_id not in jobs.held and any(
+        isinstance(product, NotKeptProduct)
+        for members in attempt.light_success.products.values() for product in members
+    )
+
+
+def _not_reproducible(
+    node: PlannedRun | PlannedElement, current: PlanJobAttempt | None, superseded: PlanJobAttempt | None,
+) -> StudioProjectWindowMapProblem | None:
+    """The Problem on an Analyze node whose current result supersedes one that ran the same code in the same environment
+    on the same target and recorded another output, where either output is not kept."""
+    if current is None or superseded is None or not isinstance(node, PlannedElement):
+        return None
+    now, before = current.light_success, superseded.light_success
+    assert now is not None and before is not None and superseded.successful_receipt is not None
+    if (
+        now.supersedes is None or now.supersedes.sha256 != superseded.successful_receipt.manifest_sha256
+        or now.target != before.target or current.evidence is None or superseded.evidence is None
+        or current.evidence.code != superseded.evidence.code
+    ):
+        return None
+    differing = next((
+        name for name, members in now.products.items()
+        if (earlier := before.products.get(name)) is not None and len(earlier) == len(members)
+        and any(
+            (isinstance(a, NotKeptProduct) or isinstance(b, NotKeptProduct)) and a.recorded.sha256 != b.recorded.sha256
+            for a, b in zip(members, earlier, strict=True)
+        )
+    ), None)
+    if differing is None:
+        return None
+    run = node.key.run
+    return StudioProjectWindowMapProblem(
+        code="not_reproducible", path=f"payload.operations.{node.key.name}",
+        detail=f"Running {node.label or node.key.name} again with the same code and environment made a different "
+        f"{differing}.",
+        variant=run.variant, step=run.step, row=run.row,
+        place=definition_place(
+            ("payload", "operations", node.key.name), lambda _slot: None,
+            element=node.key.name, element_name=node.label,
+        ),
+    )
 
 
 def _operation_values(
@@ -2646,13 +2741,15 @@ def _light_products(success: Success) -> dict[str, str | None]:
     if success.request.id.startswith(("analyze:", "synthesize:")):
         return {
             role: None for role, members in success.products.items()
-            if len(members) == 1 and members[0].content.media_type == DATASET_MEDIA_TYPE
+            if len(members) == 1 and members[0].recorded.media_type == DATASET_MEDIA_TYPE
         }
     entries = {PLOTLY_FIGURE_ROLE: "figure.json", TABLE_ROLE: "table.json", "report": REPORT_HTML_NAME}
     return {role: entry for role, entry in entries.items() if role in success.products}
 
 
-def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -> StudioSavedLightResult | None:
+def _light_result(
+    settled: SettledProjectPlan, attempt: PlanJobAttempt | None, *, released: bool = False,
+) -> StudioSavedLightResult | None:
     if attempt is None or attempt.light_success is None or attempt.successful_receipt is None:
         return None
     success = attempt.light_success
@@ -2666,6 +2763,8 @@ def _light_result(settled: SettledProjectPlan, attempt: PlanJobAttempt | None) -
     return StudioSavedLightResult(
         job_id=attempt.job_id, request_id=success.request.id, revision=attempt.revision, receipt=attempt.successful_receipt,
         products=products, validity=attempt.validity, provenance=attempt.provenance,
+        size_bytes=sum(product.recorded.size for members in success.products.values() for product in members),
+        not_kept=released,
     )
 
 

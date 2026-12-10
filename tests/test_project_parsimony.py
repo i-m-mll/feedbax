@@ -28,7 +28,8 @@ from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID
 from feedbax.contracts.figure_document import STORED_FIGURE_DOCUMENT_SCHEMA_ID, StoredFigureDocument
 from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.project import (
-    BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_set_fields,
+    BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_keep,
+    step_set_fields,
 )
 from feedbax.contracts.project_io import (
     STUDIO_PRESENTATION_FILENAME,
@@ -100,7 +101,7 @@ _ANALYSIS = {
             "ddof": 0, "bounds_scale": {"of": "adversary", "value": "settings.grad_clip"},
             "variable": "parallel_velocity", "over": ["trial"],
         },
-        "inputs": {"dataset": {"input": "states"}},
+        "inputs": {"dataset": {"input": "states"}}, "keep": False,
     }},
     "views": {
         "profile": {"label": "Profile", "figure": _FIGURE, "inputs": {"summary": {"input": "states"}}},
@@ -420,7 +421,7 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
     step = Step.model_validate({
         "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
         "group": ["Hold pilot", "Test bank", "Responses"],
-    })
+    } | ({"keep": False} if kind == "analyze" else {}))
     _verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 
@@ -576,6 +577,26 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
     assert list(observe(project)["derived"]) == ["kept", "replaced"]
 
 
+def test_a_based_analyze_step_writes_keep_only_where_it_differs_from_its_base(tmp_path):
+    project = Project.model_validate({"steps": {
+        "analyze": {"kind": "analyze", "label": "Analyze", "base": {"inline": _ANALYSIS}, "keep": False},
+        "inherits": {"kind": "analyze", "label": "Inherits", "base": {"step": "analyze"}},
+        "differs": {"kind": "analyze", "label": "Differs", "base": {"step": "analyze"}, "keep": True},
+        "follows": {"kind": "analyze", "label": "Follows", "base": {"step": "differs"}},
+    }})
+    observe = lambda project: {name: step_keep(project.steps, name) for name in project.steps}  # noqa: E731
+    files = _verify_parsimony(tmp_path, project, observe=observe)
+    assert observe(project) == {"analyze": False, "inherits": False, "differs": True, "follows": True}
+    assert json.loads(files["steps/differs.json"])["keep"] is True
+
+    authored = json.loads(files["steps/inherits.json"])
+    authored["keep"] = False
+    restated = files | {"steps/inherits.json": json.dumps(authored).encode()}
+    _, _, expected = _read(restated, tmp_path, observe)
+    with pytest.raises(AssertionError, match="repeats a default"):
+        _verify_essential_keys(restated, tmp_path, observe, expected)
+
+
 def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
     use = {"axis": {"set": "perturbations"}, "sampling": {"kind": "weighted"}, "condition": "1 == 1"}
     project = Project.model_validate({
@@ -642,6 +663,7 @@ def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path
     ("documents", STORED_FIGURE_DOCUMENT_SCHEMA_ID, ("payload", "theme"), "plotly_white"),
     ("steps", "synthesize", ("base", "inline", "settings"), {"value": 0.0}),
     ("steps", "evaluate", ("base", "inline", "params", "trial_policy"), "paired"),
+    ("steps", "analyze", ("keep",), True),
 ])
 def test_the_harness_refuses_a_restated_registry_default(tmp_path, family, name, path, value):
     if family == "documents":

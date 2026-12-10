@@ -487,10 +487,12 @@ class HostClient:
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
         live_store_id: str | None = None,
+        held_store: str | None = None,
         requests: Sequence[str] | None = None,
         states: Sequence[str] | None = None,
         background: bool = False,
     ) -> JobsSnapshot:
+        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id."""
         snapshot = cast(
             JobsSnapshot,
             self._call(
@@ -503,6 +505,7 @@ class HostClient:
                 job_ids=list(job_ids),
                 include_launch=include_launch,
                 **({"live_store_id": live_store_id} if live_store_id is not None else {}),
+                **({"held_store": held_store} if held_store is not None else {}),
                 **({"requests": list(requests)} if requests is not None else {}),
                 **({"states": list(states)} if states is not None else {}),
                 **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
@@ -521,10 +524,14 @@ class HostClient:
             }
         return snapshot
 
-    def touched_requests(self, *, project: str, after: int, live_store_id: str | None = None) -> TouchedRequests:
+    def touched_requests(
+        self, *, project: str, after: int, live_store_id: str | None = None, held_store: str | None = None,
+    ) -> TouchedRequests:
+        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id."""
         return cast(TouchedRequests, self._call(
             "touched_requests", start_host=False, project=project, after=after,
             **({"live_store_id": live_store_id} if live_store_id is not None else {}),
+            **({"held_store": held_store} if held_store is not None else {}),
         ))
 
     def checkpoint_producer(self, *, project: str, manifest_root: str, request: str) -> str | None:
@@ -558,6 +565,17 @@ class HostClient:
 
     def record_put(self, key: str, value: JsonObject) -> None:
         self._call("record_put", key=key, value=value)
+
+    def hold_output(self, store_id: str, request: str, *, start_host: bool = True) -> str | None:
+        """Place or renew a viewer's hold on the output of ``request`` in the Store ``store_id``, which the Host then
+        keeps for ten minutes, and while a job of the request is live, whether or not it is made yet. Returns the
+        held object's path, or None when the Host holds none."""
+        return cast(str | None, self._call("hold_output", start_host=start_host, store_id=store_id, request=request))
+
+    def keep_success(self, job: str, receipt: Json) -> None:
+        """Name ``receipt``, the kept receipt superseding the success job ``job`` published, as that job's success,
+        and end the viewer hold on its output. Starts no Host."""
+        self._call("keep_success", start_host=False, job=job, receipt=receipt)
 
     def mirror_collected_train(
         self, job: Job, *, state: str, receipt: Json, error: JsonObject | None, progress: JsonObject | None,

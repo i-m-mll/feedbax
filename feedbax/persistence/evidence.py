@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter
@@ -126,6 +127,17 @@ class EvidenceSegment:
     @property
     def prefixes(self) -> tuple[ExecutionEvidenceRef, ...]:
         return self.trace["prefixes"]
+
+    @cached_property
+    def code(self) -> Hashable:
+        """What the execution ran: its registry bindings, the files and sources it read with their contents, and its
+        environment. Two executions that ran the same code in the same environment have equal values."""
+        trace = self.trace
+        return (
+            trace["registry"], trace["files"], tuple(sorted(trace["environment"].items())),
+            trace["indeterminate"], trace.get("indeterminate_files", ()),
+            tuple((source.path, source.content) for source in trace["sources"]),
+        )
 
     def evidence(self) -> ReceiptEvidence:
         return ReceiptEvidence(attempt=self.attempt, provenance=self.provenance, trace=CodeTrace(**self.trace))

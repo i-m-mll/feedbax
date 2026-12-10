@@ -540,7 +540,7 @@ def test_admission_refuses_an_evaluate_larger_than_the_store_s_free_space(tmp_pa
         trial_set={"kind": "sample", "count": 4}, retention=[_HIDDEN],
     )
     write_project(tmp_path / "full", Project.model_validate(raw))
-    monkeypatch.setattr(feedbax.jobs, "store_free_space", lambda store: 100)
+    monkeypatch.setattr(feedbax.jobs, "free_space", lambda store: 100)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get("/api/projects/full").json()["revision"]

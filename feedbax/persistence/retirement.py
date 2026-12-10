@@ -258,6 +258,10 @@ class _Walker:
             self.unreadable.add(ref.sha256)
             return None
 
+    def kept_predecessor(self, ref: ContentObjectRef) -> ContentObjectRef | None:
+        """The not-kept receipt the receipt at ``ref`` keeps; None also when that receipt fails the current format."""
+        return self.closures.kept_predecessor(ref) if self.receipt(ref) is not None else None
+
     def receipt_closure(self, ref: ContentObjectRef) -> set[str]:
         if self.receipt(ref) is not None:
             try:
@@ -329,9 +333,11 @@ def _fallback(context: _Context, ref: ContentObjectRef, key: str | None) -> Cont
     """The nearest remaining receipt down ``ref``'s supersession chain, with effective key ``key`` if given."""
     committed = {item.sha256: item for item in context.snapshot.index.attempts.values()}
     receipt = context.walker.receipt(ref)
+    at = ref
     while receipt is not None and (previous := receipt.supersedes) is not None:
-        if previous.sha256 not in committed:
+        if previous.sha256 not in committed and context.walker.kept_predecessor(at) != previous:
             return None
+        at = previous
         receipt = context.walker.receipt(previous)
         if previous.sha256 in context.retired_receipts:
             continue
@@ -361,8 +367,9 @@ def _index_entries(context: _Context, owned: _Owned) -> None:
                 field="effective", key=key, before=_ref(ref), after=_ref(_fallback(context, ref, key)),
             ))
     raw = context.snapshot.refs[INDEX_REF][1]
-    if (when := raw.get("supersession_times", {}).get(ref.sha256)) is not None:
-        owned.index.append(IndexEntry(field="supersession_times", key=ref.sha256, before=when))
+    for receipt_ref in (ref, context.walker.kept_predecessor(ref)):
+        if receipt_ref is not None and (when := raw.get("supersession_times", {}).get(receipt_ref.sha256)) is not None:
+            owned.index.append(IndexEntry(field="supersession_times", key=receipt_ref.sha256, before=when))
 
 
 def _run_refs(context: _Context, owned: _Owned) -> None:
@@ -634,11 +641,21 @@ def _remaining_roots(
             yield _Root(root.name, b"", lambda root=root: walker.targets(root))
 
 
+def _retired_receipts(walker: _Walker, retired: Iterable[str]) -> frozenset[str]:
+    """The receipts of the `retired` attempts: each one's newest, and the not-kept receipt that one keeps."""
+    found = set()
+    for attempt in retired:
+        if (ref := walker.index.attempts.get(attempt)) is not None:
+            found.add(ref.sha256)
+            if (kept := walker.kept_predecessor(ref)) is not None:
+                found.add(kept.sha256)
+    return frozenset(found)
+
+
 def _walk_remaining(
     roots: Iterable[_Root], walker: _Walker, retired: frozenset[str], refusals: list[Refusal],
 ) -> set[str]:
-    index = walker.index
-    retired_receipts = {index.attempts[a].sha256 for a in retired if a in index.attempts}
+    retired_receipts = _retired_receipts(walker, retired)
     kept: set[str] = set()
     for root in roots:
         try:
@@ -647,7 +664,7 @@ def _walk_remaining(
             refusals.append(Refusal(root.subject, f"cannot be walked: {error}"))
             continue
         if used := reached & retired_receipts:
-            attempts = sorted(a for a in retired if a in index.attempts and index.attempts[a].sha256 in used)
+            attempts = sorted(a for a in retired if _retired_receipts(walker, (a,)) & used)
             refusals.append(Refusal(root.subject, f"reaches the retired result of {', '.join(attempts)}"))
         if root.receipt is not None and (receipt := walker.receipt(root.receipt)) is not None:
             if receipt.supersedes is not None and receipt.supersedes.sha256 in retired_receipts:
@@ -667,8 +684,7 @@ def _plan(
         refusals.append(Refusal(f"refs/{RETIRING_REF}", "an earlier retirement is unfinished"))
     walker = _Walker(snapshot)
     retired = frozenset(selection.attempts)
-    index = snapshot.index
-    retired_receipts = frozenset(index.attempts[a].sha256 for a in retired if a in index.attempts)
+    retired_receipts = _retired_receipts(walker, retired)
     context = _Context(snapshot, walker, retired, retired_receipts)
     owned = [_owned(context, attempt) for attempt in selection.attempts]
     requests = {item.request or selection.requests.get(item.attempt) for item in owned} - {None}
@@ -788,7 +804,10 @@ def apply_retirement(
     """Commit ``planned`` under the Store lock, after walking only the roots that changed since its scan.
 
     Raises `PlanChanged` when ``plan_id`` is not the plan's, and `RetirementRefused` when a root that appeared since
-    the scan uses a retired result. Apply may remove less than the plan listed, never anything else."""
+    the scan uses a retired result. Apply may remove less than the plan listed, never anything else.
+
+    A retired receipt's products not kept have no bytes in the Store; any the Host holds for a retired request are
+    the Host's to drop, from ``record.plan.attempts``."""
     if planned.refusals:
         raise RetirementRefused(planned.refusals)
     if planned.plan.id != plan_id:

@@ -486,6 +486,10 @@ class Step(StrictModel):
     reference."""
     guards: tuple[Guard, ...] = Field(default=(), exclude_if=lambda value: not value)
     """A Train's conditions on its metrics, checked as it runs. They enter no request and are not inherited."""
+    keep: bool | None = None
+    """Whether the Store keeps the outputs of an Analyze step's operations that do not set their own; None takes the
+    setting of the step it is based on, and a step based on none keeps them. It enters no request. A value equal to
+    the one it would take is not held (``Project``)."""
 
     @field_validator("group", mode="before")
     @classmethod
@@ -503,6 +507,8 @@ class Step(StrictModel):
     def _no_model_difference(self) -> Step:
         if self.guards and self.kind != "train":
             raise ValueError("Only a Train step has guards")
+        if self.keep is not None and self.kind != "analyze":
+            raise ValueError("Only an Analyze step sets whether its results are kept")
         if isinstance(self.base, InlineBase) and isinstance(self.base.inline, dict) and MODEL_ATTACHMENTS in self.base.inline:
             raise ValueError(f"A step holds no {MODEL_ATTACHMENTS}; a Model change is a document based on the Model")
         if any(
@@ -552,6 +558,12 @@ def step_set_fields(steps: Mapping[str, Step], name: str) -> dict[str, TrialSetF
     return fields
 
 
+def step_keep(steps: Mapping[str, Step], name: str) -> bool:
+    """Whether step ``name`` keeps the outputs of its operations that do not set their own: its own setting, else
+    that of the nearest step in its base chain that has one, else kept."""
+    return next((keep for member in _step_chain(steps, name) if (keep := steps[member].keep) is not None), True)
+
+
 def set_field_changes(
     steps: Mapping[str, Step], name: str, fields: Mapping[str, TrialSetField],
 ) -> dict[str, TrialSetField | None]:
@@ -573,4 +585,24 @@ class Project(StrictModel):
     def _check_project_variants(self) -> Project:
         if self.sweep is not None and any(row is None for row in self.sweep.rows.values()):
             raise ValueError("project variants have no inherited rows to remove")
+        return self
+
+    @model_validator(mode="after")
+    def _inherited_keep(self) -> Project:
+        """A step's ``keep`` equal to the value it would take otherwise is not held, as a restated default is not."""
+        restated = []
+        for name, step in self.steps.items():
+            if step.keep is None:
+                continue
+            base = step.base
+            if not isinstance(base, StepBase):
+                inherited = True
+            elif base.unresolved or base.step not in self.steps:
+                continue
+            else:
+                inherited = step_keep(self.steps, base.step)
+            if step.keep == inherited:
+                restated.append(name)
+        for name in restated:
+            self.steps[name] = self.steps[name].model_copy(update={"keep": None})
         return self

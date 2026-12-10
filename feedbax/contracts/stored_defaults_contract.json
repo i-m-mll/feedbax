@@ -549,7 +549,8 @@
     "unresolved": null
   },
   "feedbax.contracts.analysis_document.OperationElement": {
-    "params": {}
+    "params": {},
+    "keep": null
   },
   "feedbax.contracts.analysis_document.StepInput": {},
   "feedbax.contracts.analysis_document.TableElement": {},
@@ -1494,7 +1495,8 @@
     "requires": [],
     "note": null,
     "group": [],
-    "guards": []
+    "guards": [],
+    "keep": null
   },
   "feedbax.contracts.project.StepBase": {
     "row": null,

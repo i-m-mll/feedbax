@@ -358,6 +358,11 @@ class StudioSavedLightResult(StrictModel):
     origin: ModelOrigin | None = Field(default=None, exclude_if=lambda value: value is None)
     validity: ReceiptValidity | None = Field(default=None, exclude_if=lambda value: value is None)
     provenance: AttemptProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
+    size_bytes: int = Field(ge=0)
+    """The bytes of the result's products, as its receipt records them."""
+    not_kept: bool = Field(default=False, exclude_if=lambda value: not value)
+    """The Store did not keep the result's output and the Host no longer holds it: Studio shows ``Not kept`` where the
+    size is."""
 
 
 class StudioSavedLightHistory(StrictModel):
@@ -524,6 +529,8 @@ class StudioPlanStep(StrictModel):
     set_uses: list[StudioSetUse] = Field(default_factory=list, exclude_if=lambda value: not value)
     """The Sets the step uses, those across runs first, then in trials: the step's own uses, then those some of its
     runs have."""
+    keep: bool = Field(default=True, exclude_if=lambda value: value)
+    """An Analyze step's effective keep setting, for its operations that set none: its own, else its base chain's."""
 
 
 class StudioProjectWindowMapStep(StudioPlanStep):
@@ -668,6 +675,8 @@ class StudioPlanElement(StrictModel):
     kind: Literal["analyze", "render"]
     view: StepReference | None = Field(default=None, exclude_if=lambda value: value is None)
     requests: list[StudioPlanElementRequest] = Field(min_length=1)
+    keep: bool = Field(default=True, exclude_if=lambda value: value)
+    """Whether the Store keeps the element's output: the operation's own setting, else its step's."""
 
 
 class StudioProjectWindowMapElement(StudioPlanElement):

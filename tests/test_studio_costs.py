@@ -894,6 +894,141 @@ def test_analyze_rows_encode_an_input_document_once_and_a_recompile_encodes_none
     assert once == many > 0 and counts["_encode_document_input"].calls == 0, (once, many, counts)
 
 
+def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_compile):
+    """Caught: whether an output is kept entering a request's identity, or composing, lowering or encoding anything a
+    compile without it would not; or a node or step setting not reaching its planned requests."""
+    def kept(step: bool, node: bool | None) -> Project:
+        project = analyzed_model(2)
+        analysis = project.documents["gain-analysis"]
+        gain = analysis.payload["operations"]["gain"] | ({} if node is None else {"keep": node})
+        documents = project.documents | {"gain-analysis": analysis.model_copy(update={"payload": analysis.payload | {
+            "operations": {"gain": gain},
+        }})}
+        steps = project.steps | {"gain": project.steps["gain"].model_copy(update={"keep": step})}
+        return project.model_copy(update={"documents": documents, "steps": steps})
+
+    work = (*_COMPILE_WORK, *_SHARED_DOCUMENT_WORK, encode)
+    compile_project(kept(True, None))  # Builds the application's registries, which a compile does not repeat.
+    plans, counts = {}, {}
+    for setting in ((True, None), (False, None), (False, True), (True, False)):
+        project = kept(*setting)
+        first_compile()
+        with counting(*work) as counted:
+            plans[setting] = compile_project(project)
+        assert not plans[setting].diagnostics
+        counts[setting] = {name: count.calls for name, count in counted.derivations.items()}
+    assert all(count == counts[True, None] for count in counts.values()), {
+        setting: {name: (calls, counts[True, None][name]) for name, calls in count.items() if calls != counts[True, None][name]}
+        for setting, count in counts.items()
+    }
+    assert len({frozenset(plan.requests) for plan in plans.values()}) == 1
+    kept_by_setting = {
+        setting: {element.keep for row in plan.rows if row.key.step == "gain" for element in row.elements.values()}
+        for setting, plan in plans.items()
+    }
+    assert kept_by_setting == {(True, None): {True}, (False, None): {False}, (False, True): {True}, (True, False): {False}}
+
+
+def test_refusing_a_train_that_reads_an_output_not_kept_adds_no_derivation(budget_bundle, first_compile):
+    """Caught: the check that a Train reads no output not kept composing, lowering or encoding anything, or failing
+    to refuse it."""
+    from tests.test_train_dataset_inputs import budget_project, compile_budget
+
+    work = (*_COMPILE_WORK, *_SHARED_DOCUMENT_WORK, encode)
+    compile_budget(budget_bundle, budget_project())  # Builds the application's registries, which a compile does not repeat.
+    counts, refused = {}, {}
+    for keep in (True, False):
+        raw = budget_project()
+        raw["steps"]["calibration-low"]["keep"] = keep
+        first_compile()
+        with counting(*work) as counted:
+            plan = compile_budget(budget_bundle, raw)
+        counts[keep] = {name: count.calls for name, count in counted.derivations.items()}
+        refused[keep] = sum(bool(run.problems) for run in plan.rows if run.key.step == "campaign")
+    assert counts[True] == counts[False]
+    assert refused == {True: 0, False: 2}
+
+
+def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one_of_kept_results(
+    inline_host, tmp_path, monkeypatch, first_compile,
+):
+    """Caught: showing whether an output is held, or whether a run made a different output than the run it
+    superseded, asking the Host again or opening the output's descriptor or bytes, or a receipt the read reads no other
+    way."""
+    from feedbax.host.client import HostClient
+    from tests.test_held_outputs import PRODUCER, _session
+
+    calls: Counter[str] = Counter()
+    call = HostClient._call
+
+    def counted(self, op, **request):
+        calls[op] += 1
+        return call(self, op, **request)
+
+    monkeypatch.setattr(HostClient, "_call", counted)
+    costs, not_kept = {}, None
+    for kept in (True, False):
+        with _session(
+            tmp_path / str(kept), inline_host, monkeypatch, "kept" if kept else "held", producer_kept=kept,
+        ) as session:
+            jobs = session.submit("first")
+            again = session.again("again")
+            assert {job["state"] for job in (*jobs.values(), *again.values())} == {"succeeded"}
+            if not kept:
+                not_kept = session.produced(session.element(again, PRODUCER))
+            store = session.store.root
+            folders = tmp_path / str(kept)
+        first_compile()
+        calls.clear()
+        with TestClient(create_app(projects_dir=folders, automatic_run="off")) as client:
+            revision = client.get(f"/api/projects/{session.project}").json()["revision"]
+            calls.clear()
+            with _opened(store, monkeypatch) as opened:
+                whole_train_runs(client, session.project, revision)
+        costs[kept] = (dict(calls), opened.total())
+    assert not_kept is not None and not_kept.descriptor_object.sha256 not in opened
+    assert costs[True] == costs[False] and costs[True][0] == {"jobs_snapshot": 1}, costs
+
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_not_kept(
+    kept, inline_host, tmp_path, monkeypatch,
+):
+    """Caught: admitting light runs, or counting their outputs against the volumes, reading the Host again, at a cost
+    that follows the project's job history. The counts are those develop made at 94d2cc6f4, before stage 1 of 7d36171
+    was merged into it, for the same submissions of a kept producer."""
+    from feedbax.host.client import HostClient
+    from tests.support.host import token
+    from tests.test_held_outputs import _session
+
+    calls: Counter[str] = Counter()
+    call = HostClient._call
+
+    def counted(self, op, **request):
+        calls[op] += 1
+        return call(self, op, **request)
+
+    monkeypatch.setattr(HostClient, "_call", counted)
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=kept) as session:
+        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        whole_train_runs(session.client, session.project, revision)
+        counts = []
+        for name, steps, again in (("first", ("baseline", "analyze"), False), ("again", ("analyze",), True)):
+            revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+            calls.clear()
+            response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
+                "revision": revision, "token": token(f"{session.project}-{kept}-{name}"), "again": again,
+                "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
+            })
+            assert response.status_code == 202, response.text
+            counts.append(dict(calls))
+            session.settle(response.json())
+    assert counts == [
+        {"touched_requests": 2, "submissions": 1, "admit": 1, "warm": 1},
+        {"jobs_snapshot": 1, "touched_requests": 1, "submissions": 1, "admit": 1, "warm": 1},
+    ], counts
+
+
 def test_producers_with_equal_models_decode_to_one_model(first_compile):
     """Caught: each decoded Train request holding its own copy of a Model that other requests also hold, so every reader
     keys and lowers it again."""
@@ -1908,3 +2043,28 @@ def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_pat
         assert (retention["lock"], retention["_read_index"], retention["_write_index"]) == (1, 1, 1), retention
     assert len(asked["objects"]) > len(first["objects"])
     assert project == history == first
+
+
+
+def test_a_plan_reads_walk_of_each_steps_rows_does_not_grow_with_the_rest_of_the_project(tmp_path, monkeypatch):
+    """Caught: each step's share of a plan read walking the rows of every step compiled so far, such as to find which
+    Train or Evaluate reads an output, so that a whole read's cost grows with the square of the project's steps. Each
+    step's rows are walked as often at either size; only the number of steps walked grows, with the steps asked."""
+    from feedbax.planner.project_plan import PlannedRun
+
+    walked: Counter[tuple[str, str]] = Counter()
+    groups = PlannedRun.input_groups
+
+    def counted(self):
+        walked[self.key.variant, self.key.step] += 1
+        return groups.fget(self)
+
+    monkeypatch.setattr(PlannedRun, "input_groups", property(counted))
+    per_step = {}
+    for steps in (SMALL, LARGE):
+        walked.clear()
+        with _studio(tmp_path / str(steps), steps) as (client, _, revision):
+            _plan(client, revision)
+        assert walked
+        per_step[steps] = max(walked.values())
+    assert per_step[SMALL] == per_step[LARGE], per_step

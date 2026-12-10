@@ -6,7 +6,7 @@ import re
 import sqlite3
 import time
 import traceback
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -36,6 +36,8 @@ from feedbax.persistence.completion import (
     train_source_slots, verify_completion_files,
 )
 from feedbax.host.deferred_reuse import DEFERRED_REUSE_SCHEMA, DeferredAdmissions, upgrade_deferred_reuses
+from feedbax.host.held_outputs import DISMISSED_PREFIX, HELD_DIRECTORY, HeldOutputs, held_state
+from feedbax.persistence.artifact_custody import content_object_relative_path
 from feedbax.host import memory
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, LIVE_STATES, MANAGED_ENTRYPOINTS, TRAINING_ENTRYPOINT, TERMINAL_STATES, HostError, can_resume_attempt
 from feedbax.host.records import TerminalReuse
@@ -310,7 +312,9 @@ def _pending_checkpoint(attempt: sqlite3.Row, boundary: dict | None, absent: Seq
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, scratch: Callable[[sqlite3.Row], Path] | None = None):
+        """The Host's records in the database at `path`; `scratch` gives the scratch directory of a job's current
+        delivery, where its worker writes the outputs it does not keep."""
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -324,6 +328,8 @@ class Store:
         self._upgrade_attempt_addresses()
         self._upgrade_address_requests()
         self.deferred = DeferredAdmissions(self)
+        self.held = HeldOutputs(self.db, path.parent / HELD_DIRECTORY)
+        self.scratch = scratch
         if "authenticated_completion" not in {
             row["name"] for row in self.db.execute("PRAGMA table_info(edges)")
         }:
@@ -558,6 +564,7 @@ class Store:
         )
         if not updated.rowcount:
             return
+        self.held.changed = True
         reused = outcome["outcome"] == "reused"
         if not reused:
             self.deferred.discard(row["id"])
@@ -955,18 +962,26 @@ class Store:
         return outcome | {"store_success": ref.model_dump(mode="json")}
 
     def _publish_light_result(self, row: sqlite3.Row, outcome: dict) -> dict:
-        from feedbax.host.light_jobs import publish_light_success
+        from feedbax.host.light_jobs import not_kept_contents, publish_light_success
 
         if not {"outcome", "products"} <= outcome.keys() <= {"outcome", "products", "provider", "execution_evidence"}:
             raise ValueError("Managed success must supply draft products and optional provider provenance.")
         payload = json.loads(row["launch"])["payload"]
+        scratch = self.scratch(row) if self.scratch is not None else None
         ref = publish_light_success(
             payload, row["id"], row["request"], self.light_origins(row), outcome["products"],
             checkpoint_bindings=tuple(self.completion_bindings(row["id"])),
             provider=outcome.get("provider"),
             target=attempt_target(json.loads(row["data"]).get("target")),
             execution_evidence=self._execution_evidence(outcome),
+            scratch=scratch, held=self.held.provider(),
         )
+        for content in not_kept_contents(outcome["products"]):
+            assert scratch is not None
+            self.held.install(
+                row["store_id"], row["request"], row["id"],
+                scratch / content_object_relative_path(content.sha256), content.sha256, content.size,
+            )
         return {
             "outcome": "succeeded",
             "receipt": {
@@ -2172,6 +2187,7 @@ class Store:
         checkpoint_objective_root: str | None = None, terminal_train: tuple[str, list[str]] | None = None,
         checkpoint_admission: tuple[str, list[str]] | None = None,
         attempt_addresses: tuple[str, list[str]] | None = None,
+        held_store: str | None = None,
         requests: list[str] | None = None,
         **filters,
     ) -> dict:
@@ -2194,6 +2210,8 @@ class Store:
         snapshot = {"cursor": self.event_head, "oldest_cursor": 0, "jobs": jobs}
         if read is not None:
             snapshot["requests"] = sorted(read)
+        if held_store is not None:
+            snapshot["held"] = held_state(self.db, held_store)
         if checkpoint_objective_root is not None and not filters.get("job_id"):
             raise HostError("invalid_request", "A checkpoint objective read needs one Evaluate attempt.")
         root = checkpoint_objective_root or checkpoint_progress_root
@@ -2253,11 +2271,14 @@ class Store:
             rows += self.jobs(**{**filters, "job_ids": producers})
         return rows, wanted
 
-    def touched_requests(self, *, project: str, after: int, live_store_id: str | None = None) -> dict:
+    def touched_requests(
+        self, *, project: str, after: int, live_store_id: str | None = None, held_store: str | None = None,
+    ) -> dict:
         """The requests an event after ``after`` can have changed the evidence of, and the cursor this read is at.
 
         These are the requests of this project's or Store's jobs with such an event, and the requests whose jobs
-        have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change."""
+        have an edge to one of those requests' jobs, whose producer rows and checkpoints the event can change.
+        ``held_store`` adds what the Host holds for that Store id, which changes without an event."""
         if type(after) is not int or after < 0:
             raise HostError("invalid_request", "The cursor must be a nonnegative integer.")
         changed = self._requests_changed_after(after, project, live_store_id)
@@ -2267,7 +2288,10 @@ class Store:
                WHERE parent.request IN (SELECT value FROM json_each(?))""",
             (dump(sorted(changed)),),
         )} if changed else set()
-        return {"cursor": self.event_head, "requests": sorted(changed | readers)}
+        touched = {"cursor": self.event_head, "requests": sorted(changed | readers)}
+        if held_store is not None:
+            touched["held"] = held_state(self.db, held_store)
+        return touched
 
     def _attempt_addresses(self, project: str, root: str, addresses: list[str]) -> dict[str, list[str]]:
         """Read which authored rows were given each exact attempt, including attached aliases and reused results."""
@@ -2413,9 +2437,41 @@ class Store:
     def record_get(self, key: str) -> dict | None:
         return self.record_get_many([key]).get(key)
 
+    def hold_output(self, store_id: str, request: str) -> str | None:
+        """Place or renew a viewer's hold on the output of `request`; the held object's path (`HeldOutputs.hold`)."""
+        return self.held.hold(store_id, request)
+
+    def keep_success(self, job: str, receipt: dict) -> None:
+        """Name `receipt`, the kept receipt that supersedes the one job `job` published (`SuccessView.keep`), as
+        that job's success, and end the viewer hold Keep Result placed to copy its output, which then falls to the
+        release rule. Naming it again changes nothing."""
+        row = self.get(job)
+        if row is None or row["state"] != "succeeded":
+            raise HostError("invalid_request", f"Job {job} has no success to keep.")
+        outcome = json.loads(row["outcome"])
+        ref = ContentObjectRef.model_validate(receipt)
+        root = json.loads(row["launch"])["payload"]["manifest_root"]
+        self._require_completion_store(row, root)
+        kept = self._success_view(root).read_receipt(ref)
+        published = ContentObjectRef.model_validate(outcome["store_success"])
+        if ref == published:
+            return
+        if kept.attempt != job or kept.supersedes != published:
+            raise HostError("invalid_request", f"Receipt {ref.sha256} does not keep the success of job {job}.")
+        success = {"store_success": ref.model_dump(mode="json")}
+        with self.db:
+            self.db.execute(
+                "UPDATE jobs SET outcome=? WHERE id=?",
+                (dump(outcome | success | {"receipt": outcome["receipt"] | {"manifest_sha256": ref.sha256}}), job),
+            )
+            self.append(row, "kept", success)
+            self.held.end_hold(row["store_id"], row["request"])
+
     def record_put(self, key: str, value: dict) -> None:
         with self.db:
             self._write_record(key, value)
+        if key.startswith(DISMISSED_PREFIX):
+            self.held.changed = True
 
     def _write_record(self, key: str, value: dict) -> None:
         self.db.execute(
@@ -3249,17 +3305,34 @@ class Store:
                 )
 
     def ready(self) -> list[sqlite3.Row]:
+        """The queued jobs to start now, in each slot up to its capacity: first the jobs that read a held output, last
+        those that would add one, so that the held outputs fall before they rise; otherwise in admission order."""
         return self.db.execute(
-            f"""WITH ready AS (
-                   SELECT jobs.*, row_number() OVER (PARTITION BY slot ORDER BY seq) AS position
+            f"""WITH waiting AS (
+                   SELECT jobs.*, CASE
+                       WHEN EXISTS (
+                           SELECT 1 FROM held_outputs held WHERE held.store_id=jobs.store_id AND (
+                               EXISTS (
+                                   SELECT 1 FROM edges JOIN jobs producer ON producer.id=edges.parent
+                                   WHERE edges.job=jobs.id AND producer.request=held.request
+                               )
+                               OR json_type(jobs.launch, '$.payload.retained."' || held.request || '"') IS NOT NULL
+                           )
+                       ) THEN 0
+                       WHEN json_extract(jobs.launch, '$.payload.keep') = 0 THEN 2
+                       ELSE 1
+                   END AS preference
                    FROM jobs WHERE state='queued'
                    AND NOT EXISTS (SELECT 1 FROM deferred_reuses WHERE job=jobs.id)
                    AND NOT EXISTS (SELECT 1 FROM edges WHERE job=jobs.id AND NOT satisfied)
+               ), ready AS (
+                   SELECT waiting.*, row_number() OVER (PARTITION BY slot ORDER BY preference, seq) AS position
+                   FROM waiting
                )
                SELECT ready.* FROM ready JOIN policy USING (slot)
                WHERE position <= capacity -
                    (SELECT count(*) FROM jobs active WHERE active.slot=ready.slot AND active.state IN {ACTIVE})
-               ORDER BY seq"""
+               ORDER BY preference, seq"""
         ).fetchall()
 
     def active(self) -> list[sqlite3.Row]:

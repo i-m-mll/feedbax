@@ -86,6 +86,8 @@ class OperationElement(StrictModel):
     label: NonemptyText
     inputs: dict[ProjectName, DatasetSource]
     params: dict[str, AuthoredValue] = Field(default_factory=dict)
+    keep: bool | None = None
+    """Whether the Store keeps the operation's output; None takes its Analyze step's setting."""
 
 
 _Figure = TypeVar("_Figure", default=StoredFigureSource | DocumentReference)

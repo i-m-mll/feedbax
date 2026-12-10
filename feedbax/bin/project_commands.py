@@ -61,6 +61,10 @@ PROJECT_COMMANDS = {
         "side_run", "List, promote or dismiss the side runs of a project.",
         configure="configure_side_run_parser", backend=True,
     ),
+    "result": ProjectCommand(
+        "result", "Keep, stop keeping or recompute Analyze results, or list those kept that are marked not kept.",
+        configure="configure_result_parser", backend=True,
+    ),
     "describe": ProjectCommand("describe", "Show authored schemas and registry declarations."),
     "store": ProjectCommand(
         "store", "Inspect the project Store, retire results from it, or transfer a local receipt packet.",
@@ -332,6 +336,32 @@ def configure_side_run_parser(parser: argparse.ArgumentParser) -> None:
         command = commands.add_parser(name, help=summary)
         command.add_argument("id", help="The side run's id or a prefix of it.")
         project_argument(command)
+
+
+def configure_result_parser(parser: argparse.ArgumentParser) -> None:
+    commands = parser.add_subparsers(dest="result_command", required=True)
+
+    def common(command: argparse.ArgumentParser) -> None:
+        command.add_argument("--project-dir", type=Path, default=Path("."), help=_PROJECT_DIR_HELP)
+        command.add_argument(
+            "--json", action="store_true", default=argparse.SUPPRESS, help="Write the shared response contract as JSON.",
+        )
+        add_home_argument(command)
+
+    for name, summary in (
+        ("keep", "Keep the outputs of these Analyze operations, or of a step's, in the Store, with those the Host holds."),
+        ("stop-keeping", "Stop keeping the outputs of these Analyze operations, or of a step's, from their next run."),
+        ("recompute", "Make again the outputs of these results that were not kept, and hold them for ten minutes."),
+    ):
+        command = commands.add_parser(name, help=summary)
+        command.add_argument("addresses", nargs="+", metavar="[card/]element[@row][:label=value,...]")
+        common(command)
+    listed = commands.add_parser("list", help="List results.")
+    listed.add_argument(
+        "--marked-not-kept", action="store_true", required=True,
+        help="Each result the Store keeps whose node is now marked not kept, with its request and size.",
+    )
+    common(listed)
 
 
 def configure_resume_parser(parser: argparse.ArgumentParser) -> None:

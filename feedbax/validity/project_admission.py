@@ -241,7 +241,7 @@ def current_input_differences(
                     try:
                         producer = view.read_receipt(origin)
                         product, _ = select_bound_product(decoded, reference, producer)
-                        content, descriptor = product.content, product.descriptor
+                        content, descriptor = product.recorded, product.descriptor
                     except (KeyError, OSError, ValueError):
                         pass
             if bound.evaluation_subject is not None:

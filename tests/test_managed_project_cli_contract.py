@@ -283,7 +283,7 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
         "run": (StudioJobSubmission, (str(declaration), "train", "--label", "explicit actor")),
         "describe": (AuthoringCatalog, ()),
     }
-    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run"}
+    assert cases.keys() == PROJECT_COMMANDS.keys() - {"store", "resume", "side-run", "result"}
 
     state = backend_at(projects, host=HostClient(host.root, interpreter=None))
 
@@ -631,6 +631,64 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
     code, _, problems = call("side-run", "dismiss", other, "--project-dir", declaration, "--json")
     assert code == 2 and problems[0].code == "unknown_side_run"
 
+
+
+def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
+    inline_host, tmp_path, backend_at, monkeypatch,
+):
+    from feedbax.contracts.effective_success import Product, success_content_ref
+    from feedbax.contracts.result_keeping import StudioMarkedNotKept, StudioResultRecomputed, StudioResultsKept
+    from feedbax.persistence.effective_success import SuccessView
+    from feedbax.web.services.project_folder import ProjectFolderService
+    from tests.support.host import job_row, wait_until
+    from tests.test_canonical_evaluate_admission import _save_project
+    from tests.test_held_outputs import PRODUCER, READER, _definition
+
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("JAX_ENABLE_X64", "0")
+    projects = tmp_path / "projects"
+    _save_project(ProjectFolderService(projects), "held", Project.model_validate(_definition(False)))
+    project = projects / "held"
+    state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
+
+    def call(*args):
+        code, out, err = command(state, *args, "--project-dir", project, "--json")
+        return code, out, [StudioProjectWindowMapProblem.model_validate_json(line) for line in err.splitlines()]
+
+    def settled(submission):
+        return [
+            wait_until(lambda: (row if (row := job_row(inline_host, item.job_id)) and row["outcome"] else None))
+            for item in submission.items if item.disposition == "admitted"
+        ]
+
+    code, out, _ = command(state, "run", project, "--json")
+    assert code == 0, out
+    assert {job["state"] for job in settled(StudioJobSubmission.model_validate_json(out))} == {"succeeded"}
+    store = ImmutableArtifactBlobProvider(project / "results")
+
+    code, out, _ = call("result", "list", "--marked-not-kept")
+    assert code == 0 and StudioMarkedNotKept.model_validate_json(out).results == []
+    code, out, _ = call("result", "stop-keeping", f"analyze/{READER}")
+    assert code == 0 and StudioResultsKept.model_validate_json(out).kept == []
+    code, out, _ = call("result", "list", "--marked-not-kept")
+    (listed,) = StudioMarkedNotKept.model_validate_json(out).results
+    assert listed.address == f"analyze/{READER}" and listed.size_bytes > 0
+
+    code, out, _ = call("result", "recompute", PRODUCER)
+    assert code == 0, out
+    (submission,) = StudioResultRecomputed.model_validate_json(out).submissions
+    (made,) = [job for job in settled(submission) if job["state"] == "succeeded"]
+    code, out, _ = call("result", "recompute", PRODUCER)
+    assert code == 0 and StudioResultRecomputed.model_validate_json(out).submissions == []
+
+    code, out, _ = call("result", "keep", PRODUCER)
+    assert code == 0 and StudioResultsKept.model_validate_json(out).kept == [made["request"]]
+    view = SuccessView(store)
+    (product,) = [product for members in view.read_receipt(view.authored_ref(made["request"])).products.values() for product in members]
+    assert isinstance(product, Product) and store.object_path(success_content_ref(product.content)).is_file()
+
+    code, _, problems = call("result", "keep", "no-such-node")
+    assert code == 2 and problems[0].code == "unknown_address"
 
 
 def test_a_side_run_of_a_project_with_variants_is_of_the_default_variants_row(inline_host, tmp_path, backend_at):

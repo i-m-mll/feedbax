@@ -43,8 +43,9 @@ function result(products: Record<string, string>) {
 
 function show() {
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-    <OperationProducts operations={[{ name: 'fixed-points', label: 'Fixed points', history: { result: result({ points: url }) } },
-      { name: 'gains', label: 'Gains', history: { result: result({ gain: '/long' }) } }]} />
+    <OperationProducts project="project" operations={[
+      { name: 'fixed-points', label: 'Fixed points', keeps: true, history: { result: result({ points: url }) } },
+      { name: 'gains', label: 'Gains', keeps: true, history: { result: result({ gain: '/long' }) } }]} />
   </QueryClientProvider>);
 }
 

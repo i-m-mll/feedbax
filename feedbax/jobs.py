@@ -77,7 +77,7 @@ from feedbax.planner.project_plan import (
 from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity
 from feedbax.contracts.effective_success import (
-    EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, TerminalTrainSubject,
+    EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, NotKeptProduct, TerminalTrainSubject,
 )
 from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember,
@@ -91,10 +91,11 @@ from feedbax.host import Admission, AdmissionItem, Edge, HostClient, HostError, 
 from feedbax.host.live_evaluate import DELEGATION_EVENT
 from feedbax.host.plan_history import plan_run_key
 from feedbax.host.protocol import EVALUATE_ENTRYPOINT, LIGHT_ENTRYPOINT, TRAINING_ENTRYPOINT, ReusePolicy, can_resume_attempt
-from feedbax.host.records import DeferredReuse, JobsSnapshot, TerminalReuse
+from feedbax.host.records import DeferredReuse, HeldState, JobsSnapshot, TerminalReuse
 from feedbax.orchestration.session import SessionError
 from feedbax.orchestration.targets import TargetRegistry
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.evidence import EvidenceSegment
 from feedbax.persistence.store_damage import inspect_without_recording
 from feedbax.result_accounts import ResultView, is_collected_train, project_best_subject
 from feedbax.application.bundle import ApplicationRegistryBundle
@@ -134,7 +135,7 @@ type StepGuards = Callable[[str, str], Sequence[Guard]]
 DEFAULT_AUTOMATIC_RUN: AutomaticRun = "no_train"
 
 _LIVE_STATES = frozenset({"queued", "assigned", "running", "stopping"})
-_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "dependency_rejected", "continued"})
+_HOST_ONLY_EVENTS = frozenset({"dependency_bound", "dependency_rejected", "continued", "kept"})
 _CHECKPOINT_ACTIVITY_EVENTS = frozenset({LIVE_EVALUATE_POINT, DELEGATION_EVENT})
 _ACTIVITY_EVENTS = frozenset(
     {
@@ -309,6 +310,8 @@ class PlanJobAttempt:
     target: AttemptTarget = LOCAL_TARGET
     guard: GuardViolation | None = None
     """The guard a failed Train attempt did not meet."""
+    evidence: EvidenceSegment | None = None
+    """A light success's execution evidence, which says what code it ran."""
 
 
 @dataclass(frozen=True)
@@ -325,9 +328,12 @@ class PlanJobAttempts:
     """The checkpoint coordinates each Train producer published on its way to success, once no attempt of it is live."""
     retained_checkpoints: Mapping[RequestId, tuple[int, ...]] = field(default_factory=dict)
     by_address: Mapping[str, tuple[PlanJobAttempt, ...]] = field(default_factory=dict)
+    held: Mapping[RequestId, int] = field(default_factory=dict)
+    """The size of each output the Host holds for the Store, by producer request."""
 
     def joined(self, later: PlanJobAttempts) -> PlanJobAttempts:
-        """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s."""
+        """This evidence of some requests with ``later``'s of others: where both name one, ``later``'s. What the Host
+        holds is ``later``'s, the newer read."""
         return PlanJobAttempts(
             later.cursor, MappingProxyType({**self.by_request, **later.by_request}),
             self.host_answered and later.host_answered,
@@ -336,6 +342,7 @@ class PlanJobAttempts:
             MappingProxyType({**self.finished_checkpoints, **later.finished_checkpoints}),
             MappingProxyType({**self.retained_checkpoints, **later.retained_checkpoints}),
             MappingProxyType({**self.by_address, **later.by_address}),
+            later.held if later.host_answered else self.held,
         )
 
 
@@ -531,6 +538,7 @@ class PlanJobReader:
                 replicates=account.replicates if account is not None else None,
                 target=attempt_target(job["data"].get("target")),
                 guard=_guard_violation(job),
+                evidence=account.evidence if light and account is not None else None,
             )
             attempts.setdefault(request_id, []).append(attempt)
             for address in known:
@@ -571,6 +579,7 @@ class PlanJobReader:
                 for request, coordinates in snapshot.get("retained_checkpoints", {}).items()
             }),
             by_address=MappingProxyType({address: tuple(rows) for address, rows in addressed_attempts.items()}),
+            held=MappingProxyType(snapshot["held"]["requests"] if "held" in snapshot else {}),
         )
 
 
@@ -688,7 +697,7 @@ class JobService(PlanJobReader):
         token: str,
         checkpoint_catalog: tuple[int, ...] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
-        again: Collection[RunKey] = (),
+        again: Collection[RunKey | ElementKey] = (),
         placement: AttemptTarget = LOCAL_TARGET,
         automatic: bool = False,
         expanded: PlanRunAdmission | None = None,
@@ -698,7 +707,7 @@ class JobService(PlanJobReader):
         status: Callable[[str], None] = lambda text: None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
-        with a current result is reused, except the rows ``again``, which execute. ``status`` hears what the admission
+        with a current result is reused, except the rows and Analyze elements ``again``, which execute. ``status`` hears what the admission
         waits for, as it starts waiting.
 
         With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
@@ -723,7 +732,7 @@ class JobService(PlanJobReader):
         refused = expanded.refused if expanded is not None else {}
         targets = expanded.targets if expanded is not None else run_keys
         directly_selected = _selected_requests(reviewed.plan, set(targets) - refused.keys())
-        again_requests = frozenset(_selected_requests(reviewed.plan, set(again) - refused.keys()))
+        again_requests = frozenset(_selected_requests(reviewed.plan, {key for key in again if _run_of(key) not in refused}))
         light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
         light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
@@ -796,7 +805,6 @@ class JobService(PlanJobReader):
             view = ResultView(current.store_path)
             store = view.store
             pins = _HeldPins(store)
-            space = _FreeSpace(current.store_path)
             build = SharedBuild(store, current.plan.documents, planned=True)
             heavy_selection = {
                 name: key for name, key in selected.items()
@@ -865,8 +873,9 @@ class JobService(PlanJobReader):
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
                     candidate = _Candidate(
-                        name, uuid4().hex, run.request_id, data, partial(self._evaluation_job, project, current.plan, run, build, space),
-                        terminal=terminal, held=held,
+                        name, uuid4().hex, run.request_id, data,
+                        partial(self._evaluation_job, project, current.plan, run, build),
+                        terminal=terminal, held=held, kept_bytes=run.kept_size.total if run.kept_size is not None else 0,
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
                     )
@@ -1052,7 +1061,7 @@ class JobService(PlanJobReader):
                 candidates.append(item)
             phases.mark("items", items=len(candidates))
             admitted = (
-                self._admit(token, _built(candidates, build), record)
+                self._admit(token, _built(_within_volumes(candidates, current.store_path, self.host.root), build), record)
                 if not light and expanded is None and all(item.again for item in candidates if isinstance(item, _Candidate))
                 else self._admit_with_reuse(
                     token, candidates, record, build=build, again=again_requests,
@@ -1148,6 +1157,7 @@ class JobService(PlanJobReader):
         return _Candidate(
             name, job_id, node.request_id, data, partial(self._light_job, project, plan, build, node),
             edges=tuple(parents.values()), excluded=excluded, retained=retained, held=held,
+            keep=node.keep if isinstance(node, PlannedElement) else True,
         )
 
     def _light_job(
@@ -1174,6 +1184,7 @@ class JobService(PlanJobReader):
             request=build.store_request(node.request_id, raw),
             excluded=dict(candidate.excluded), retained=dict(candidate.retained), held=candidate.held,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
+            keep=candidate.keep,
         )
         profile = self._light_worker
         slot = "light"
@@ -1216,7 +1227,7 @@ class JobService(PlanJobReader):
         return ExcludedProduct(request=build.request_object(request_id, raw), cause=MetricExclusion(train=ref))
 
     def _evaluation_job(
-        self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild, space: _FreeSpace,
+        self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild,
         candidate: _Candidate,
     ) -> Job:
         """The job of an Evaluate row that starts; raises `_CannotStart`."""
@@ -1231,8 +1242,6 @@ class JobService(PlanJobReader):
                 raise ValueError("The saved Plan disagrees with the encoded Evaluate subject.")
         except (ValueError, KeyError, CannotRun) as error:
             raise _CannotStart(f"cannot_run {error}") from error
-        if run.kept_size is not None:
-            space.claim(run.kept_size.total)
         store = build.store
         build.store_document_inputs(decoded.inputs)
         payload = BoundEvaluationJobInput(
@@ -1549,12 +1558,19 @@ class JobService(PlanJobReader):
         """Admit ``candidates``, reusing every current result except those of the requests ``again``, and building the
         jobs of only the rows that start. A run in ``unconfirmed`` that is long and not current refuses the whole
         admission."""
+        from feedbax.persistence.effective_success import PublishedSuccess
+
         native_requests = {
             candidate.last_checkpoint for candidate in candidates
             if isinstance(candidate, _Candidate) and candidate.last_checkpoint is not None and candidate.terminal is None
         }
 
         requested = {candidate.request for candidate in candidates if isinstance(candidate, _Candidate)}
+        # A light run's earlier attempts at its address, whose results estimate its size when its request changed.
+        light_addresses = sorted({
+            candidate.run_key for candidate in candidates
+            if isinstance(candidate, _Candidate) and _is_light_request(candidate.request)
+        })
         own = {candidate.id for candidate in candidates if isinstance(candidate, _Candidate)}
         anchors = {
             edge.job_id for candidate in candidates if isinstance(candidate, _Candidate) for edge in candidate.edges
@@ -1567,7 +1583,7 @@ class JobService(PlanJobReader):
             store_id = view.store.read_store_id()
             snapshot = self._host_evidence.read(
                 self.host, project=record["project"], root=record["command"]["store"], store_id=store_id,
-                requests=requested, terminal=native_requests,
+                requests=requested, addresses=light_addresses, terminal=native_requests,
             )
             rows = cast(list[dict[str, Any]], snapshot["jobs"])
             if missing := sorted(anchors - {row["id"] for row in rows}):
@@ -1585,144 +1601,162 @@ class JobService(PlanJobReader):
                 ):
                     history.setdefault(row["request"], []).append(row)
                     attempts[row["id"]] = row
-            decided: list[AdmissionItem | _Candidate] = []
-            needs_confirmation: dict[RunKey, str] = {}
-            reused = {}
-            checkpoint_roots = {}
-            runs = {key: dict(run) for key, run in record["runs"].items()}
-            decisions: dict[str, tuple[int | None, DeferredReuse | None]] = {}
-            for candidate in candidates:
-                if not isinstance(candidate, _Candidate):
-                    decided.append(candidate)
-                    continue
-                reused_parents = {
-                    result.receipt.attempt: result
-                    for edge in candidate.edges if not edge.authenticated_completion
-                    if (result := reused.get(edge.job_id)) is not None
-                }
-                if reused_parents and (_is_light_request(candidate.request) or candidate.request.startswith("train:")):
-                    pinned = {result.receipt.request.id: result.ref for result in reused_parents.values()}
-                    candidate = replace(
-                        candidate,
-                        edges=tuple(
-                            edge for edge in candidate.edges if edge.authenticated_completion or edge.job_id not in reused
-                        ),
-                        **(
-                            {"retained": {**candidate.retained, **pinned}} if _is_light_request(candidate.request)
-                            else {"dataset_receipts": {**candidate.dataset_receipts, **pinned}}
-                        ),
-                    )
-                if (wanted := pins.deferred.get(candidate.id)) is not None and (held_edge := next((
-                    edge for edge in candidate.edges
-                    if edge.authenticated_completion and edge.job_id in reused
-                    and reused[edge.job_id].receipt.request.id == wanted.request
-                ), None)) is not None:
-                    if wanted.request not in native_producers:
-                        native_producers[wanted.request] = self._checkpoint_producer(
-                            record["project"], current.store_path, wanted.request,
-                        )
-                    if native_producers[wanted.request] is None:
-                        try:
-                            held = pins.pin(wanted)
-                        except ValueError as error:
-                            decided.append(_rejected(candidate.run_key, f"cannot_run {error}"))
-                            continue
-                        candidate = replace(
-                            candidate, held=held, edges=tuple(edge for edge in candidate.edges if edge is not held_edge),
-                        )
-                if candidate.checkpoint is not None and (start_edge := next((
-                    edge for edge in candidate.edges
-                    if edge.authenticated_completion and edge.job_id in reused and edge.job_id not in checkpoint_roots
-                ), None)) is not None:
-                    candidate = replace(
-                        candidate, store_start=True, edges=tuple(edge for edge in candidate.edges if edge is not start_edge),
-                    )
-                foreign = any(
-                    not edge.authenticated_completion and edge.job_id in reused
-                    and reused[edge.job_id].receipt.attempt not in attempts
-                    for edge in candidate.edges
-                )
-                candidate = replace(candidate, edges=tuple(
-                    replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
-                            if edge.authenticated_completion
-                            else reused[edge.job_id].receipt.attempt if edge.job_id in reused else edge.job_id)
-                    for edge in candidate.edges
-                ))
-                selected = candidate.request in directly_selected
-                eligible = candidate.request not in again
-                receipt = None
-                anchor = None
-                if (producer_request := candidate.last_checkpoint) is not None:
-                    if candidate.terminal is not None:
-                        receipt = candidate.terminal.receipt
-                    else:
-                        (edge,) = candidate.edges
-                        if (producer := reused.get(edge.job_id)) is not None:
-                            pin = view.terminal_train_subject_at(producer.ref, producer_request)
-                            candidate = replace(candidate, edges=(), terminal=pin)
-                            receipt = producer.ref
-                        else:
-                            anchor = edge.job_id
-                            receipt = terminal_receipts.get(anchor)
-                if any(edge.authenticated_completion and edge.job_id in reused for edge in candidate.edges):
-                    decided.append(_rejected(
-                        candidate.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
-                    ))
-                    continue
-                unstated = unconfirmed is not None and candidate.run_key in unconfirmed
-                reusable = None
-                stale = "it is selected to run again"
-                if eligible:
-                    policy = (
-                        "unconfirmed" if unstated
-                        else "prerequisite" if not selected and unconfirmed is None
-                        else "automatic" if automatic else "selected"
-                    )
-                    reusable = self._reusable(
-                        candidate, history.get(candidate.request, ()), view=view, observer=observer,
-                        attempts=attempts, snapshot=snapshot, policy=policy,
-                        reused_parents=reused_parents, terminal_receipt=receipt,
-                        requires_terminal_receipt=producer_request is not None,
-                    )
-                    if isinstance(reusable, str):
-                        stale, reusable = reusable, None
-                if automatic and selected and reusable is None:
-                    from feedbax.validity.project_admission import is_quick
-
-                    latest = view.authored_ref(candidate.request)
-                    if latest is None or not is_quick(view.read_receipt(latest), self._quick_duration, view):
-                        decided.append(_rejected(candidate.run_key, "This request requires explicit Run."))
+            # A reused producer whose output the Store does not keep, read by a run that is not reused, is reserved
+            # instead: the Host runs it only if a reader will execute. Its readers then keep their edges to it.
+            demand: set[str] = set()
+            while True:
+                decided: list[AdmissionItem | _Candidate] = []
+                needs_confirmation: dict[RunKey, str] = {}
+                reused = {}
+                checkpoint_roots = {}
+                runs = {key: dict(run) for key, run in record["runs"].items()}
+                decisions: dict[str, tuple[int | None, DeferredReuse | None]] = {}
+                for candidate in candidates:
+                    if not isinstance(candidate, _Candidate):
+                        decided.append(candidate)
                         continue
-                if reusable is not None and not isinstance(reusable, DeferredReuse):
-                    reused[candidate.id] = reusable
-                    retained = reusable.receipt.attempt
-                    if candidate.request.startswith("train:") and retained in attempts:
-                        # The Host authenticates checkpoint selections through the original Train attempt, and only
-                        # of a chain it ran itself; a collected chain is read through the reused Store receipt.
-                        chain = [attempts[retained]]
-                        while chain[-1]["continues"] is not None:
-                            chain.append(attempts[chain[-1]["continues"]])
-                        if not any(is_collected_train(attempt) for attempt in chain):
-                            checkpoint_roots[candidate.id] = chain[-1]["id"]
-                    decided.append(AdmissionItem(
-                        run_key=candidate.run_key, disposition="reused", checked_through=snapshot["cursor"],
-                        terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
+                    reused_parents = {
+                        result.receipt.attempt: result
+                        for edge in candidate.edges if not edge.authenticated_completion
+                        if (result := reused.get(edge.job_id)) is not None
+                    }
+                    if reused_parents and (_is_light_request(candidate.request) or candidate.request.startswith("train:")):
+                        pinned = {result.receipt.request.id: result.ref for result in reused_parents.values()}
+                        candidate = replace(
+                            candidate,
+                            edges=tuple(
+                                edge for edge in candidate.edges if edge.authenticated_completion or edge.job_id not in reused
+                            ),
+                            **(
+                                {"retained": {**candidate.retained, **pinned}} if _is_light_request(candidate.request)
+                                else {"dataset_receipts": {**candidate.dataset_receipts, **pinned}}
+                            ),
+                        )
+                    if (wanted := pins.deferred.get(candidate.id)) is not None and (held_edge := next((
+                        edge for edge in candidate.edges
+                        if edge.authenticated_completion and edge.job_id in reused
+                        and reused[edge.job_id].receipt.request.id == wanted.request
+                    ), None)) is not None:
+                        if wanted.request not in native_producers:
+                            native_producers[wanted.request] = self._checkpoint_producer(
+                                record["project"], current.store_path, wanted.request,
+                            )
+                        if native_producers[wanted.request] is None:
+                            try:
+                                held = pins.pin(wanted)
+                            except ValueError as error:
+                                decided.append(_rejected(candidate.run_key, f"cannot_run {error}"))
+                                continue
+                            candidate = replace(
+                                candidate, held=held, edges=tuple(edge for edge in candidate.edges if edge is not held_edge),
+                            )
+                    if candidate.checkpoint is not None and (start_edge := next((
+                        edge for edge in candidate.edges
+                        if edge.authenticated_completion and edge.job_id in reused and edge.job_id not in checkpoint_roots
+                    ), None)) is not None:
+                        candidate = replace(
+                            candidate, store_start=True, edges=tuple(edge for edge in candidate.edges if edge is not start_edge),
+                        )
+                    foreign = any(
+                        not edge.authenticated_completion and edge.job_id in reused
+                        and reused[edge.job_id].receipt.attempt not in attempts
+                        for edge in candidate.edges
+                    )
+                    candidate = replace(candidate, edges=tuple(
+                        replace(edge, job_id=checkpoint_roots.get(edge.job_id, edge.job_id)
+                                if edge.authenticated_completion
+                                else reused[edge.job_id].receipt.attempt if edge.job_id in reused else edge.job_id)
+                        for edge in candidate.edges
                     ))
-                    runs[candidate.run_key]["reused_job_id"] = retained
-                    runs[candidate.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
-                elif foreign:
-                    decided.append(_rejected(
-                        candidate.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
-                    ))
-                else:
-                    if unstated and reusable is None and not any(
-                        row["state"] in _LIVE_STATES for row in history.get(candidate.request, ())
-                    ) and self._long(candidate.request, view):
-                        needs_confirmation[unconfirmed[candidate.run_key]] = stale
-                    decided.append(candidate)
-                    decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
+                    selected = candidate.request in directly_selected
+                    eligible = candidate.request not in again
+                    receipt = None
+                    anchor = None
+                    if (producer_request := candidate.last_checkpoint) is not None:
+                        if candidate.terminal is not None:
+                            receipt = candidate.terminal.receipt
+                        else:
+                            (edge,) = candidate.edges
+                            if (producer := reused.get(edge.job_id)) is not None:
+                                pin = view.terminal_train_subject_at(producer.ref, producer_request)
+                                candidate = replace(candidate, edges=(), terminal=pin)
+                                receipt = producer.ref
+                            else:
+                                anchor = edge.job_id
+                                receipt = terminal_receipts.get(anchor)
+                    if any(edge.authenticated_completion and edge.job_id in reused for edge in candidate.edges):
+                        decided.append(_rejected(
+                            candidate.run_key, "cannot_run /inputs: this run cannot read checkpoints of the reused Train.",
+                        ))
+                        continue
+                    unstated = unconfirmed is not None and candidate.run_key in unconfirmed
+                    reusable = None
+                    stale = "it is selected to run again"
+                    if eligible:
+                        policy = (
+                            "unconfirmed" if unstated
+                            else "prerequisite" if not selected and unconfirmed is None
+                            else "automatic" if automatic else "selected"
+                        )
+                        reusable = self._reusable(
+                            candidate, history.get(candidate.request, ()), view=view, observer=observer,
+                            attempts=attempts, snapshot=snapshot, policy=policy,
+                            reused_parents=reused_parents, terminal_receipt=receipt,
+                            requires_terminal_receipt=producer_request is not None,
+                        )
+                        if candidate.id in demand and isinstance(reusable, PublishedSuccess):
+                            reusable = self._on_demand(reusable, attempts, policy)
+                        if automatic and isinstance(reusable, DeferredReuse) and _not_kept(view.read_receipt(reusable.receipt)):
+                            # Whether the output is still held is known only when the Host settles the reservation; if
+                            # it is not, a run is demanded, and an automatic admission starts only quick runs.
+                            reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
+                        if isinstance(reusable, str):
+                            stale, reusable = reusable, None
+                    if automatic and selected and reusable is None:
+                        from feedbax.validity.project_admission import is_quick
+
+                        latest = view.authored_ref(candidate.request)
+                        if latest is None or not is_quick(view.read_receipt(latest), self._quick_duration, view):
+                            decided.append(_rejected(candidate.run_key, "This request requires explicit Run."))
+                            continue
+                    if reusable is not None and not isinstance(reusable, DeferredReuse):
+                        reused[candidate.id] = reusable
+                        retained = reusable.receipt.attempt
+                        if candidate.request.startswith("train:") and retained in attempts:
+                            # The Host authenticates checkpoint selections through the original Train attempt, and only
+                            # of a chain it ran itself; a collected chain is read through the reused Store receipt.
+                            chain = [attempts[retained]]
+                            while chain[-1]["continues"] is not None:
+                                chain.append(attempts[chain[-1]["continues"]])
+                            if not any(is_collected_train(attempt) for attempt in chain):
+                                checkpoint_roots[candidate.id] = chain[-1]["id"]
+                        decided.append(AdmissionItem(
+                            run_key=candidate.run_key, disposition="reused", checked_through=snapshot["cursor"],
+                            terminal_reuse=TerminalReuse(receipt, anchor) if receipt is not None else None,
+                        ))
+                        runs[candidate.run_key]["reused_job_id"] = retained
+                        runs[candidate.run_key]["reused_receipt"] = reusable.ref.model_dump(mode="json")
+                    elif foreign:
+                        decided.append(_rejected(
+                            candidate.run_key, "cannot_run /inputs: its input was made by an earlier Host; run that step again.",
+                        ))
+                    else:
+                        if unstated and reusable is None and not any(
+                            row["state"] in _LIVE_STATES for row in history.get(candidate.request, ())
+                        ) and self._long(candidate.request, view):
+                            needs_confirmation[unconfirmed[candidate.run_key]] = stale
+                        decided.append(candidate)
+                        decisions[candidate.id] = (snapshot["cursor"] if eligible else None, reusable)
+                demand_now = _demanded(candidates, decided, reused)
+                if demand_now <= demand:
+                    break
+                demand |= demand_now
             if needs_confirmation:
                 raise RunsUnconfirmed(tuple(needs_confirmation), needs_confirmation)
+            decided = _within_volumes(
+                decided, current.store_path, self.host.root,
+                held=snapshot.get("held", _NOTHING_HELD), size=_light_sizes(snapshot, history, view),
+            )
             phases.mark(f"admission {attempt + 1} reuse", items=len(decided))
             chosen = [
                 replace(item, checked_through=decisions[built.id][0], deferred_reuse=decisions[built.id][1])
@@ -1739,6 +1773,19 @@ class JobService(PlanJobReader):
                 if exc.code != "admission_changed" or attempt == 2:
                     raise
         raise AssertionError("Admission retry exhausted without an outcome")
+
+    def _reservation(self, attempt: str, ref: ContentObjectRef, policy: ReusePolicy) -> DeferredReuse:
+        threshold = self._long_duration if policy == "unconfirmed" else self._quick_duration
+        return DeferredReuse(attempt, ref, policy, threshold.total_seconds())
+
+    def _on_demand(
+        self, result: PublishedSuccess, attempts: Mapping[str, dict[str, Any]], policy: ReusePolicy,
+    ) -> DeferredReuse | str:
+        """A reservation of ``result``, whose output is not kept, that the Host settles once it knows whether a reader
+        will execute; a result this Host did not make cannot be reserved, and runs."""
+        if result.receipt.attempt not in attempts:
+            return "its result is not kept"
+        return self._reservation(result.receipt.attempt, result.ref, policy)
 
     def _long(self, request: RequestId, view: ResultView) -> bool:
         """Whether ``request`` is long by its kind or by its last success, which is read only for a run not a Train."""
@@ -2328,8 +2375,7 @@ class JobService(PlanJobReader):
         if pending:
             if job is None:
                 return "its result was made by another Host"
-            threshold = self._long_duration if policy == "unconfirmed" else self._quick_duration
-            return DeferredReuse(retained.attempt, ref, policy, threshold.total_seconds())
+            return self._reservation(retained.attempt, ref, policy)
         if requires_terminal_receipt and terminal_receipt is None:
             return "its trained subject is not settled"
         if terminal_receipt is not None:
@@ -2448,15 +2494,20 @@ def _is_light_request(request: str) -> bool:
     return request.partition(":")[0] in _LIGHT_KINDS
 
 
-def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey]) -> tuple[RequestId, ...]:
-    return tuple(dict.fromkeys(
-        request
-        for row in plan.rows if row.key in selected
-        for request in (
-            tuple(element.request_id for element in row.elements.values())
-            if isinstance(row, PlannedAnalyzeRun) else (row.request_id,) if isinstance(row, PlannedRun) else ()
-        )
-    ))
+def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey | ElementKey]) -> tuple[RequestId, ...]:
+    """The requests of the ``selected`` rows, each of an Analyze row's elements, and of the selected elements."""
+    return tuple(dict.fromkeys((
+        *(
+            request
+            for row in plan.rows_of({(_run_of(key).variant, _run_of(key).step) for key in selected})
+            if row.key in selected
+            for request in (
+                tuple(element.request_id for element in row.elements.values())
+                if isinstance(row, PlannedAnalyzeRun) else (row.request_id,) if isinstance(row, PlannedRun) else ()
+            )
+        ),
+        *(plan.elements[key].request_id for key in selected if isinstance(key, ElementKey) and key in plan.elements),
+    )))
 
 
 def _run_of(key: RunKey | ElementKey) -> RunKey:
@@ -2510,9 +2561,8 @@ def _changed_request_path(before: ProjectPlan, old: str, after: ProjectPlan, new
     return first_request_change(earlier, current).path
 
 
-def store_free_space(store: Path) -> int:
-    """The bytes free on the volume that holds ``store``, or would hold it once it is made."""
-    path = store
+def free_space(path: Path) -> int:
+    """The bytes free on the volume that holds ``path``, or would hold it once it is made."""
     while not path.exists():
         path = path.parent
     return shutil.disk_usage(path).free
@@ -2527,6 +2577,127 @@ def _byte_text(count: int) -> str:
 
 def _too_large(expected: int, free: int) -> str:
     return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
+
+
+def _not_kept(receipt: Success) -> bool:
+    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)
+
+
+def _demanded(
+    candidates: Sequence[AdmissionItem | _Candidate], decided: Sequence[AdmissionItem | _Candidate],
+    reused: Mapping[str, PublishedSuccess],
+) -> set[str]:
+    """The reused producers, by candidate id, whose output is not kept and which a run admitted to execute or to settle
+    later reads."""
+    not_kept = {job_id for job_id, result in reused.items() if _not_kept(result.receipt)}
+    admitted = {candidate.id for candidate in decided if isinstance(candidate, _Candidate)}
+    return {
+        edge.job_id
+        for candidate in candidates if isinstance(candidate, _Candidate) and candidate.id in admitted
+        for edge in candidate.edges if not edge.authenticated_completion and edge.job_id in not_kept
+    }
+
+
+_NOTHING_HELD: HeldState = {"requests": {}, "bytes": 0, "failed_bytes": 0}
+
+
+def _light_sizes(
+    snapshot: JobsSnapshot, history: Mapping[str, Sequence[dict[str, Any]]], view: ResultView,
+) -> Callable[[_Candidate], int]:
+    """A light run's estimated size: that in its request's last receipt, else in its run's previous result, both from
+    the admission's own Host read; a run never made counts nothing."""
+    ours = {row["id"] for rows in history.values() for row in rows}
+    made = {
+        address: row for row in cast(list[dict[str, Any]], snapshot["jobs"])
+        if row["id"] in ours and row["state"] == "succeeded" and (address := row["data"].get("run_key")) is not None
+    }
+
+    def size(candidate: _Candidate) -> int:
+        latest = next((row for row in reversed(history.get(candidate.request, ())) if row["state"] == "succeeded"), None)
+        try:
+            account = (
+                view.job_account(latest) if latest is not None
+                else view.account(candidate.request, ref) if (ref := view.authored_ref(candidate.request)) is not None
+                else view.job_account(previous) if (previous := made.get(candidate.run_key)) is not None
+                else None
+            )
+        except (KeyError, OSError, ValueError):
+            return 0
+        if account is None or isinstance(account, str):
+            return 0
+        return sum(product.recorded.size for members in account.success.products.values() for product in members)
+
+    return size
+
+
+def _within_volumes(
+    decided: list[AdmissionItem | _Candidate], store: Path, host_root: Path, *,
+    held: HeldState = _NOTHING_HELD, size: Callable[[_Candidate], int] = lambda candidate: 0,
+) -> list[AdmissionItem | _Candidate]:
+    """``decided`` with every Evaluate that starts and every light run of a step the volumes cannot take refused, and
+    every run that waits on one.
+
+    Each volume has one running figure of free bytes for the submission. The Evaluates that start draw on the Store's
+    first, in plan order, each at the size its plan states. Then each step's light runs, at their estimated ``size``:
+    its kept runs on the Store's volume, and its runs not kept on the Host root's, as do the bytes the Host ``held``
+    now; each may execute, so their sum bounds the peak of what the Host holds. The worker checks each output's exact
+    size before writing it."""
+    space = _VolumeSpace()
+
+    def step(candidate: AdmissionItem | _Candidate) -> tuple[str, str] | None:
+        if isinstance(candidate, _Candidate) and _is_light_request(candidate.request):
+            return candidate.data["scenario_id"], candidate.data["stage_id"]
+        return None
+
+    gone: dict[str, str] = {}
+    for candidate in decided:
+        if isinstance(candidate, _Candidate) and candidate.kept_bytes and not space.take((store, candidate.kept_bytes)):
+            gone[candidate.id] = f"/params/retention: {_too_large(candidate.kept_bytes, max(space.free(store), 0))}"
+    steps: dict[tuple[str, str], list[int]] = {}
+    for candidate in decided:
+        if (key := step(candidate)) is not None:
+            assert isinstance(candidate, _Candidate)
+            steps.setdefault(key, [0, 0])[0 if candidate.keep else 1] += size(candidate)
+    if steps:
+        space.draw(host_root, held["bytes"])
+    scratch = held["bytes"]
+    refused = {}
+    for key, (kept, not_kept) in steps.items():
+        if not space.take((store, kept), (host_root, not_kept)):
+            refused[key] = _too_large_light(
+                kept, max(space.free(store), 0), scratch + not_kept, space.free(host_root) + scratch,
+                held["failed_bytes"],
+            )
+            continue
+        scratch += not_kept
+    gone |= {
+        candidate.id: f"/keep: {reason}" for candidate in decided
+        if isinstance(candidate, _Candidate) and (key := step(candidate)) is not None
+        and (reason := refused.get(key)) is not None
+    }
+    if not gone:
+        return decided
+    waiting = True
+    while waiting:
+        waiting = False
+        for candidate in decided:
+            if isinstance(candidate, _Candidate) and candidate.id not in gone and (reason := next((
+                gone[edge.job_id] for edge in candidate.edges if edge.job_id in gone
+            ), None)) is not None:
+                gone[candidate.id], waiting = reason, True
+    return [
+        _rejected(candidate.run_key, f"cannot_run {gone[candidate.id]}")
+        if isinstance(candidate, _Candidate) and candidate.id in gone else candidate
+        for candidate in decided
+    ]
+
+
+def _too_large_light(kept: int, free: int, scratch: int, scratch_free: int, failed: int) -> str:
+    return (
+        f"The runs would keep {_byte_text(kept)}, and the Store's volume has {_byte_text(free)} free. "
+        f"The Host would hold {_byte_text(scratch)}, and its volume has {_byte_text(scratch_free)} free; "
+        f"{_byte_text(failed)} of it is held for runs that failed."
+    )
 
 
 def _rejected(run_key: str, reason: str) -> AdmissionItem:
@@ -2563,6 +2734,10 @@ class _Candidate:
     dataset_receipts: Mapping[RequestId, ContentObjectRef] = field(default_factory=dict)
     again: bool = False
     project_root: Path | None = None
+    keep: bool = True
+    """Whether the Store keeps a light run's outputs."""
+    kept_bytes: int = 0
+    """What an Evaluate that starts keeps in the Store, from its plan."""
 
     def job(self) -> Job:
         job = self.build(self)
@@ -2595,20 +2770,38 @@ def _built(candidates: Sequence[AdmissionItem | _Candidate], build: SharedBuild)
     return items
 
 
-@dataclass
-class _FreeSpace:
-    """The Store's free space, read when the first run that keeps outputs is built, less what each such run claims."""
+class _VolumeSpace:
+    """The bytes a submission may still write on each volume it writes to: one running figure per volume, read when a
+    run first counts against it, and drawn on by every run that counts against that volume."""
 
-    store: Path
-    free: int | None = None
+    def __init__(self) -> None:
+        self._free: dict[int, int] = {}
 
-    def claim(self, size: int) -> None:
-        """Claim ``size`` bytes; raises `_CannotStart` when the Store has less."""
-        free = store_free_space(self.store) if self.free is None else self.free
-        if size > free:
-            self.free = free
-            raise _CannotStart(f"cannot_run /params/retention: {_too_large(size, free)}")
-        self.free = free - size
+    def _volume(self, path: Path) -> int:
+        while not path.exists():
+            path = path.parent
+        device = os.stat(path).st_dev
+        if device not in self._free:
+            self._free[device] = free_space(path)
+        return device
+
+    def free(self, path: Path) -> int:
+        return self._free[self._volume(path)]
+
+    def draw(self, path: Path, size: int) -> None:
+        """Count ``size`` bytes against ``path``'s volume, whether or not it has them."""
+        self._free[self._volume(path)] -= size
+
+    def take(self, *sizes: tuple[Path, int]) -> bool:
+        """Count each size against its path's volume if every volume has them all; else count none."""
+        for path, size in sizes:
+            self.draw(path, size)
+        if all(self.free(path) >= 0 for path, _ in sizes):
+            return True
+        for path, size in sizes:
+            self.draw(path, -size)
+        return False
+
 
 
 @dataclass(frozen=True)
@@ -2972,6 +3165,7 @@ def _retained_plan_attempt(
         model_origin=evaluation.model_origin if evaluation is not None else None,
         replicates=account.replicates,
         target=success.target,
+        evidence=account.evidence if _is_light_request(request) else None,
     )
 
 

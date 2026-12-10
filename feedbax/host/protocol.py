@@ -31,7 +31,7 @@ HANG_SECONDS = 60
 WRITES = frozenset({
     "session_epoch", "adopt_session", "recover_session_close", "claim_session_close", "acknowledge_collection",
     "retire_runtime", "admit", "admit_with_completion", "warm", "policy", "memory", "stop", "mark_satisfied",
-    "record_put", "mirror_collected_train", "mirror_collected_evaluate",
+    "record_put", "hold_output", "keep_success", "mirror_collected_train", "mirror_collected_evaluate",
 })
 LIGHT_ENTRYPOINT = "feedbax.host.light_worker:main"
 TRAINING_ENTRYPOINT = "feedbax.host.training_worker:main"

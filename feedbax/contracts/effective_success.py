@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, Field, JsonValue, model_validator
+from pydantic import AwareDatetime, ConfigDict, Field, JsonValue, model_validator
 
 from feedbax.contracts.artifact_custody import (
     ContentObjectRef,
     ContentTreeRef,
 )
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.dataset import DATASET_MEDIA_TYPE
 from feedbax.contracts.checkpoint_projection import CheckpointOccurrenceRef, ContinuationOccurrence
 from feedbax.contracts.execution_target import AttemptTarget
 from feedbax.contracts.method_checkpoint import CheckpointLatestPointer
@@ -50,9 +51,44 @@ class RequestObject(ReferenceValue):
 
 
 class Product(ReferenceValue):
+    """A kept product: its content is in the Store."""
+
     name: Name
     content: ContentRef
     descriptor: JsonValue = None
+
+    @property
+    def recorded(self) -> ContentRef:
+        """The content the receipt records, for comparison; the same as ``content``."""
+        return self.content
+
+
+class NotKeptProduct(ReferenceValue):
+    """A product whose bytes the Store does not hold.
+
+    The receipt records the content under ``content``; in Python it is ``recorded``, so that no caller reading
+    ``product.content`` looks in the Store for bytes that were never written there. The dataset's array descriptor
+    (fields, dimensions, dtypes) is the Store object ``descriptor_object``, so its shape stays readable."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, serialize_by_alias=True)
+
+    name: Name
+    recorded: ContentRef = Field(alias="content")
+    descriptor: JsonValue
+    descriptor_object: ContentObjectRef
+    kept: Literal[False]
+
+    @model_validator(mode="after")
+    def _dataset(self) -> NotKeptProduct:
+        if (
+            self.recorded.media_type != DATASET_MEDIA_TYPE or self.recorded.tree
+            or self.descriptor != {"descriptor_sha256": self.descriptor_object.sha256}
+        ):
+            raise ValueError("A product not kept must be a dataset that names its descriptor object")
+        return self
+
+
+type ReceiptProduct = Product | NotKeptProduct
 
 
 class TerminalTrainSubject(ReferenceValue):
@@ -62,7 +98,7 @@ class TerminalTrainSubject(ReferenceValue):
     model: Product
 
 
-type Products = dict[Name, Annotated[tuple[Product, ...], Field(min_length=1)]]
+type Products = dict[Name, Annotated[tuple[ReceiptProduct, ...], Field(min_length=1)]]
 
 
 class Selection(ReferenceValue):
@@ -218,6 +254,8 @@ class BoundMember(EffectiveInputMember):
     checkpoint_series: CheckpointSeriesSourceEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    kept: bool = Field(default=True, exclude_if=lambda kept: kept)
+    """False when the selected product is not kept: the Store holds no bytes for this content."""
 
     @property
     def checkpoint_bound(self) -> bool:
@@ -230,6 +268,8 @@ class BoundMember(EffectiveInputMember):
             self.selection, self.evaluation_subject, self.checkpoint_model, self.checkpoint_series,
         )) > 1:
             raise ValueError("Input has conflicting source evidence")
+        if not self.kept and self.selection is None:
+            raise ValueError("Only a selected product can be bound not kept")
         return self
 
 
@@ -350,9 +390,10 @@ class Success(ReferenceValue):
         if self.continuation is not None and (
             not self.request.id.startswith("train:")
             or len(self.products.get("checkpoint", ())) != 1
-            or self.products["checkpoint"][0].name != "model"
-            or self.products["checkpoint"][0].content.media_type != MODEL_TREE_MEDIA_TYPE
-            or not self.products["checkpoint"][0].content.tree
+            or not isinstance(checkpoint := self.products["checkpoint"][0], Product)
+            or checkpoint.name != "model"
+            or checkpoint.content.media_type != MODEL_TREE_MEDIA_TYPE
+            or not checkpoint.content.tree
         ):
             raise ValueError("Continuation evidence requires one Train checkpoint occurrence")
         if self.recovery is not None and not self.request.id.startswith("train:"):
@@ -364,8 +405,8 @@ class Success(ReferenceValue):
                 for member in members:
                     if (
                         member.name == "model"
-                        and member.content.tree
-                        and member.content.media_type != MODEL_TREE_MEDIA_TYPE
+                        and member.recorded.tree
+                        and member.recorded.media_type != MODEL_TREE_MEDIA_TYPE
                     ):
                         raise ValueError(
                             "Train checkpoint/model tree requires the semantic model media type"
@@ -383,11 +424,9 @@ class SuccessIndex(ReferenceValue):
         exclude_if=lambda times: not times,
     )
 
-    @model_validator(mode="after")
-    def _committed_times(self) -> SuccessIndex:
-        if self.supersession_times.keys() - {ref.sha256 for ref in self.attempts.values()}:
-            raise ValueError("Supersession time names an uncommitted successor")
-        return self
+    """`attempts` names each attempt's newest receipt. A not-kept receipt that its attempt's newest receipt keeps
+    (`keeps`) stays committed with it, and keeps its own supersession time; Store check reports a time that names
+    neither."""
 
 
 def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
@@ -400,7 +439,9 @@ def decode_success_index(value: dict[str, JsonValue] | None) -> SuccessIndex:
 
 
 def success_content_ref(content: ContentRef) -> ContentObjectRef | ContentTreeRef:
-    """Project receipt content to its exact canonical Store reference."""
+    """Project content the Store holds to its exact canonical Store reference.
+
+    A product not kept has no ``content`` to pass here: its bytes are not in the Store."""
     object_ref = ContentObjectRef((content.sha256, content.size))
     if content.tree:
         return ContentTreeRef(descriptor=object_ref)
@@ -411,13 +452,37 @@ class UncommittedReceipt(ValueError):
     """The Store's committed index has no attempt for this receipt."""
 
 
+def kept_form(products: Products) -> Products:
+    """``products`` with each not-kept product in its kept form, its bytes then in the Store."""
+    return {
+        name: tuple(
+            Product(name=product.name, content=product.recorded, descriptor=product.descriptor) for product in members
+        )
+        for name, members in products.items()
+    }
+
+
+def keeps(newest: Success, ref: ContentObjectRef, receipt: Success) -> bool:
+    """Whether ``newest`` is the receipt ``receipt`` (at ``ref``) with its not-kept products kept: the same attempt,
+    request, inputs and evidence, superseding it. Such a pair is the only one an attempt has."""
+    return (
+        newest.supersedes == ref
+        and newest.products != receipt.products
+        and newest.products == kept_form(receipt.products)
+        and newest.model_copy(update={"products": receipt.products, "supersedes": receipt.supersedes}) == receipt
+    )
+
+
 def read_committed_success(
     index: SuccessIndex,
     ref: ContentObjectRef,
     read_object: Callable[[ContentObjectRef], bytes],
 ) -> Success:
+    """The receipt at ``ref`` when ``index`` commits it: its attempt's newest receipt, or the not-kept receipt that one
+    keeps."""
     receipt = read_success_object(ref, read_object)
-    if index.attempts.get(receipt.attempt) != ref:
+    newest = index.attempts.get(receipt.attempt)
+    if newest != ref and (newest is None or not keeps(read_success_object(newest, read_object), ref, receipt)):
         raise UncommittedReceipt("Receipt has no attempt in this committed Store generation")
     return receipt
 
@@ -462,7 +527,7 @@ def read_effective_request(
     return decoded
 
 
-def select_success_product(reference: ProductRef, receipt: Success) -> Product:
+def select_success_product(reference: ProductRef, receipt: Success) -> ReceiptProduct:
     """Resolve exactly one authored role member from this immutable producer."""
     members = receipt.products.get(reference.role)
     if receipt.request.id != reference.request_id or members is None:
@@ -489,14 +554,14 @@ def select_bound_product(
     request: DecodedRequest,
     reference: ProductRef,
     receipt: Success,
-) -> tuple[Product, CheckpointOccurrenceRef | None]:
+) -> tuple[ReceiptProduct, CheckpointOccurrenceRef | None]:
     """Project the selected occurrence according to the consuming request."""
     product = select_success_product(reference, receipt)
     spec = request.spec
     if reference.role != "checkpoint" or not isinstance(spec, DocumentTrainingRequestSpec):
         return product, None
     occurrence = receipt.continuation
-    if occurrence is None or product.name != "model":
+    if occurrence is None or not isinstance(product, Product) or product.name != "model":
         raise ValueError("Selected Train checkpoint has no authenticated model occurrence")
     if (policy := spec.continuation) is None:
         return product, occurrence.provenance

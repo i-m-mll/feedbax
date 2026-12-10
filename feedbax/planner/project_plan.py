@@ -60,7 +60,8 @@ from feedbax.contracts.studio_place import StudioTaskStart, authored_task_link_p
 from feedbax.contracts.project import (
     DifferenceNotApplied, Differences, Document, DocumentReference, InlineBase, LoadedModelDocument, Payload, Project, RootDocument, Step,
     StepBase, StepKind,
-    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_set_fields, step_text,
+    apply_differences, base_chain, diff, json_pointer_parts, member_name, nearest_shared_base, step_keep, step_set_fields,
+    step_text,
 )
 from feedbax.contracts.run_rule import RuleRefusal, bind_metric_conditions, not_swept, swept_values
 from feedbax.contracts.project_storage import (
@@ -652,6 +653,24 @@ class PlannedRun(PlannedRow):
         return self.problems[0] if self.problems else None
 
 
+HEAVY_READERS = frozenset({"train", "evaluate"})
+"""The row kinds whose workers read their inputs from the Store only, so not from an output the Store does not keep."""
+
+
+def heavy_readers(rows: Iterable[PlannedRow]) -> dict[tuple[RunKey, str], frozenset[str]]:
+    """The steps of the Train and Evaluate ``rows`` that read each Analyze element, by the element's run and name.
+    Such an element's output must be kept, since their workers read only from the Store."""
+    readers: dict[tuple[RunKey, str], set[str]] = {}
+    for row in rows:
+        if not isinstance(row, PlannedRun) or row.kind not in HEAVY_READERS:
+            continue
+        for bindings in row.input_groups.values():
+            for binding in bindings:
+                if (element := binding.element) is not None:
+                    readers.setdefault((element.run, element.name), set()).add(row.key.step)
+    return {key: frozenset(steps) for key, steps in readers.items()}
+
+
 def common_train_metrics(rows: Iterable[PlannedRow]) -> frozenset[str]:
     names = [row.metric_names for row in rows if isinstance(row, PlannedRun) and row.kind == "train"]
     return frozenset.intersection(*names) if names else frozenset()
@@ -677,6 +696,9 @@ class PlannedElement:
     """Current labels by role, available to the worker outside the request's identity."""
     view_document: FigureDocument | TableDocument | None = None
     table_dataset: DatasetPort | None = None
+    keep: bool = field(default=True, compare=False, kw_only=True)
+    """Whether the Store keeps an operation's output: the operation's own setting, else its step's. A figure or table
+    is always kept. It is no part of what the element computes or reads, so it does not take part in equality."""
 
     @property
     def stack_key(self) -> str:
@@ -758,6 +780,9 @@ class PlannedStep:
     """The roles its Analysis document declares read only for their definitions."""
     guards: tuple[Guard, ...] = ()
     """A Train's guards, which apply to every run of the step."""
+    keep: bool = True
+    """An Analyze step's effective setting for the operations that do not set whether their output is kept: its own,
+    else its base chain's."""
 
     @property
     def name(self) -> str:
@@ -1447,8 +1472,8 @@ type _DocumentStamp = tuple[str, str | None]
 
 
 def _composed_digest(step: Step) -> str:
-    """The digest of what a step's composition reads of it: all of it but its group, which no derivation reads."""
-    return content_digest({name: value for name, value in step.__dict__.items() if name != "group"})
+    """The digest of what a step's composition reads of it: all of it but its group and its keep setting."""
+    return content_digest({name: value for name, value in step.__dict__.items() if name not in ("group", "keep")})
 
 
 class _AuthoredInputs:
@@ -5284,7 +5309,7 @@ class _Compiler:
         kind = authored.kind
         step = PlannedStep(
             kind, tuple(authored.group), MappingProxyType(dict(authored.inputs)), label=authored.label,
-            guards=authored.guards,
+            guards=authored.guards, keep=step_keep(project.steps, name),
         )
         self.steps[variant, name] = step
         role = _ROLES.get(kind)
@@ -5737,11 +5762,32 @@ class _Compiler:
             definition = _producer_model_definition(definition, model, components=self.components)
         return definition
 
+    def not_kept_inputs(
+        self, inputs: Mapping[str, PlannedInput], repeated: Mapping[str, tuple[PlannedInput, ...]],
+    ) -> tuple[RunProblem, ...]:
+        """A Problem on each input role that reads an Analyze output not kept, which only a light job can read."""
+        problems = {}
+        for role, bindings in {**{role: (binding,) for role, binding in inputs.items()}, **repeated}.items():
+            for binding in bindings:
+                if (element := binding.element) is None or role in problems:
+                    continue
+                producer = self.rows[element.run]
+                if isinstance(producer, PlannedAnalyzeRun) and not producer.elements[element].keep:
+                    label = producer.elements[element].label or element.name
+                    problems[role] = RunProblem(
+                        f"/inputs/{role}",
+                        f"{self.steps[element.run.variant, element.run.step].name} does not keep {label}. "
+                        "Keep it to read it here.",
+                    )
+        return tuple(problems.values())
+
     def record_run(
         self, key: RunKey, lowered: _LoweredRow, inputs: Mapping[str, PlannedInput],
         omissions: Mapping[str, str], repeated: Mapping[str, tuple[PlannedInput, ...]] = MappingProxyType({}),
     ) -> PlannedRun | None:
         row = self.rows[key]
+        if row.kind in HEAVY_READERS and (refused := self.not_kept_inputs(inputs, repeated)):
+            lowered = replace(lowered, problems=(*lowered.problems, *refused))
         followed = lowered.followed_documents
         evaluated = None
         if row.kind == "evaluate" and (subject := inputs.get("subject")) is not None and subject.producer is not None:
@@ -6581,7 +6627,7 @@ class _Compiler:
         return _work(
             self.previous.analyze_rows, self.work.analyze_rows, key,
             (
-                self.rows[key], objective_bound, tuple(inputs.items()),
+                self.rows[key], objective_bound, step_keep(project.steps, key.step), tuple(inputs.items()),
                 tuple(source_facts), tuple(upstream), resolved.payload, resolved.document_ids, resolved.document_pointers,
                 resolved.document_uses, resolved.document_problems, resolved.input_documents,
             ),
@@ -6724,6 +6770,7 @@ class _Compiler:
             self.operations,
             figure_templates=self.figure_templates,
             objective_bound=objective_bound,
+            keep=step_keep(self.variants[key.variant].steps, key.step),
             task_trial_fields=trial_fields,
             model_state_field=state_field,
             model_address_choices=address_choices,

@@ -256,8 +256,10 @@ class _Lowerer:
         model_state_field: _ModelStateField,
         model_address_choices: _ModelAddressChoices,
         objective_bound: bool,
+        keep: bool,
     ):
         self.key = key
+        self.keep = keep
         self.document_ids = document_ids
         self.document_pointers = document_pointers
         self.read_document = read_document
@@ -601,6 +603,7 @@ class _Lowerer:
         mapped: Mapping[str, MemberLabel] = MappingProxyType({}),
         entries: _Entries = (),
         table_dataset: DatasetPort | None = None,
+        keep: bool = True,
     ) -> None:
         if isinstance(spec, RenderRequestSpec):
             printed = _printed_labels(spec.document)
@@ -630,6 +633,7 @@ class _Lowerer:
             }),
             view_document=spec.document if isinstance(spec, RenderRequestSpec) else None,
             table_dataset=table_dataset,
+            keep=keep,
         ))
         self.encoded.append(encoded)
 
@@ -957,6 +961,7 @@ class _Lowerer:
             }
             names = self._names(inputs)
             spec = AnalysisRequestSpec(analysis_type=registered.key, params=params.model_dump(mode="json"))
+            keep = self.keep if element.keep is None else element.keep
 
             def omits(invocations: Iterable[Mapping[str, _DatasetInput]]) -> bool:
                 return self._refuse_omitted_reads(name, path, (
@@ -968,7 +973,7 @@ class _Lowerer:
                 if omits([datasets]):
                     return
                 outputs, entries = self._operation_shape(registered.value, params, inputs, datasets, element.inputs)
-                self._record(name, spec, inputs, outputs, element.label, names, datasets, entries=entries)
+                self._record(name, spec, inputs, outputs, element.label, names, datasets, entries=entries, keep=keep)
                 return
             invocations = []
             for combination in self._paired(groups, "inputs"):
@@ -995,7 +1000,7 @@ class _Lowerer:
             for member, (mapped, request, read, outputs, inner) in zip(members, requests, strict=True):
                 self._record(
                     name, spec, request, outputs, element.label, names, read,
-                    member=member, mapped=mapped, entries=inner,
+                    member=member, mapped=mapped, entries=inner, keep=keep,
                 )
         except ValidationError as error:
             for failure in validation_failures(error):
@@ -1130,6 +1135,7 @@ def lower_analyze(
     *,
     figure_templates: FigureTemplateRegistry | None = None,
     objective_bound: bool = False,
+    keep: bool,
     task_trial_fields: _TaskTrialFields,
     model_state_field: _ModelStateField,
     model_address_choices: _ModelAddressChoices,
@@ -1139,7 +1145,7 @@ def lower_analyze(
 ]:
     lower = _Lowerer(
         key, document_ids, document_pointers, read_document, step_inputs, datasets, upstream, operations,
-        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound,
+        figure_templates, task_trial_fields, model_state_field, model_address_choices, objective_bound, keep,
     )
     lower.problems.extend(document_problems)
     try:

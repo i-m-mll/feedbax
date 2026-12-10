@@ -3,6 +3,7 @@ import { StatusMark, UnreadStatus } from '@/components/ui/StatusMark';
 import { Button } from '@/components/ui/Button';
 import { Table, TableCell, TableHeaderCell, TableRow, TableRowHeader } from '@/components/ui/Table';
 import type { ShownRequest } from './shownPlan';
+import { resultSize } from './resultKeeping';
 
 /** A request's member id, which tells it apart among its element's requests. */
 export function requestMember(request: ShownRequest) {
@@ -18,11 +19,12 @@ export function ElementRequests({ requests, selected, onSelect }: {
   const labels = [...new Set(requests.flatMap((request) => Object.keys(request.labels ?? {})))];
   const mark = { least: '1.75rem', greatest: '1.75rem' };
   return <Table aria-label={studioName('runs')} held={1}
-    columns={[mark, ...labels.map(() => ({ least: '6rem' })), mark]}>
+    columns={[mark, ...labels.map(() => ({ least: '6rem' })), mark, { least: '4rem' }]}>
     <thead><tr>
       <TableHeaderCell />
       {labels.map((label) => <TableHeaderCell key={label}>{label}</TableHeaderCell>)}
       <TableHeaderCell />
+      <TableHeaderCell>{studioName('resultSize')}</TableHeaderCell>
     </tr></thead>
     <tbody>{requests.map((request, index) => {
       const member = requestMember(request);
@@ -39,6 +41,7 @@ export function ElementRequests({ requests, selected, onSelect }: {
         {values.map((value, column) => <TableCell key={labels[column]}>{value}</TableCell>)}
         <TableCell>{!request.status ? <UnreadStatus /> : <StatusMark status={request.status} label={studioRunStatus(request.status)}
           tip={request.reason ? studioRunReason({ reason: request.reason }) : undefined} />}</TableCell>
+        <TableCell data-result-size className="tabular-nums">{request.result ? resultSize(request.result) : ''}</TableCell>
       </TableRow>;
     })}</tbody>
   </Table>;

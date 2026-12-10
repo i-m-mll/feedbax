@@ -32,6 +32,8 @@ class Delivery:
     stderr: Path
     completion_bindings: Pinned | None = None
     live_evaluate: Pinned | None = None
+    held: Path | None = None
+    """The Host's held outputs, which a light job reads where its input is not kept."""
 
     @classmethod
     def of(cls, message: dict) -> "Delivery":
@@ -45,7 +47,7 @@ class Delivery:
             job_id=message["job_id"], input=Path(paths["input"]), event_log=Path(paths["event_log"]),
             stop_file=Path(paths["stop_file"]), scratch=Path(paths["scratch"]), stdout=Path(paths["stdout"]),
             stderr=Path(paths["stderr"]), completion_bindings=pinned("completion_bindings"),
-            live_evaluate=pinned("live_evaluate"),
+            live_evaluate=pinned("live_evaluate"), held=Path(paths["held"]) if "held" in paths else None,
         )
 
     @classmethod
@@ -62,6 +64,7 @@ class Delivery:
             scratch=Path(environ["FEEDBAX_HOST_SCRATCH"]), stdout=Path(environ["FEEDBAX_HOST_STDOUT"]),
             stderr=Path(environ["FEEDBAX_HOST_STDERR"]), completion_bindings=pinned("COMPLETION_BINDINGS"),
             live_evaluate=pinned("LIVE_EVALUATE"),
+            held=Path(environ["FEEDBAX_HOST_HELD"]) if "FEEDBAX_HOST_HELD" in environ else None,
         )
 
     def environment(self) -> dict[str, str]:
@@ -74,6 +77,8 @@ class Delivery:
             "FEEDBAX_HOST_STDOUT": str(self.stdout),
             "FEEDBAX_HOST_STDERR": str(self.stderr),
         }
+        if self.held is not None:
+            environment["FEEDBAX_HOST_HELD"] = str(self.held)
         for name, pinned in (("COMPLETION_BINDINGS", self.completion_bindings), ("LIVE_EVALUATE", self.live_evaluate)):
             if pinned is not None:
                 environment[f"FEEDBAX_HOST_{name}"] = str(pinned.path)

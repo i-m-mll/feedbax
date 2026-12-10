@@ -9,7 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DatasetDescriptor, DatasetProductRef
+from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.dataset import Dataset, Index, TensorLoader
 from feedbax.persistence.array_container import (
@@ -33,9 +35,22 @@ def encode_dataset(dataset: Dataset) -> EncodedArrayContainer:
     )
 
 
+def read_descriptor_object(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> DatasetDescriptor:
+    """The dataset descriptor in a Store's descriptor object, which names the shape of an output the Store does not
+    keep."""
+    payload = strict_json_loads(store.get_object(ref))
+    if not isinstance(payload, dict) or "metadata" not in payload:
+        raise ValueError("A descriptor object holds an array descriptor.")
+    return DatasetDescriptor.from_json_value(payload["metadata"])
+
+
 def publish_dataset(store: ImmutableArtifactBlobProvider, dataset: Dataset) -> DatasetProductRef:
     """Encode a dataset locally and publish its exact bytes in immutable custody."""
-    encoded = encode_dataset(dataset)
+    return publish_encoded(store, encode_dataset(dataset))
+
+
+def publish_encoded(store: ImmutableArtifactBlobProvider, encoded: EncodedArrayContainer) -> DatasetProductRef:
+    """Publish an encoded dataset's exact bytes in immutable custody."""
     stored = store.store_object(
         encoded.data,
         validate=partial(_verify_dataset_file, descriptor_sha256=encoded.descriptor_sha256),

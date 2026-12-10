@@ -193,6 +193,11 @@ from feedbax.contracts.studio_api import (
 )
 from feedbax.contracts.base import ParentRef
 from feedbax.contracts.train_guard import GuardValue, GuardViolation
+from feedbax.contracts.result_keeping import (
+    StudioMarkedNotKept, StudioMarkedNotKeptResult, StudioResultHoldRequest, StudioResultKeepEdit, StudioResultKeepHeldRequest,
+    StudioResultKeepingRefusal, StudioResultKeepRequest, StudioResultNotKept, StudioResultRecomputed,
+    StudioResultRecomputeRequest, StudioResultsKept,
+)
 from feedbax.contracts.side_run import (
     SideRunRecord, StudioSideRun, StudioSideRunLaunch, StudioSideRunLaunched, StudioSideRunPromoted,
     StudioSideRunRefusal, StudioSideRunRerun, StudioSideRuns,
@@ -625,6 +630,17 @@ JOB_MODELS = (
     StudioSideRunRefusal,
     StudioSideRunRerun,
     StudioSideRuns,
+    StudioResultKeepRequest,
+    StudioResultKeepEdit,
+    StudioResultKeepHeldRequest,
+    StudioResultsKept,
+    StudioResultRecomputeRequest,
+    StudioResultRecomputed,
+    StudioResultHoldRequest,
+    StudioResultKeepingRefusal,
+    StudioResultNotKept,
+    StudioMarkedNotKept,
+    StudioMarkedNotKeptResult,
     StudioMachineApproval,
     StudioMachineApprovalReceipt,
     StudioSpendingBudget,
