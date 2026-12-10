@@ -167,11 +167,10 @@ def test_snapshot_names_follow_authored_edits_and_variant_overrides(tmp_path):
     assert before.project.documents["velocity-analysis"].payload["operations"]["align"]["label"] == "Align velocity"
     assert before.variant_names["compare"].steps["analyze"] == "Compare"
     assert before.variant_names["compare"].documents["velocity-analysis"] == "Comparison analysis"
-    assert before.variant_names["compare"].elements["analyze"]["align"] == "Align comparison"
     problem, = before.problems
     assert problem.missing_subject == "absent-figure"
 
-    after = folders.patch("reach", StudioProjectPatch.model_validate({
+    after = folders.patch_snapshot("reach", StudioProjectPatch.model_validate({
         "revision": before.revision,
         "address": {"kind": "document", "id": "velocity-analysis"},
         "patches": [{"op": "replace", "path": "/label", "value": "New name"}],

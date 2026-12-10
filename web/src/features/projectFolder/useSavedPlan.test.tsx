@@ -54,7 +54,7 @@ it('reads the saved plan again when the Service says it changed, and only then',
 
 type Status = StudioProjectWindowMapRow['status'];
 const runKey = (row: string) => ({ variant: 'base', step: 'train', row });
-const names = { base: { documents: {}, steps: { train: 'Train' }, elements: {} } };
+const names = { base: { documents: {}, steps: { train: 'Train' } } };
 const project: StudioProjectSnapshot['project'] = { steps: { train: { kind: 'train', label: 'Train', base: { inline: {} } } } };
 
 /** A revision whose one step has `requests`: the request each of its runs makes. */
@@ -230,7 +230,7 @@ const twoSteps: StudioProjectSnapshot['project'] = { steps: {
   first: { kind: 'train', label: 'First', base: { inline: {} } },
   second: { kind: 'train', label: 'Second', base: { inline: {} } },
 } };
-const twoNames = { base: { documents: {}, steps: { first: 'First', second: 'Second' }, elements: {} } };
+const twoNames = { base: { documents: {}, steps: { first: 'First', second: 'Second' } } };
 
 /** A reply that holds `first` and names `second` pending. */
 function partial(revision: string): StudioPlanStructure {
@@ -373,7 +373,7 @@ it('draws a pending step that reads a removed step with the earlier revision\'s 
   fetchPlanStructure.mockResolvedValue({ ...removed, window_map: { ...removed.window_map, steps: [], rows: [] } });
   edit(hex(5), {
     project: { steps: { second: twoSteps.steps!.second } },
-    variant_names: { base: { documents: {}, steps: { second: 'Second' }, elements: {} } },
+    variant_names: { base: { documents: {}, steps: { second: 'Second' } } },
   });
   await waitFor(() => expect(plans.current.drawn.plan?.revision).toBe(hex(5)));
   const second = viewStep(plans.current.drawn, 'second');

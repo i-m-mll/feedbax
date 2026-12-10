@@ -31,15 +31,14 @@ type BlockAction = Extract<StudioCommandId, 'moveEarlier' | 'moveLater' | 'remov
 
 /**
  * A view a Report can take, named as the plan's revision labels its variant, `names`: its step (unless `withStep` is
- * false), its own label, and its run when the step has several.
+ * false), its own label as the plan gives it, and its run when the step has several.
  */
-export function viewName(names: VariantNames, plan: PlanView, { key, name }: ReportViewSource, withStep = true) {
-  const named = variantNames(names, key.variant);
+export function viewName(names: VariantNames, plan: PlanView, { key, label }: ReportViewSource, withStep = true) {
   const step = plan.steps.find(({ id }) => id === key.step);
   if (!step) throw new Error(`The plan has no step ${key.step}.`);
   const run = step.runs.length > 1 ? step.runs.find(({ id }) => id === savedRunId(key)) : undefined;
   if (step.runs.length > 1 && !run) throw new Error(`The plan has no run ${savedRunId(key)}.`);
-  return outputName(...withStep ? [nameIn(named.steps, key.step)] : [], nameIn(named.elements[key.step], name),
+  return outputName(...withStep ? [nameIn(variantNames(names, key.variant).steps, key.step)] : [], label,
     ...run ? [run.label] : []);
 }
 

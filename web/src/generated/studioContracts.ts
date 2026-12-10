@@ -5986,6 +5986,7 @@ export type StudioPlanEdge = {
 export type StudioPlanElement = {
   "key": StudioSavedTrainKey;
   "name": string;
+  "label": string;
   "kind": "analyze" | "render";
   "view"?: StepReference | null;
   "requests": Array<StudioPlanElementRequest>;
@@ -6134,7 +6135,6 @@ export type StudioProjectListEntry = {
 export type StudioProjectMemberNames = {
   "documents": Record<string, string>;
   "steps": Record<string, string>;
-  "elements": Record<string, Record<string, string>>;
 };
 
 export type StudioProjectNew = {
@@ -6239,6 +6239,7 @@ export type StudioProjectWindowMapEdge = {
 export type StudioProjectWindowMapElement = {
   "key": StudioSavedTrainKey;
   "name": string;
+  "label": string;
   "kind": "analyze" | "render";
   "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
@@ -17100,6 +17101,7 @@ export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
+    "label": z.string().min(1),
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioPlanElementRequestSchema).min(1),
@@ -17284,7 +17286,6 @@ export const StudioProjectMemberNamesSchema: z.ZodType<StudioProjectMemberNames>
   z.object({
     "documents": z.record(z.string(), z.string()),
     "steps": z.record(z.string(), z.string()),
-    "elements": z.record(z.string(), z.record(z.string(), z.string())),
   }).strict()
 ) as unknown as z.ZodType<StudioProjectMemberNames>;
 
@@ -17417,6 +17418,7 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
   z.object({
     "key": StudioSavedTrainKeySchema,
     "name": z.string(),
+    "label": z.string().min(1),
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),

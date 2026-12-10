@@ -1971,8 +1971,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     setReportChoices(undefined);
     if (!primaryVariant || !ready || revision !== saved.revision) return;
     void perform(async () => {
-      const id = await createReport(editor, revision, figure,
-        nameIn(variantNames(saved.variant_names, figure.key.variant).elements[figure.key.step], figure.name));
+      const id = await createReport(editor, revision, figure, figure.label);
       commandScope.selectCreatedStep(id, 'document');
     }, refuseStep(figure.key.step));
   }

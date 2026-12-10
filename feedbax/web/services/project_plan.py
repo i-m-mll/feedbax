@@ -1151,7 +1151,7 @@ def plan_map(
         analysis_elements=[
             StudioPlanElement(
                 key=StudioSavedTrainKey.model_validate(run, from_attributes=True),
-                name=name, kind=requests[0].kind,
+                name=name, label=requests[0].label, kind=requests[0].kind,
                 view=view_reference(run, name, requests[0].outputs),
                 requests=[
                     StudioPlanElementRequest(

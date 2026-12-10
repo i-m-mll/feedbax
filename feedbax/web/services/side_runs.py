@@ -273,17 +273,17 @@ class SideRuns:
                 "unknown_run", f"/side-runs/{record.id}", "The run this was launched from is no longer in the step.",
             )
         stored, copy = side_run_edit(text.project, settled.plan, record.step, record.row, record.patches)
-        snapshot = self.folders.patch(project_id, StudioProjectPatchBatch(
+        saved = self.folders.patch(project_id, StudioProjectPatchBatch(
             revision=text.revision, files=stored.files, created=list(stored.created),
         ))
-        promoted = self.folders.read_plan(project_id, revision=snapshot.revision, steps={(variant, record.step)})
+        promoted = self.folders.read_plan(project_id, revision=saved.revision, steps={(variant, record.step)})
         row = promoted.plan.row(copy)
         kept = not isinstance(row, PlannedRun) or row.request_id != record.request_id
         if not kept:
             store, scope = self._store(project_id)
             self._remove(store, f"{scope}/{record.id}")
         return StudioSideRunPromoted(
-            revision=snapshot.revision, run={"variant": copy.variant, "step": copy.step, "row": copy.row}, kept=kept,
+            revision=saved.revision, run={"variant": copy.variant, "step": copy.step, "row": copy.row}, kept=kept,
         )
 
     def dismiss(self, project_id: str, record_id: str) -> None:

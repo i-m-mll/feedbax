@@ -238,7 +238,7 @@ export function memberNames(snapshot: Pick<StudioProjectSnapshot, 'project' | 'c
   }
   // A variant can introduce members of its own and label existing ones differently.
   for (const variant of Object.values(snapshot.variant_names)) {
-    for (const group of [variant.documents, variant.steps, ...Object.values(variant.elements)]) {
+    for (const group of [variant.documents, variant.steps]) {
       for (const [key, label] of Object.entries(group)) {
         keys.add(key);
         labels.add(label);

@@ -1069,6 +1069,12 @@ def _finish_patch_at(root: Path, root_fd: int) -> None:
     os.fsync(root_fd)
 
 
+def _saved_revision(location: ProjectFolderLocation, text: TextProject) -> StudioProjectRevision:
+    return StudioProjectRevision(
+        project_id=location.project_id, revision=text.revision, presentation_revision=_read_presentation(text.root)[1],
+    )
+
+
 def _publish_patch(folder: _LockedProjectFolder, files: list[_PendingFile], guard: Callable[[], None]) -> None:
     if not files:
         return
@@ -1998,15 +2004,17 @@ class ProjectFolder:
 
     def revision(self, project_id: str) -> StudioProjectRevision:
         with self._locked_folder(project_id, write=False) as folder:
-            root = folder.path
-            return StudioProjectRevision(
-                project_id=project_id,
-                revision=self._load(root).revision,
-                presentation_revision=_read_presentation(root)[1],
-            )
+            return _saved_revision(folder.location, self._load(folder.path))
 
-    def patch(self, project_id: str, body: StudioProjectPatch | StudioProjectPatchBatch) -> StudioProjectSnapshot:
-        return self._patch(project_id, body, model_operation=False)
+    def patch(self, project_id: str, body: StudioProjectPatch | StudioProjectPatchBatch) -> StudioProjectRevision:
+        """Save ``body`` and return the saved revision, for a caller that reads no snapshot."""
+        return self._patch(project_id, body, model_operation=False, read=_saved_revision)
+
+    def patch_snapshot(
+        self, project_id: str, body: StudioProjectPatch | StudioProjectPatchBatch,
+    ) -> StudioProjectSnapshot:
+        """Save ``body`` and return the saved revision's snapshot, for a window."""
+        return self._patch(project_id, body, model_operation=False, read=self._snapshot)
 
     def replay(self, project_id: str, body: StudioProjectReplay) -> StudioProjectSnapshot:
         """Apply a window's guarded replay against one acknowledged folder snapshot."""
@@ -2389,7 +2397,7 @@ class ProjectFolder:
                 snapshot = self._patch(snapshot.project_id, StudioProjectPatchBatch(
                     revision=snapshot.revision, presentation_revision=snapshot.presentation_revision,
                     files=files, created=list(stored.created),
-                ), model_operation=True)
+                ), model_operation=True, read=self._snapshot)
             if alone:
                 change = ModelEditChange(before, (payload, layout), model_edit_source(snapshot, body.document))
         return AppliedModelEdit(snapshot, result.changed, result.clipboard, change, created, problems, tuple(sweep_problems))
@@ -2414,11 +2422,12 @@ class ProjectFolder:
             return snapshot
         return self._patch(snapshot.project_id, StudioProjectPatchBatch(
             revision=snapshot.revision, presentation_revision=snapshot.presentation_revision, files=files,
-        ), model_operation=True)
+        ), model_operation=True, read=self._snapshot)
 
-    def _patch(
+    def _patch[Saved](
         self, project_id: str, body: StudioProjectPatch | StudioProjectPatchBatch, *, model_operation: bool,
-    ) -> StudioProjectSnapshot:
+        read: Callable[[ProjectFolderLocation, TextProject], Saved],
+    ) -> Saved:
         """Apply ``body``'s file patches, after creating the ``created`` documents, in one write."""
         with self._locked_folder(project_id) as folder:
             root = folder.path
@@ -2509,7 +2518,7 @@ class ProjectFolder:
                     for relative, data in changes.items()
                 ], guard)
                 text = self._load(root)
-            return self._snapshot(folder.location, text)
+            return read(folder.location, text)
 
     def write_presentation(
         self, project_id: str, body: StudioPresentationWrite
