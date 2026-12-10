@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from feedbax.desktop.control import call_control
-from feedbax.desktop.release import AddressedHome
+from feedbax.desktop.release import AddressedHome, AppPaths
 from feedbax.host.python import python_argv
 
 _STOP_SECONDS = 30
@@ -43,6 +44,29 @@ def _health(control: Path, on_busy: Callable[[], None]) -> dict | None:
         return call_control(control, "health", timeout=None, on_wait=on_busy)
     except (FileNotFoundError, ConnectionRefusedError):
         return None
+
+
+def await_install(paths: AppPaths, on_wait: Callable[[], None]) -> bool:
+    """Whether an installer held ``installing.lock`` in the home's control folder; if one did, return once it has
+    released it, which it does when the new Service has started or the installer has ended.
+
+    ``on_wait`` runs before the wait. The installer's own limit bounds it: the deploy ends an installer that
+    exceeds it, and the kernel releases the lock with it.
+    """
+    try:
+        descriptor = os.open(paths.control / "installing.lock", os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            on_wait()
+        fcntl.flock(descriptor, fcntl.LOCK_SH)
+        return True
+    finally:
+        os.close(descriptor)
 
 
 @contextmanager

@@ -1,5 +1,6 @@
 """Exercise installation recovery with exact paths and an isolated registration ledger."""
 
+import fcntl
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -38,6 +39,7 @@ class Service:
             control = self.controls.get(_manifest(self.installer, app)["source_commit"], self.control)
             return {"control": str(control), "logs": str(self.logs)}
         assert app == self.destination
+        assert self._installing(), f"`service {action}` ran while no installer held installing.lock"
         commit = _manifest(self.installer, app)["source_commit"]
         old = commit in self.old_launchers
         if action == "register":
@@ -86,6 +88,15 @@ class Service:
             self.registered, self.state = False, "unavailable"
             return {"status": "not_registered"}
         pytest.fail(f"unexpected service action {action}")
+
+    def _installing(self) -> bool:
+        """Whether an installer holds `installing.lock`, which a client refused by a stopping Service waits on."""
+        with open(self.control / "installing.lock", "rb") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
 
     @property
     def summary(self):

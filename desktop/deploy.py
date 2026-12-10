@@ -6,7 +6,7 @@ there with the installed release's. When one differs it builds a staged release 
 the unchanged components, and installs it with `--jobs defer` once Studio is idle: no native window is open, no script
 holds a window through the control socket, no job runs and no remote session is live. A later merge ends a build or a
 wait for idle and starts a new run of the newest code; an installation in progress finishes first. Each run appends its
-stages' seconds to `timings.jsonl` in the deploy's state folder.
+stages' seconds, and what each wait for idle was for, to `timings.jsonl` in the deploy's state folder.
 
 `deploy.py run` is the same run in the foreground. `deploy.py inputs` prints the build inputs for a fixture build of
 its own checkout. `--fixture <name>` deploys to that fixture, with its own state folder, and records failures, notices and
@@ -340,10 +340,11 @@ class Effects:
 
 @dataclass
 class Timings:
-    """One line of `timings.jsonl`: what a run did and the seconds of each stage."""
+    """One line of `timings.jsonl`: what a run did, the seconds of each stage, and what each wait was for."""
 
     commit: str
     seconds: dict[str, float] = field(default_factory=dict)
+    waits: list[dict[str, object]] = field(default_factory=list)
     start: float = field(default_factory=time.monotonic)
 
     @contextmanager
@@ -354,11 +355,23 @@ class Timings:
         finally:
             self.seconds[stage] = round(self.seconds.get(stage, 0.0) + time.monotonic() - start, 2)
 
+    @contextmanager
+    def wait(self, subject: str) -> Iterator[None]:
+        """Time a wait for `subject`, a phrase such as "when you quit Studio", as a stage and on its own."""
+        start = time.monotonic()
+        try:
+            with self("wait"):
+                yield
+        finally:
+            self.waits.append({"for": subject, "seconds": round(time.monotonic() - start, 2)})
+
     def write(self, folder: Path, outcome: str, **record: object) -> None:
         line = {
             "commit": self.commit, "time": time.time(), "outcome": outcome, "seconds": self.seconds,
             "total_seconds": round(time.monotonic() - self.start, 2), **record,
         }
+        if self.waits:
+            line["waits"] = self.waits
         with (folder / "timings.jsonl").open("a") as timings:
             timings.write(json.dumps(line, sort_keys=True) + "\n")
 
@@ -403,11 +416,12 @@ def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, 
     notified = None
     while not run.requested():
         if windows := machine.gui():
-            message = f"Build {release.commit[:8]} of develop installs when you quit Studio."
+            subject = "when you quit Studio"
+            message = f"Build {release.commit[:8]} of develop installs {subject}."
             if notified != message:
                 machine.notify(message)
                 notified = message
-            with timings("wait"):
+            with timings.wait(subject):
                 run.wait(None, windows)
             continue
         try:
@@ -421,11 +435,12 @@ def _install_when_idle(run: post_merge.Run, machine: Machine, release: Release, 
             return outcome
         if outcome["status"] != "deferred":
             raise RuntimeError(f"the Studio installer returned {outcome}")
-        message = f"Build {release.commit[:8]} of develop installs {_awaited(outcome)}."
+        subject = _awaited(outcome)
+        message = f"Build {release.commit[:8]} of develop installs {subject}."
         if notified != message:
             machine.notify(message)
             notified = message
-        with timings("wait"):
+        with timings.wait(subject):
             run.wait(JOB_RECHECK_SECONDS, [window["pid"] for window in outcome.get("windows", ())])
     return None
 

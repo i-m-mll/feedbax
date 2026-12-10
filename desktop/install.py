@@ -137,10 +137,17 @@ def _record(path: Path, document: dict) -> None:
 
 @contextmanager
 def _installation(control: Path):
+    """Hold `install.lock`, which a second installer fails on, then `installing.lock`, which a client refused by a
+    stopping or absent Service waits on (`feedbax/desktop/service.py` `await_install`)."""
     lock = os.open(control / "install.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield lock
+        installing = os.open(control / "installing.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(installing, fcntl.LOCK_EX)
+            yield lock
+        finally:
+            os.close(installing)
     finally:
         os.close(lock)
 

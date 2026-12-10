@@ -236,8 +236,8 @@ def test_a_deferred_deploy_installs_the_newest_staged_release_once_idle(deploy, 
 def test_a_deploy_deferred_by_a_scripts_window_names_it_and_installs_when_the_script_exits(
     deploy, root, tmp_path, restarts, monkeypatch,
 ):
-    """Mistake: the owner is not told which script holds Studio, or the install waits out a recheck after the script
-    has exited."""
+    """Mistake: the owner is not told which script holds Studio, the deploy's record does not say what it waited for, or
+    the install waits out a recheck after the script has exited."""
     monkeypatch.setattr(deploy, "JOB_RECHECK_SECONDS", 10 * HANG_SECONDS)
     job = make_job(deploy, tmp_path, Ledger())
     first = merge(root, "one")
@@ -256,3 +256,5 @@ def test_a_deploy_deferred_by_a_scripts_window_names_it_and_installs_when_the_sc
         f"Build {first[:8]} of develop installs when remote_resume_smoke.py (pid {script.pid}) closes Point-mass reaching.",
     ]
     assert machine.installs == [first, first] and machine.installed_keys == machine.keys(first)
+    waited = f"when remote_resume_smoke.py (pid {script.pid}) closes Point-mass reaching"
+    assert [wait["for"] for wait in timings(machine)[-1]["waits"]] == [waited], "the record says what the wait was for"
