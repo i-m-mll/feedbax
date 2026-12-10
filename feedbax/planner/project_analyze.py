@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -239,6 +240,12 @@ class DatasetStepSource:
     step: LabelName
     """The producing step as a figure names it."""
 
+    @cached_property
+    def rollout(self) -> RolloutParameters:
+        """The rollout parameters of an Evaluate producer, read once for every row and binding that reads it."""
+        assert isinstance(self.spec, EvaluationRequestSpec)
+        return read_payload(RolloutParameters, self.spec.params)
+
 
 class _Lowerer:
     def __init__(
@@ -403,7 +410,7 @@ class _Lowerer:
                     path, f"States member {binding.member.key!r} requires a saved rollout Evaluate request."
                 )
             try:
-                schema = RolloutParameters.model_validate(evaluation.params).states_schema
+                schema = producer.rollout.states_schema
             except ValidationError as error:
                 raise _ElementIssue(path, f"Invalid saved Evaluate parameters: {diagnostic_detail(error)}") from error
             ports.append(producer.ports.get(reference.role) or DatasetPort(schema_ids=(schema,)))
@@ -535,15 +542,13 @@ class _Lowerer:
         for bindings in inputs.values():
             for binding in bindings:
                 for axis, coord in binding.coordinates.items():
-                    if axis not in binding.named:
-                        names.setdefault(axis, {}).setdefault(
-                            coord.value_id, LabelName(coord.value_id, sweep_value_name(coord), kind="row"),
-                        )
+                    if axis not in binding.named and coord.value_id not in (named := names.setdefault(axis, {})):
+                        named[coord.value_id] = LabelName(coord.value_id, sweep_value_name(coord), kind="row")
                 if binding.producer is None or (evaluation := self.datasets.get(binding.producer)) is None:
                     continue
                 spec, name = evaluation.spec, evaluation.name
                 if isinstance(spec, EvaluationRequestSpec) and spec.evaluation_type == ROLLOUT_TYPE:
-                    params = RolloutParameters.model_validate(spec.params)
+                    params = evaluation.rollout
                     if name.label is None:
                         name = replace(evaluation.step, key=name.key, kind=name.kind)
                     names.setdefault("condition", {}).setdefault(params.condition_id(), name)

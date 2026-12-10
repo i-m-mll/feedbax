@@ -12,7 +12,7 @@ from pydantic import Field, TypeAdapter, field_validator
 from feedbax.contracts.authored_canonical import canonical_sha256
 from feedbax.contracts.base import SharedModel, StrictModel, sha256_bytes
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
-from feedbax.contracts.identity import read_payload
+from feedbax.contracts.identity import derived_once, read_payload
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.project_sources import pointer
 from feedbax.contracts.request_refs import Sha256
@@ -137,6 +137,14 @@ def _shared_edit(edit: object) -> object:
         return edit  # Validation of the settings refuses it, at its own place.
 
 
+type Retention = Literal["raw_states", "observations"] | tuple[str, ...]
+"""What a rollout keeps per step: every Model state, every Model output, or the listed fields."""
+
+
+def retained_states_schema(retention: Retention) -> str:
+    return RAW_STATES_SCHEMA if retention == "raw_states" else STATES_SCHEMA
+
+
 class RolloutSettings(SharedModel):
     seed: int = Field(strict=True, ge=0, lt=2**32)
     trial_policy: Literal["paired"] = "paired"
@@ -189,7 +197,7 @@ class RolloutSettings(SharedModel):
 
     @property
     def states_schema(self) -> str:
-        return RAW_STATES_SCHEMA if self.retention == "raw_states" else STATES_SCHEMA
+        return retained_states_schema(self.retention)
 
 
 class RolloutParameters(RolloutSettings):
@@ -198,6 +206,7 @@ class RolloutParameters(RolloutSettings):
         default_factory=dict, exclude_if=lambda value: not value,
     )
 
+    @derived_once
     def condition_id(self) -> str:
         payload = self.model_dump(mode="json")
         # The trial key schedule qualifies the request, but does not name a different condition.

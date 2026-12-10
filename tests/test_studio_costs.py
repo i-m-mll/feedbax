@@ -42,7 +42,7 @@ from feedbax.execution.trial_resolution import PAIRS
 from feedbax.expression_compile import COMPILED
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.planner.compile_counts import Derivation, Target, counting
+from feedbax.planner.compile_counts import UNDIGESTED, Derivation, Target, counting, distinct_arguments
 from feedbax.planner.project_analyze import lower_analyze
 from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import _SAVED_PLAN_CACHE_SIZE, ProjectFolder
@@ -844,6 +844,53 @@ def test_documents_every_row_shares_are_read_lowered_and_composed_once_whatever_
     assert {name: count.calls for name, count in large.derivations.items()} == {
         name: count.calls for name, count in small.derivations.items()
     }
+
+
+_EVALUATE_WORK = (
+    "feedbax.contracts.task_document:StoredTaskDocument.lower",
+    "feedbax.contracts.rollout:resolve_trial_ids",
+    "feedbax.planner.trial_names:trial_coordinate_value_names",
+    "feedbax.objectives.document:compile_objective",
+    "feedbax.planner.project_plan:_evaluation_field_port",
+)
+"""What an Evaluate run derives from its Task, trials, Objective and paired Model."""
+_PRODUCER_VALUES = (
+    "feedbax.contracts.request_identity:restore_encoded_spec",
+    "feedbax.contracts.rollout:RolloutParameters.condition_id",
+    "feedbax.contracts.project_sweep:sweep_value_identity_bytes",
+)
+"""What an Analyze row derives from each Evaluate it reads, and the identities of their axis values."""
+
+
+def test_a_swept_evaluate_and_its_analysis_derive_each_distinct_input_once_whatever_the_sweeps(first_compile):
+    """Caught: an Evaluate run lowering its Task, resolving and naming its trials, compiling its Objective or declaring
+    its dataset again when another run already did for the same input, so a sweep that changes none of them (the
+    seed) multiplies them; or an Analyze row reading a producer's parameters or comparing an axis value again for each
+    use."""
+    from tests.support.compile_projects import swept_evaluate
+
+    def work(entries: int, seeds: int, masses: int) -> dict[str, tuple[int, int]]:
+        counts = _compile_cold(
+            swept_evaluate(entries, seeds, masses), first_compile,
+            *(Derivation(name, distinct_arguments) for name in (*_EVALUATE_WORK, *_PRODUCER_VALUES)),
+        )
+        return {
+            name.rsplit(".", 1)[-1].rsplit(":", 1)[-1]: (count.calls, len(count.inputs.keys() - {UNDIGESTED}))
+            for name, count in counts.derivations.items()
+        }
+
+    compile_project(swept_evaluate(1, 1, 1))  # Builds the application's registries, which a compile does not repeat.
+    sizes = {size: work(*size) for size in ((2, 2, 2), (4, 2, 2), (2, 4, 2), (2, 2, 4))}
+    for size, counted in sizes.items():
+        repeated = {
+            name: calls for name, (calls, distinct) in counted.items() if calls != distinct and name != "lower"
+        }
+        assert not repeated, (size, counted)
+        assert counted["lower"][0] == sizes[2, 2, 2]["lower"][0], (size, counted)
+        assert counted["trial_coordinate_value_names"][0] == 1, (size, counted)
+    seeded = {name: sizes[2, 4, 2][name] for name in ("resolve_trial_ids", "compile_objective", "_evaluation_field_port")}
+    assert seeded == {name: sizes[2, 2, 2][name] for name in seeded}, sizes
+    assert sizes[2, 4, 2]["restore_encoded_spec"][0] == 2 * sizes[2, 2, 2]["restore_encoded_spec"][0] - 1, sizes
 
 
 def test_a_compile_deep_copies_nothing(first_compile):
