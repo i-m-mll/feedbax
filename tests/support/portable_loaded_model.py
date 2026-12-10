@@ -2,11 +2,11 @@
 
 from feedbax.contracts.project import LoadedModelDocument, Project
 from feedbax.examples import load_shipped_projects
-from tests import test_model_archive
+from tests.support.model_archive import native_archive
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.saved_project import save_project
 
-archive_bundle = test_model_archive.native_archive
+archive_bundle = native_archive
 
 
 def seed(folders, name):

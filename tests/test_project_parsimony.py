@@ -56,6 +56,7 @@ from feedbax.training.methods import TrainingMethodRegistry, TrainingState, trai
 from feedbax.web import app as studio_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
+from tests.support import project_parsimony as parsimony
 from tests.support.project_parsimony import _meaning, read, verify_essential_keys, verify_parsimony
 from tests.support.saved_project import save_project
 
@@ -173,8 +174,8 @@ _bundle = None
 @pytest.fixture(autouse=True)
 def _installed_regions():
     """Read each test with the application it installs: some install the reaching task or a training method."""
-    global regions, _bundle
-    regions = StoredRegionRegistries()
+    global _bundle
+    parsimony.regions = StoredRegionRegistries()
     _bundle = None
 
 

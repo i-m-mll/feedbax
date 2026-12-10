@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from tests.support.hang import HANG_SECONDS
 from tests.support.desktop_deploy import git
+from tests.support.desktop_deploy import root  # noqa: F401 -- pytest fixture
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="kqueue process and directory events")
 

@@ -37,6 +37,7 @@ from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import two_optimizer_rates, document_project
+from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
 
 
 @pytest.fixture

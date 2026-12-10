@@ -45,21 +45,13 @@ from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.model_archive import delay_archive, publish_archive
+from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 from tests.support.saved_project import save_project
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-@pytest.fixture(scope="module")
-def native_archive(tmp_path_factory):
-    project = load_shipped_projects()["point-mass-reaching"]
-    model = StoredModelDocument.model_validate(project.documents["point-mass"].payload).lower()
-    task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
-    registry = new_application_registry_bundle()
-    return model, registry.components, *publish_archive(model, task, registry, tmp_path_factory.mktemp("native-train"))
 
 
 @pytest.fixture(scope="module")

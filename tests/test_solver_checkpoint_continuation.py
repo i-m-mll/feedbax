@@ -209,7 +209,7 @@ def test_solver_checkpoint_continuation_survives_cold_and_warm_processes(tmp_pat
         configure_native_threads()
         import diffrax as dfx
         import jax
-        from tests.support.solver_checkpoint_continuation import _exercise_checkpoint_continuation
+        from tests.test_solver_checkpoint_continuation import _exercise_checkpoint_continuation
 
         class SolverCacheHits(logging.Handler):
             def __init__(self):

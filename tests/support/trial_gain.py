@@ -3,6 +3,8 @@
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
+from feedbax.application.composition import load_application
+from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from tests.support.linearize import _port
 
 
@@ -120,3 +122,13 @@ def managed_project():
             },
         }},
     }
+
+
+def _pair(model, task, *, objective=None):
+    bundle = load_application().bundle
+    paired = compile_trial_execution(
+        model.lower(bundle.components).with_keyed_root_ports(), task.lower(),
+        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks, objective=objective,
+    )
+    assert isinstance(paired, PreparedTrialExecution), paired
+    return paired

@@ -18,78 +18,16 @@ from feedbax.contracts.semantic_values import semantic_key
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.dataset import Dataset, Variable
-from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.linear import Linearization, StateCoordinates
 from tests.support.checked_runs import whole_train_runs
 from tests.support.linearize import _port
 from tests.support.saved_project import save_project
+from tests.support.stability_operations import _model, _pair, _task, _validation_task
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-def _model():
-    def plant(label, a, b, x):
-        return {
-            "kind": "leaf", "label": label, "type": "feedbax.LinearStateSpace", "revision": 3,
-            "fields": {
-                "A": [[a]], "B": [[b]], "initial_state": [x],
-                "pos_slice": [0, 1], "vel_slice": [1, 1], "discretization": "euler",
-            },
-        }
-
-    def component(name, port):
-        return {"owner": "component", "component": name, "port": port}
-
-    return {
-        "step_seconds": "100 ms",
-        "ports": {
-            "inputs": {"force": {"label": "force", "type": {"shape": [1]}}},
-            "outputs": {
-                "position": {"label": "Position", "type": {"shape": [1]}},
-                "leader-state": {"label": "Leader position", "type": {"shape": [1]}},
-            },
-        },
-        "interior": {
-            "components": {
-                "follower": plant("Follower", -5, 10, 1),
-                "leader": plant("Leader", 2, 10, 2),
-            },
-            "wires": {
-                "force": {"source": {"owner": "inputs", "port": "force"}, "target": component("leader", "force")},
-                "coupling": {"source": component("leader", "state"), "target": component("follower", "force")},
-                "read-leader": {
-                    "source": component("leader", "state"), "target": {"owner": "outputs", "port": "leader-state"},
-                },
-                "read": {"source": component("follower", "state"), "target": {"owner": "outputs", "port": "position"}},
-            },
-        },
-    }
-
-
-def _task():
-    return {
-        "id": "drive",
-        "variables": {},
-        "fixed_steps": 2,
-        "epochs": {"drive": {"label": "Drive", "end": {"kind": "rest"}}},
-        "signals": {"force": {
-            "label": "force", "type": {"base": "real", "shape": [1]},
-            "cells": {"drive": {"first_epoch": "drive", "last_epoch": "drive", "value": "vector(0)"}},
-        }},
-    }
-
-
-def _pair(*, model=None, task=None):
-    bundle = load_application().bundle
-    pair = compile_trial_execution(
-        StoredModelDocument.model_validate(model or _model()).lower(), StoredTaskDocument.model_validate(task or _task()).lower(),
-        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks,
-    )
-    assert isinstance(pair, PreparedTrialExecution), pair
-    return pair
 
 
 _FOLLOWER = semantic_key("model", "state", ("follower",), "vector")
@@ -161,17 +99,6 @@ def test_spectrum_reports_real_and_imaginary_components_of_rotating_modes():
     np.testing.assert_allclose(modes.data("eigenvalue_real"), [[0, 0, .75]], atol=1e-12)
     np.testing.assert_allclose(np.sort(modes.data("eigenvalue_imag")[0, :2]), [-1.1, 1.1], atol=1e-12)
     np.testing.assert_array_equal(modes.data("outside_count"), [2])
-
-
-def _validation_task():
-    task = _task()
-    task["variables"] = {"bias": {"label": "Force bias", "type": {"base": "real"}, "value": 0}}
-    task["signals"]["force"]["cells"]["drive"]["value"] = "vector(bias)"
-    task["validation_trials"] = {
-        name: {"label": name, "variables": {"bias": bias}}
-        for name, bias in (("lowest", -.3), ("middle", .1), ("highest", .7))
-    }
-    return task
 
 
 def test_linearization_and_induced_gain_keep_each_validation_member():

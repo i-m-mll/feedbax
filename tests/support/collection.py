@@ -11,7 +11,9 @@ import pytest
 COLLECTED_MODULES = pytest.StashKey[frozenset[str]]()
 YOUNG_GENERATION_THRESHOLD = 100_000
 _REPOSITORY = Path(__file__).resolve().parents[2]
-_TEST_MODULE_IMPORT = re.compile(r"^[ \t]*(?:from tests\.(test_\w+) import|import tests\.(test_\w+))", re.M)
+_TEST_MODULE_IMPORT = re.compile(
+    r"^[ \t]*(?:from tests\.(test_\w+) import|import tests\.(test_\w+)|from tests import (test_\w+))", re.M,
+)
 
 
 def imported_test_modules(path: Path) -> list[str]:
@@ -19,7 +21,7 @@ def imported_test_modules(path: Path) -> list[str]:
     the merge gate treats as an input of every test; an import of a test module is not followed."""
     return sorted({
         name for match in _TEST_MODULE_IMPORT.finditer(path.read_text(encoding="utf-8"))
-        if (name := match.group(1) or match.group(2)) != path.stem
+        if (name := next(filter(None, match.groups()))) != path.stem
     })
 
 

@@ -53,6 +53,7 @@ from tests.support.store_transport import loopback_store
 from tests.support.saved_project import save_project
 from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import no_guards
+from tests.support.exact_operation_checkpoint import probe  # noqa: F401 -- pytest fixture
 
 host = host_fixture
 

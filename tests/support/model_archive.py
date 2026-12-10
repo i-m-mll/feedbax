@@ -2,6 +2,8 @@
 
 from shutil import rmtree
 
+import pytest
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -37,3 +39,12 @@ def delay_archive(root, *, x64):
     registry = new_application_registry_bundle()
     with jax.enable_x64(x64):
         return model, registry, *publish_archive(model, task, registry, root)
+
+
+@pytest.fixture(scope="module")
+def native_archive(tmp_path_factory):
+    project = load_shipped_projects()["point-mass-reaching"]
+    model = StoredModelDocument.model_validate(project.documents["point-mass"].payload).lower()
+    task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
+    registry = new_application_registry_bundle()
+    return model, registry.components, *publish_archive(model, task, registry, tmp_path_factory.mktemp("native-train"))

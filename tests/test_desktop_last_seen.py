@@ -8,6 +8,8 @@ from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_plan_structure
 from tests.support.desktop_project_open import write_train
 from tests.support.progressive_plan import answered, open_in_place, project_url
+from tests.support.progressive_plan import home  # noqa: F401 -- autouse pytest fixture
+from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 
 
 def test_a_restarted_app_returns_each_project_its_own_last_seen_record(tmp_path):

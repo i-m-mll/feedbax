@@ -30,6 +30,8 @@ from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.populated_project import SMALL, saved_project
 from tests.support.progressive_plan import answered, open_in_place, project_id, project_url
+from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
+from tests.support.progressive_plan import home  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
 
 

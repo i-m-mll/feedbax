@@ -13,6 +13,7 @@ from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_stored_dataset
 from feedbax.persistence.effective_success import SuccessView
 from tests.support.host import private_host as host, job_row, wait_until  # noqa: F401 -- pytest fixture
+from tests.support.exact_operation_checkpoint import probe  # noqa: F401 -- pytest fixture
 
 
 _ROUND = pytest.mark.real_process(

@@ -21,6 +21,7 @@ from tests.support.host import wait_until
 from tests.support.held_outputs import PRODUCER, READER, _session
 from tests.support.saved_project import save_project
 from tests.support.train_dataset_inputs import _ARMS, budget_project
+from tests.support.held_outputs import reader_fails  # noqa: F401 -- pytest fixture
 
 
 class _Clock:

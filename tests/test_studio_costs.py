@@ -56,6 +56,7 @@ from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.populated_project import NAME, SMALL
 from tests.support.studio_costs import URL, _plan, studio
+from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 from tests.support.saved_project import save_project
 
 LARGE = 2 * SMALL

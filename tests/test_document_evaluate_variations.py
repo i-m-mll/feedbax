@@ -38,6 +38,7 @@ from tests.support.document_train_pair import document_project
 from tests.support.model_documents import read_changed_model
 from tests.support.host import job_row, token, wait_until
 from tests.support.model_document_plan import add_attachment, attachment_address, attachment_owner, _end, model_controller, scale_attachment, _wire
+from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
 
 
 @pytest.fixture

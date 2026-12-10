@@ -13,36 +13,24 @@ import pytest
 from feedbax.analysis.operations import computed
 from feedbax.mapped_call import DoesNotFit, Ran, prepare
 from feedbax.analysis.operation_inputs import sample_operation_task
-from feedbax.application.composition import load_application
 from feedbax.builtins.linear_operations import (
     InducedGainParameters, LinearizeParameters, TrialGainParameters, induced_gain, linearize, trial_gain,
 )
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import Project
 from feedbax.contracts.stored_model import StoredModelDocument
-from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.tasks.document import TaskParameters
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
 from tests.support.linearize import _port
-from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, component, managed_project, _model, _task, wire
+from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, _model, _pair, _task, component, managed_project, wire
 from tests.support.saved_project import save_project
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-def _pair(model, task, *, objective=None):
-    bundle = load_application().bundle
-    paired = compile_trial_execution(
-        model.lower(bundle.components).with_keyed_root_ports(), task.lower(),
-        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks, objective=objective,
-    )
-    assert isinstance(paired, PreparedTrialExecution), paired
-    return paired
 
 
 _APPLIED = _port("outputs", "applied", "output")

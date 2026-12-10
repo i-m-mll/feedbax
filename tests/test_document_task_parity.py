@@ -38,6 +38,8 @@ from feedbax.runtime.epoch_windows import EpochRecord
 from feedbax.runtime.graph import GraphTraceRequest
 from feedbax.compiler.model_reset import ModelResetError, ModelResetPlan
 from tests.support.document_task_parity import BOOLEAN, PERIOD, POINT, PORTLESS, REAL, REFERENCE_DIR, STEPS, pair_model, example, expression, name, reference_metadata, reset_position
+from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
+from tests.support.document_task_parity import functions  # noqa: F401 -- pytest fixture
 
 
 def _ks_statistic(first: np.ndarray, second: np.ndarray) -> float:
