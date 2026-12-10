@@ -11,9 +11,11 @@ import re
 import stat
 import sys
 import threading
+import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping
+from collections import OrderedDict
+from collections.abc import Callable, Hashable, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -66,7 +68,7 @@ from feedbax.contracts.canonical_json import canonical_json_v1_bytes, canonical_
 from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.persistence._store_metadata import sync_directory, write_store_metadata
 from feedbax.persistence.store_damage import (
-    ObjectVerificationError, clear_damage, inspect_without_recording, observe_failure, occurrence, read_damage,
+    ObjectVerificationError, checking_explicitly, clear_damage, inspect_without_recording, observe_failure, occurrence, read_damage,
     record_damage, require_sound,
 )
 
@@ -237,6 +239,88 @@ def _file_state(file_stat: os.stat_result) -> tuple[int, ...]:
         file_stat.st_mtime_ns,
         file_stat.st_ctime_ns,
     )
+
+
+_SIZE, _CTIME = 4, 6
+"""Positions in a `_file_state`."""
+
+
+class _VerifiedObjects:
+    """The objects this process has hashed, each with its file's stat at the time, and the bytes of the small ones.
+
+    An entry stands only while its file's stat is unchanged, as git trusts its index: one ``lstat`` sees an
+    object replaced, rewritten or removed. A file whose ctime is not older than the start of its read is not
+    entered, since a write within that tick would leave the same stat ("racily clean" in git).
+    """
+
+    def __init__(self, *, entries: int, kept_bytes: int, kept_object: int) -> None:
+        self._entries_limit = entries
+        self._kept_limit = kept_bytes
+        self._kept_object = kept_object
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[Path, tuple[tuple[int, ...], bytes | None]] = OrderedDict()
+        self._kept = 0
+
+    def verified(self, path: Path, state: tuple[int, ...] | None) -> bool:
+        with self._lock:
+            entry = self._entries.get(path)
+            if entry is None or state is None or entry[0] != state:
+                return False
+            self._entries.move_to_end(path)
+            return True
+
+    def read(self, path: Path, state: tuple[int, ...] | None) -> bytes | None:
+        with self._lock:
+            entry = self._entries.get(path)
+            if entry is None or state is None or entry[0] != state:
+                return None
+            self._entries.move_to_end(path)
+            return entry[1]
+
+    def add(self, path: Path, state: tuple[int, ...] | None, started_ns: int, data: bytes | None = None) -> None:
+        if state is None or state[_CTIME] >= started_ns:
+            return
+        if data is not None and len(data) > self._kept_object:
+            data = None
+        with self._lock:
+            if (previous := self._entries.pop(path, None)) is not None:
+                if data is None and previous[0] == state:
+                    data = previous[1]
+                self._kept -= len(previous[1] or b"")
+            self._entries[path] = state, data
+            self._kept += len(data or b"")
+            while len(self._entries) > self._entries_limit or self._kept > self._kept_limit:
+                _, (_, dropped) = self._entries.popitem(last=False)
+                self._kept -= len(dropped or b"")
+
+
+_verified = _VerifiedObjects(entries=200_000, kept_bytes=64 * 1024 * 1024, kept_object=1024 * 1024)
+
+
+class _Decoded:
+    """Values decoded from objects, each kept while the objects it was decoded from are verified and unchanged."""
+
+    def __init__(self, *, entries: int) -> None:
+        self._limit = entries
+        self._lock = threading.Lock()
+        self._values: OrderedDict[Hashable, Any] = OrderedDict()
+
+    def get(self, key: Hashable) -> tuple[bool, Any]:
+        with self._lock:
+            if key not in self._values:
+                return False, None
+            self._values.move_to_end(key)
+            return True, self._values[key]
+
+    def put(self, key: Hashable, value: Any) -> None:
+        with self._lock:
+            self._values[key] = value
+            self._values.move_to_end(key)
+            while len(self._values) > self._limit:
+                self._values.popitem(last=False)
+
+
+_decoded = _Decoded(entries=8192)
 
 
 _directory_flags = partial(
@@ -1177,14 +1261,45 @@ class ImmutableArtifactBlobProvider:
         digest, expected_size = _object_identity(object_ref, size_bytes=size_bytes)
         ref = _content_ref(digest, expected_size)
         require_sound(self, ref)
+        path = self._canonical_path(digest)
+        started = time.time_ns()
         before = occurrence(self, ref)
+        if not checking_explicitly(self) and before is not None and before[_SIZE] == expected_size:
+            if (data := _verified.read(path, before)) is not None:
+                return data
+            if _verified.verified(path, before):
+                data = _read_blob(path, expected_size)
+                if occurrence(self, ref) == before:
+                    return data
         try:
-            return _read_content_object(self._canonical_path(digest), digest, expected_size)
+            data = _read_content_object(path, digest, expected_size)
+            _verified.add(path, before, started, data)
+            return data
         except (ObjectVerificationError, FileNotFoundError) as error:
             # A missing Store has no local observation authority.
             if (self.root / ".content-store.lock").exists():
                 observe_failure(self, ref, before, error, verifier="object read")
             raise
+
+    def read_decoded[T](
+        self, kind: str, objects: tuple[ContentObjectRef, ...], decode: Callable[[], T],
+    ) -> T:
+        """Return ``decode()``, a pure reading of ``objects`` named ``kind``, decoding them once per process.
+
+        A kept value is returned only after each of ``objects`` is verified again, which costs one ``lstat`` while
+        its file is unchanged. The value is shared, so it must be immutable.
+        """
+        key = kind, tuple(ref.sha256 for ref in objects)
+        if not checking_explicitly(self):
+            found, value = _decoded.get(key)
+            if found:
+                for ref in objects:
+                    require_sound(self, ref)
+                    self.verify_object(ref)
+                return value
+        value = decode()
+        _decoded.put(key, value)
+        return value
 
     def object_path(self, object_ref: ContentObjectRef) -> Path:
         """Derive the canonical path for a pinned object without reading it."""
@@ -1216,9 +1331,17 @@ class ImmutableArtifactBlobProvider:
     ) -> None:
         """Verify one pinned object in bounded chunks."""
         digest, size_bytes = _object_identity(object_ref)
+        path = self._canonical_path(digest)
+        started = time.time_ns()
         before = occurrence(self, object_ref)
+        if (
+            not checking_explicitly(self) and before is not None and before[_SIZE] == size_bytes
+            and _verified.verified(path, before)
+        ):
+            return
         try:
-            _verify_blob(self._canonical_path(digest), sha256=digest, size_bytes=size_bytes)
+            _verify_blob(path, sha256=digest, size_bytes=size_bytes)
+            _verified.add(path, before, started)
         except (ObjectVerificationError, FileNotFoundError) as error:
             if (self.root / ".content-store.lock").exists():
                 observe_failure(self, object_ref, before, error, verifier=verifier)

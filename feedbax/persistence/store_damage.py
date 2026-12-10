@@ -154,8 +154,13 @@ def clear_damage(store: ImmutableArtifactBlobProvider, digest: str) -> None:
     sync_directory(path.parent)
 
 
+def checking_explicitly(store: ImmutableArtifactBlobProvider) -> bool:
+    """Whether an explicit check of ``store`` is running, which reads every object it names whatever was read before."""
+    return store.root in _explicit_checks.get()
+
+
 def require_sound(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> None:
-    if store.root in _explicit_checks.get():
+    if checking_explicitly(store):
         return
     if observation := read_damage(store, ref.sha256):
         raise KnownDamage(observation)
