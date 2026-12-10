@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
@@ -11,10 +12,8 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 from equinox.nn import State
-from jaxtyping import PRNGKeyArray
 
 from feedbax._atomic import write_bytes_atomic
-from feedbax._vendor.jax_cookbook._io import json_dump, load
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.acausal_interface import (
     PLANAR_STATE_ONLY_QUANTITIES, derive_acausal_interface, is_acausal_type,
@@ -255,18 +254,19 @@ class AuthoredMechanics(Mechanics):
     def save_state(self, path: Path, state: State) -> None:
         """Save this model's physical and integration state with its binding."""
         with BytesIO() as buffer:
-            json_dump(buffer, self._state_header())
+            buffer.write((json.dumps(self._state_header(), sort_keys=True) + "\n").encode())
             eqx.tree_serialise_leaves(buffer, self.state_view(state))
             write_bytes_atomic(path, buffer.getvalue())
 
     def resume_state(self, path: Path, state: State) -> State:
         """Restore an exact same-runtime snapshot into the current graph state."""
-        def template(*, key: PRNGKeyArray, **header):
-            if header != self._state_header():
+        with path.open("rb") as file:
+            if json.loads(file.readline()) != self._state_header():
                 raise ValueError("MuJoCo checkpoint model, runtime or solver binding differs")
-            return self.state_view(state)
-
-        return state.set(self.state_index, load(path, template))
+            view = eqx.tree_deserialise_leaves(file, self.state_view(state))
+            if file.read(1):
+                raise ValueError(f"{path} holds more leaves than this model's state")
+        return state.set(self.state_index, view)
 
     def transfer_state(self, source: AuthoredMechanics, source_state: State, state: State) -> State:
         """Transfer common physical state and initialize the destination solver buffers."""

@@ -144,7 +144,6 @@ nav:
     - 'api/loss.md'
     - 'api/state.md'
     - 'api/tree.md'
-    - 'api/serialisation.md'
     - Analysis and visualisation:
       - 'api/plot.md'
       - Figure documents: 'api/figures.md'

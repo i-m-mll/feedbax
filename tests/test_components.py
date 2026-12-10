@@ -7,8 +7,6 @@ import pytest
 
 import feedbax.builtins.components.equinox as graph_eqx
 import feedbax.builtins.runtime.components as runtime_components
-import feedbax._vendor.jax_cookbook.tree as jtree
-from feedbax._vendor.jax_cookbook import load, save
 from feedbax.builtins.runtime.channel import Channel, ChannelSpec
 from feedbax.builtins.runtime.components import ElementwiseAffineModulator
 from feedbax.runtime.graph import init_state_from_component
@@ -202,26 +200,6 @@ def _adam_step(model, loss):
     return eqx.apply_updates(model, updates)
 
 
-def test_positional_loader_rejects_old_generated_prelu_layout(tmp_path):
-    live_slope = jnp.array([0.5, 0.75])
-    old_shadow = jnp.array([0.1, 0.2])
-    downstream_leaf = jnp.array([1.0, 2.0])
-    checkpoint = tmp_path / "parameters.eqx"
-
-    def setup(*, key):
-        return graph_eqx.PReLU(jnp.zeros_like(live_slope)), jnp.zeros_like(downstream_leaf)
-
-    # The v2 stream placed the shadow slope between the live slope and the next leaf.
-    save(checkpoint, (live_slope, old_shadow, downstream_leaf), hyperparameters={})
-    with pytest.raises(ValueError, match="unread data.*PyTree leaf layout"):
-        load(checkpoint, setup)
-
-    save(checkpoint, (graph_eqx.PReLU(live_slope), downstream_leaf), hyperparameters={})
-    restored, restored_downstream = load(checkpoint, setup)
-    assert jnp.array_equal(restored.init_alpha, live_slope)
-    assert jnp.array_equal(restored_downstream, downstream_leaf)
-
-
 def test_generated_batchnorm_threads_equinox_state():
     component = graph_eqx.BatchNorm(3, axis_name="batch")
     state = init_state_from_component(component)
@@ -321,10 +299,8 @@ def test_runtime_named_activations_use_shared_static_callables():
 
 
 def test_runtime_linear_named_activation_ensemble_aligns_state_indices():
-    ensemble = jtree.get_ensemble(
-        lambda *, key: runtime_components.Linear(2, 3, key=key),
-        n=2,
-        key=jax.random.PRNGKey(0),
+    ensemble = eqx.filter_vmap(lambda key: runtime_components.Linear(2, 3, key=key))(
+        jax.random.split(jax.random.PRNGKey(0), 2)
     )
 
     aligned = align_state_indices_like(ensemble, ensemble)

@@ -165,7 +165,6 @@ def test_top_level_help_does_not_import_optional_analysis_dependencies() -> None
 
         blocked = {
             "dill",
-            "jax_cookbook",
             "matplotlib",
             "pandas",
             "polars",

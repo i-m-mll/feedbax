@@ -4,7 +4,6 @@ from equinox.nn import StateIndex
 import jax
 import jax.numpy as jnp
 
-from feedbax._vendor.jax_cookbook.tree import filter_spec_leaves
 from feedbax.builtins.runtime.components import Pulse
 from feedbax.runtime.graph import (
     Component,
@@ -677,7 +676,9 @@ def test_attr_string_where_prefers_graph_node_over_duplicate_field():
 def test_attr_string_filter_spec_targets_executable_graph_node():
     graph = _GraphWithDuplicateNet()
     where = attr_str_tree_to_where_func("net")
-    filter_spec = filter_spec_leaves(graph, where)
+    filter_spec = eqx.tree_at(
+        where, jax.tree.map(lambda _: False, graph), replace_fn=lambda x: jax.tree.map(lambda _: True, x)
+    )
 
     assert filter_spec.nodes["net"].factor is True
     assert filter_spec.net.factor is False

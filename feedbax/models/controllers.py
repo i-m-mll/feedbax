@@ -11,7 +11,6 @@ import jax.random as jr
 from equinox import Module
 from jaxtyping import PRNGKeyArray
 
-from feedbax._vendor.jax_cookbook import identity as identity_func
 from feedbax.builtins.runtime.components import GRU, LSTM, named_activation
 from feedbax.runtime.graph import Graph
 
@@ -28,8 +27,8 @@ def recurrent_controller(
     hidden_type: str | type[Module] = eqx.nn.GRUCell,
     cell_params: Mapping[str, object] | None = None,
     use_bias: bool = True,
-    hidden_nonlinearity: str | Callable = identity_func,
-    out_nonlinearity: str | Callable = identity_func,
+    hidden_nonlinearity: str | Callable = "identity",
+    out_nonlinearity: str | Callable = "identity",
     hidden_noise_std: float | None = None,
     population_structure: PopulationStructure | Mapping[str, object] | None = None,
     dtype: object = jnp.float32,
@@ -65,8 +64,6 @@ def recurrent_controller(
         raise TypeError("hidden_type must be a built-in recurrent cell name or constructor")
 
     def activation_name(value: str | Callable) -> str:
-        if value is identity_func:
-            return "identity"
         if value is jnp.tanh:
             return "tanh"
         return named_activation(value)

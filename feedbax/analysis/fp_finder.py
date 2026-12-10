@@ -18,7 +18,6 @@ import jax.tree as jt
 import numpy as np
 import optax
 from equinox import Module
-from feedbax._vendor.jax_cookbook import is_module
 from jaxtyping import Array, Bool, Float, PRNGKeyArray, PyTree
 
 from feedbax.analysis.math import squareform_pdist
@@ -326,7 +325,7 @@ def take_top_fps(
         idxs_multi_fps = jt.map(
             lambda results: np.where(results.counts["meets_all_criteria"] > n_keep),
             fpf_results,
-            is_leaf=is_module,
+            is_leaf=lambda x: isinstance(x, Module),
         )
         # TODO: Warn how many FPs, and give the indices
         if np.any(np.concatenate(jt.leaves(idxs_multi_fps))):
@@ -335,5 +334,5 @@ def take_top_fps(
     return jt.map(
         lambda results: take_top_fp(results.fps, results.masks["meets_all_criteria"]),
         fpf_results,
-        is_leaf=is_module,
+        is_leaf=lambda x: isinstance(x, Module),
     )

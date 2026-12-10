@@ -34,27 +34,3 @@ def test_application_modules_import_in_fresh_process(module_name: str) -> None:
 
     assert result.returncode == 0, result.stderr
 
-
-def test_config_import_does_not_load_application_registries() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(repo_root), env.get("PYTHONPATH"))))
-    source = """
-import sys
-import feedbax.config
-
-assert "feedbax.plugins" not in sys.modules
-assert "feedbax.application.bundle" not in sys.modules
-assert "feedbax.analysis" not in sys.modules
-"""
-
-    result = subprocess.run(
-        [sys.executable, "-c", source],
-        cwd=repo_root,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr

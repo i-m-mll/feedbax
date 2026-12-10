@@ -20,14 +20,12 @@ from jaxtyping import Array, PRNGKeyArray, PyTree
 from pydantic import BaseModel, ConfigDict
 from pydantic import Field as ConfigField
 
-import feedbax._vendor.jax_cookbook.tree as jtree
 from feedbax.contracts.component_history import Change, History
-from feedbax._vendor.jax_cookbook import identity
 from feedbax.contracts.component import PortType
 from feedbax.contracts.model_values import ModelFacts, StateReset, StateValue
 from feedbax.contracts.portable import ComponentOptions, PassedSignal, Ports
 from feedbax.runtime.graph import Component, GraphNode, TrialStateProblem
-from feedbax.runtime.noise import CompositeNoise, Multiplicative, Normal
+from feedbax.runtime.noise import CompositeNoise, Multiplicative, Normal, identity
 from feedbax.runtime.prototypes import (
     array_prototype,
     stored_prototype,
@@ -404,9 +402,10 @@ class SignalChannel(GraphNode):
             new_queue = channel_state.queue
 
         if self.add_noise and self.noise_func is not None:
+            treedef = jt.structure(output)
             noise = jt.map(
                 self.noise_func,
-                jtree.random_split_like_tree(key, output),
+                jt.unflatten(treedef, jax.random.split(key, treedef.num_leaves)),
                 output,
             )
             output = jt.map(lambda x, y: x + y, output, noise)
