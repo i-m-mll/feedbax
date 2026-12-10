@@ -619,7 +619,7 @@ def test_runpod_native_cutoff_removes_only_its_pod_after_host_and_controller_det
     assert fake.pods == {foreign["id"]: foreign}
     assert [status for method, path, status in fake.scoped_requests
             if method == "DELETE" and path == f"/v2/pods/{fake.pod_id}"] == [503, 204]
-    assert not run.venue.exists()
+    wait_until(lambda: not run.venue.exists())
 
     # The detached venue uses only its pod key, leaving its account-level boot secret.
     assert fake.secret_id in fake.secrets
