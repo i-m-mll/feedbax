@@ -3,8 +3,8 @@
 One thing to type, one ``--help`` that names everything, and no second command
 inventory that can quietly disagree with the engine's. These tests hold that:
 every advertised command reaches exactly the main that implements it, the
-argument list arrives unmodified, the delegate's exit code comes back unchanged,
-and the engine inventory is read from the engine parser rather than copied.
+argument list arrives unmodified, and the engine inventory is read from the
+engine parser rather than copied.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import sys
 import textwrap
 import tomllib
 from pathlib import Path
-from typing import Any, Sequence
 
 import pytest
 
@@ -42,67 +41,7 @@ def test_the_package_installs_a_unified_feedbax_console_script() -> None:
     assert _console_scripts()["feedbax"] == "feedbax.cli:main"
 
 
-def test_every_delegated_command_still_has_its_own_console_script() -> None:
-    """The per-command scripts are guaranteed surface, so they stay installed."""
-    scripts = _console_scripts()
-
-    for command in cli.DELEGATED_COMMANDS:
-        assert scripts[f"feedbax-{command.name}"] == f"{command.module}:{command.attribute}"
-
-
 # --- dispatch ---------------------------------------------------------------
-
-
-def _capture(monkeypatch: pytest.MonkeyPatch, name: str, result: Any) -> list[list[str]]:
-    calls: list[list[str]] = []
-
-    def fake_main(argv: Sequence[str] | None = None) -> Any:
-        calls.append(list(argv or ()))
-        return result
-
-    command = cli.DELEGATED_BY_NAME[name]
-    monkeypatch.setattr(cli.DelegatedCommand, "entrypoint", lambda self: fake_main)
-    assert command.name == name
-    return calls
-
-
-@pytest.mark.parametrize("name", list(cli.DELEGATED_BY_NAME))
-def test_a_delegated_command_receives_its_own_arguments_verbatim(
-    monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    calls = _capture(monkeypatch, name, 0)
-
-    code = cli.main([name, "sub", "--flag", "value", "--", "-x"])
-
-    assert code == 0
-    assert calls == [["sub", "--flag", "value", "--", "-x"]]
-
-
-def test_a_delegated_command_with_no_arguments_gets_an_empty_list(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = _capture(monkeypatch, "run", 0)
-
-    assert cli.main(["run"]) == 0
-    assert calls == [[]]
-
-
-@pytest.mark.parametrize("result", [0, 1, 2, 7, None])
-def test_a_delegate_exit_code_is_returned_unchanged(
-    monkeypatch: pytest.MonkeyPatch, result: int | None
-) -> None:
-    _capture(monkeypatch, "run", result)
-
-    assert cli.main(["run", "admit"]) == (0 if result is None else result)
-
-
-def test_a_delegate_returning_a_non_exit_code_is_a_programming_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _capture(monkeypatch, "run", "fine")
-
-    with pytest.raises(TypeError, match="non-exit-code value"):
-        cli.main(["run", "admit"])
 
 
 def test_an_engine_command_reaches_the_engine_main_with_the_command_included(
@@ -115,10 +54,6 @@ def test_an_engine_command_reaches_the_engine_main_with_the_command_included(
 
     assert cli.main(["plan", "study.feedbax", "--json"]) == 0
     assert calls == [["plan", "study.feedbax", "--json"]]
-
-
-def test_no_engine_command_collides_with_a_delegated_command() -> None:
-    assert not set(cli.engine_commands()) & set(cli.DELEGATED_BY_NAME)
 
 
 def test_a_command_added_to_the_engine_parser_becomes_reachable(
@@ -139,14 +74,12 @@ def test_a_command_added_to_the_engine_parser_becomes_reachable(
 # --- usage and refusal ------------------------------------------------------
 
 
-def test_help_lists_every_delegated_and_engine_command(
+def test_help_lists_every_engine_command(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     assert cli.main(["--help"]) == 0
 
     out = capsys.readouterr().out
-    for command in cli.DELEGATED_COMMANDS:
-        assert f"  {command.name}" in out
     for name in cli.engine_commands():
         assert name in out
 
