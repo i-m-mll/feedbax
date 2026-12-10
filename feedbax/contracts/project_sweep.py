@@ -868,6 +868,11 @@ class _SweepPlan:
     base_rules: tuple[BaseRule, ...] = ()
 
     @property
+    def untaken(self) -> frozenset[str]:
+        """The optional axes of the base this step does not take: a row with a value on one is dropped."""
+        return frozenset().union(*(rule.untaken for rule in self.base_rules))
+
+    @property
     def generated_count(self) -> int:
         """The rows the combination generates, before the conditional axes divide some of them."""
         if self.manual is not None:
@@ -1422,8 +1427,13 @@ def sweep_row_name(values: Iterable[SweepCoordinate]) -> str | None:
 
 def _expanded(
     axes: Mapping[str, Axis], selection: Mapping[str, _AxisChoice], kept_axes: tuple[str, ...] = (),
+    untaken: frozenset[str] = frozenset(),
 ) -> ExpandedRow:
-    """The row of one value per axis in ``selection``; an axis it has no value on is absent from its ID and label."""
+    """The row of one value per axis in ``selection``; an axis it has no value on is absent from its ID and label.
+
+    A row with a value on an ``untaken`` axis is dropped by the base rule, so its patches may overlap: the step's own
+    axes were never written against an optional axis of its base it does not take."""
+    dropped = not untaken.isdisjoint(selection)
     axis_value_ids = {name: choice.key for name, choice in selection.items()}
     row_id = axis_values_id(axis_value_ids) if axis_value_ids else DEFAULT_SWEEP_ROW
     coordinates: dict[str, SweepCoordinate] = {}
@@ -1468,7 +1478,7 @@ def _expanded(
         for path, patch in choice.patches.items():
             for prior_path, origin in origins.items():
                 prior_axis = origin[1]
-                if prior_axis != name and _paths_overlap(path, prior_path):
+                if prior_axis != name and not dropped and _paths_overlap(path, prior_path):
                     raise SweepExpansionError(
                         SweepExpansionCode.PATCH_CONFLICT,
                         f"sweep.axes.{name}",
@@ -1742,7 +1752,7 @@ def _conditioned(
     A row an optional axis picks is kept, and one row per value of the axis is added after it; a value equal to the
     row's own value of the field is that kept row.
     """
-    pairs = [(selection, _expanded(plan.axes, selection)) for selection in plan.selections(choices)]
+    pairs = [(selection, _expanded(plan.axes, selection, untaken=plan.untaken)) for selection in plan.selections(choices)]
     for name in plan.conditional:
         axis = plan.axes[name]
         where = _condition(axis)
@@ -1763,12 +1773,12 @@ def _conditioned(
                 values = updates[key]
                 own = member.checkpoint if member is not None else None
             if _optional(axis):
-                divided.append((selection, _expanded(plan.axes, selection, (*row.kept_axes, name))))
+                divided.append((selection, _expanded(plan.axes, selection, (*row.kept_axes, name), plan.untaken)))
             for choice in values:
                 if _optional(axis) and own is not None and choice.coordinate.value == own:
                     continue
                 chosen = selection | {name: choice}
-                divided.append((chosen, _expanded(plan.axes, chosen, row.kept_axes)))
+                divided.append((chosen, _expanded(plan.axes, chosen, row.kept_axes, plan.untaken)))
         if len(plan.rows) + len(divided) > max_rows:
             raise SweepExpansionError(
                 SweepExpansionCode.ROW_BUDGET, "sweep",
