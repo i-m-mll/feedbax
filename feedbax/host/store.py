@@ -427,7 +427,7 @@ class Store:
             return
         self.db.execute(
             """INSERT INTO address_requests(project, root, address, request)
-               SELECT ?, ?, key, value->>'request_id' FROM json_each(?) WHERE value->>'request_id' IS NOT NULL
+               SELECT ?, ?, key, json_extract(value, '$.request_id') FROM json_each(?) WHERE json_extract(value, '$.request_id') IS NOT NULL
                ON CONFLICT(project, root, address) DO UPDATE SET request=excluded.request""",
             (project, root, dump(runs)),
         )
@@ -453,9 +453,9 @@ class Store:
             return
         self.db.execute(
             """INSERT OR IGNORE INTO attempt_addresses(project, root, address, job)
-               SELECT ?, ?, c.value->>0, j.id
-               FROM json_each(?) c JOIN jobs j ON j.id = c.value->>1
-               WHERE j.project=? AND j.request = c.value->>2 AND json_extract(j.data, '$.manifest_root')=?""",
+               SELECT ?, ?, json_extract(c.value, '$[0]'), j.id
+               FROM json_each(?) c JOIN jobs j ON j.id = json_extract(c.value, '$[1]')
+               WHERE j.project=? AND j.request = json_extract(c.value, '$[2]') AND json_extract(j.data, '$.manifest_root')=?""",
             (project, root, dump(candidates), project, root),
         )
 
@@ -2471,7 +2471,7 @@ class Store:
         return [
             list(row) for row in self.db.execute(
                 """SELECT a.project, a.root, a.address, a.request FROM json_each(?) c JOIN address_requests a
-                   ON a.project = c.value->>0 AND a.root = c.value->>1 AND a.address = c.value->>2""",
+                   ON a.project = json_extract(c.value, '$[0]') AND a.root = json_extract(c.value, '$[1]') AND a.address = json_extract(c.value, '$[2]')""",
                 (dump(addresses),),
             )
         ]
