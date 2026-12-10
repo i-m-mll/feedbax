@@ -46,6 +46,7 @@ from feedbax.persistence.content_retention import (
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_content import ClosureVisitors
 from feedbax.persistence.store_damage import inspect_without_recording
+from feedbax.persistence.store_snapshot import read_unlocked
 
 
 FRESH_OBJECT_GRACE_SECONDS = 24 * 60 * 60
@@ -384,7 +385,7 @@ def store_roots(
     include_history: bool = False,
     visitors: ClosureVisitors | None = None,
 ) -> Iterator[RootObservation]:
-    """Observe stored root authorities while the caller holds the Store lock."""
+    """Observe stored root authorities. Without the Store lock, the caller reads again under it if a retirement ran."""
     if os.path.lexists(store.root / "jobs"):
         errors.append("Store jobs namespace has no supported root contract")
     try:
@@ -405,7 +406,6 @@ def store_roots(
             errors.append(str(error))
 
 
-@inspect_without_recording()
 def measure_store(
     store: ImmutableArtifactBlobProvider,
     *,
@@ -419,15 +419,24 @@ def measure_store(
         raise ValueError("the observation time must be timezone-aware")
     now = now.astimezone(UTC)
     window = superseded_days(keep_superseded_days) * FRESH_OBJECT_GRACE_SECONDS
-    incomplete = list(gaps)
-    closures: dict[str, set[str]] = {}
-    with store._exclusive_lock(create=False):
+
+    def measure() -> Reachability:
+        incomplete = list(gaps)
+        named: dict[str, dict[str, ContentObjectRef]] = {}
+        for root in (*store_roots(store, now, incomplete, retention_gaps=incomplete), *observations):
+            _name(store, named, root, now, window, incomplete)
+        # Listed after the roots are read: a publish writes its objects before the ref that names them.
         inventory, errors = _inventory_stats(store)
         incomplete.extend(errors)
-        for root in store_roots(store, now, incomplete, retention_gaps=incomplete):
-            _mark(store, inventory, closures, root, now, window, incomplete)
-        for root in observations:
-            _mark(store, inventory, closures, root, now, window, incomplete)
+        closures: dict[str, set[str]] = {}
+        for name, refs in named.items():
+            closure = closures.setdefault(name, set())
+            for digest, ref in refs.items():
+                info = inventory.get(digest)
+                if info is None or info.st_size != ref.size_bytes:
+                    incomplete.append(f"{name}: missing object or size mismatch: {digest}")
+                else:
+                    closure.add(digest)
 
         owners = Counter(digest for closure in closures.values() for digest in closure)
         retained = set(owners)
@@ -463,11 +472,13 @@ def measure_store(
             tuple(sorted(set(incomplete))),
         )
 
+    with inspect_without_recording():
+        return read_unlocked(store, measure, lambda measured: measured)
 
-def _mark(
+
+def _name(
     store: ImmutableArtifactBlobProvider,
-    inventory: dict[str, os.stat_result],
-    closures: dict[str, set[str]],
+    named: dict[str, dict[str, ContentObjectRef]],
     root: RootObservation,
     now: datetime,
     window: int,
@@ -478,14 +489,10 @@ def _mark(
             gaps.append(f"{root.name}: supersession time lacks a timezone")
         elif not window or (now - root.superseded_at).total_seconds() >= window:
             return
-    closure = closures.setdefault(root.name, set())
+    refs = named.setdefault(root.name, {})
     for target in root.targets:
         try:
             for ref in _target_objects(store, target):
-                info = inventory.get(ref.sha256)
-                if info is None or info.st_size != ref.size_bytes:
-                    gaps.append(f"{root.name}: missing object or size mismatch: {ref.sha256}")
-                else:
-                    closure.add(ref.sha256)
+                refs[ref.sha256] = ref
         except (ValueError, OSError) as error:
             gaps.append(f"{root.name}: {error}")
