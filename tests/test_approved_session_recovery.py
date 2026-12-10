@@ -224,7 +224,7 @@ def test_an_opening_that_cannot_deliver_says_so_on_its_runs(tmp_path, monkeypatc
     app, _ = _app(tmp_path, "recover", lambda _launcher, challenge, _reason: challenge)
     failures = iter(())
 
-    def resume(folders, session_id, **kwargs):
+    def resume(session_id):
         if next(failures, None):
             raise OSError("Connection reset by peer")
         raise SessionError("The approved machine is closing.")
@@ -285,7 +285,7 @@ def test_staging_one_hundred_saved_runs_replies_before_provider_acquisition(
                 assert not await asyncio.to_thread(
                     app.state.remote_runs.approve, app.state.project_folders, PROJECT, UUID(quote_id),
                 )
-                await asyncio.to_thread(app.state.remote_runs.advance_openings, app.state.project_folders)
+                await asyncio.to_thread(app.state.remote_runs.advance_openings)
                 assert driver.records() == () and driver.inventory() == (foreign,)
             await send(message)
         await app(scope, receive, observe)
