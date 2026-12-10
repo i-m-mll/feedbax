@@ -972,6 +972,43 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
     assert costs[True] == costs[False] and costs[True][0] == {"jobs_snapshot": 1}, costs
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_not_kept(
+    kept, inline_host, tmp_path, monkeypatch,
+):
+    """Caught: admitting light runs, or counting their outputs against the volumes, reading the Host again, at a cost
+    that follows the project's job history. The counts are those develop made before stage 1 of 7d36171, for the
+    same submissions of a kept producer."""
+    from feedbax.host.client import HostClient
+    from tests.support.host import token
+    from tests.test_held_outputs import _session
+
+    calls: Counter[str] = Counter()
+    call = HostClient._call
+
+    def counted(self, op, **request):
+        calls[op] += 1
+        return call(self, op, **request)
+
+    monkeypatch.setattr(HostClient, "_call", counted)
+    with _session(tmp_path, inline_host, monkeypatch, producer_kept=kept) as session:
+        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        whole_train_runs(session.client, session.project, revision)
+        counts = []
+        for name, steps, again in (("first", ("baseline", "analyze"), False), ("again", ("analyze",), True)):
+            revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+            calls.clear()
+            response = session.client.post(f"/api/projects/{session.project}/train-runs", json={
+                "revision": revision, "token": token(f"{session.project}-{kept}-{name}"), "again": again,
+                "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in steps],
+            })
+            assert response.status_code == 202, response.text
+            counts.append(dict(calls))
+            session.settle(response.json())
+    before = {"jobs_snapshot": 2, "submissions": 1, "admit": 1, "warm": 1}
+    assert counts == [before, before], counts
+
+
 def test_producers_with_equal_models_decode_to_one_model(first_compile):
     """Caught: each decoded Train request holding its own copy of a Model that other requests also hold, so every reader
     keys and lowers it again."""
