@@ -14,6 +14,7 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.acausal import AcausalGraphSpec
 from feedbax.contracts.graph import ComponentSpec, GraphSpec
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from tests.support.store_walk import walked
 
 
 pytestmark = [pytest.mark.optional_mjx, pytest.mark.usefixtures("enable_jax_x64")]
@@ -98,7 +99,6 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from feedbax.contracts.artifact_custody import ContentGcRequest
     from feedbax.home import WEB_DATA_VARIABLE
     from feedbax.web.api import graphs, projects
     from feedbax.persistence.model_assets import model_artifact_provider
@@ -134,14 +134,7 @@ def test_studio_opens_spatial_project_with_imported_asset(tmp_path, monkeypatch)
         assert saved.status_code == 201, saved.text
         content = model_artifact_provider(graph)
         assert content is not None
-        dry_run = content.collect_garbage()
-        assert any(
-            item.sha256 == asset.sha256 and item.decision == "live"
-            for item in dry_run.decisions
-        )
-        content.collect_garbage(ContentGcRequest(
-            destructive=True, expected_generation=dry_run.generation,
-        ))
+        assert asset.sha256 in walked(content)
         project = client.get(path + "/open")
         assert project.status_code == 200, project.text
         payload = project.json()["snapshot"]["project"]["documents"]["model"]["payload"]

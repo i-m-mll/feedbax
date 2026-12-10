@@ -27,6 +27,7 @@ from feedbax.persistence.retirement import (
 )
 from feedbax.persistence.store_check import check_store
 from scripts.proofs.effective_binding_witness import document_product, report_request
+from tests.support.store_walk import walked
 
 
 def _dataset(gain: float) -> Dataset:
@@ -84,8 +85,8 @@ def test_a_not_kept_product_is_recorded_and_its_reader_carries_the_mark(fixture)
 
 def _closure(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> set[str]:
     index = decode_success_index(store.read_ref(INDEX_REF))
-    walked = ReceiptClosure(store, index).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
-    return {item.sha256 for item in walked}
+    reached = ReceiptClosure(store, index).walk(StoreClosureRef(roots=(ReceiptRoot(receipt=ref),), include_ancestry=True))
+    return {item.sha256 for item in reached}
 
 
 def test_the_walkers_take_the_descriptor_and_not_the_bytes(fixture):
@@ -574,20 +575,6 @@ def test_a_cold_plan_reads_each_committed_receipt_once_and_the_next_reads_none(t
     assert {digest: reads[digest] for digest in receipts - selected} == dict.fromkeys(receipts - selected, 0)
 
 
-def _walked(store: ImmutableArtifactBlobProvider) -> set[str]:
-    """Every object a forward walk from every root of the Store reaches."""
-    from feedbax.persistence.content_retention import _target_objects
-    from feedbax.persistence.reachability import store_roots
-
-    errors: list[str] = []
-    reached = {
-        ref.sha256 for root in store_roots(store, datetime.now(UTC), errors, retention_gaps=[])
-        for target in root.targets for ref in _target_objects(store, target)
-    }
-    assert errors == []
-    return reached
-
-
 @pytest.mark.parametrize("chosen", (
     ("release", ("linearisation",)), ("release", ("unique",)), ("release", ("linearisation", "twin")),
     ("retire", ("unique-01",)), ("retire", ("reader-02",)), ("retire", ("reader-02", "twin-01")),
@@ -646,7 +633,7 @@ def _matches_walk(
     assert planned.refusals == (), planned.refusals
     copy = ImmutableArtifactBlobProvider(shutil.copytree(store.root, tmp_path / "copy", symlinks=True))
     record = apply_retirement(plan(copy), planned.plan.id, reason="test", source="test")
-    reached = _walked(copy)
+    reached = walked(copy)
     removed = {ref.sha256 for ref in record.plan.objects}
     kept = {ref.sha256 for ref in record.shared}
     assert removed | kept and not removed & reached, removed & reached

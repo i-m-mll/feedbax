@@ -35,8 +35,6 @@ CONTENT_LEASE_RECORD_SCHEMA_VERSION = "feedbax.spec.content_lease_record.v2"
 CONTENT_RETENTION_INDEX_SCHEMA_ID = "feedbax.spec.content_retention_index"
 CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1 = "feedbax.spec.content_retention_index.v1"
 CONTENT_RETENTION_INDEX_SCHEMA_VERSION = "feedbax.spec.content_retention_index.v2"
-CONTENT_GC_RECEIPT_SCHEMA_ID = "feedbax.spec.content_gc_receipt"
-CONTENT_GC_RECEIPT_SCHEMA_VERSION = "feedbax.spec.content_gc_receipt.v1"
 CONTENT_OBJECT_REF_PREFIX = "content-object://sha256/"
 CONTENT_TREE_REF_PREFIX = "content-tree://sha256/"
 CONTENT_MANIFEST_REF_PREFIX = "content-manifest://"
@@ -306,23 +304,6 @@ class ContentLeaseRecord(StrictModel):
     _utc_expiry = field_validator("expires_at")(_require_utc)
 
 
-class ContentGcRequest(StrictModel):
-    """Manual GC request; destructive execution requires an observed generation."""
-
-    domain: Literal["canonical", "remote-attempt-cache"] = "canonical"
-    destructive: bool = False
-    expected_generation: int | None = Field(default=None, ge=0)
-    release_lease_ids: tuple[str, ...] = ()
-
-    @model_validator(mode="after")
-    def _require_generation(self) -> "ContentGcRequest":
-        if self.destructive and self.expected_generation is None:
-            raise ValueError("destructive GC requires expected_generation from a dry-run receipt")
-        if tuple(sorted(set(self.release_lease_ids))) != self.release_lease_ids:
-            raise ValueError("release_lease_ids must be unique and canonically ordered")
-        return self
-
-
 class ContentGcDecision(StrictModel):
     """One exact object decision made by a GC generation."""
 
@@ -336,34 +317,6 @@ class ContentGcDecision(StrictModel):
     def _validate_identity(self) -> "ContentGcDecision":
         if self.object_id != f"{CONTENT_OBJECT_REF_PREFIX}{self.sha256}":
             raise ValueError("GC decision object_id does not match its SHA-256")
-        return self
-
-
-class ContentGcReceipt(StrictModel):
-    """Exact dry-run or destructive retention decision receipt."""
-
-    schema_id: Literal[CONTENT_GC_RECEIPT_SCHEMA_ID] = CONTENT_GC_RECEIPT_SCHEMA_ID
-    schema_version: Literal[CONTENT_GC_RECEIPT_SCHEMA_VERSION] = CONTENT_GC_RECEIPT_SCHEMA_VERSION
-    receipt_id: str = Field(min_length=1)
-    domain: Literal["canonical", "remote-attempt-cache"]
-    generation: int = Field(ge=0)
-    dry_run: bool
-    stage: Literal["reported", "marked", "quarantined", "swept", "no-op"]
-    root_ids: tuple[str, ...] = ()
-    lease_ids: tuple[str, ...] = ()
-    hold_ids: tuple[str, ...] = ()
-    byte_count: int = Field(ge=0)
-    decisions: tuple[ContentGcDecision, ...] = ()
-    errors: tuple[str, ...] = ()
-
-    @model_validator(mode="after")
-    def _validate_totals(self) -> "ContentGcReceipt":
-        expected = sum(item.size_bytes for item in self.decisions if item.decision != "live")
-        if self.byte_count != expected:
-            raise ValueError("GC receipt byte_count does not match its decisions")
-        for values in (self.root_ids, self.lease_ids, self.hold_ids):
-            if tuple(sorted(set(values))) != values:
-                raise ValueError("GC receipt IDs must be unique and canonically ordered")
         return self
 
 
@@ -521,8 +474,6 @@ __all__ = [
     "CONTENT_RETENTION_INDEX_SCHEMA_ID",
     "CONTENT_RETENTION_INDEX_SCHEMA_VERSION",
     "CONTENT_RETENTION_INDEX_SCHEMA_VERSION_V1",
-    "CONTENT_GC_RECEIPT_SCHEMA_ID",
-    "CONTENT_GC_RECEIPT_SCHEMA_VERSION",
     "CONTENT_OBJECT_REF_PREFIX",
     "CONTENT_OBJECT_REF_SCHEMA_ID",
     "CONTENT_OBJECT_REF_SCHEMA_VERSION",
@@ -542,8 +493,6 @@ __all__ = [
     "ContentManifestConflictError",
     "ContentManifestRef",
     "ContentGcDecision",
-    "ContentGcReceipt",
-    "ContentGcRequest",
     "ContentHoldRecord",
     "ContentLeaseRecord",
     "ContentPendingGc",

@@ -27,7 +27,6 @@ binding name, root kind, or execution role.
 | Explicit lease | `feedbax.spec.content_lease_record.v2` | Records written before compact references reject |
 | Scientific/owner hold | `feedbax.spec.content_hold_record.v1` | v0 and unknown reject |
 | Retention index | `feedbax.spec.content_retention_index.v2` | Records written before compact references reject |
-| GC receipt | `feedbax.spec.content_gc_receipt.v1` | v0 and unknown reject |
 
 Tree identity is the SHA-256 of canonical `feedbax.spec.content_tree.v1` descriptor
 bytes. The descriptor contains only ordered directories and ordered
@@ -75,34 +74,26 @@ only inside the explicit migration functions. After a successful migration,
 resolution uses only store refs, so source paths may be removed from runtime
 configuration or made unavailable.
 
-## Retention and manual garbage collection
+## Retention
 
 Retention is part of the same `ImmutableArtifactBlobProvider` authority and the
 same object namespace. Callers explicitly register canonical logical, run,
 export, import, or migration roots. A tree root retains its descriptor and every
 object in its validated tree closure. Nonterminal or restartable run roots
 cannot be released. Scientific and owner holds are separate named records and
-also require explicit release.
+also require explicit release. A light job's or an Evaluate's staging root holds
+its attempt's outputs only until the attempt's receipt is committed; from then
+the receipt holds them, and the root is released when the receipt is published.
 
-`acquire_lease`, `renew_lease`, and `release_lease` serialize against GC marking
-through the store lock. Lease expiry is diagnostic evidence only: an elapsed
-lease that has not been explicitly released makes collection a no-op. Remote
-attempt caches may hold leases through this same contract, but cannot register
-roots or holds and never become authoritative content custody.
+`acquire_lease`, `renew_lease`, and `release_lease` serialize with other Store
+writes through the store lock. An elapsed lease that has not been explicitly
+released still holds its objects and is reported as a gap in the retention
+evidence. Remote attempt caches may hold leases through this same contract, but
+cannot register roots or holds and never become authoritative content custody.
 
-`collect_garbage()` is a manual dry run by default and does not write receipts,
-indexes, or object state. A destructive call must supply the exact generation
-from a clean dry-run receipt. It records the candidate generation, moves exact
-objects into a generation-specific quarantine, records that stage, verifies the
-complete quarantine set, and only then unlinks it. `recover_garbage_collection`
-resumes either a marked or quarantined generation idempotently. Unknown schema
-versions, corrupt indexes, missing live objects, unsafe filesystem entries,
-identity or generation drift, and expired-but-unreleased leases all return an
-error receipt and delete nothing.
-
-No automatic collector, schedule, or default time-to-live exists. A caller owns
-the decision to register and release roots, choose lease times, request a dry
-run, and authorize one exact destructive generation.
+Retention records are roots of the Store's reachability: the Store measure and
+check, and release and retirement planning, count what they hold. Objects leave
+a Store only through release or retirement (`feedbax store retire`).
 
 ## Stable handoff APIs
 
@@ -110,9 +101,8 @@ Projection and RunPod work may depend on `ContentBinding`, `ContentTreeRef`,
 `ContentObjectRef`, `ImmutableArtifactBlobProvider.get_tree`, `get_object`, and
 `resolve_manifest`. It must not build another CAS or search another root.
 Orchestration may additionally depend on the provider's `acquire_lease`,
-`renew_lease`, and `release_lease` methods. Root, hold, dry-run, destructive GC,
-and recovery methods are store-administration surfaces; timing stays caller
-policy.
+`renew_lease`, and `release_lease` methods. Root and hold methods are
+store-administration surfaces; timing stays caller policy.
 
 ## Execution projection
 
@@ -140,20 +130,19 @@ contract exists. The CLI exposes these runtime-only values as
 `--content-store-root` and `--content-lease-seconds`. Acquisition occurs once
 after input validation and before publication or remote transfer, renewals use
 the same durable owner and targets, and every staging failure releases the
-lease. Persistent lease records, retention decisions, and garbage collection
-remain owned by issue cb5ae8e.
+lease.
 
-Object, tree, manifest-reference, retention, and garbage-collection publication
-all share one re-entrant process lock backed by the same OS file lock. Compound
-tree and packet operations hold it across their full publication boundary, so
-a GC generation cannot mark a half-published closure or miss a concurrently
-published object and then sweep it.
+Object, tree, manifest-reference, retention, and retirement writes all share one
+re-entrant process lock backed by the same OS file lock. Compound tree and
+packet operations hold it across their full publication boundary, so a
+retirement cannot observe a half-published closure or miss a concurrently
+published object and then remove it.
 
 ## Protected-merge surface admission
 
 The candidate changes the five reviewed categories as follows:
 
-- Durable schema families: adds the six content schemas and five retention
+- Durable schema families: adds the six content schemas and four retention
   schemas above, advances manifest packet v1 to v2 with offline-only migration,
   and advances the existing
   `RunAssemblyRequest` v7 to v8 and `RunBundle` v12 to v13 families to carry
@@ -166,7 +155,7 @@ The candidate changes the five reviewed categories as follows:
   `ImmutableArtifactBlobProvider` is extended in place.
 - Cloud lifecycle state machine: `STAGE_INPUTS` now negotiates a verified,
   non-authoritative digest cache and holds it through explicit leases. This adds
-  no provider state and chooses no acquisition, renewal, release, or GC timing.
+  no provider state and chooses no acquisition, renewal or release timing.
 
 These additions cannot be represented truthfully by `ArtifactRef` or
 staged-root v1: `ArtifactRef` couples object identity to logical presentation,
