@@ -424,7 +424,7 @@ class PlanJobReader:
         host_answered = True
         try:
             snapshot = self.host.jobs_snapshot(
-                project=project, start_host=False, include_launch=include_producers,
+                project=project, start_host=False, include_launch=include_producers, requests=sorted(requests),
                 checkpoint_progress_root=manifest_root if include_producers else None,
                 checkpoint_admission=(manifest_root, sorted(requests)),
                 attempt_addresses=(manifest_root, sorted(addresses)) if addresses else None,
