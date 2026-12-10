@@ -657,6 +657,20 @@ _HEAVY_READERS = frozenset({"train", "evaluate"})
 """The row kinds whose workers read their inputs from the Store only, so not from an output the Store does not keep."""
 
 
+def heavy_readers(plan: ProjectPlan) -> dict[tuple[RunKey, str], frozenset[str]]:
+    """The Train and Evaluate steps that read each Analyze element of ``plan``'s compiled rows, by the element's run and
+    name. Such an element's output must be kept, since their workers read only from the Store."""
+    readers: dict[tuple[RunKey, str], set[str]] = {}
+    for row in plan.runs:
+        if row.kind not in _HEAVY_READERS:
+            continue
+        for bindings in row.input_groups.values():
+            for binding in bindings:
+                if (element := binding.element) is not None:
+                    readers.setdefault((element.run, element.name), set()).add(row.key.step)
+    return {key: frozenset(steps) for key, steps in readers.items()}
+
+
 def common_train_metrics(rows: Iterable[PlannedRow]) -> frozenset[str]:
     names = [row.metric_names for row in rows if isinstance(row, PlannedRun) and row.kind == "train"]
     return frozenset.intersection(*names) if names else frozenset()

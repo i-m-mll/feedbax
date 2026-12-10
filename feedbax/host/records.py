@@ -67,6 +67,14 @@ class HeldState(TypedDict):
     """The bytes of held objects that no live job reads: held for runs that ended without success."""
 
 
+class KeptHeld(TypedDict):
+    """What the Host did with a held output it was asked to give to its Store: ``moved`` it to the Store object at
+    ``path``; left it ``held`` at ``path``, under a viewer hold, for the caller to copy; or found it ``released``."""
+
+    state: Literal["moved", "held", "released"]
+    path: str
+
+
 class JobsSnapshot(TypedDict):
     cursor: int
     oldest_cursor: int

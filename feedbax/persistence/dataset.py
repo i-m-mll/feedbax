@@ -9,7 +9,9 @@ from pathlib import Path
 
 import numpy as np
 
+from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.dataset import DatasetDescriptor, DatasetProductRef
+from feedbax.contracts.strict_json import strict_json_loads
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.dataset import Dataset, Index, TensorLoader
 from feedbax.persistence.array_container import (
@@ -31,6 +33,15 @@ def encode_dataset(dataset: Dataset) -> EncodedArrayContainer:
         {name: np.asarray(dataset.data(name)) for name in descriptor.tensor_names},
         metadata=descriptor.json_value(),
     )
+
+
+def read_descriptor_object(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> DatasetDescriptor:
+    """The dataset descriptor in a Store's descriptor object, which names the shape of an output the Store does not
+    keep."""
+    payload = strict_json_loads(store.get_object(ref))
+    if not isinstance(payload, dict) or "metadata" not in payload:
+        raise ValueError("A descriptor object holds an array descriptor.")
+    return DatasetDescriptor.from_json_value(payload["metadata"])
 
 
 def publish_dataset(store: ImmutableArtifactBlobProvider, dataset: Dataset) -> DatasetProductRef:

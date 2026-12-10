@@ -1,0 +1,245 @@
+"""Keep Result, Stop Keeping Result and Recompute Result, and the viewer holds that keep a recomputed output."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from feedbax.contracts.project import Project, StepBase, step_keep
+from feedbax.host import held_outputs
+from feedbax.host.store import Store
+from feedbax.persistence import artifact_custody
+from feedbax.web.services.project_plan import plan_map
+from feedbax.web.services.result_keeping import ResultKeeping, ResultKeepingRefused
+from feedbax.web.services.trial_scope import preview_stored
+from tests.support.host import wait_until
+from tests.test_held_outputs import PRODUCER, _session, reader_fails  # noqa: F401
+from tests.test_train_dataset_inputs import _saved_budgets
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _host_store(tmp_path: Path) -> tuple[Store, _Clock]:
+    store = Store(tmp_path / "host.sqlite")
+    clock = _Clock()
+    store.held.clock = clock
+    return store, clock
+
+
+def _job(store: Store, job_id: str, request: str, state: str, payload: dict | None = None) -> None:
+    store.db.execute(
+        "INSERT INTO jobs(id, project, store_id, request, launch, slot, data, state) VALUES (?,?,?,?,?,?,?,?)",
+        (job_id, "p", "store", request, json.dumps({"payload": payload or {}}), "light", "{}", state),
+    )
+
+
+def _install(store: Store, tmp_path: Path, request: str, data: bytes, digest: str) -> Path:
+    source = tmp_path / "scratch" / digest
+    source.parent.mkdir(exist_ok=True)
+    source.write_bytes(data)
+    with store.db:
+        _job(store, f"made-{request}", request, "succeeded")
+        store.held.install("store", request, f"made-{request}", source, digest, len(data))
+    source.unlink()
+    return store.held.root / artifact_custody.content_object_relative_path(digest)
+
+
+def _released(store: Store) -> list[tuple[str, str]]:
+    return store.held.release() if store.held.due() else []
+
+
+def test_a_viewer_hold_keeps_an_output_ten_minutes_from_its_last_renewal_and_while_its_request_runs(tmp_path):
+    store, clock = _host_store(tmp_path)
+    path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
+    store.hold_output("store", "analyze:p")
+    assert store.held.release() == []
+
+    clock.now += 599
+    store.hold_output("store", "analyze:p")
+    clock.now += 599
+    assert _released(store) == [] and path.exists()
+
+    with store.db:
+        _job(store, "again", "analyze:p", "running")
+    clock.now += 2
+    assert _released(store) == [] and path.exists()
+
+    store.db.execute("UPDATE jobs SET state='succeeded' WHERE id='again'")
+    store.held.changed = True
+    assert _released(store) == [("store", "analyze:p")] and not path.exists()
+
+
+def test_bytes_a_viewer_holds_are_held_now_but_not_held_for_failed_runs(tmp_path):
+    store, _ = _host_store(tmp_path)
+    _install(store, tmp_path, "analyze:viewed", b"viewed", "ab" * 32)
+    _install(store, tmp_path, "analyze:failed", b"failed reader", "cd" * 32)
+    store.hold_output("store", "analyze:viewed")
+    with store.db:
+        _job(store, "reader", "analyze:reader", "failed", {"retained": {"analyze:failed": ["x", 1]}})
+    held = held_outputs.held_state(store.db, "store")
+    assert (held["bytes"], held["failed_bytes"]) == (len(b"viewed") + len(b"failed reader"), len(b"failed reader"))
+
+
+@pytest.mark.parametrize("case", ["alone", "read", "shared", "released"])
+def test_keeping_a_held_output_moves_it_into_the_store_only_when_nothing_else_reads_that_file(tmp_path, case):
+    store, _ = _host_store(tmp_path)
+    results = tmp_path / "results"
+    path = _install(store, tmp_path, "analyze:p", b"held", "ab" * 32)
+    if case == "read":
+        with store.db:
+            _job(store, "reader", "analyze:r", "queued", {"retained": {"analyze:p": ["x", 1]}})
+    if case == "shared":
+        _install(store, tmp_path, "analyze:twin", b"held", "ab" * 32)
+    if case == "released":
+        store.held.release()
+
+    given = store.keep_held_output("store", "analyze:p", str(results))
+
+    target = results / artifact_custody.content_object_relative_path("ab" * 32)
+    if case == "alone":
+        assert given == {"state": "moved", "path": str(target)}
+        assert target.read_bytes() == b"held" and os.stat(target).st_nlink == 1 and not path.exists()
+        assert store.held.held() == {}
+    elif case == "released":
+        assert given["state"] == "released"
+    else:
+        assert given == {"state": "held", "path": str(path)} and path.exists() and not target.exists()
+        assert ("store", "analyze:p") in store.held.held()
+        assert store.db.execute("SELECT 1 FROM viewer_holds WHERE request='analyze:p'").fetchone() is not None
+
+
+def _authored(session) -> Project:
+    folders = session.client.app.state.project_folders
+    return folders.read_authored_snapshot(session.project, revision=None).project
+
+
+def _keeping(session) -> ResultKeeping:
+    return session.client.app.state.result_keeping
+
+
+@pytest.mark.usefixtures("reader_fails")
+def test_keep_result_on_a_held_output_puts_it_in_the_store_and_leaves_its_readers_current(
+    inline_host, tmp_path, monkeypatch,
+):
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        jobs = session.submit("first")
+        producer = session.element(jobs, PRODUCER)
+        product = session.produced(producer)
+        assert session.held(product)
+
+        _, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
+
+        assert kept == (producer["request"],)
+        assert session.in_store(product) and not session.held(product)
+        stored = session.store.object_path(artifact_custody.ContentObjectRef((
+            product.recorded.sha256, product.recorded.size,
+        )))
+        assert os.stat(stored).st_nlink == 1
+        operation = _authored(session).documents["velocity-analysis"].payload["operations"][PRODUCER]
+        assert "keep" not in operation
+        shown, problems = session.shown(PRODUCER)
+        assert shown["status"] == "succeeded" and "not_kept" not in shown["result"]
+        assert not [problem for problem in problems if problem["code"] == "not_reproducible"]
+
+
+def test_recompute_result_makes_only_the_released_output_and_holds_it_until_the_hold_lapses(
+    inline_host, tmp_path, monkeypatch,
+):
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        jobs = session.submit("first")
+        product = session.produced(session.element(jobs, PRODUCER))
+        assert not session.held(product)
+        shown, _ = session.shown(PRODUCER)
+        assert shown["result"]["not_kept"] is True
+        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        base = f"/api/projects/{session.project}/operation-products/{revision}/{shown['result']['job_id']}"
+        (role,) = shown["result"]["products"]
+        descriptor = session.client.get(f"{base}/{role}")
+        assert descriptor.status_code == 200, descriptor.text
+        field = next(iter(descriptor.json()["variables"]))
+        released = session.client.get(f"{base}/{role}/values", params={"field": field})
+        assert released.status_code == 409 and released.json()["detail"]["code"] == "not_kept"
+        assert released.json()["detail"]["descriptor"]["variables"].keys() == descriptor.json()["variables"].keys()
+
+        response = session.client.post(f"/api/projects/{session.project}/result-keeping/recompute", json={
+            "revision": revision, "token": "recompute-once", "request_ids": [shown["request_id"]],
+            "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+        assert response.status_code == 202, response.text
+        (submission,) = response.json()["submissions"]
+        admitted = {item["job_id"] for item in submission["items"] if item["disposition"] == "admitted"}
+        settled = session.settle(submission).values()
+        assert {job["request"] for job in settled if job["id"] in admitted and job["state"] == "succeeded"} == {
+            shown["request_id"],
+        }
+        assert session.held(product)
+        shown, _ = session.shown(PRODUCER)
+        values = session.client.get(
+            f"/api/projects/{session.project}/operation-products/{revision}/{shown['result']['job_id']}/{role}/values",
+            params={"field": field},
+        )
+        assert values.status_code == 200, values.text
+
+        again = session.client.post(f"/api/projects/{session.project}/result-keeping/recompute", json={
+            "revision": revision, "token": "recompute-held", "request_ids": [shown["request_id"]],
+            "key": {"variant": "default", "step": "analyze", "row": "default"},
+        })
+        assert again.status_code == 202 and again.json()["submissions"] == []
+
+        monkeypatch.setattr(held_outputs, "HOLD_SECONDS", 0.0)
+        renewed = session.client.post(
+            f"/api/projects/{session.project}/result-keeping/holds", json={"request_ids": [shown["request_id"]]},
+        )
+        assert renewed.status_code == 204, renewed.text
+        wait_until(lambda: not session.held(product))
+
+
+def test_keep_settings_are_written_only_where_they_differ_from_what_they_would_take(inline_host, tmp_path, monkeypatch):
+    with _session(tmp_path, inline_host, monkeypatch) as session:
+        keeping = _keeping(session)
+        revision = session.client.get(f"/api/projects/{session.project}").json()["revision"]
+        project = _authored(session)
+
+        assert not keeping.keep_edit(session.project, revision, "analyze", PRODUCER, False).files
+        kept = preview_stored(project, keeping.keep_edit(session.project, revision, "analyze", PRODUCER, True))
+        assert "keep" not in kept.documents["velocity-analysis"].payload["operations"][PRODUCER]
+
+        based = project.model_copy(update={"steps": project.steps | {
+            "variant": project.steps["analyze"].model_copy(update={"base": StepBase(step="analyze"), "keep": False}),
+        }})
+        stopping = ResultKeeping._step_edit(based, "analyze", False)
+        assert {
+            (file.address.id, patch.op, getattr(patch, "value", None))
+            for file in stopping.files for patch in file.patches
+        } == {("analyze", "add", False), ("variant", "remove", None)}
+        stopped = preview_stored(based, stopping)
+        assert step_keep(stopped.steps, "variant") is False
+        restored = preview_stored(stopped, ResultKeeping._step_edit(stopped, "analyze", True))
+        assert restored.steps["analyze"].keep is None and step_keep(restored.steps, "variant") is True
+
+        with pytest.raises(ResultKeepingRefused) as refused:
+            keeping.keep_edit(session.project, revision, "analyze", "no-such-node", True)
+        assert refused.value.code == "not_an_operation"
+
+
+@pytest.mark.parametrize("element", ["crossing", None])
+def test_stop_keeping_result_is_refused_on_an_output_a_train_reads(budget_bundle, tmp_path, element):
+    folders, review = _saved_budgets(budget_bundle, tmp_path)
+    keeping = ResultKeeping(folders, None, None)
+
+    with pytest.raises(ResultKeepingRefused) as refused:
+        keeping.keep_edit("budgets", review.revision, "calibration-low", element, False)
+
+    assert (refused.value.code, refused.value.path) == ("read_by_heavy_step", "/steps/campaign/inputs")
+    (shown,) = (
+        item for item in plan_map(review).analysis_elements if item.key.step == "calibration-low"
+    )
+    assert shown.required_by == ["campaign"] and shown.keep
+    assert not keeping.keep_edit("budgets", review.revision, "calibration-low", element, True).files

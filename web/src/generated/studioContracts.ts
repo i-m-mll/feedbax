@@ -589,6 +589,64 @@ export interface StudioSideRuns {
   side_runs: StudioSideRun[];
 }
 
+export interface StudioResultKeepRequest {
+  revision: string;
+  step: string;
+  element?: string | null;
+  keep: boolean;
+  chosen_steps?: string[];
+}
+
+export interface StudioResultKeepEdit {
+  files?: StudioProjectFilePatch[];
+  created?: CreateNamedDocument[];
+}
+
+export interface StudioResultKeepHeldRequest {
+  step: string;
+  element?: string | null;
+}
+
+export interface StudioResultsKept {
+  kept: string[];
+}
+
+export interface StudioResultRecomputeRequest {
+  revision: string;
+  token: string;
+  key: StudioSavedTrainKey;
+  request_ids: string[];
+}
+
+export interface StudioResultRecomputed {
+  submissions?: StudioJobSubmission[];
+}
+
+export interface StudioResultHoldRequest {
+  request_ids: string[];
+}
+
+export interface StudioResultKeepingRefusal {
+  code: "unknown_result" | "not_an_operation" | "read_by_heavy_step";
+  path: string;
+  detail: string;
+}
+
+export interface StudioResultNotKept {
+  code?: "not_kept";
+  descriptor: DatasetDescriptor;
+}
+
+export interface StudioMarkedNotKept {
+  results: StudioMarkedNotKeptResult[];
+}
+
+export interface StudioMarkedNotKeptResult {
+  address: string;
+  request_id: string;
+  size_bytes: number;
+}
+
 export interface StudioMachineApproval {
   quote: string;
 }
@@ -6166,6 +6224,8 @@ export type StudioPlanElement = {
   "kind": "analyze" | "render";
   "view"?: StepReference | null;
   "requests": Array<StudioPlanElementRequest>;
+  "keep"?: boolean;
+  "required_by"?: Array<string>;
 };
 
 export type StudioPlanElementRequest = {
@@ -6417,6 +6477,8 @@ export type StudioProjectWindowMapElement = {
   "kind": "analyze" | "render";
   "view"?: StepReference | null;
   "requests": Array<StudioProjectWindowMapRequest>;
+  "keep"?: boolean;
+  "required_by"?: Array<string>;
   "status": JobStatus;
   "reason"?: string | null;
 };
@@ -8912,6 +8974,108 @@ export const StudioSideRunsSchema: z.ZodType<StudioSideRuns> = z.lazy(() =>
     })
     .strict()
 ) as unknown as z.ZodType<StudioSideRuns>;
+
+export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
+      "keep": z.boolean(),
+      "chosen_steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepRequest>;
+
+export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.lazy(() =>
+  z
+    .object({
+      "files": z.array(StudioProjectFilePatchSchema).optional(),
+      "created": z.array(CreateNamedDocumentSchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepEdit>;
+
+export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest> = z.lazy(() =>
+  z
+    .object({
+      "step": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")),
+      "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepHeldRequest>;
+
+export const StudioResultsKeptSchema: z.ZodType<StudioResultsKept> = z.lazy(() =>
+  z
+    .object({
+      "kept": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultsKept>;
+
+export const StudioResultRecomputeRequestSchema: z.ZodType<StudioResultRecomputeRequest> = z.lazy(() =>
+  z
+    .object({
+      "revision": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "token": z.string().min(1).max(128),
+      "key": StudioSavedTrainKeySchema,
+      "request_ids": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))).min(1),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultRecomputeRequest>;
+
+export const StudioResultRecomputedSchema: z.ZodType<StudioResultRecomputed> = z.lazy(() =>
+  z
+    .object({
+      "submissions": z.array(StudioJobSubmissionSchema).optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultRecomputed>;
+
+export const StudioResultHoldRequestSchema: z.ZodType<StudioResultHoldRequest> = z.lazy(() =>
+  z
+    .object({
+      "request_ids": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))).min(1),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultHoldRequest>;
+
+export const StudioResultKeepingRefusalSchema: z.ZodType<StudioResultKeepingRefusal> = z.lazy(() =>
+  z
+    .object({
+      "code": z.union([z.literal("unknown_result"), z.literal("not_an_operation"), z.literal("read_by_heavy_step")]),
+      "path": z.string(),
+      "detail": z.string(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultKeepingRefusal>;
+
+export const StudioResultNotKeptSchema: z.ZodType<StudioResultNotKept> = z.lazy(() =>
+  z
+    .object({
+      "code": z.literal("not_kept").optional(),
+      "descriptor": DatasetDescriptorSchema,
+    })
+    .strict()
+) as unknown as z.ZodType<StudioResultNotKept>;
+
+export const StudioMarkedNotKeptSchema: z.ZodType<StudioMarkedNotKept> = z.lazy(() =>
+  z
+    .object({
+      "results": z.array(StudioMarkedNotKeptResultSchema),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioMarkedNotKept>;
+
+export const StudioMarkedNotKeptResultSchema: z.ZodType<StudioMarkedNotKeptResult> = z.lazy(() =>
+  z
+    .object({
+      "address": z.string(),
+      "request_id": z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$")),
+      "size_bytes": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioMarkedNotKeptResult>;
 
 export const StudioMachineApprovalSchema: z.ZodType<StudioMachineApproval> = z.lazy(() =>
   z
@@ -17553,6 +17717,8 @@ export const StudioPlanElementSchema: z.ZodType<StudioPlanElement> = z.lazy(() =
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioPlanElementRequestSchema).min(1),
+    "keep": z.boolean().optional(),
+    "required_by": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
   }).strict()
 ) as unknown as z.ZodType<StudioPlanElement>;
 
@@ -17868,6 +18034,8 @@ export const StudioProjectWindowMapElementSchema: z.ZodType<StudioProjectWindowM
     "kind": z.union([z.literal("analyze"), z.literal("render")]),
     "view": z.union([StepReferenceSchema, z.null()]).optional(),
     "requests": z.array(StudioProjectWindowMapRequestSchema).min(1),
+    "keep": z.boolean().optional(),
+    "required_by": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
     "status": JobStatusSchema,
     "reason": z.union([z.string(), z.null()]).optional(),
   }).strict()
@@ -19372,6 +19540,17 @@ export const contractSchemas = {
   StudioSideRunRefusal: StudioSideRunRefusalSchema,
   StudioSideRunRerun: StudioSideRunRerunSchema,
   StudioSideRuns: StudioSideRunsSchema,
+  StudioResultKeepRequest: StudioResultKeepRequestSchema,
+  StudioResultKeepEdit: StudioResultKeepEditSchema,
+  StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
+  StudioResultsKept: StudioResultsKeptSchema,
+  StudioResultRecomputeRequest: StudioResultRecomputeRequestSchema,
+  StudioResultRecomputed: StudioResultRecomputedSchema,
+  StudioResultHoldRequest: StudioResultHoldRequestSchema,
+  StudioResultKeepingRefusal: StudioResultKeepingRefusalSchema,
+  StudioResultNotKept: StudioResultNotKeptSchema,
+  StudioMarkedNotKept: StudioMarkedNotKeptSchema,
+  StudioMarkedNotKeptResult: StudioMarkedNotKeptResultSchema,
   StudioMachineApproval: StudioMachineApprovalSchema,
   StudioMachineApprovalReceipt: StudioMachineApprovalReceiptSchema,
   StudioSpendingBudget: StudioSpendingBudgetSchema,
@@ -19651,6 +19830,17 @@ export interface ContractTypeMap {
   StudioSideRunRefusal: StudioSideRunRefusal;
   StudioSideRunRerun: StudioSideRunRerun;
   StudioSideRuns: StudioSideRuns;
+  StudioResultKeepRequest: StudioResultKeepRequest;
+  StudioResultKeepEdit: StudioResultKeepEdit;
+  StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
+  StudioResultsKept: StudioResultsKept;
+  StudioResultRecomputeRequest: StudioResultRecomputeRequest;
+  StudioResultRecomputed: StudioResultRecomputed;
+  StudioResultHoldRequest: StudioResultHoldRequest;
+  StudioResultKeepingRefusal: StudioResultKeepingRefusal;
+  StudioResultNotKept: StudioResultNotKept;
+  StudioMarkedNotKept: StudioMarkedNotKept;
+  StudioMarkedNotKeptResult: StudioMarkedNotKeptResult;
   StudioMachineApproval: StudioMachineApproval;
   StudioMachineApprovalReceipt: StudioMachineApprovalReceipt;
   StudioSpendingBudget: StudioSpendingBudget;

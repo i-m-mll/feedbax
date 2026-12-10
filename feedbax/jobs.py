@@ -693,7 +693,7 @@ class JobService(PlanJobReader):
         token: str,
         checkpoint_catalog: tuple[int, ...] = (),
         actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"),
-        again: Collection[RunKey] = (),
+        again: Collection[RunKey | ElementKey] = (),
         placement: AttemptTarget = LOCAL_TARGET,
         automatic: bool = False,
         expanded: PlanRunAdmission | None = None,
@@ -703,7 +703,7 @@ class JobService(PlanJobReader):
         status: Callable[[str], None] = lambda text: None,
     ) -> StudioJobSubmission:
         """Admit selected rows from a server-issued saved Plan; each Train attempt stops at update ``until``. A row
-        with a current result is reused, except the rows ``again``, which execute. ``status`` hears what the admission
+        with a current result is reused, except the rows and Analyze elements ``again``, which execute. ``status`` hears what the admission
         waits for, as it starts waiting.
 
         With ``steps``, ``reviewed`` is compiled for those steps and the steps they read, which hold every selected row.
@@ -728,7 +728,7 @@ class JobService(PlanJobReader):
         refused = expanded.refused if expanded is not None else {}
         targets = expanded.targets if expanded is not None else run_keys
         directly_selected = _selected_requests(reviewed.plan, set(targets) - refused.keys())
-        again_requests = frozenset(_selected_requests(reviewed.plan, set(again) - refused.keys()))
+        again_requests = frozenset(_selected_requests(reviewed.plan, {key for key in again if _run_of(key) not in refused}))
         light = _planned_light_runs(reviewed.plan, selected.values(), follow_upstream=expanded is None)
         light = {key: node for key, node in light.items() if _run_of(key) not in refused}
         light_rows = {key.run for key in light if isinstance(key, ElementKey)}
@@ -2548,15 +2548,19 @@ def _is_light_request(request: str) -> bool:
     return request.partition(":")[0] in _LIGHT_KINDS
 
 
-def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey]) -> tuple[RequestId, ...]:
-    return tuple(dict.fromkeys(
-        request
-        for row in plan.rows if row.key in selected
-        for request in (
-            tuple(element.request_id for element in row.elements.values())
-            if isinstance(row, PlannedAnalyzeRun) else (row.request_id,) if isinstance(row, PlannedRun) else ()
-        )
-    ))
+def _selected_requests(plan: ProjectPlan, selected: Collection[RunKey | ElementKey]) -> tuple[RequestId, ...]:
+    """The requests of the ``selected`` rows, each of an Analyze row's elements, and of the selected elements."""
+    return tuple(dict.fromkeys((
+        *(
+            request
+            for row in plan.rows if row.key in selected
+            for request in (
+                tuple(element.request_id for element in row.elements.values())
+                if isinstance(row, PlannedAnalyzeRun) else (row.request_id,) if isinstance(row, PlannedRun) else ()
+            )
+        ),
+        *(plan.elements[key].request_id for key in selected if isinstance(key, ElementKey) and key in plan.elements),
+    )))
 
 
 def _run_of(key: RunKey | ElementKey) -> RunKey:
