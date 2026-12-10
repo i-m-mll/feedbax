@@ -1707,6 +1707,10 @@ class JobService(PlanJobReader):
                         )
                         if job.id in demand and isinstance(reusable, PublishedSuccess):
                             reusable = self._on_demand(reusable, attempts, policy)
+                        if automatic and isinstance(reusable, DeferredReuse) and _not_kept(view.read_receipt(reusable.receipt)):
+                            # Whether the output is still held is known only when the Host settles the reservation; if
+                            # it is not, a run is demanded, and an automatic admission starts only quick runs.
+                            reusable = self._reservation(reusable.attempt, reusable.receipt, "automatic")
                         if isinstance(reusable, str):
                             stale, reusable = reusable, None
                     if automatic and selected and reusable is None:
@@ -2569,15 +2573,16 @@ def _too_large(expected: int, free: int) -> str:
     return f"The run would keep {_byte_text(expected)}, and the Store's volume has {_byte_text(free)} free."
 
 
+def _not_kept(receipt: Success) -> bool:
+    return any(isinstance(product, NotKeptProduct) for items in receipt.products.values() for product in items)
+
+
 def _demanded(
     candidates: Sequence[AdmissionItem], chosen: Sequence[AdmissionItem], reused: Mapping[str, PublishedSuccess],
 ) -> set[str]:
     """The reused producers, by candidate job, whose output is not kept and which a run admitted to execute or to
     settle later reads."""
-    not_kept = {
-        job_id for job_id, result in reused.items()
-        if any(isinstance(product, NotKeptProduct) for items in result.receipt.products.values() for product in items)
-    }
+    not_kept = {job_id for job_id, result in reused.items() if _not_kept(result.receipt)}
     admitted = {item.job.id for item in chosen if item.job is not None}
     return {
         edge.job_id
