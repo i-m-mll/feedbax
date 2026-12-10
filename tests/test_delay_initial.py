@@ -15,8 +15,8 @@ from feedbax.objectives.document import ObjectiveDocument, ObjectiveTerm
 from feedbax.tasks.document import Cell, Epoch, Signal, TaskDocument, TaskParameters, Variable
 from feedbax.contracts.task_document import Length
 from feedbax.training.method_runtime import TrainingLoop, initialize_method, replica_value
-from tests.test_document_task_parity import expression
-from tests.test_model_document_plan import _end, _wire
+from tests.support.document_task_parity import expression
+from tests.support.model_document_plan import _end, _wire
 
 
 _VECTOR = ValueType(base=ValueBase.REAL, shape=(2,))

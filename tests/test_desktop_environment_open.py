@@ -36,7 +36,7 @@ from tests.support.environment_project import OPERATION, PACKAGE_SOURCE, analysi
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.uvicorn_thread import serving
-from tests.test_run_project_runtime import _fake_uv, _install_package, _interpreter, _uv_project
+from tests.support.run_project_runtime import _fake_uv, install_package, _interpreter, uv_project
 
 
 @pytest.fixture
@@ -245,7 +245,7 @@ def _ticket_socket(path: Path, transport: DesktopTransport):
 def test_opening_streams_before_backend_ready_and_syncs_only_after_an_edit(tmp_path, studio_root, monkeypatch):
     paths = AppPaths.resolve(instance_root=studio_root)
     paths.control.mkdir(parents=True, mode=0o700)
-    folder = _uv_project(tmp_path / "repository")
+    folder = uv_project(tmp_path / "repository")
     interpreter = _interpreter(folder.parent / ".venv")
     calls = tmp_path / "calls"
     fake_uv = _fake_uv(tmp_path / "bin", interpreter, calls=calls)
@@ -407,7 +407,7 @@ def test_a_backends_second_start_compiles_no_unchanged_module_and_runs_an_edited
     edited.write_text("value = '1'\n")
     stamp = edited.stat()
     interpreter = _interpreter(repository / ".venv", package.parent)
-    _install_package(repository)
+    install_package(repository)
     (site,) = (repository / ".venv/lib").glob("python*/site-packages")
     (site / "record_compiled.py").write_text(
         "from importlib.machinery import SourceFileLoader\n"

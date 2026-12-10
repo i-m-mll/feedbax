@@ -2,19 +2,13 @@
 
 from base64 import b64decode
 import json
-import os
-from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
 
-from feedbax.application.composition import load_application
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.jobs import JobService
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView
@@ -26,6 +20,7 @@ from feedbax.training.methods import MetricDescription
 from tests.support import array_metric_method
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.saved_project import save_project
 
 _UPDATES = 4
 _REPLICATES = 2
@@ -33,23 +28,10 @@ _BANDS = ["low", "mid", "high", "top"]
 
 
 @pytest.fixture
-def recorded_method(tmp_path, monkeypatch):
-    """The recorded method installed as a plugin of this process and the Hosts it starts."""
-    plugins = tmp_path / "plugins"
-    package = plugins / "array_metric_probe"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(Path(array_metric_method.__file__).read_text())
-    metadata = plugins / "array_metric_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: array-metric-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\narray_metric_probe = array_metric_probe\n")
-    monkeypatch.syspath_prepend(str(plugins))
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(plugins), os.environ.get("PYTHONPATH")))))
+def recorded_method(array_metric_bundle, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    yield load_application().bundle
-    for name in [name for name in sys.modules if name.split(".")[0] == "array_metric_probe"]:
-        del sys.modules[name]
+    return array_metric_bundle
 
 
 def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and_the_chart(
@@ -66,12 +48,7 @@ def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and
     authored = raw["steps"]["train"]["base"]["inline"]
     authored.update(method="array_metric_probe.recorded", settings={"bands": _BANDS}, seed=5)
     authored["training_config"].update(n_batches=_UPDATES, batch_size=2, checkpoints=[{"every": 2}], replicates=_REPLICATES)
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="recorded", store=str(tmp_path / "results")),
-    ).items():
-        path = folders.root / "recorded" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / "recorded", Project.model_validate(raw), store=str(tmp_path / "results"))
     plan = folders.read_plan("recorded", revision=None)
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     jobs = JobService(host, registries)
@@ -167,12 +144,7 @@ def test_an_analyze_draws_train_metrics_against_update_and_overlays_two_train_st
         "role": "metrics", "panel": "plot", "mark": "line", "group": ["member", "replicate"],
         "encode": {"x": "update", "y": "train_loss"}, "style": {"label": "{member}"},
     }}) | {"label": "Losses"}
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="recorded", store=str(tmp_path / "results")),
-    ).items():
-        path = folders.root / "recorded" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / "recorded", Project.model_validate(raw), store=str(tmp_path / "results"))
     review = folders.read_plan("recorded", revision=None)
     assert not review.plan.diagnostics, [(d.path, d.detail) for d in review.plan.diagnostics]
     jobs = JobService(host, registries)

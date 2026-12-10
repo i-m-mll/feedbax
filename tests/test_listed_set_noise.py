@@ -16,8 +16,8 @@ from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.jobs import JobService
 from feedbax.planner.project_plan import RunKey
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.host import run_rows
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -105,16 +105,13 @@ def _project(*, sampling="listed", random=True, retention=None):
 
 
 def _run(jobs, host, folders, project_id, authored):
-    _save_project(folders, project_id, authored)
+    save_project(folders.root / project_id, authored)
     plan = folders.read_plan(project_id, revision=None)
     key = RunKey("default", "rollout", "default")
     row = plan.plan.row(key)
     assert row.admission_problem is None, row.problems
-    (admitted,) = jobs.admit_plan(folders, plan, run_keys=(key,), token=token(project_id)).items
-    assert admitted.disposition == "admitted", admitted
-    job = wait_until(lambda: job_row(host, admitted.job_id, "succeeded") or job_row(host, admitted.job_id, "failed"))
-    assert job["state"] == "succeeded", job["outcome"]
-    result = jobs.read_evaluation_result(store=plan.store_path, job_id=admitted.job_id)
+    (job,) = run_rows(jobs, folders, plan, (key,), name=project_id)
+    result = jobs.read_evaluation_result(store=plan.store_path, job_id=job["id"])
     with result.open_states() as states:
         fields = states.descriptor.coords | states.descriptor.variables
         arrays = {name: np.asarray(states.data(name)).copy() for name in fields}

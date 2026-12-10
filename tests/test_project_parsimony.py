@@ -1,6 +1,5 @@
 """A stored key must affect what the project reads, and each write must be stable."""
 
-from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial, reduce
@@ -17,7 +16,7 @@ import pytest
 
 from feedbax.application import stored_regions
 from feedbax.application.composition import load_application
-from feedbax.application.project_parsimony import authored_key_paths, project_file_meaning, without_authored_key
+from feedbax.application.project_parsimony import authored_key_paths, without_authored_key
 from feedbax.application.project_writer import dump_text_project, stored_defaults_manifest, write_project_file
 from feedbax.application.stored_regions import StoredRegionRegistries, compose_document
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
@@ -31,12 +30,7 @@ from feedbax.contracts.project import (
     BasedDocument, Project, RootDocument, Step, StepKind, apply_differences, diff, json_pointer_parts, step_keep,
     step_set_fields,
 )
-from feedbax.contracts.project_io import (
-    STUDIO_PRESENTATION_FILENAME,
-    ProjectConfiguration,
-    parse_text_project_files,
-    TextProjectManifest,
-)
+from feedbax.contracts.project_io import ProjectConfiguration, parse_text_project_files, TextProjectManifest
 from feedbax.contracts.project_resolution import ProjectDiagnostic, ResolutionCode
 from feedbax.contracts.project_storage import (
     stored_document_models, stored_keyed_collection, stored_project_value,
@@ -46,7 +40,6 @@ from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.side_run import SIDE_RUN_SCHEMA, SideRunRecord
 from feedbax.contracts.studio_authoring import StudioAuthoringChange, StudioAuthoringSequence
-from feedbax.contracts.studio_project import PresentationDocument
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.train_settings import normalize_train_method
@@ -63,6 +56,9 @@ from feedbax.training.methods import TrainingMethodRegistry, TrainingState, trai
 from feedbax.web import app as studio_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
+from tests.support import project_parsimony as parsimony
+from tests.support.project_parsimony import _meaning, read, verify_essential_keys, verify_parsimony
+from tests.support.saved_project import save_project
 
 _SHA = "d" * 64
 _OBJECT = {"sha256": _SHA, "size_bytes": 42}
@@ -164,22 +160,6 @@ _STEP_FIXTURES = {
     "analyze": _ANALYSIS,
     "report": _REPORT,
 }
-_PRESENTATION = {
-    "documents": {"model": {
-        "positions": {"component.point": {"x": -0.0, "y": 1.0}},
-        "flipped": {"component.point": True},
-        "collapsed": {"controller/graph": True},
-        "waypoints": {"wire.route": [{"x": 1.0, "y": 2.0}]},
-        "camera": {"x": 0, "y": 0, "zoom": 0.5},
-    }},
-    "steps": {"train": {"sweep_order": ["length"], "model_positions": {"model": {"component.point": {"x": 2, "y": 0}}}}},
-    "groups": [
-        {"name": "Imported ensembles", "collapsed": True},
-        {"name": "Hold pilot", "groups": [{"name": "Test bank", "groups": [{"name": "Responses", "hidden": True}]}]},
-    ],
-}
-
-type _Observe = Callable[[Project], object]
 
 
 def _variants(project: Project) -> dict[str, Project]:
@@ -188,67 +168,15 @@ def _variants(project: Project) -> dict[str, Project]:
         _bundle = load_application().bundle
     return project_variants(project, python_tasks=_bundle.python_tasks, training_methods=_bundle.training_methods)
 
-_regions = StoredRegionRegistries()
 _bundle = None
 
 
 @pytest.fixture(autouse=True)
 def _installed_regions():
     """Read each test with the application it installs: some install the reaching task or a training method."""
-    global _regions, _bundle
-    _regions = StoredRegionRegistries()
+    global _bundle
+    parsimony.regions = StoredRegionRegistries()
     _bundle = None
-
-
-def _meaning(model):
-    return project_file_meaning(model, registries=_regions)
-
-
-def _read(files: Mapping[str, bytes], root: Path, observe: _Observe | None):
-    text = parse_text_project_files(root, files)
-    presentation = PresentationDocument.model_validate(json.loads(files[STUDIO_PRESENTATION_FILENAME]))
-    project = text.project
-    meaning = (
-        _meaning(text.configuration), _meaning(text.manifest), _meaning(presentation),
-        {key: _meaning(value) for key, value in project.documents.items()},
-        {key: _meaning(value) for key, value in project.steps.items()},
-        _meaning(project.sweep) if project.sweep is not None else None,
-        observe(project) if observe is not None else None,
-    )
-    return text, presentation, meaning
-
-
-def _verify_parsimony(root: Path, project: Project, *, observe: _Observe | None = None) -> dict[str, bytes]:
-    configuration = ProjectConfiguration(project="fixture", store="results", settings={})
-    presentation = PresentationDocument.model_validate(_PRESENTATION)
-    files = dump_text_project(project, configuration) | {STUDIO_PRESENTATION_FILENAME: write_project_file(presentation)}
-    reopened, shown, expected = _read(files, root, observe)
-    assert {key: _meaning(value) for key, value in reopened.project.documents.items()} == {
-        key: _meaning(value) for key, value in project.documents.items()
-    }
-    assert {key: _meaning(value) for key, value in reopened.project.steps.items()} == {
-        key: _meaning(value) for key, value in project.steps.items()
-    }
-    if observe is not None:
-        assert observe(reopened.project) == observe(project)
-    rewritten = dump_text_project(reopened.project, reopened.configuration)
-    assert rewritten | {STUDIO_PRESENTATION_FILENAME: write_project_file(shown)} == files
-
-    _verify_essential_keys(files, root, observe, expected)
-    return files
-
-
-def _verify_essential_keys(files, root, observe, expected):
-    for relative, data in files.items():
-        original = json.loads(data)
-        for path in authored_key_paths(original):
-            edited = without_authored_key(original, path)
-            candidate = files | {relative: json.dumps(edited).encode()}
-            try:
-                _, _, changed = _read(candidate, root, observe)
-            except ValueError:
-                continue
-            assert changed != expected, f"{relative} repeats a default at {path}"
 
 
 class _PriceSettings(StrictModel):
@@ -306,7 +234,7 @@ def test_train_settings_rule_stays_compact_and_round_trips(tmp_path, sequence_me
             )}})
             project = Project(steps={"train": step})
             path, fields = "steps/train.json", ("base", "inline", "settings", "prices")
-        files = _verify_parsimony(tmp_path, project)
+        files = verify_parsimony(tmp_path, project)
         assert reduce(getitem, fields, json.loads(files[path])) == {"knots": text}
         return len(files[path])
 
@@ -357,11 +285,7 @@ def test_train_refuses_invalid_rule_and_scalar_edits_and_locates_seeded_values(t
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     root = tmp_path / "sequence-fixture"
     project = _sequence_project(key, "geomspace(0.25, 1, 3)")
-    config = ProjectConfiguration(project="sequence-fixture", store="results")
-    for relative, data in dump_text_project(project, config).items():
-        file = root / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
+    save_project(root, project)
     step = root / "steps/train.json"
     original = step.read_bytes()
     route = "/api/projects/sequence-fixture"
@@ -397,7 +321,7 @@ def test_each_registered_document_has_a_parsimonious_file(tmp_path, schema):
     assert stored_document_models()[schema] is not None, f"{schema} has no stored payload model"
     assert schema in _DOCUMENT_FIXTURES, f"Register a document harness fixture for {schema}."
     document = RootDocument(schema=schema, label="Fixture", payload=_DOCUMENT_FIXTURES[schema])
-    files = _verify_parsimony(tmp_path, Project(documents={"fixture": document}))
+    files = verify_parsimony(tmp_path, Project(documents={"fixture": document}))
     if schema == STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID:
         term = json.loads(files["documents/fixture.json"])["payload"]["terms"]["effort"]
         assert type(term["measure"]) is int and term["measure"] == 2
@@ -410,7 +334,7 @@ def test_a_model_that_lists_trained_values_stores_the_list_as_written(tmp_path):
         "fields": {"hidden_size": 4, "trainable": ["recurrent_kernel", "input_kernel"]},
     }
     document = RootDocument(schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="Fixture", payload=payload)
-    files = _verify_parsimony(tmp_path, Project(documents={"fixture": document}))
+    files = verify_parsimony(tmp_path, Project(documents={"fixture": document}))
     stored = json.loads(files["documents/fixture.json"])["payload"]["interior"]["components"]["cell"]["fields"]
     assert stored["trainable"] == ["recurrent_kernel", "input_kernel"]
 
@@ -422,7 +346,7 @@ def test_each_inline_step_has_a_parsimonious_file(tmp_path, kind):
         "kind": kind, "label": kind.title(), "base": {"inline": _STEP_FIXTURES[kind]},
         "group": ["Hold pilot", "Test bank", "Responses"],
     } | ({"keep": False} if kind == "analyze" else {}))
-    _verify_parsimony(tmp_path, Project(steps={kind: step}))
+    verify_parsimony(tmp_path, Project(steps={kind: step}))
 
 
 @pytest.mark.parametrize("sequence", ["0..{last}", "linspace(1, 2, {count})"])
@@ -446,7 +370,7 @@ def test_rule_storage_grows_only_with_count_digits(tmp_path, schema, payload, pa
         rule = sequence.format(count=count, last=count - 1)
         reduce(getitem, path[:-1], authored)[path[-1]] = expression.format(rule=rule)
         document = RootDocument(schema=schema, label="Fixture", payload=authored)
-        files = _verify_parsimony(tmp_path, Project(documents={"fixture": document}))
+        files = verify_parsimony(tmp_path, Project(documents={"fixture": document}))
         # The writer can wrap at 100 columns as the count gains digits.
         return canonical_json_v2_bytes(json.loads(files["documents/fixture.json"]))
 
@@ -482,7 +406,7 @@ def test_set_fields_deltas_and_variant_refinements_are_parsimonious(tmp_path):
         }},
         "sweep": {"rows": {"longer": {"patches": {"steps.train.base.inline.training_config.n_batches": {"value": 5}}}}},
     })
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     train = json.loads(files["steps/train.json"])
     assert train["base"]["inline"]["seed"] == 0
     assert train["set_fields"]["perturbation"]["condition"] is True
@@ -508,7 +432,7 @@ def test_followed_bindings_and_input_patches_are_parsimonious(tmp_path):
             }}},
         }},
     })
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     stored = json.loads(files["steps/analyze.json"])
     assert stored["inputs"]["adversary"] == {"of": "model"}
 
@@ -529,7 +453,7 @@ def test_listed_and_patched_document_subjects_are_parsimonious(tmp_path):
             "light": {}, "heavy": {"patches": {"inputs.subject": {"value": subject("heavy")}}},
         }}),
     }})
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     assert json.loads(files["steps/listed.json"])["inputs"]["subject"][0] == subject("light")
 
 
@@ -546,7 +470,7 @@ def test_a_conditioned_update_axis_on_a_listed_subject_is_stored_as_written(tmp_
             "sweep": {"axes": {"network": {"input": "subject"}, "update": update}},
         },
     }})
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     assert json.loads(files["steps/bank.json"])["sweep"]["axes"]["update"] == update
 
 
@@ -572,7 +496,7 @@ def test_a_step_based_on_another_stores_only_its_set_field_changes(tmp_path):
         name: {axis: field.model_dump(mode="json") for axis, field in step_set_fields(project.steps, name).items()}
         for name in project.steps
     }
-    files = _verify_parsimony(tmp_path, project, observe=observe)
+    files = verify_parsimony(tmp_path, project, observe=observe)
     assert json.loads(files["steps/derived.json"])["set_fields"]["removed"] is None
     assert list(observe(project)["derived"]) == ["kept", "replaced"]
 
@@ -585,16 +509,16 @@ def test_a_based_analyze_step_writes_keep_only_where_it_differs_from_its_base(tm
         "follows": {"kind": "analyze", "label": "Follows", "base": {"step": "differs"}},
     }})
     observe = lambda project: {name: step_keep(project.steps, name) for name in project.steps}  # noqa: E731
-    files = _verify_parsimony(tmp_path, project, observe=observe)
+    files = verify_parsimony(tmp_path, project, observe=observe)
     assert observe(project) == {"analyze": False, "inherits": False, "differs": True, "follows": True}
     assert json.loads(files["steps/differs.json"])["keep"] is True
 
     authored = json.loads(files["steps/inherits.json"])
     authored["keep"] = False
     restated = files | {"steps/inherits.json": json.dumps(authored).encode()}
-    _, _, expected = _read(restated, tmp_path, observe)
+    _, _, expected = read(restated, tmp_path, observe)
     with pytest.raises(AssertionError, match="repeats a default"):
-        _verify_essential_keys(restated, tmp_path, observe, expected)
+        verify_essential_keys(restated, tmp_path, observe, expected)
 
 
 def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
@@ -617,7 +541,7 @@ def test_sweep_patches_to_sets_in_trials_are_stored_as_written(tmp_path):
             },
         }},
     })
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     sweep = json.loads(files["steps/train.json"])["sweep"]
     assert sweep["axes"]["bank"]["values"]["on"]["patches"]["set_fields.added"] == {"value": use}
 
@@ -631,7 +555,7 @@ def test_a_step_based_on_some_runs_of_another_stores_its_rule_as_written(tmp_pat
         "derived": {"kind": "train", "label": "Derived", "base": {"step": "train", "where": {"rule": " arm = b "}, "optional": True}},
         "plain": {"kind": "train", "label": "Plain", "base": {"step": "train", "optional": False}},
     }})
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     assert json.loads(files["steps/derived.json"])["base"] == {"step": "train", "where": {"rule": " arm = b "}, "optional": True}
     assert json.loads(files["steps/plain.json"])["base"] == {"step": "train"}
 
@@ -649,7 +573,7 @@ def test_a_based_objective_retains_the_expression_and_default_it_writes(tmp_path
         document = compose_document(project.documents.get, "alternative")
         return _meaning(document) if isinstance(document, RootDocument) else document
 
-    files = _verify_parsimony(tmp_path, project, observe=observe)
+    files = verify_parsimony(tmp_path, project, observe=observe)
     derived = json.loads(files["documents/alternative.json"])
     assert derived["differences"]["/terms/alternate"]["value"] == term
 
@@ -672,14 +596,14 @@ def test_the_harness_refuses_a_restated_registry_default(tmp_path, family, name,
     else:
         step = Step.model_validate({"kind": name, "label": "Fixture", "base": {"inline": _STEP_FIXTURES[name]}})
         project = Project(steps={"fixture": step})
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     relative = f"{family}/fixture.json"
     authored = json.loads(files[relative])
     reduce(getitem, path[:-1], authored)[path[-1]] = value
     redundant = files | {relative: json.dumps(authored).encode()}
-    _, _, expected = _read(redundant, tmp_path, None)
+    _, _, expected = read(redundant, tmp_path, None)
     with pytest.raises(AssertionError, match="repeats a default"):
-        _verify_essential_keys(redundant, tmp_path, None, expected)
+        verify_essential_keys(redundant, tmp_path, None, expected)
 
 
 def test_stored_defaults_have_a_pinned_schema_contract():
@@ -725,7 +649,7 @@ def test_a_based_figure_writes_one_layer_edit_and_keeps_member_order(tmp_path):
             return composed
         return StoredFigureDocument.model_validate(composed.payload).lower()
 
-    files = _verify_parsimony(tmp_path, project, observe=observe)
+    files = verify_parsimony(tmp_path, project, observe=observe)
     assert "theme" not in json.loads(files["documents/reach-velocity.json"])["payload"]
     assert json.loads(files["documents/with-bounds.json"])["differences"] == {
         "/layers/bounds/encode/upper": {"value": "upper95"},
@@ -752,7 +676,7 @@ def test_refinement_keeps_the_default_an_author_explicitly_set(tmp_path):
         },
         "sweep": {"rows": {"baseline": {"patches": {}}, "check": {"label": "Check"}}},
     })
-    files = _verify_parsimony(tmp_path, project)
+    files = verify_parsimony(tmp_path, project)
     treatment = json.loads(files["steps/child.json"])["sweep"]["axes"]["treatment"]
     assert treatment["optional"] is False
     assert treatment["values"]["one"]["label"] is None
@@ -779,7 +703,7 @@ def test_a_default_retains_its_presence_when_other_files_observe_it(tmp_path):
         return not isinstance(derived, ProjectDiagnostic), limit
 
     assert observe(project) == (True, 5)
-    files = _verify_parsimony(tmp_path, project, observe=observe)
+    files = verify_parsimony(tmp_path, project, observe=observe)
     assert json.loads(files["documents/base.json"])["payload"]["fixed_steps"] is None
 
 
@@ -810,7 +734,7 @@ def test_based_and_variant_patches_read_stored_objective_expressions(tmp_path):
     variant_terms = deepcopy(base["terms"])
     variant_terms["effort"]["measure"] = 3
     assert varied == _meaning(RootDocument(schema=schema, label="Base", payload=base | {"terms": variant_terms}))
-    files = _verify_parsimony(tmp_path, project, observe=observe)
+    files = verify_parsimony(tmp_path, project, observe=observe)
     difference = json.loads(files["documents/derived.json"])["differences"]["/terms"]
     assert difference["value"] == terms
     assert json.loads(files["variants/larger.json"])["patches"][path]["value"] == 3
@@ -1050,15 +974,15 @@ def test_a_train_steps_guards_are_parsimonious(tmp_path, path, value):
     step = Step.model_validate({
         "kind": "train", "label": "Train", "base": {"inline": _STEP_FIXTURES["train"]}, "guards": guards,
     })
-    files = _verify_parsimony(tmp_path, Project(steps={"train": step}))
+    files = verify_parsimony(tmp_path, Project(steps={"train": step}))
     authored = json.loads(files["steps/train.json"])
     assert authored["guards"] == guards
     if path == ("guards",):
         del authored["guards"]
-        files = _verify_parsimony(tmp_path, Project(steps={"train": step.model_copy(update={"guards": ()})}))
+        files = verify_parsimony(tmp_path, Project(steps={"train": step.model_copy(update={"guards": ()})}))
         authored = json.loads(files["steps/train.json"])
     reduce(getitem, path[:-1], authored)[path[-1]] = value
     redundant = files | {"steps/train.json": json.dumps(authored).encode()}
-    _, _, expected = _read(redundant, tmp_path, None)
+    _, _, expected = read(redundant, tmp_path, None)
     with pytest.raises(AssertionError, match="repeats a default"):
-        _verify_essential_keys(redundant, tmp_path, None, expected)
+        verify_essential_keys(redundant, tmp_path, None, expected)

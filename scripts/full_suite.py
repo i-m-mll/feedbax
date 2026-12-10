@@ -534,6 +534,15 @@ def group_collection_roots(selection: dict[str, Any] | None, group: Group) -> li
     return {"all": ["tests"], "selected": list(gate["tests"]), "none": []}[gate["scope"]]
 
 
+def collects_tests(command: Sequence[str], *, cwd: Path) -> bool:
+    """Whether a pytest command selects any test. Only a collection is run: it takes no machine lease, so a group of
+    an affected run asks for its lease only when it has something to run."""
+    collection = subprocess.run(
+        [*command, "-n", "0", "--collect-only", "-qq"], cwd=cwd, capture_output=True, check=False, timeout=60
+    )
+    return collection.returncode != NO_TESTS_COLLECTED
+
+
 def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(
         description="Run the Feedbax full pytest suite with xdist, JAX cache, and green-tree memoization.",
@@ -634,7 +643,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         else [(group, group_collection_roots(selection, group)) for group in GROUPS]
     )
     planned = [(group, roots) for group, roots in planned if roots]
-    groups = [group for group, _ in planned]
     commands = [
         pytest_command(
             passthrough,
@@ -645,6 +653,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for group, roots in planned
     ]
+    if selection is not None and not args.dry_run and not args.print_fingerprint:
+        kept = [
+            index for index, (_, roots) in enumerate(planned)
+            if roots == ["tests"] or collects_tests(commands[index], cwd=repo_root)
+        ]
+        planned = [planned[index] for index in kept]
+        commands = [commands[index] for index in kept]
+    groups = [group for group, _ in planned]
     runner_args = xdist_args()
     if args.print_fingerprint:
         fingerprint = build_fingerprint(

@@ -8,9 +8,9 @@ from web.e2e.studio.fixtures.canonical_evaluate import _seed
 
 
 def seed(home: str, project_id: str):
-    from tests.test_saved_light_run import _saved_light_definition
+    from tests.support.saved_light_run import saved_light_definition
 
-    raw = _saved_light_definition(paired=True)
+    raw = saved_light_definition(paired=True)
     steps = raw["steps"]
     for name in ("baseline", "report"):
         steps.pop(name)

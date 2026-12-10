@@ -11,10 +11,8 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.store_sync import sync_store
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.manifest import canonical_manifest_path
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.jobs import StudioSavedEvaluationRead
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_refs import UpdateSeriesMember
@@ -22,24 +20,16 @@ from feedbax.jobs import JobNotFound, JobService
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import no_guards
+from tests.support.saved_update_series import definition
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-
-def definition(rule):
-    raw = document_project(authored_documents(), evaluation=True)
-    raw["steps"]["train"]["base"]["inline"]["training_config"].update(n_batches=4, checkpoints=[{"every": 2}])
-    raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = rule
-    return raw
 
 
 _SAVED = (0, 1, 3, 5, 7)
@@ -56,12 +46,7 @@ def _ruled(rule):
 
 def _save_reader(folders, project, raw, store):
     """Save `raw` as `project` in `folders`, with its results in `store`."""
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=project, store=str(store)),
-    ).items():
-        path = folders.root / project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / project, Project.model_validate(raw), store=str(store))
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +76,7 @@ def test_update_series_expands_per_train_definition_without_store(tmp_path):
     raw["steps"]["empty"]["inputs"]["subject"]["checkpoint"] = [{"every": 5}]
     raw["steps"]["mixed"] = deepcopy(raw["steps"]["baseline"])
     raw["steps"]["mixed"]["inputs"]["subject"]["checkpoint"] = [{"every": 2}, {"at": 1}]
-    _save_project(folders, "series", Project.model_validate(raw))
+    save_project(folders.root / "series", Project.model_validate(raw))
     plan = folders.read_plan("series", revision=None)
     assert not plan.store_path.exists()
     stored = (folders.root / "series/steps/bounded.json").read_text()
@@ -137,7 +122,7 @@ def test_evaluate_series_reads_current_family_label_without_renaming_the_request
     requests = []
     for label in ("Effort family", "Renamed effort"):
         family["label"] = label
-        _save_project(folders, "series", Project.model_validate(raw))
+        save_project(folders.root / "series", Project.model_validate(raw))
         settled = folders.read_plan("series", revision=None)
         assert not settled.plan.diagnostics
         evaluate = next(run for run in settled.plan.runs if run.kind == "evaluate")
@@ -304,7 +289,7 @@ def test_completed_resume_settles_gaps_while_its_parent_remains_resumable(host, 
     jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
     project = "resumed-series"
-    _save_project(folders, project, Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}])))
+    save_project(folders.root / project, Project.model_validate(definition([{"at": 1}, {"at": 2}, {"at": 4}])))
     plan = folders.read_plan(project, revision=None)
     rows = {run.kind: run for run in plan.plan.runs}
     host.policy(compute=1)
@@ -458,7 +443,7 @@ def test_each_train_saves_its_starting_state_as_update_zero(host, tmp_path, monk
     raw["steps"]["started"] = deepcopy(raw["steps"]["baseline"])
     del raw["steps"]["started"]["sweep"]
     raw["steps"]["started"]["inputs"]["subject"] = {"step": "successor", "checkpoint": [{"at": 0}]}
-    _save_project(folders, "origin", Project.model_validate(raw))
+    save_project(folders.root / "origin", Project.model_validate(raw))
     plan = folders.read_plan("origin", revision=None)
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     trains = tuple(run.key for run in plan.plan.runs if run.kind == "train")

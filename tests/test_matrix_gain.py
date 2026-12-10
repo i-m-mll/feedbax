@@ -14,7 +14,7 @@ from feedbax.host.model_checkpoint import ModelParameterLayout
 from feedbax.linear import Linearization, linearize
 from feedbax.runtime.raw_state import bind_raw_state
 from feedbax.tasks.document import TaskParameters
-from tests.test_linearize import _trial
+from tests.support.linearize import _trial
 
 
 def _compile(gain, steps=3):

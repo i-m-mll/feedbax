@@ -10,7 +10,7 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.project_folder import ProjectFolderLocation
 from feedbax.web.app import create_app
 from feedbax.web.services import authored_scope, trial_authoring
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.document_train_pair import authored_documents, document_project
 
 
 def _project_with_choice(folder, count, *, alternatives=()):

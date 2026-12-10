@@ -28,9 +28,9 @@ from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.persistence.canonical_evaluate import evaluation_manifest_id, states_ref
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.trial_replay import trial_rows
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
-from tests.test_saved_update_series import definition
+from tests.support.saved_project import save_project
+from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until, run_rows
+from tests.support.saved_update_series import definition
 from tests.support.store_damage import writable_store_object
 
 PROJECT = "evaluate-store"
@@ -54,11 +54,10 @@ def _trained(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, PROJECT, Project.model_validate(_definition()))
+    save_project(folders.root / PROJECT, Project.model_validate(_definition()))
     plan = folders.read_plan(PROJECT, revision=None)
     runs = {run.kind: run for run in plan.plan.runs}
-    (train,) = jobs.admit_plan(folders, plan, run_keys=(runs["train"].key,), token=token("train")).items
-    wait_until(lambda: job_row(host, train.job_id, "succeeded"))
+    (train,) = run_rows(jobs, folders, plan, (runs["train"].key,))
     return jobs, folders, plan, runs, train
 
 
@@ -192,13 +191,13 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
     attempt_roots = {evaluation_manifest_id(first.job_id), evaluation_manifest_id(attempt)}
     assert {root.root_id for root in _read_index(store).roots if root.root_id in attempt_roots and root.released} == attempt_roots
     subject = committed.receipt.inputs["subject"][0].evaluation_subject
-    assert subject.terminal_checkpoint.run_id == train.job_id
+    assert subject.terminal_checkpoint.run_id == train["id"]
     original = jobs.read_evaluation_result(store=plan.store_path, job_id=attempt)
     (states,) = committed.receipt.products["states"]
     assert states.content.sha256 == original._manifest().artifacts[0].sha256
     manifest = original._manifest()
     states_binding = states_ref(manifest)
-    train_success = SuccessView(store).read_attempt(train.job_id)
+    train_success = SuccessView(store).read_attempt(train["id"])
     assert train_success is not None and train_success.receipt.continuation is not None
     assert subject.terminal_receipt == train_success.ref
     assert subject.terminal_checkpoint == train_success.receipt.continuation.provenance
@@ -244,14 +243,14 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
     with writable_store_object(model_path):
         model_path.write_bytes(model_raw[:-1] + bytes([model_raw[-1] ^ 1]))
     try:
-        checked(["--attempt", train.job_id], 1)
+        checked(["--attempt", train["id"]], 1)
         binding = next(edge["binding"] for edge in result["edges"] if edge["authenticated_completion"])
         pin = TerminalTrainSubject.model_validate(binding["terminal"])
         with pytest.raises(ArtifactBlobIntegrityError, match=model_array.sha256):
             read_terminal_train_subject(store, pin, runs["train"].request_id)
         new_definition = _definition()
         new_definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
-        _save_project(folders, project, Project.model_validate(new_definition))
+        save_project(folders.root / project, Project.model_validate(new_definition))
         new_plan = folders.read_plan(project, revision=None)
         new_evaluate = next(run for run in new_plan.plan.runs if run.kind == "evaluate")
         (new_reader,) = jobs.admit_plan(folders, new_plan, run_keys=(new_evaluate.key,), token=token("blocked")).items
@@ -264,12 +263,12 @@ def test_committed_evaluate_damage_is_found_by_check_and_recomputed(host, tmp_pa
                    for row in attempts.by_request[runs["evaluate"].request_id])
     finally:
         assert store.store_object(model_raw) == model_array
-        _save_project(folders, project, Project.model_validate(_definition()))
+        save_project(folders.root / project, Project.model_validate(_definition()))
     with writable_store_object(train_path):
         damaged_train = train_raw[:-1] + bytes([train_raw[-1] ^ 1])
         try:
             train_path.write_bytes(damaged_train)
-            report, diagnostics = checked(["--attempt", train.job_id], 1)
+            report, diagnostics = checked(["--attempt", train["id"]], 1)
             assert [entry.address for entry in report.findings] == [train_slot.object_id]
             assert [entry["path"] for entry in diagnostics] == [str(train_path)]
             assert train_path.read_bytes() == damaged_train

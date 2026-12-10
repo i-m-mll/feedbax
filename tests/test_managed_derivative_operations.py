@@ -29,8 +29,9 @@ from feedbax.validity.source import plugin_packages
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import read_settled_project_plan
 from tests.support import derivative_witness as witness
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.host import restart, wait_until
+from tests.support.probe_plugin import install_plugin
 _CAPTURE = Path(__file__).parent / "fixtures" / "derivative_fixed_points.json"
 _CALIBRATION_PLUGIN = "feedbax_witness_calibration"
 
@@ -194,25 +195,14 @@ def _project():
     })
 
 
-def _install_plugin(root, package, distribution, source):
-    package_root = root / package
-    package_root.mkdir(parents=True)
-    (package_root / "__init__.py").write_bytes(source)
-    metadata = root / f"{package}-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text(f"Name: {distribution}\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text(f"[feedbax.plugins]\n{package} = {package}\n")
-
-
 def _install_external_package(root, monkeypatch):
-    _install_plugin(root, _CALIBRATION_PLUGIN, "feedbax-witness-calibration", b"GAIN_SCALE = 1\n")
+    install_plugin(monkeypatch, root, _CALIBRATION_PLUGIN, b"GAIN_SCALE = 1\n", distribution="feedbax-witness-calibration")
     source = Path(witness.__file__).read_bytes().replace(
         b"from feedbax.analysis.eig import eig",
         b"from feedbax_witness_calibration import GAIN_SCALE\n"
         b"from feedbax.analysis.eig import eig",
     ).replace(b"jnp.linalg.norm(forward(unit_vector))", b"GAIN_SCALE * jnp.linalg.norm(forward(unit_vector))")
-    _install_plugin(root, witness.PACKAGE, "feedbax-witness", source)
-    monkeypatch.syspath_prepend(str(root))
+    install_plugin(monkeypatch, root, witness.PACKAGE, source, distribution="feedbax-witness")
     pythonpaths = (str(root), str(Path.cwd()), os.environ.get("PYTHONPATH"))
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(path for path in pythonpaths if path))
 
@@ -262,7 +252,7 @@ def test_saved_derivative_operations_use_exact_model_task_and_rollout(private_ho
         functions=registry.expression_functions, python_tasks=registry.python_tasks,
     )
     project = "derivatives"
-    _save_project(folders, project, _project())
+    save_project(folders.root / project, _project())
     review = folders.read_plan(project, revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
     jobs = JobService(host, registry, quick_duration=timedelta(seconds=60), runtime=WorkerRuntime(Path(sys.executable), review.project_root))
@@ -470,7 +460,7 @@ def test_the_library_of_an_analyze_step_without_states_lists_the_operations(inli
         projects, components=registry.components, operations=registry.operations,
         functions=registry.expression_functions, python_tasks=registry.python_tasks,
     )
-    _save_project(folders, "derivatives", _project())
+    save_project(folders.root / "derivatives", _project())
     revision = folders.read_plan("derivatives", revision=None).revision
     with TestClient(create_app(projects_dir=projects)) as client:
         response = client.post("/api/projects/derivatives/authoring/analyze", json={

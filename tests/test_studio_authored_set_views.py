@@ -18,7 +18,7 @@ from feedbax.contracts.request_identity import decode_request
 from feedbax.contracts.request_refs import ContentRef
 from feedbax.planner.project_plan import compile_project
 from feedbax.web.app import create_app
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files, successor_file
 
 
@@ -40,7 +40,7 @@ def campaign(tmp_path, request):
     project = Project.model_validate({"documents": documents, "steps": steps})
     app = create_app(projects_dir=tmp_path)
     folders = app.state.project_folders
-    _save_project(folders, "hold-campaign", project)
+    save_project(folders.root / "hold-campaign", project)
     snapshot = folders.read("hold-campaign")
     authored_model = compose_document(snapshot.project.documents.get, "heavy-point-mass").payload
     entries = snapshot.project.documents["command-kicks"].payload["entries"]

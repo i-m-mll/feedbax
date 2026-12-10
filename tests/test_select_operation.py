@@ -29,8 +29,8 @@ from feedbax.plugins.declarations import DistributionSource
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.environment_project import rollout_project
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_managed_dynamics_operations import _dynamics_project
+from tests.support.saved_project import save_project
+from tests.support.managed_dynamics_operations import dynamics_project
 
 
 @pytest.fixture
@@ -171,7 +171,7 @@ def _operation(selection, operation="feedbax.select"):
 
 
 def _fixture(operation):
-    raw = _dynamics_project()
+    raw = dynamics_project()
     analysis = raw["documents"]["dynamics-analysis"]["payload"]
     analysis["inputs"] = {"states": {"kind": "dataset"}}
     analysis["operations"] = {"slice": operation}
@@ -295,7 +295,7 @@ def test_select_publishes_a_host_receipt_for_the_input_schema(host, tmp_path, re
     }
     folders = ProjectFolderService(tmp_path, components=registry.components, functions=registry.expression_functions,
                                    operations=registry.operations)
-    _save_project(folders, "select", Project.model_validate(raw))
+    save_project(folders.root / "select", Project.model_validate(raw))
     settled = folders.read_plan("select", revision=None)
     jobs = JobService(host, registry)
     for name in ("rollout", "subset"):

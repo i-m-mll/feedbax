@@ -14,7 +14,7 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.support.trial_replay import trial_rows
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def shipped_replay(host, tmp_path, monkeypatch, request):
         },
     }
     project = "replay-reaching"
-    _save_project(ProjectFolderService(tmp_path), project, Project.model_validate(definition))
+    save_project(ProjectFolderService(tmp_path).root / project, Project.model_validate(definition))
     url = f"/api/projects/{project}"
     key = {"variant": "default", "step": "rollout", "row": "default"}
 

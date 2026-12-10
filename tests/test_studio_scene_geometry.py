@@ -20,8 +20,8 @@ from feedbax.runtime.graph import init_state_from_component
 from feedbax.studio import scene_geometry
 from feedbax.web.app import create_app
 from tests.fixtures.scene_geometry import scene_files, seed_scene_project
-from tests.support.environment_project import write_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 
 
 _PROJECT = "/api/projects/scene"
@@ -156,7 +156,7 @@ def test_a_trial_whose_reset_cannot_be_built_shows_the_model_at_rest_and_why(tmp
     documents["model"] = {"document": "chain"}
     del documents["input_bindings"]
     raw["documents"]["task"]["payload"]["links"] = {}
-    write_project(tmp_path / "scene", Project.model_validate(raw))
+    save_project(tmp_path / "scene", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         rest = _source(client, "chain")
         planned = rest | {"draw": {

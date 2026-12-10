@@ -1,7 +1,6 @@
 import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import {
   firstTrainTask, modelDocumentSchemaId, objectiveDocumentSchemaId, taskDocumentSchemaId, type StudioProjectSnapshot,
-  type StudioTrialAuthoring,
 } from '../../../src/generated/studioContracts';
 import { mapStep } from './canonicalTrain';
 import { pick } from './controls';

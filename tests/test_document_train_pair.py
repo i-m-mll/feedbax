@@ -17,25 +17,15 @@ from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_t
 from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
-from feedbax.contracts.model_document import ModelDocument
-from feedbax.contracts.objective_document import (
-    STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID, ObjectiveDocument, ObjectiveTerm, StoredObjectiveDocument,
-)
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
+from feedbax.contracts.project_io import load_text_project
 from feedbax.planner.project_plan import PlanRequests, ProjectPlanMemo, RunKey, compile_project
 from feedbax.application.composition import load_application
 from feedbax.planner.project_plan_io import dump_plan_requests, load_plan_requests
 from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, authored_model_payload
-from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
-from feedbax.contracts.window import Window, WindowEpoch
 from feedbax.contracts.jobs import JobStatus
-from feedbax.expression_builtins import register_builtins
-from feedbax.contracts.expression_registry import FunctionRegistry
 from feedbax.plugins.declarations import DistributionSource, callable_declaration
 from feedbax.runtime._graph_key_schedule import model_initialization_key
 from feedbax.tasks.document import TaskParameters
@@ -45,39 +35,14 @@ from feedbax.training.method_runtime import TrainingLoop, initialize_method, rep
 from feedbax.training.methods import TrainingMethodRegistry
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.support.managed_train_fixture import managed_evaluation_step
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_task_parity import _model_payload, _pair_model, example, expression
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import two_optimizer_rates, document_project
+from tests.support.document_train_pair import authored  # noqa: F401 -- pytest fixture
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-def authored_documents():
-    functions = FunctionRegistry()
-    register_builtins(functions)
-    functions.seal()
-    model = ModelDocument.model_validate(_model_payload())
-    interface, _ = _pair_model()
-    task, _ = example("delayed", functions, interface=interface, reference_validation=True)
-    task = task.model_copy(update={"id": "delayed-reaches"})
-    (command,) = interface.outputs
-    objective = ObjectiveDocument(
-        id="movement-effort",
-        terms=(
-            ObjectiveTerm(
-                id="effort", measure=expression("sqnorm(command)", (command,)), window=Window(spans=(WindowEpoch(kind="epoch", epoch="move"),))
-            ),
-        ),
-    )
-    return functions, model, task, objective
-
-
-@pytest.fixture
-def authored():
-    return authored_documents()
 
 
 @pytest.fixture
@@ -190,7 +155,7 @@ def test_plan_refuses_each_row_with_an_unwired_linear_input(authored, prepared_t
         "base": {},
         "renamed": {"patches": {name: {"value": "Renamed readout"}}},
     }}
-    _two_optimizer_rates(raw)
+    two_optimizer_rates(raw)
     plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
     assert plan.runs and all(run.admission_problem is not None for run in plan.runs)
     assert len(prepared_trials) == 2
@@ -235,7 +200,7 @@ def test_trial_refusals_keep_the_model_address_for_each_step(authored, prepared_
     model = raw["documents"]["reach-model"]
     model["payload"]["interior"]["components"]["plant"]["fields"] = {"mass": "heavy"}
     raw["documents"]["other-model"] = deepcopy(model)
-    _two_optimizer_rates(raw)
+    two_optimizer_rates(raw)
     other = deepcopy(raw["steps"]["train"])
     other["base"]["inline"]["trial_documents"].update(
         model={"document": "other-model"},
@@ -266,12 +231,11 @@ def test_variant_model_field_edit_asks_before_reaching_inheriting_variants(tmp_p
 
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.test_canonical_evaluate_admission import _save_project
 
     raw = document_project(authored)
     raw["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}, "follow": {"from": "compare"}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "variant", Project.model_validate(raw))
+    save_project(folders.root / "variant", Project.model_validate(raw))
     owner = {"composites": [], "element": {"kind": "component", "id": "plant"}}
     revision = folders.read("variant").revision
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -333,17 +297,9 @@ def test_document_learning_rate_sweep_projects_only_after_expansion(authored, pr
     assert all(problem.path == "payload.training_config.learning_rate" for problem in refused.diagnostics)
 
 
-def _two_optimizer_rates(raw):
-    path = "settings.optimizer.learning_rate.value"
-    raw["steps"]["train"]["sweep"] = {"axes": {"rate": {"values": {
-        name: {"patches": {path: {"value": value}}}
-        for name, value in (("low", 0.001), ("high", 0.01))
-    }}}}
-
-
 def test_shared_trial_resolution_tracks_document_aliases_and_row_edits(authored):
     raw = document_project(authored)
-    _two_optimizer_rates(raw)
+    two_optimizer_rates(raw)
     raw["documents"]["task-alias"] = {
         "label": "Task alias",
         "schema": TRAINING_DOCUMENT_SCHEMA_ID,
@@ -392,7 +348,7 @@ def test_shared_trial_resolution_tracks_document_aliases_and_row_edits(authored)
 
 def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, monkeypatch):
     raw = document_project(authored)
-    _two_optimizer_rates(raw)
+    two_optimizer_rates(raw)
     folders = ProjectFolderService(tmp_path)
     evaluation_tasks = application_python_tasks()
 
@@ -404,7 +360,7 @@ def test_saved_window_reuses_encoded_document_conditions(authored, tmp_path, mon
         )
 
     def read():
-        _save_project(folders, "cohort", Project.model_validate(raw))
+        save_project(folders.root / "cohort", Project.model_validate(raw))
         return window_service.ProjectPlanRead.without_history(folders.read_plan("cohort", revision=None))
 
     def verify(view):
@@ -454,7 +410,7 @@ def test_trial_preparation_distinguishes_effective_scientific_inputs(authored, p
         "objective": {"patches": {objective: {"value": 2}}},
         "bad-binding": {"patches": {binding: {"value": "missing-signal"}}},
     }}
-    _two_optimizer_rates(raw)
+    two_optimizer_rates(raw)
     plan = compile_project(Project.model_validate(raw), memo=ProjectPlanMemo())
     original_mass = authored[1].interior.components["plant"].fields["mass"]
     assert len(prepared_trials) == 5
@@ -513,42 +469,6 @@ def test_managed_train_stores_only_scientific_model_names(authored):
         decode_request(canonical_json_v2_bytes(stored), plan.documents.__getitem__)
 
 
-def document_project(authored, *, evaluation=False):
-    _, model, task, objective = authored
-    raw = {
-        "documents": {
-            "reach-model": {
-                "label": "Reach model", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": authored_model_payload(model),
-            },
-            "task": {
-                "label": "Task", "schema": STORED_TASK_DOCUMENT_SCHEMA_ID,
-                "payload": StoredTaskDocument.from_lowered(task).model_dump(mode="json"),
-            },
-            "objective": {
-                "label": "Objective",
-                "schema": STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID,
-                "payload": StoredObjectiveDocument.from_lowered(objective).model_dump(mode="json"),
-            },
-        },
-        "steps": {
-            "train": {"label": "Train", "kind": "train", "base": {"inline": {
-                "trial_documents": {
-                    "model": {"document": "reach-model"},
-                    "task": {"document": "task"},
-                    "objective": {"document": "objective"},
-                    "input_bindings": {"task-input": "target_pos"},
-                },
-                "training_config": {"n_batches": 2, "batch_size": 4},
-                "method": "feedbax.supervised_gradient",
-                "settings": {"optimizer": {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.001}}},
-            }}},
-        },
-    }
-    if evaluation:
-        raw["steps"]["baseline"] = managed_evaluation_step("train")
-    return raw
-
-
 def test_cold_plan_reuses_requests_when_authored_expressions_are_respelled(tmp_path, authored):
     project = document_project(authored, evaluation=True)
     project["documents"]["objective"]["payload"]["terms"]["effort"]["weight"] = "1 + 1"
@@ -566,11 +486,7 @@ def test_cold_plan_reuses_requests_when_authored_expressions_are_respelled(tmp_p
     initial["base"]["inline"]["params"].update(input_bindings={"task-input": "target_pos"}, variation=[])
     project["steps"]["initial"] = initial
 
-    configuration = ProjectConfiguration(project="fixture", store="results")
-    for relative, data in dump_text_project(Project.model_validate(project), configuration).items():
-        path = tmp_path / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(tmp_path, Project.model_validate(project), name="fixture")
 
     def read_plan():
         plan = compile_project(load_text_project(tmp_path).project)
@@ -619,7 +535,6 @@ def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(ho
     from feedbax.jobs import JobService
     from feedbax.application.composition import load_application
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.test_canonical_evaluate_admission import _save_project
     from tests.support.host import token
 
     registry = load_application().bundle
@@ -630,7 +545,7 @@ def test_managed_admission_carries_authored_settings_and_runs_evaluate_on_cpu(ho
     payload = raw["steps"]["train"]["base"]["inline"]["settings"]
     rate = 0.003
     payload["optimizer"]["learning_rate"]["value"] = rate
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     plan = folders.read_plan(project, revision=None)
     train = RunKey("default", "train", "default")
     evaluate = RunKey("default", "baseline", "default")
@@ -677,7 +592,7 @@ def _requests(raw, step):
 
 def test_training_document_sweep_compiles_as_inline_settings(authored):
     inline = document_project(authored)
-    _two_optimizer_rates(inline)
+    two_optimizer_rates(inline)
     shared = _training_document(deepcopy(inline), "train")
     assert len(_requests(inline, "train")) == 2
     assert _requests(shared, "train") == _requests(inline, "train")

@@ -16,14 +16,13 @@ from feedbax.contracts.model_document import MODEL_DOCUMENT_SCHEMA_VERSION, Mode
 from feedbax.contracts.model_input import authored_document_input
 from feedbax.contracts.project import BasedDocument, DocumentBase, Project, RootDocument, SetDocumentValue
 from feedbax.contracts.project_inputs import DocumentReference, InitialModelReference
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.stored_model import (
     STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument, lower_model_field_value, stored_model_field_value,
 )
 from feedbax.contracts.time_units import TimeValue
 from feedbax.examples import load_shipped_projects
 from feedbax.web.app import create_app
+from tests.support.saved_project import save_project
 
 
 def _stored_model() -> dict:
@@ -155,10 +154,7 @@ def test_model_field_edit_writes_expression_text_and_reopens_it(tmp_path):
         "model": RootDocument(schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="Model", payload=raw),
     })
     root = tmp_path / "model"
-    for name, data in dump_text_project(project, ProjectConfiguration(project="model", store="results")).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name="model")
     url = "/api/projects/model"
     owner = {"composites": [], "element": {"kind": "component", "id": "rnn"}}
     selection = {"document": "model", "owner": owner}
@@ -261,10 +257,7 @@ def test_based_model_port_order_survives_reopen_and_undo(tmp_path, inherited):
             differences=differences,
         ),
     })
-    for name, data in dump_text_project(project, ProjectConfiguration(project="model", store="results")).items():
-        path = tmp_path / "model" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(tmp_path / "model", project)
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         url = "/api/projects/model"

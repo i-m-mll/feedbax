@@ -76,6 +76,7 @@ def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> N
 
     assert affected.returncode == 0, affected.stdout + affected.stderr
     assert affected.stdout.count("1 passed") == 2
+    assert affected.stdout.count("Running:") == 2, "the timed group selects nothing and starts no pytest run"
     assert reference.returncode == 1
     assert "1 failed, 1 passed" in reference.stdout
     assert "1 failed, 1 passed" in reference.stdout.split("1 failed, 1 passed", 1)[1]

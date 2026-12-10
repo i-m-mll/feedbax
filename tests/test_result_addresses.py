@@ -12,9 +12,9 @@ from feedbax.contracts.project_resolution import ResolutionCode
 from feedbax.host import HostClient
 from feedbax.web.app import create_app
 from tests.support.commands import command
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_project_analyze_plan import _operations
-from tests.test_project_report_plan import _report_project
+from tests.support.saved_project import save_project
+from tests.support.project_analyze_plan import _operations
+from tests.support.project_report_plan import report_project
 
 PROJECT = "reaching"
 URL = f"/api/projects/{PROJECT}"
@@ -26,7 +26,7 @@ def studio(tmp_path):
     app = create_app(projects_dir=tmp_path / "projects")
     with TestClient(app) as client:
         folders = app.state.project_folders
-        _save_project(folders, PROJECT, _report_project())
+        save_project(folders.root / PROJECT, report_project())
         yield client, folders
 
 
@@ -67,7 +67,7 @@ def test_labels_change_no_request(studio):
 
 def test_a_card_qualifier_that_no_longer_holds_the_element_resolves_by_element():
     operations = _operations()
-    project = _report_project()
+    project = report_project()
     report = compile_project(project, operations=operations).runs
     expected = next(run.request_id for run in report if run.key == REPORT)
     project.steps["summary"] = project.steps.pop("analyze")
@@ -83,7 +83,7 @@ def test_a_card_qualifier_that_no_longer_holds_the_element_resolves_by_element()
 
 
 def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
-    project = _report_project()
+    project = report_project()
     analysis = project.documents["velocity-analysis"]
     project.documents["velocity-analysis-b"] = BasedDocument.model_validate({
         "label": "Velocity analysis b",
@@ -107,13 +107,9 @@ def test_a_key_held_by_two_unrelated_documents_is_a_diagnostic(studio):
 
 def test_status_by_card_element_and_by_element_agree(tmp_path, monkeypatch, capsys, backend_at):
     root = tmp_path / PROJECT
-    project = _report_project()
-    from feedbax.application.project_writer import dump_text_project
-    from feedbax.contracts.project_io import ProjectConfiguration
+    project = report_project()
 
-    for relative, data in dump_text_project(project, ProjectConfiguration(project=PROJECT, store="results")).items():
-        (root / relative).parent.mkdir(parents=True, exist_ok=True)
-        (root / relative).write_bytes(data)
+    save_project(root, project, name=PROJECT)
     (root / "steps/analyze.json").rename(root / "steps/summary.json")
     monkeypatch.setattr(
         HostClient, "jobs_snapshot", lambda self, **_: {"cursor": 0, "oldest_cursor": 0, "jobs": []},

@@ -10,10 +10,10 @@ from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.project_sweep import model_field_path
 from feedbax.contracts.project import Project
 from feedbax.web.app import create_app
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.managed_train_fixture import managed_evaluation_step
-from tests.test_document_train_pair import authored_documents, document_project
-from tests.test_project_history_replay import DECLARATION, _replay_body
+from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.project_history_replay import DECLARATION, replay_body
 
 PROJECT = "documents"
 URL = f"/api/projects/{PROJECT}"
@@ -37,7 +37,7 @@ def studio(tmp_path):
         controller["interior"]["wires"]["carry"]["attachments"]["carry"]["initial_source"] = {
             "kind": "wire", "source": {"owner": "component", "component": "cell", "port": "hidden"},
         }
-        _save_project(folders, PROJECT, Project.model_validate(raw))
+        save_project(folders.root / PROJECT, Project.model_validate(raw))
         (folders.root / PROJECT / "presentation.json").write_text(json.dumps({
             "documents": {"reach-model": {"positions": {
                 ModelAddress.model_validate({
@@ -83,7 +83,7 @@ def _replay(client, before, after):
     addresses = [key for key in prior.keys() | current.keys() if prior.get(key) != current.get(key)]
     if before["declaration"]["authored_revision"] != after["declaration"]["authored_revision"]:
         addresses.append(DECLARATION)
-    replay = _replay_body(client, after, before, *addresses, url=URL)
+    replay = replay_body(client, after, before, *addresses, url=URL)
     return client.post(f"{URL}/history/replay", json=replay | {
         "presentation": {"before": after["presentation_revision"], "after": before["presentation"]},
     })
@@ -205,7 +205,7 @@ def evaluated(tmp_path):
             name: {"value": value, "patches": {target: {"value": value}}} for name, value in (("nominal", 4), ("heavy", 8))
         }}}}
         raw["steps"]["train"]["group"] = ["fitting"]
-        _save_project(folders, PROJECT, Project.model_validate(raw))
+        save_project(folders.root / PROJECT, Project.model_validate(raw))
         (folders.root / PROJECT / "presentation.json").write_text(
             '{"steps": {"train": {"sweep_order": ["batch"]}}}\n',
         )
@@ -291,7 +291,7 @@ def based(tmp_path):
         }
         raw["steps"]["train-b"] = deepcopy(raw["steps"]["train"])
         raw["steps"]["train-b"]["base"]["inline"]["trial_documents"]["model"] = {"document": "model-2"}
-        _save_project(folders, PROJECT, Project.model_validate(raw))
+        save_project(folders.root / PROJECT, Project.model_validate(raw))
         yield client, folders
 
 
@@ -301,7 +301,7 @@ def _change_base(client, folders):
     readout = raw["documents"]["reach-model"]["payload"]["interior"]["components"]["wrapper"]["interior"][
         "components"]["controller"]["interior"]["components"]["readout"]
     readout["fields"]["use_bias"] = False
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     return _snapshot(client)["revision"]
 
 
@@ -374,7 +374,7 @@ def test_detach_stores_a_problem_for_the_evaluation_that_loses_its_model_base(ba
     raw["steps"]["baseline"]["base"]["inline"]["trial_documents"] = {"model": {"document": "model-2"}}
     # A based document no evaluation's relation passes through may be detached.
     raw["documents"]["model-4"] = deepcopy(raw["documents"]["model-2"])
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     snapshot = _snapshot(client)
     assert not folders.read_plan(PROJECT, revision=snapshot["revision"]).plan.diagnostics
     detached = _command(client, snapshot, {"kind": "detach", "member": "model-2"})

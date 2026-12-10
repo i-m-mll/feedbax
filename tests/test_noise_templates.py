@@ -12,7 +12,7 @@ from feedbax.contracts.project_resolution import compose_document
 from feedbax.contracts.project_storage import apply_document_differences
 from feedbax.contracts.set_document import SetDocument, check_fit
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from tests.test_model_document_edits import _Project
+from tests.support.model_document_edits import _Project
 
 _ROOT = {"composites": [], "element": {"kind": "graph"}}
 _SIGNAL = {"owner": "inputs", "port": "in"}

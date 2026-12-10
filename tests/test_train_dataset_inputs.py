@@ -21,62 +21,10 @@ from feedbax.validity.project_admission import current_input_differences
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import wait_until
 from tests.support.inline_host import inline_host_at
-from tests.test_canonical_evaluate_admission import _save_project
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
+from tests.support.saved_project import save_project
 from feedbax.contracts.project import Project
 from feedbax.contracts.request_identity import decode_request
-from feedbax.examples import load_shipped_projects
-from feedbax.planner.project_plan import compile_project
-
-CALIBRATIONS = {"low": 0.5, "high": 2.0, "side": 3.0}
-ARMS = {"a-low": "low", "b-low": "low", "a-high": "high", "b-side": "side"}
-
-
-def budget_project(*, bound: bool = True, arms: dict[str, str] = ARMS) -> dict:
-    """Three calibrations of one budget operation, and a Train whose arms each read one of them."""
-    raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    train = raw["steps"]["simple-reaches"]
-    raw["documents"]["budget-analysis"] = {"label": "Budget", "schema": ANALYSIS_SCHEMA, "payload": {
-        "inputs": {"source": {"kind": "dataset"}},
-        "operations": {"crossing": {
-            "label": "Crossing", "operation": "budget_input.budget", "params": {"scale": 1.0},
-            "inputs": {"source": {"input": "source"}},
-        }},
-    }}
-    raw["steps"] = {"source": {"label": "Source", "kind": "synthesize", "base": {"inline": {
-        "model": {"document": "point-mass"}, "task": {"document": "simple-reaches-task"},
-        "objective": {"document": "simple-reaches-objective"}, "method": "budget_input.with_diagnostic",
-    }}}}
-    calibrations = {name: CALIBRATIONS[name] for name in dict.fromkeys(arms.values())}
-    for name, scale in calibrations.items():
-        raw["steps"][f"calibration-{name}"] = {
-            "label": f"Calibration {name}", "kind": "analyze", "base": {"document": "budget-analysis"},
-            "inputs": {"source": {"step": "source", "product": "diagnostic"}},
-            "deltas": [{"layer_id": "scale", "patches": [
-                {"path": "operations.crossing.params.scale", "value": scale},
-            ]}],
-        }
-    train["base"]["inline"]["method"] = "budget_input.budgeted"
-    if bound:
-        train["inputs"] = {"budget": [
-            {"step": f"calibration-{name}", "element": "crossing", "product": "budget"} for name in calibrations
-        ]}
-    train["sweep"] = {
-        "axes": {"calibration": {"input": "budget"}, "arm": {"values": {arm: {"label": arm} for arm in arms}}},
-        "combination": {"manual": [
-            {"calibration": f"calibration-{calibration}/default", "arm": arm} for arm, calibration in arms.items()
-        ]},
-    }
-    raw["steps"]["campaign"] = train
-    return raw
-
-
-def compile_budget(bundle, raw):
-    return compile_project(
-        Project.model_validate(raw), components=bundle.components, functions=bundle.expression_functions,
-        python_tasks=bundle.python_tasks, operations=bundle.operations, synthesis_methods=bundle.synthesis_methods,
-        training_methods=bundle.training_methods,
-    )
+from tests.support.train_dataset_inputs import ARMS, CALIBRATIONS, _ARMS, run_budgets, budget_project, compile_budget
 
 
 def _calibration_of(plan, run):
@@ -115,30 +63,15 @@ def test_an_unbound_declared_input_is_one_problem_on_the_step(budget_bundle):
 def _saved_budgets(bundle, tmp_path):
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, operations=bundle.operations, training_methods=bundle.training_methods)
-    _save_project(folders, "budgets", Project.model_validate(budget_project(arms=_ARMS)))
+    save_project(folders.root / "budgets", Project.model_validate(budget_project(arms=_ARMS)))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
     return folders, review
 
 
-def _run_budgets(host, folders, review, *steps: str, again: bool = False) -> list[dict]:
-    """`feedbax run` of the saved project's `steps`, `--again` when ``again``, and the jobs it started once all have
-    ended."""
-    before = {job["id"] for job in host.jobs(project=review.project_id)}
-    flags = ("--start-long", *(("--again",) if again else ()))
-    assert command_on(host, folders.root, "run", folders.root / "budgets", *steps, *flags)[0] == 0
-    return wait_until(lambda: (
-        jobs if (jobs := [job for job in host.jobs(project=review.project_id) if job["id"] not in before])
-        and all(job["outcome"] for job in jobs) else None
-    ))
-
-
 def _trained_arm(review, job) -> str:
     (run,) = [run for run in review.plan.runs if run.request_id == job["request"]]
     return run.coordinates["arm"].value_id
-
-
-_ARMS = {"a-low": "low", "a-high": "high"}
 
 
 def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earlier_host(
@@ -147,11 +80,11 @@ def test_each_train_run_trains_with_its_own_calibration_made_by_this_or_an_earli
     """An earlier Host makes the low calibration; a new Host trains both arms, making the high calibration first."""
     folders, review = _saved_budgets(budget_bundle, tmp_path)
     with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "earlier").host) as earlier:
-        made = _run_budgets(earlier, folders, review, "calibration-low")
+        made = run_budgets(earlier, folders, review, "calibration-low")
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
     with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "later").host) as host:
         host.policy(compute=1, light=1)
-        jobs = _run_budgets(host, folders, review, "campaign")
+        jobs = run_budgets(host, folders, review, "campaign")
     assert all(job["state"] == "succeeded" for job in jobs), [job["outcome"] for job in jobs]
     store = ImmutableArtifactBlobProvider(review.store_path)
     view = SuccessView(store)
@@ -181,14 +114,14 @@ def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_produ
 ):
     private_host.policy(compute=1, light=1)
     folders, review = _saved_budgets(budget_bundle, tmp_path)
-    trained = {_trained_arm(review, job): job for job in _run_budgets(private_host, folders, review) if job["request"].startswith("train:")}
+    trained = {_trained_arm(review, job): job for job in run_budgets(private_host, folders, review) if job["request"].startswith("train:")}
     plugin = tmp_path / "plugins" / "budget_input" / "__init__.py"
     plugin.write_text(plugin.read_text().replace(
         'value = params.scale * np.asarray(source.data("level"))',
         'value = params.scale * np.asarray(source.data("level")) * (1.5 if params.scale > 1 else 1.0)',
     ))
 
-    recalibrated = _run_budgets(
+    recalibrated = run_budgets(
         private_host, folders, review, *(f"calibration-{name}" for name in _ARMS.values()), again=True,
     )
     assert all(job["state"] == "succeeded" for job in recalibrated), [job["outcome"] for job in recalibrated]
@@ -203,7 +136,7 @@ def test_an_edited_calibration_makes_only_the_train_that_reads_its_changed_produ
     }
     assert stale == {"a-high": ["budget"], "a-low": []}
 
-    rerun = _run_budgets(private_host, folders, review)
+    rerun = run_budgets(private_host, folders, review)
     assert {_trained_arm(review, job): job["state"] for job in rerun if job["request"].startswith("train:")} == {
         "a-high": "succeeded",
     }, [job["outcome"] for job in rerun]
@@ -217,12 +150,12 @@ def test_a_run_behind_current_trains_whose_calibration_reruns_starts_no_train(bu
     folders = ProjectFolderService(
         projects, operations=budget_bundle.operations, training_methods=budget_bundle.training_methods,
     )
-    _save_project(folders, "budgets", Project.model_validate(raw))
+    save_project(folders.root / "budgets", Project.model_validate(raw))
     review = folders.read_plan("budgets", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
     with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
         host.policy(compute=1, light=1)
-        made = _run_budgets(host, folders, review)
+        made = run_budgets(host, folders, review)
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
         trains = {run.request_id for run in review.plan.runs if run.kind == "train"}
         calibration = next(
@@ -261,7 +194,7 @@ def test_a_run_without_start_long_starts_no_train_whose_result_is_not_current(bu
     folders, review = _saved_budgets(budget_bundle, tmp_path)
     with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "host").host) as host:
         host.policy(compute=1, light=1)
-        made = _run_budgets(host, folders, review)
+        made = run_budgets(host, folders, review)
         assert all(job["state"] == "succeeded" for job in made), [job["outcome"] for job in made]
         trains = {run.request_id for run in review.plan.runs if run.kind == "train"}
         calibration = next(

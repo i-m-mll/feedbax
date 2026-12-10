@@ -29,6 +29,7 @@ from tests.support.host import (
 )
 from tests.support.inline_host import inline_host_at, serving_at
 from tests.support.host import no_guards
+from tests.support.saved_project import save_project
 
 
 def _exited(client: HostClient) -> bool:
@@ -694,8 +695,7 @@ def test_real_studio_worker_resume_binds_completion_after_daemon_restart(
     from feedbax.web.services.project_plan import ProjectPlanService
     from feedbax.web.services.job_activity import JobActivity
     from feedbax.contracts.project import Project
-    from tests.test_canonical_evaluate_admission import _save_project
-    from tests.test_document_train_pair import authored_documents, document_project
+    from tests.support.document_train_pair import authored_documents, document_project
 
     # Pause only the original attempt at its first committed update so the
     # actual host can deliver the checkpoint stop before the next update.
@@ -749,7 +749,7 @@ TrainingLoop.run_block = pause_first_update
     client = TestClient(app)
     raw = document_project(authored_documents())
     raw["steps"]["train"]["base"]["inline"]["training_config"]["checkpoints"] = [{"every": 1}]
-    _save_project(app.state.project_folders, folder, Project.model_validate(raw))
+    save_project(app.state.project_folders.root / folder, Project.model_validate(raw))
     wrapper = project_root / "metric_wrapper.py"
     wrapper_code = """from feedbax.persistence.train_metrics import MetricDelta
 

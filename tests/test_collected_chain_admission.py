@@ -4,16 +4,15 @@
 import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.jobs import JobService, take_custody
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import job_row, no_guards, token, wait_until
 from tests.support.inline_host import inline_host_at
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -28,12 +27,7 @@ def _cpu(monkeypatch):
 
 
 def _save(folders, raw, store):
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="chain", store=str(store)),
-    ).items():
-        path = folders.root / "chain" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / "chain", Project.model_validate(raw), store=str(store))
     return folders.read_plan("chain", revision=None)
 
 

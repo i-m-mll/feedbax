@@ -9,6 +9,8 @@ from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import compile_project
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.saved_project import save_project
+from tests.support.host import run_rows
 
 _MODULATED = "modulated_gru.ModulatedGRU"
 
@@ -95,8 +97,6 @@ def _run(bundle, raw, host, tmp_path, monkeypatch):
     from feedbax.jobs import JobService
     from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
     from feedbax.web.services.project_folder import ProjectFolderService
-    from tests.support.host import job_row, token, wait_until
-    from tests.test_canonical_evaluate_admission import _save_project
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -105,21 +105,14 @@ def _run(bundle, raw, host, tmp_path, monkeypatch):
         tmp_path / "projects", components=bundle.components, functions=bundle.expression_functions,
         python_tasks=bundle.python_tasks, training_methods=bundle.training_methods,
     )
-    _save_project(folders, "modulated", Project.model_validate(raw))
+    save_project(folders.root / "modulated", Project.model_validate(raw))
     reviewed = folders.read_plan("modulated", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
     runs = {run.key.step: run for run in reviewed.plan.runs}
     assert runs["cont"].admission_problem is None
-    items = JobService(host, bundle).admit_plan(
-        folders, reviewed, run_keys=(runs["fee"].key, runs["cont"].key), token=token("modulated"),
-    ).items
-    rows = {
-        item.job_id: wait_until(lambda: row if (row := job_row(host, item.job_id))["outcome"] else None)
-        for item in items
-    }
-    assert all(row["state"] == "succeeded" for row in rows.values()), [row["outcome"] for row in rows.values()]
+    rows = run_rows(JobService(host, bundle), folders, reviewed, (runs["fee"].key, runs["cont"].key), name="modulated")
     fee_job, cont_job = (
-        next(job for job, row in rows.items() if row["request"] == runs[step].request_id) for step in ("fee", "cont")
+        next(row["id"] for row in rows if row["request"] == runs[step].request_id) for step in ("fee", "cont")
     )
     return ImmutableArtifactBlobProvider(reviewed.store_path), fee_job, cont_job
 

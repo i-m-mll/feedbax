@@ -17,8 +17,8 @@ from feedbax.builtins.linear_operations import LinearizeParameters, TrialGainPar
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.mapped_call import Ran, prepare
-from tests import test_stability_operations as stability
-from tests import test_trial_gain as gains
+from tests.support import stability_operations as stability
+from tests.support import trial_gain as gains
 from tests.support.hang import HANG_SECONDS
 
 RECORDED = Path(__file__).parent / "fixtures" / "analysis_calls.npz"
@@ -42,7 +42,7 @@ def test_linearize_and_trial_gain_equal_their_recorded_datasets():
     with jax.enable_x64(True):
         pair = gains._pair(gains._model(), gains._task(5), objective=objective)
         sampled = sample_operation_task(pair, seed=38)
-        settings = dict(inputs=(gains._DRIVE,), outputs=(gains._RESPONSE, "objective"), noise="realised", seed=38)
+        settings = dict(inputs=(gains.DRIVE,), outputs=(gains.RESPONSE, "objective"), noise="realised", seed=38)
         products = {
             "linearize": computed(linearize(pair.executable.graph, sampled, LinearizeParameters(**settings))),
             "trial_gain": computed(trial_gain(pair.executable.graph, sampled, TrialGainParameters(**settings))),
@@ -76,12 +76,12 @@ def _measure(operation: str, width: int, members: int) -> dict:
     interior["components"]["plant"]["fields"].update(
         A=(-4 * np.eye(width)).tolist(), B=np.full((width, 1), 8.).tolist(), initial_state=[.2] * width,
     )
-    interior["components"]["measurement-noise"] = gains._component("RandomSample", "Measurement noise", shape=[width])
-    interior["components"]["measurement"] = gains._component("Multiply", "Noisy measurement")
+    interior["components"]["measurement-noise"] = gains.component("RandomSample", "Measurement noise", shape=[width])
+    interior["components"]["measurement"] = gains.component("Multiply", "Noisy measurement")
     interior["wires"].update({
-        "measure": gains._wire("plant.state", "measurement.in_0"),
-        "measure-noise": gains._wire("measurement-noise.output", "measurement.in_1"),
-        "response": gains._wire("measurement.output", "outputs.response"),
+        "measure": gains.wire("plant.state", "measurement.in_0"),
+        "measure-noise": gains.wire("measurement-noise.output", "measurement.in_1"),
+        "response": gains.wire("measurement.output", "outputs.response"),
     })
     model["ports"]["outputs"]["response"]["type"]["shape"] = [width]
     with jax.enable_x64(True):
@@ -91,7 +91,7 @@ def _measure(operation: str, width: int, members: int) -> dict:
         call = (
             fixed_points(graph, sampled, FixedPointParameters(max_updates=50)) if operation == "fixed_points"
             else linearize(graph, sampled, LinearizeParameters(
-                inputs=(gains._DRIVE,), outputs=(gains._RESPONSE,), noise="realised", seed=11,
+                inputs=(gains.DRIVE,), outputs=(gains.RESPONSE,), noise="realised", seed=11,
             ))
         )
         prepared = prepare(call.call)

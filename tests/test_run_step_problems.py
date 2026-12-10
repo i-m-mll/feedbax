@@ -8,8 +8,8 @@ from feedbax.contracts.project import Project
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.commands import command_on
 from tests.support.host import wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_saved_light_run import _saved_light_definition
+from tests.support.saved_project import save_project
+from tests.support.saved_light_run import saved_light_definition
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatc
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=2)
-    definition = _saved_light_definition()
+    definition = saved_light_definition()
     definition["steps"] = {
         "train": definition["steps"]["train"],
         "bound": {
@@ -34,7 +34,7 @@ def test_a_problem_on_one_step_refuses_only_that_step(host, tmp_path, monkeypatc
     }
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects)
-    _save_project(folders, "partial", Project.model_validate(definition))
+    save_project(folders.root / "partial", Project.model_validate(definition))
 
     code, out, err = command_on(host, projects, "run", projects / "partial", "--start-long", "--json")
     assert code == 1

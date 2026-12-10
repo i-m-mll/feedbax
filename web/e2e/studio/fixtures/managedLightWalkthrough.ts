@@ -4,7 +4,7 @@ import type {
   StudioSavedTrainKey, StudioSavedTrainRuns,
 } from '../../../src/generated/studioContracts';
 import { authorLearningRateSweep, chooseSweepValue, mapStep, runName, shownRunLabel, mapCard } from './canonicalTrain';
-import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption, tabTo } from './studioKeyboard';
+import { activate, activateMenuItem, chooseOutlineRow, chooseStepKind, createdFiles, number, openView, palette, submitOption } from './studioKeyboard';
 import { applyTo, outlineRow, pick } from './controls';
 import { mapName } from './members';
 import { baseOf, differencesOf, documentKeys, storedStep, submittedFor, trainField, trainPlan } from './stored';

@@ -8,8 +8,8 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.support.checked_runs import whole_train_runs
 from tests.support.documents import editing
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_project_report_plan import _report_project
+from tests.support.saved_project import save_project
+from tests.support.project_report_plan import report_project
 
 PROJECT = "edges"
 URL = f"/api/projects/{PROJECT}"
@@ -51,7 +51,7 @@ def _requests(folders):
 
 def test_a_card_split_into_one_card_per_element_and_merged_back_recomputes_nothing(studio):
     client, folders = studio
-    _save_project(folders, PROJECT, _report_project())
+    save_project(folders.root / PROJECT, report_project())
     original = _snapshot(client)["project"]
     ids, report, holder = _requests(folders)
     assert holder == "analyze" and len(ids) == 3
@@ -72,9 +72,9 @@ def test_a_card_split_into_one_card_per_element_and_merged_back_recomputes_nothi
 
 def test_split_and_merge_are_refused_for_a_shared_document(studio):
     client, folders = studio
-    project = _report_project()
+    project = report_project()
     project.steps["again"] = project.steps["analyze"].model_copy(deep=True)
-    _save_project(folders, PROJECT, project)
+    save_project(folders.root / PROJECT, project)
     before = _snapshot(client)["project"]
     assert folders.read_plan(PROJECT, revision=None).regroup_refused == {"analyze", "again"}
     refused = _command(client, {"kind": "split", "member": "analyze", "elements": ["profile"]}, status=422)
@@ -88,12 +88,12 @@ def test_split_and_merge_keep_a_broken_analyze_input_and_the_readable_operations
     monkeypatch.setattr(client.app.state.project_plan, "read", lambda project, *, revision, **_: (
         ProjectPlanRead.without_history(folders.read_plan(project, revision=revision))
     ))
-    project = _report_project()
+    project = report_project()
     with editing(project, "velocity-analysis") as analysis:
         analysis["views"]["profile"]["inputs"]["summary"] = {"input": "missing_role"}
     references = [StepReference(step="missing_evaluate")]
     project.steps["analyze"].inputs["missing_role"] = references
-    _save_project(folders, PROJECT, project)
+    save_project(folders.root / PROJECT, project)
 
     moved = _command(client, {"kind": "split", "member": "analyze", "elements": ["profile"]})
     card = moved["member"]

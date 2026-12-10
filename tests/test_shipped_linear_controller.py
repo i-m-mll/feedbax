@@ -22,9 +22,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.planner.project_plan import PlannedRun, RunKey, compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.documents import editing
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import run_rows
 from tests.support.trial_replay import trial_rows
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -130,18 +130,7 @@ def _initial_value_matrix():
 
 
 def _run(folders, jobs, host, plan, *keys):
-    submissions = jobs.admit_plan(
-        folders, plan, run_keys=keys, token=token(keys[0].step),
-    ).items
-    attempts = []
-    for submission in submissions:
-        assert submission.disposition == "admitted", submission
-        job = wait_until(lambda: (
-            job if (job := job_row(host, submission.job_id)) and job["outcome"] is not None else None
-        ))
-        assert job is not None and job["state"] == "succeeded", job
-        attempts.append(submission.job_id)
-    return attempts
+    return [row["id"] for row in run_rows(jobs, folders, plan, keys)]
 
 
 def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_path, monkeypatch):
@@ -151,7 +140,7 @@ def test_shipped_synthesize_then_evaluate_attains_the_riccati_cost(host, tmp_pat
     bundle = load_application().bundle
     project = "point-mass-reaching"
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, project, load_shipped_projects()[project])
+    save_project(folders.root / project, load_shipped_projects()[project])
     jobs = JobService(host, bundle)
     plan = folders.read_plan(project, revision=None, source_runs=(_EVALUATE,))
     assert not plan.plan.diagnostics, plan.plan.diagnostics
@@ -267,7 +256,7 @@ def test_trained_matrix_gains_publish_checkpoints_and_replay_exact_best(host, tm
 
     folders = ProjectFolderService(tmp_path / "projects")
     project = "trained-scene"
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     jobs = JobService(host, bundle)
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, plan.plan.diagnostics

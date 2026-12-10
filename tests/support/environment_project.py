@@ -6,10 +6,9 @@ import shutil
 import subprocess
 
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.examples import load_shipped_projects
 from tests.support.hang import HANG_SECONDS
+from tests.support.saved_project import save_project
 
 REPO = Path(__file__).resolve().parents[2]
 _FIXTURE = REPO / "tests" / "fixtures" / "downstream" / "environment_project"
@@ -91,14 +90,6 @@ def authored_model_project() -> Project:
     return Project.model_validate(raw)
 
 
-def write_project(folder: Path, project: Project) -> Path:
-    for name, data in dump_text_project(project, ProjectConfiguration(project=folder.name, store="results")).items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    return folder
-
-
 def environment_project(root: Path, project: Project | None = None, *, feedbax: Path = REPO) -> Path:
     """A locked uv project at ``root`` depending on ``feedbax`` by path, holding the Studio project ``project/``."""
     shutil.copytree(_FIXTURE / "src", root / "src")
@@ -107,4 +98,4 @@ def environment_project(root: Path, project: Project | None = None, *, feedbax: 
         ["uv", "lock", "--offline", "--project", str(root)],
         check=True, timeout=HANG_SECONDS, capture_output=True, text=True,
     )
-    return write_project(root / "project", project or rollout_project(OPERATION))
+    return save_project(root / "project", project or rollout_project(OPERATION))

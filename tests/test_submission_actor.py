@@ -5,8 +5,6 @@ from dataclasses import asdict, replace
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.studio_project import StudioProjectPatch
 from feedbax.planner.project_plan import RunKey
 from feedbax.contracts.jobs import StudioSubmissionActor
@@ -19,6 +17,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.commands import command_on
 from tests.support.host import admit, held_until_released, inline_job, job_row, restart, token, wait_until
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -33,12 +32,7 @@ def test_saved_cli_actor_and_studio_activity_survive_restart(host, tmp_path, mon
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     projects = tmp_path / "projects"
     project = "reaching"
-    for name, content in dump_text_project(
-        managed_train_project(), ProjectConfiguration(project=project, store="results")
-    ).items():
-        path = projects / project / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(projects / project, managed_train_project())
     folders = ProjectFolderService(projects)
     reviewed = folders.read_plan(project, revision=None)
     key = RunKey("default", "train", "default")

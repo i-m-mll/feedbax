@@ -9,8 +9,8 @@ from feedbax.contracts.studio_analyze import StudioAnalyzeEdit, StudioAnalyzeRem
 from feedbax.web.services.analyze_authoring import OfferedDataset, analyze_edit
 from feedbax.web.services.trial_scope import changed_from_base, preview_stored
 from tests.support.documents import editing
-from tests.test_project_analyze_plan import _operations
-from tests.test_project_report_plan import _report_project
+from tests.support.project_analyze_plan import _operations
+from tests.support.project_report_plan import report_project
 
 
 _ONE = RunKey("default", "analyze", "default")
@@ -20,7 +20,7 @@ _CHANGED = ["/operations", "/operations/summarize", "/operations/summarize/param
 
 
 def _shared():
-    project = _report_project()
+    project = report_project()
     project.steps["other"] = project.steps["analyze"].model_copy(deep=True)
     project.steps["other-report"] = Step.model_validate(
         project.steps["report"].model_dump(mode="json", exclude_unset=True)

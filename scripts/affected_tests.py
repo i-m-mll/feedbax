@@ -163,6 +163,8 @@ def _changed_tests(path: str, before: str | None, after: str | None) -> list[str
 def _python_gate(changes: list[Change], sources: Sources) -> PythonGate:
     """The whole in-process group for any changed Python input but a test file, else the changed test files.
 
+    The builders tests share are in `tests/support`, never in a test file, so a change to one runs every test.
+
     Real-process and timed tests run only where their own code changed.
     """
     inputs = [change for change in changes if _python_input(change.path)]

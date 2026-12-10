@@ -112,11 +112,11 @@ def set_entries(entries: int, rows: int) -> Project:
     own, and the rest of the Model is the base every entry and row shares.
     """
     from feedbax.contracts.set_document import SET_DOCUMENT_SCHEMA_ID
-    from tests.test_document_train_pair import authored_documents, document_project
-    from tests.test_trial_set_fields import _intervention_fixture
+    from tests.support.document_train_pair import authored_documents, document_project
+    from tests.support.trial_set_fields import intervention_fixture
 
     functions, _, _, objective = authored_documents()
-    model, task = _intervention_fixture([], [])
+    model, task = intervention_fixture([], [])
     raw = document_project((functions, model, task, objective), evaluation=True)
     window = {"spans": [{
         "kind": "interval", "start": {"anchor": {"kind": "trial", "edge": "start"}, "offset": "2 st"},

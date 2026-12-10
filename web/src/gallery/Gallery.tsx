@@ -1,6 +1,6 @@
 import { installTooltips } from '@window-shell/browser/tooltip';
 import {
-  Box, ChartLine, ChevronDown, Circle, Cpu, FileText, FlaskConical, Grid2x2, Layers, Maximize, Play, Plus, Search, Settings, Square,
+  Box, ChartLine, ChevronDown, Cpu, FileText, FlaskConical, Grid2x2, Layers, Maximize, Play, Plus, Search, Settings, Square,
   SquareArrowOutUpRight, StepForward, Waypoints, ZoomIn, ZoomOut, type LucideIcon,
 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';

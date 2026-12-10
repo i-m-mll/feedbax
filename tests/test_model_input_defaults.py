@@ -14,7 +14,6 @@ from feedbax.compiler.set_fields import lower_trial_sets
 from feedbax.contracts.loaded_model import LOADED_MODEL_SCHEMA_ID, ImportedModelSource, encode_imported_model_document
 from feedbax.contracts.manifest import OverridePatch
 from feedbax.contracts.model_checkpoint import MODEL_TREE_MEDIA_TYPE
-from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.project import DocumentReference, LoadedModelDocument, Project, RootDocument
 from feedbax.contracts.project_resolution import BaseReaders
 from feedbax.contracts.project_sweep import TrialSetField
@@ -42,49 +41,7 @@ from feedbax.tasks.document import TaskParameters
 from feedbax.training.evaluation_variant import resolve_evaluation_variant
 from feedbax.training.methods import TrainingMethodRegistry, TrainingState, training_method
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_stored_train_payload, managed_train_project
-
-
-def _endpoint(text):
-    owner, port = text.split(".")
-    if owner in {"inputs", "outputs"}:
-        return {"owner": owner, "port": port}
-    return {"owner": "component", "component": owner, "port": port}
-
-
-def _wire(source, target):
-    return {"source": _endpoint(source), "target": _endpoint(target)}
-
-
-def _model(driven):
-    result = {"id": "result", "name": "Result", "type": {"shape": [1]}}
-    source = {"id": "source", "name": "Source", "type": {"shape": [1]}}
-    inside = {
-        "kind": "composite", "name": "Adder",
-        "ports": {
-            "inputs": [source | {"default": {"value": [.25]}}],
-            "outputs": [result],
-        },
-        "interior": {
-            "components": {
-                "offset": {"kind": "leaf", "name": "Offset", "type": "feedbax.Constant", "fields": {"value": [3.75]}},
-                "sum": {"kind": "leaf", "name": "Sum", "type": "feedbax.Sum"},
-            },
-            "wires": {
-                "source": _wire("inputs.source", "sum.in_0"),
-                "offset-feed": _wire("offset.output", "sum.in_1"),
-                "result": _wire("sum.output", "outputs.result"),
-            },
-        },
-    }
-    wires = {"result": _wire("adder.result", "outputs.result")}
-    if driven:
-        wires["source"] = _wire("inputs.source", "adder.source")
-    return ModelDocument.model_validate({
-        "step_seconds": .01, "ports": {
-            "inputs": [source | {"default": {"value": [2.5]}}] if driven else [], "outputs": [result],
-        },
-        "interior": {"components": {"adder": inside}, "wires": wires},
-    })
+from tests.support.model_input_defaults import _model
 
 
 @pytest.mark.parametrize(("driven", "expected"), [(False, 4.0), (True, 6.25)])

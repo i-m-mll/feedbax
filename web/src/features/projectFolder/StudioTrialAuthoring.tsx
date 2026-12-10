@@ -13,7 +13,6 @@ import {
 import { ChangeMark as ChangedMark } from '@/components/ui/ChangeMark';
 import { InlineEdit } from '@/components/ui/InlineEdit';
 import { Inspector } from '@/components/ui/Inspector';
-import { Section } from '@/components/ui/Section';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { MenuItem } from '@/components/ui/Menu';
 import {

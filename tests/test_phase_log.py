@@ -11,7 +11,7 @@ from feedbax.desktop import transport as desktop_transport
 from feedbax.desktop.control import CONTROL_ROUTE, Endpoint
 from feedbax.desktop.transport import DesktopTransport
 from tests.support.commands import backend, command
-from tests.test_text_project_plan_cli import _write_walkthrough
+from tests.support.text_project_plan_cli import write_walkthrough
 
 
 def _parts(line: str) -> list[str]:
@@ -22,7 +22,7 @@ def _parts(line: str) -> list[str]:
 def test_a_command_logs_one_line_of_its_phases_in_order(tmp_path, caplog):
     """Caught: a command that logs nothing when it ends, or a line that leaves out where a Run waited."""
     root = tmp_path / "saved"
-    _write_walkthrough(root)
+    write_walkthrough(root)
     with backend(tmp_path) as state, caplog.at_level(logging.INFO, logger="uvicorn.error"):
         code, _, _ = command(state, "run", ".", "analyze", cwd=root)
     assert code == 2, "the backend has no Host, so admission fails"

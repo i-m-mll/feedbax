@@ -1,7 +1,7 @@
 import { Plus, X } from 'lucide-react';
 import { stepName } from '@/components/pipeline/mapGroups';
 import { useId, useState, type ReactNode } from 'react';
-import { studioAccessibleName, studioFormat, studioName, studioRunStatus } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioFormat, studioRunStatus } from '@/components/activity/studioVocabulary';
 import { Button, IconButton } from '@/components/ui/Button';
 import { FieldProblem } from '@/components/ui/FieldProblem';
 import { StatusMark } from '@/components/ui/StatusMark';

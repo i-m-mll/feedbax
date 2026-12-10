@@ -21,8 +21,8 @@ from feedbax.plugins.declarations import DistributionSource, callable_declaratio
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support import driven_probe
 from tests.support.host import wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_managed_dynamics_operations import _dynamics_project
+from tests.support.saved_project import save_project
+from tests.support.managed_dynamics_operations import dynamics_project
 
 _OPERATION = "driven_probe.driven_rollout"
 _PLAIN = "driven_probe.plain_rollout"
@@ -30,7 +30,7 @@ _PLAIN = "driven_probe.plain_rollout"
 
 def _project(*, task_drives: bool) -> dict:
     """Point-mass reaches whose supervised Train leaves the target input at its default, then a driving Analyze."""
-    raw = _dynamics_project()
+    raw = dynamics_project()
     train = raw["steps"]["train"]["base"]["inline"]
     train["settings"]["optimizer"]["learning_rate"]["value"] = 0.01
     raw["documents"]["point-mass"]["payload"]["ports"]["inputs"]["target_pos"]["default"] = {"value": [0.0, 0.0]}
@@ -69,7 +69,7 @@ def _run_analysis(raw, request, bundle, tmp_path, monkeypatch):
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects, operations=bundle.operations, training_methods=bundle.training_methods)
-    _save_project(folders, "driven", Project.model_validate(raw))
+    save_project(folders.root / "driven", Project.model_validate(raw))
     review = folders.read_plan("driven", revision=None)
     assert not review.plan.diagnostics, review.plan.diagnostics
 

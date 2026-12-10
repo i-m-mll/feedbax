@@ -13,21 +13,19 @@ import pytest
 from feedbax.analysis.operations import computed
 from feedbax.mapped_call import DoesNotFit, Ran, prepare
 from feedbax.analysis.operation_inputs import sample_operation_task
-from feedbax.application.composition import load_application
 from feedbax.builtins.linear_operations import (
     InducedGainParameters, LinearizeParameters, TrialGainParameters, induced_gain, linearize, trial_gain,
 )
-from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.objective_document import StoredObjectiveDocument
 from feedbax.contracts.project import Project
-from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
-from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID, StoredTaskDocument
-from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_trial_execution
+from feedbax.contracts.stored_model import StoredModelDocument
 from feedbax.planner.project_plan import RunKey, compile_project
 from feedbax.tasks.document import TaskParameters
 from tests.support.checked_runs import whole_train_runs
 from tests.support.hang import HANG_SECONDS
-from tests.test_linearize import _port
+from tests.support.linearize import _port
+from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, _model, _pair, _task, component, managed_project, wire
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -35,91 +33,7 @@ def host(inline_host):
     return inline_host
 
 
-def _component(name, label, *, revision=None, **fields):
-    declaration = {"kind": "leaf", "label": label, "type": f"feedbax.{name}", "fields": fields}
-    return declaration if revision is None else declaration | {"revision": revision}
-
-
-def _wire(source, target):
-    def end(value):
-        owner, port = value.split(".")
-        if owner in {"inputs", "outputs"}:
-            return {"owner": owner, "port": port}
-        return {"owner": "component", "component": owner, "port": port}
-
-    return {"source": end(source), "target": end(target)}
-
-
-def _model(*, noise=True, multiplicative=False):
-    components = {
-        "drive": _component("Sum", "Command"),
-        "nonlinear": _component("Multiply", "Square"),
-        "plant": _component("LinearStateSpace", "Plant", revision=3, A=[[-4.]], B=[[8.]], initial_state=[.2],
-                            pos_slice=[0, 1], vel_slice=[1, 1], discretization="euler"),
-    }
-    all_wires = {
-        "command": _wire("inputs.force", "drive.in_0"),
-        "square-a": _wire("drive.output", "nonlinear.in_0"),
-        "square-b": _wire("drive.output", "nonlinear.in_1"),
-        "advance": _wire("nonlinear.output", "plant.force"),
-        "response": _wire("nonlinear.output", "outputs.response"),
-        "applied": _wire("drive.output", "outputs.applied"),
-    }
-    if noise:
-        components["draw"] = _component("RandomSample", "Disturbance", sd=.25)
-        all_wires["noise"] = _wire("draw.output", "drive.in_1")
-    if multiplicative:
-        components["modulation"] = _component("Multiply", "Signal dependent disturbance")
-        all_wires.update({
-            "noise": _wire("draw.output", "modulation.in_1"),
-            "modulate": _wire("inputs.force", "modulation.in_0"),
-            "disturbance": _wire("modulation.output", "drive.in_1"),
-        })
-    return StoredModelDocument.model_validate({
-        "step_seconds": "125 ms",
-        "ports": {
-            "inputs": {"force": {"label": "Force", "type": {"shape": [1]}}},
-            "outputs": {
-                "response": {"label": "Response", "type": {"shape": [1]}},
-                "applied": {"label": "Applied input", "type": {"shape": [1]}},
-            },
-        },
-        "interior": {"components": components, "wires": all_wires},
-    })
-
-
-def _task(members, *, steps=3):
-    document = {
-        "id": "disturbed-reach",
-        "fixed_steps": steps,
-        "variables": {"command": {"label": "Command", "type": {"base": "real"}, "value": "U(0.4, 0.6)"}},
-        "epochs": {"reach": {"label": "Reach", "end": {"kind": "rest"}}},
-        "signals": {"force": {
-            "label": "Force", "type": {"base": "real", "shape": [1]},
-            "cells": {"reach": {"first_epoch": "reach", "last_epoch": "reach", "value": "vector(command)"}},
-        }},
-    }
-    if members > 1:
-        document["validation_trials"] = {
-            "repeat": {"label": "Repeats", "member_label": "Repeat {draw}", "over": {"draw": f"0..{members - 1}"}},
-        }
-    return StoredTaskDocument.model_validate(document)
-
-
-def _pair(model, task, *, objective=None):
-    bundle = load_application().bundle
-    paired = compile_trial_execution(
-        model.lower(bundle.components).with_keyed_root_ports(), task.lower(),
-        bundle.components, bundle.expression_functions, python_tasks=bundle.python_tasks, objective=objective,
-    )
-    assert isinstance(paired, PreparedTrialExecution), paired
-    return paired
-
-
-_DRIVE = _port("inputs", "force", "input")
-_RESPONSE = _port("outputs", "response", "output")
 _APPLIED = _port("outputs", "applied", "output")
-_MODULATION = _port("modulation", "output", "output")
 
 
 def _evaluate(pair, ids, seed):
@@ -138,7 +52,7 @@ def test_realised_jacobian_evaluates_the_nonlinearity_on_each_noisy_draw():
         sampled = sample_operation_task(pair, seed=seed)
         rollout = _evaluate(pair, ("repeat-0", "repeat-1"), seed)
         product = computed(linearize(pair.executable.graph, sampled, LinearizeParameters(
-            inputs=(_DRIVE,), outputs=(_RESPONSE, _APPLIED), noise="realised", seed=seed,
+            inputs=(DRIVE,), outputs=(RESPONSE, _APPLIED), noise="realised", seed=seed,
         )))
     states = np.asarray(rollout.history)
     realised = states[:, 1:, 0] - .5 * states[:, :-1, 0]
@@ -155,9 +69,9 @@ def test_holding_signal_dependent_noise_preserves_the_realised_path_but_removes_
     with jax.enable_x64(True):
         pair = _pair(_model(multiplicative=True), _task(2))
         sampled = sample_operation_task(pair, seed=seed)
-        settings = LinearizeParameters(inputs=(_DRIVE,), outputs=(_RESPONSE, _APPLIED), noise="realised", seed=seed)
+        settings = LinearizeParameters(inputs=(DRIVE,), outputs=(RESPONSE, _APPLIED), noise="realised", seed=seed)
         live = computed(linearize(pair.executable.graph, sampled, settings))
-        held = computed(linearize(pair.executable.graph, sampled, settings.model_copy(update={"hold": (_MODULATION,)})))
+        held = computed(linearize(pair.executable.graph, sampled, settings.model_copy(update={"hold": (MODULATION,)})))
 
     applied = live.data("nominal_output")[:, :, 1]
     command = np.asarray(sampled.trials.inputs["force"])[:, :, 0]
@@ -175,7 +89,7 @@ def test_noise_mode_keeps_the_named_evaluate_sample_even_without_a_validation_fa
         sampled = sample_operation_task(pair, seed=109)
         other_seed = sample_operation_task(pair, seed=207)
         rollout = _evaluate(pair, ("0",), 109)
-        settings = LinearizeParameters(inputs=(_DRIVE,), outputs=(_RESPONSE,), seed=109)
+        settings = LinearizeParameters(inputs=(DRIVE,), outputs=(RESPONSE,), seed=109)
         off = computed(linearize(pair.executable.graph, sampled, settings))
         realised = computed(linearize(pair.executable.graph, sampled, settings.model_copy(update={"noise": "realised"})))
 
@@ -193,8 +107,8 @@ def test_input_selection_order_sets_the_matrix_column_order():
         pair = _pair(_model(noise=False), _task(1))
         sampled = sample_operation_task(pair)
         graph = pair.executable.graph
-        forward = computed(linearize(graph, sampled, LinearizeParameters(inputs=(_DRIVE, plant_force), outputs=(_RESPONSE,))))
-        reverse = computed(linearize(graph, sampled, LinearizeParameters(inputs=(plant_force, _DRIVE), outputs=(_RESPONSE,))))
+        forward = computed(linearize(graph, sampled, LinearizeParameters(inputs=(DRIVE, plant_force), outputs=(RESPONSE,))))
+        reverse = computed(linearize(graph, sampled, LinearizeParameters(inputs=(plant_force, DRIVE), outputs=(RESPONSE,))))
 
     assert np.any(forward.data("D")[..., 0] != 0)
     np.testing.assert_array_equal(forward.data("D")[..., 1], 0)
@@ -208,7 +122,7 @@ def test_streamed_gains_match_the_saved_matrix_route_without_retaining_a_matrix_
     with jax.enable_x64(True):
         pair = _pair(_model(), _task(3))
         sampled = sample_operation_task(pair, seed=seed)
-        settings = {"inputs": (_DRIVE,), "outputs": (_RESPONSE,), "noise": noise, "seed": seed}
+        settings = {"inputs": (DRIVE,), "outputs": (RESPONSE,), "noise": noise, "seed": seed}
         reference = induced_gain(
             computed(linearize(pair.executable.graph, sampled, LinearizeParameters(**settings))),
             InducedGainParameters(),
@@ -242,12 +156,12 @@ def _measure_gain_memory(width, steps):
     interior["components"]["plant"]["fields"].update(
         A=(-4 * np.eye(width)).tolist(), B=np.full((width, 1), 8.).tolist(), initial_state=[.2] * width,
     )
-    interior["components"]["measurement-noise"] = _component("RandomSample", "Measurement noise", shape=[width])
-    interior["components"]["measurement"] = _component("Multiply", "Noisy measurement")
+    interior["components"]["measurement-noise"] = component("RandomSample", "Measurement noise", shape=[width])
+    interior["components"]["measurement"] = component("Multiply", "Noisy measurement")
     interior["wires"].update({
-        "measure": _wire("plant.state", "measurement.in_0"),
-        "measure-noise": _wire("measurement-noise.output", "measurement.in_1"),
-        "response": _wire("measurement.output", "outputs.response"),
+        "measure": wire("plant.state", "measurement.in_0"),
+        "measure-noise": wire("measurement-noise.output", "measurement.in_1"),
+        "response": wire("measurement.output", "outputs.response"),
     })
     model["ports"]["outputs"]["response"]["type"]["shape"] = [width]
 
@@ -256,7 +170,7 @@ def _measure_gain_memory(width, steps):
         sampled = sample_operation_task(pair, seed=11)
         jax.block_until_ready(sampled.trials)
         params = TrialGainParameters(
-            inputs=(_DRIVE,), outputs=(_RESPONSE,), noise="realised", seed=11, max_iterations=3,
+            inputs=(DRIVE,), outputs=(RESPONSE,), noise="realised", seed=11, max_iterations=3,
         )
         limits = []
 
@@ -290,48 +204,12 @@ def test_trial_gain_held_to_a_smaller_limit_stays_within_it_and_keeps_every_gain
     assert measured["measured"] <= measured["limit"], measured
 
 
-def _managed_project():
-    model = _model(multiplicative=True).model_dump(mode="json", exclude_none=True)
-    model["interior"]["components"]["marker"] = _component("Constant", "Marker", value=True, dtype="bool")
-    model["interior"]["wires"]["show-marker"] = _wire("marker.output", "outputs.marker")
-    model["ports"]["outputs"]["marker"] = {"label": "Flag", "type": {"base": "boolean"}}
-    return {
-        "documents": {
-            "model": {"label": "Noisy plant", "schema": STORED_MODEL_DOCUMENT_SCHEMA_ID, "payload": model},
-            "task": {"label": "Reach draws", "schema": STORED_TASK_DOCUMENT_SCHEMA_ID,
-                     "payload": _task(3).model_dump(mode="json", exclude_none=True)},
-            "analysis": {
-                "label": "Noisy gain", "schema": ANALYSIS_SCHEMA,
-                "payload": {
-                    "inputs": {"model": {"kind": "model"}, "task": {"kind": "task"}},
-                    "operations": {"gain": {
-                        "label": "Noisy gain", "operation": "feedbax.trial_gain",
-                        "inputs": {"model": {"input": "model"}, "task": {"input": "task"}},
-                        "params": {
-                            "inputs": [_DRIVE.model_dump(mode="json")],
-                            "outputs": [_RESPONSE.model_dump(mode="json")],
-                            "noise": "realised", "hold": [_MODULATION.model_dump(mode="json")], "seed": 13,
-                        },
-                    }},
-                },
-            },
-        },
-        "steps": {"analyze": {
-            "kind": "analyze", "label": "Realised gain", "base": {"document": "analysis"},
-            "inputs": {
-                "model": {"kind": "initial_model", "source": {"document": "model"}},
-                "task": {"kind": "task", "source": {"document": "task"}},
-            },
-        }},
-    }
-
-
 def test_plan_names_holdable_model_signals_without_making_display_names_part_of_the_request():
-    raw = _managed_project()
+    raw = managed_project()
     key = RunKey("default", "analyze", "default")
     first = compile_project(Project.model_validate(raw)).row(key)
     (gain,) = first.requests("gain")
-    address = _MODULATION.model_dump(mode="json")
+    address = MODULATION.model_dump(mode="json")
     choices = first.model_selector_choices["gain"]["hold"]
     label = next(label for value, label in choices if value == address)
     assert "Signal dependent disturbance" in label
@@ -370,14 +248,13 @@ def test_saved_trial_gain_returns_one_gain_per_task_member_in_studio(host, tmp_p
     from feedbax.web.app import create_app
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, token, wait_until
-    from tests.test_canonical_evaluate_admission import _save_project
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "gain", Project.model_validate(_managed_project()))
+    save_project(folders.root / "gain", Project.model_validate(managed_project()))
     url = "/api/projects/gain"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         revision = client.get(url).json()["revision"]
@@ -416,7 +293,7 @@ def test_quadratic_kernels_use_each_trials_draws_whole_and_in_blocks():
         retained, _, _ = pair.execution.execute_batch(graph, sampled.trials, sampled.keys)
         response, = retained.values()
         expected = 2 * np.max(np.sqrt(response), axis=(1, 2)) * np.sqrt(sampled.trials.variables["command"])
-        settings = TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised")
+        settings = TrialGainParameters(inputs=(DRIVE,), outputs=("objective",), noise="realised")
         whole, _ = _run(trial_gain(graph, sampled, settings))
         blocked, ran = _run(trial_gain(graph, sampled, settings), _least)
 
@@ -448,7 +325,7 @@ def test_trajectory_blocks_isolate_an_invalid_member_and_keep_each_valid_gain():
         for limit in (_least, None):
             members = (jax.tree.map(lambda value: value[index], trials) for index in range(len(sampled.ids)))
             trajectories = linearize_trajectories(
-                pair, members, map(trial_model_key, sampled.keys), inputs=(_DRIVE,), outputs=("objective",),
+                pair, members, map(trial_model_key, sampled.keys), inputs=(DRIVE,), outputs=("objective",),
                 openings=(), about=None, noise="realised",
             )
             received = {}
@@ -473,7 +350,7 @@ def test_trajectory_blocks_isolate_an_invalid_member_and_keep_each_valid_gain():
         with pytest.raises(ValueError, match="not positive semidefinite") as refused:
             computed(trial_gain(
                 pair.executable.graph, replace(sampled, trials=trials),
-                TrialGainParameters(inputs=(_DRIVE,), outputs=("objective",), noise="realised"),
+                TrialGainParameters(inputs=(DRIVE,), outputs=("objective",), noise="realised"),
             ))
         assert f"Task member {sampled.ids[2]!r}" in str(refused.value)
 

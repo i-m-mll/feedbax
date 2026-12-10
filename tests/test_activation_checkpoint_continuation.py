@@ -14,7 +14,7 @@ from feedbax.component_registry import ComponentRegistry
 from feedbax.contracts.graph import ComponentSpec, GraphSpec, WireSpec
 from feedbax.models.cde import cde_controller
 from feedbax.runtime.iteration import iterate_component
-from tests.test_solver_checkpoint_continuation import _assert_same_arrays
+from tests.support.solver_checkpoint_continuation import assert_same_arrays
 from tests.support.hang import HANG_SECONDS
 
 
@@ -130,7 +130,7 @@ def _interrupted_training(kind):
         model, _ = fresh["model"]
         learned, _ = interrupted["model"]
         h0 = model.nodes["h0"].value
-        _assert_same_arrays(history[0], h0)
+        assert_same_arrays(history[0], h0)
         assert jnp.any(grads.nodes["h0"].value != 0)
         assert jnp.any(learned.nodes["h0"].value != h0)
     else:
@@ -140,7 +140,7 @@ def _interrupted_training(kind):
 
 
 def _assert_slots(actual, expected):
-    _assert_same_arrays(eqx.filter(actual, eqx.is_array), eqx.filter(expected, eqx.is_array))
+    assert_same_arrays(eqx.filter(actual, eqx.is_array), eqx.filter(expected, eqx.is_array))
 
 
 def _resume(root, kind):
@@ -162,9 +162,9 @@ def _resume(root, kind):
         model, (_, cycle) = loaded["model"]
         stored_hidden = cycle[("h_prev_in", "input")]
         h0 = model.nodes["h0"].value
-        _assert_same_arrays(trajectory[2][0], stored_hidden)
+        assert_same_arrays(trajectory[2][0], stored_hidden)
         assert jnp.any(stored_hidden != h0)
-        _assert_same_arrays(grads.nodes["h0"].value, jnp.zeros_like(h0))
+        assert_same_arrays(grads.nodes["h0"].value, jnp.zeros_like(h0))
         assert jnp.any(grads.nodes["vf"].linears[0].weight != 0)
 
 

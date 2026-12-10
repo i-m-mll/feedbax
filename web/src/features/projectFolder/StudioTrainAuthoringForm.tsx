@@ -35,7 +35,7 @@ import { ProjectEditConflictError, type ProjectEditController, type ProjectEditV
 import { stepRead } from './stepReads';
 import { checkpointRuleText } from './evaluateAuthoring';
 import { CheckpointEditor } from './StudioEvaluateAuthoring';
-import { filesRemoval, sweepValueRuns, useRunRemoval } from './runRemoval';
+import { sweepValueRuns, useRunRemoval } from './runRemoval';
 import { sendWithStore, useAskStore } from './storeChoice';
 import { editedElement } from '@/components/ui/ChoiceMenu';
 import { inTrainingDocument, trainFieldDocument } from './trainingDocument';
@@ -555,7 +555,6 @@ function TrainField({ model, write }: { model: FieldModel; write?: FieldWrite })
 }
 
 export function StudioTrainAuthoringForm(props: Props) {
-  const { editor, stepId } = props;
   const {
     shown, refusal, editable, methodField, methods, methodChange, methodReason, setMethodReason, methodLabel, methodChangeId,
     isMixed, apply, fields, definition, numeric, catalog, write,

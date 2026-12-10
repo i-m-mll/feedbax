@@ -1,4 +1,3 @@
-import { holdsMissing, plainText } from '@/components/ui/ShownText';
 import { expect, it } from 'vitest';
 import type { Step } from '@/generated/studioContracts';
 import { applyAuthoredEdits, type ProjectEditContent } from './authoredEdits';

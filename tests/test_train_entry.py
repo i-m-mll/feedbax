@@ -18,7 +18,7 @@ from feedbax.persistence.train_job import _closure, advance_train_job, read_trai
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, private_host as host_fixture, wait_until
 from tests.support.publication_gate import publication_gate
-from tests.test_canonical_train_admission import _saved_chain
+from tests.support.canonical_train_admission import saved_chain
 
 host = host_fixture
 
@@ -27,7 +27,7 @@ host = host_fixture
 def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     folders = ProjectFolderService(tmp_path / "projects")
-    reviewed, train, _ = _saved_chain(folders, updates=64, every=16)
+    reviewed, train, _ = saved_chain(folders, updates=64, every=16)
     store = ImmutableArtifactBlobProvider(reviewed.store_path)
     jobs = JobService(host, new_application_registry_bundle())
     gate = tmp_path / "gate"
@@ -121,7 +121,7 @@ def test_entry_names_every_publication_and_outlives_a_killed_worker(host, tmp_pa
 def test_collecting_one_added_checkpoint_reads_no_held_checkpoint(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     folders = ProjectFolderService(tmp_path / "projects")
-    reviewed, train, _ = _saved_chain(folders, updates=62, every=2)
+    reviewed, train, _ = saved_chain(folders, updates=62, every=2)
     (item,) = JobService(host, new_application_registry_bundle()).admit_plan(
         folders, reviewed, run_keys=(train,), token="held-count",
     ).items

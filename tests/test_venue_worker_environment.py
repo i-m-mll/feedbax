@@ -13,8 +13,8 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.runpod_session import runpod_platform
 from tests.support.session_venue import LocalVenueProvider
 from tests.support.store_transport import loopback_store
-from tests.test_canonical_train_admission import _saved_chain
-from tests.test_session_rehearsal import _authorization, _driver, _request
+from tests.support.canonical_train_admission import saved_chain
+from tests.support.session_rehearsal import _authorization, _driver, _request
 
 
 def _environment(backend):
@@ -27,7 +27,7 @@ def _environment(backend):
 @pytest.mark.parametrize(("backend", "preallocate"), [("gpu", "false"), ("cpu", None)])
 def test_a_gpu_machine_launches_trains_that_allocate_memory_on_demand(tmp_path, backend, preallocate):
     folders = ProjectFolderService(tmp_path / "projects")
-    reviewed, prefix, _ = _saved_chain(folders, updates=4, every=2)
+    reviewed, prefix, _ = saved_chain(folders, updates=4, every=2)
     provider = LocalVenueProvider(tmp_path / "venues")
     driver = _driver(tmp_path / "controller", provider)
     opening = _request(provider)

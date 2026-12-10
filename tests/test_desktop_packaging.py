@@ -17,6 +17,7 @@ import pytest
 
 from feedbax.desktop.release import AppPaths
 from tests.support.hang import HANG_SECONDS
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -138,8 +139,6 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
     bundle = os.environ.get("FEEDBAX_TEST_STUDIO_APP")
     if not bundle:
         pytest.skip("Open a private Studio archive and set FEEDBAX_TEST_STUDIO_APP to its app path")
-    from feedbax.application.project_writer import dump_text_project
-    from feedbax.contracts.project_io import ProjectConfiguration
     from feedbax.host import HostClient
     from tests.support.managed_train_fixture import managed_train_project
     from tests.support.host import wait_until
@@ -167,12 +166,7 @@ def test_bundled_cold_cli_preserves_bundle_contents(desktop_package, tmp_path):
 
         before = inventory()
         project = root / "cold-train"
-        for name, data in dump_text_project(
-            managed_train_project(batches=1), ProjectConfiguration(project="cold-train", store="results"),
-        ).items():
-            destination = project / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
+        save_project(project, managed_train_project(batches=1), name="cold-train")
         home = root / "home"
         host = HostClient(AppPaths.resolve(instance_root=home).host, interpreter=None)
         host.prohibit_start()

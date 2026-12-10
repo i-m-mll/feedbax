@@ -16,8 +16,9 @@ from feedbax.host.evaluate_worker import _prepare_initial_rollout, rollout_datas
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.planner.project_plan import ElementKey, RunKey, compile_project
 from feedbax.web.app import create_app
-from tests.support.environment_project import rollout_project, write_project
-from tests.test_evaluate_observations import _model, _task
+from tests.support.environment_project import rollout_project
+from tests.support.saved_project import save_project
+from tests.support.evaluate_observations import _model, _task
 
 
 def evaluation_project(retention):
@@ -120,7 +121,7 @@ def test_figure_and_table_read_named_evaluate_fields_before_run(tmp_path, monkey
         ElementKey(run, "signal"), ElementKey(run, "epochs"),
     }
 
-    write_project(tmp_path / "trial", project)
+    save_project(tmp_path / "trial", project)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         route = "/api/projects/trial"
@@ -185,7 +186,7 @@ def test_stack_omissions_use_the_same_named_problem_in_plan_and_the_catalog(tmp_
         assert "Reference rollout" in problem.detail
         assert "/v1" not in problem.detail
 
-    write_project(tmp_path / "trial", project)
+    save_project(tmp_path / "trial", project)
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         route = "/api/projects/trial"

@@ -10,14 +10,13 @@ from pydantic import TypeAdapter
 
 from feedbax.contracts.model_document import ModelComponent
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.stored_model import stored_model_component
 from feedbax.desktop.release import AppPaths
 from tests.support.browser_seed_actions import HomeSeed
 from tests.support.model_documents import changed_model
-from tests.test_document_train_pair import authored_documents, document_project
-from tests.test_model_document_plan import _add_attachment, _attachment_owner, _end, _model_project, _planar_arm
+from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.model_document_plan import add_attachment, attachment_owner, _end, model_project, planar_arm
+from tests.support.saved_project import save_project
 
 
 def add_physical_interior(raw, scope):
@@ -35,7 +34,7 @@ def add_physical_interior(raw, scope):
         }
         return
 
-    arm = stored_model_component(TypeAdapter(ModelComponent).validate_python(_planar_arm())).model_dump(
+    arm = stored_model_component(TypeAdapter(ModelComponent).validate_python(planar_arm())).model_dump(
         mode="json", exclude_defaults=True,
     )
     interior["components"]["arm"] = arm
@@ -58,10 +57,10 @@ def seed(home: str, folder_name: str, scope: str):
         raw = document_project(authored_documents())
         model = raw["documents"][raw["steps"]["train"]["base"]["inline"]["trial_documents"]["model"]["document"]]
         model["payload"] = changed_model(
-            model["payload"], [_add_attachment(_attachment_owner("read"), "training-scale", None, 1.0)],
+            model["payload"], [add_attachment(attachment_owner("read"), "training-scale", None, 1.0)],
         )
     else:
-        raw = _model_project()
+        raw = model_project()
     if scope in {"equations", "mechanics-port", "within-step"}:
         add_physical_interior(raw, scope)
     if scope == "variant":
@@ -81,10 +80,7 @@ def seed(home: str, folder_name: str, scope: str):
     project = Project.model_validate(raw)
     paths = AppPaths.resolve(instance_root=Path(home))
     root = paths.web / "projects" / folder_name
-    for name, data in dump_text_project(project, ProjectConfiguration(project=folder_name, store="results")).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name=folder_name)
     return folder_name
 
 

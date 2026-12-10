@@ -1,5 +1,5 @@
 import type { StudioDensity } from '@/generated/studioContracts';
-import { studioFieldLabel, studioName } from '@/components/activity/studioVocabulary';
+import { studioFieldLabel } from '@/components/activity/studioVocabulary';
 import { centred, drawFamilies, drawText, parameterLabel, perIsFree, withFamily, type DrawDraft, type FieldModel } from './fieldModel';
 import { partDraft, setPartDraft } from './partDrafts';
 import { ValueField } from './ValueField';

@@ -21,9 +21,9 @@ from feedbax.training.validation_placement import ValidationBudget, ValidationQu
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.managed_train_fixture import managed_train_project
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.host import job_row, restart, token, wait_until
-from tests.test_saved_update_series import definition
+from tests.support.saved_update_series import definition
 from tests.support.host import no_guards
 
 
@@ -48,7 +48,7 @@ def instrument(jobs, mode, tmp_path):
 
 
 def admit(jobs, folders, project, definition, *, qualified=True, train_only=False):
-    _save_project(folders, project, definition)
+    save_project(folders.root / project, definition)
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics, plan.plan.diagnostics
     rows = {run.kind: run for run in plan.plan.runs}

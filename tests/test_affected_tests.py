@@ -58,6 +58,16 @@ def test_a_source_change_runs_the_in_process_group_and_no_real_process_test(tmp_
     assert (gate["scope"], gate["tests"], gate["changed"]) == ("all", [], [])
 
 
+def test_a_change_to_a_shared_test_builder_runs_the_whole_in_process_group(tmp_path: Path) -> None:
+    root, base = _repo(tmp_path)
+    (root / "tests" / "support").mkdir()
+    (root / "tests" / "support" / "builders.py").write_text("SIZE = 1\n", encoding="utf-8")
+
+    gate = _gate(root, base)
+
+    assert (gate["scope"], gate["tests"]) == ("all", [])
+
+
 def test_a_changed_test_runs_its_file_in_process_and_only_itself_as_real_process(tmp_path: Path) -> None:
     root, base = _repo(tmp_path)
     _edit(root, "tests/test_core.py", "assert helper() == 1", "assert helper() >= 1")

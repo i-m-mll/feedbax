@@ -4,7 +4,7 @@ import type {
 } from '@/generated/studioContracts';
 import { reviewRemovedRuns } from '@/api/studioAuthoring';
 import { readSettings, subscribeSettings, writeSetting } from '@/appearance/appSettings';
-import { studioFormat, studioName } from '@/components/activity/studioVocabulary';
+import { studioFormat } from '@/components/activity/studioVocabulary';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { StudioName } from '@/help/StudioName';

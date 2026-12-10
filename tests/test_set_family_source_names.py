@@ -2,11 +2,10 @@
 
 from fastapi.testclient import TestClient
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.web.app import create_app
 from web.e2e.studio.fixtures.canonical_train import hold_campaign_files
+from tests.support.saved_project import save_project
 
 
 def test_a_swept_model_field_names_the_authored_set_family(tmp_path):
@@ -27,11 +26,7 @@ def test_a_swept_model_field_names_the_authored_set_family(tmp_path):
 
     root = tmp_path / "hold-campaign"
     project = Project.model_validate(raw)
-    configuration = ProjectConfiguration(project="hold-campaign", store="results")
-    for relative, content in dump_text_project(project, configuration).items():
-        file = root / relative
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(content)
+    save_project(root, project)
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         settled = client.app.state.project_folders.read_plan("hold-campaign", revision=None)

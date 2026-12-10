@@ -43,22 +43,21 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService, admit_run_selection, read_settled_project_plan
 from tests.support.checked_runs import whole_train_runs, with_run_details
 from tests.support.commands import command
-from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
+from tests.support.saved_project import save_project
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import INLINE_SOURCE, admit, held_until_released, job_row, inline_job, token, wait_until
 from tests.support.inline_host import InlineHost
 from tests.support.managed_train_fixture import managed_train_project
-from tests.test_project_analyze_plan import _operations
-from tests.test_project_history_replay import _replay_body
-from tests.test_project_report_plan import _report_project
+from tests.support.project_analyze_plan import _operations
+from tests.support.project_history_replay import replay_body
+from tests.support.project_report_plan import report_project
 from web.e2e.studio.fixtures.report_task_names import report_task_names_project
+from tests.support.saved_light_run import TRIALS, saved_light_definition
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-_TRIALS = ["0", "1"]
 
 
 def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_path, monkeypatch):
@@ -67,7 +66,7 @@ def test_saved_figure_and_regenerated_report_take_current_task_names(host, tmp_p
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     project = "signal-rename"
     url = f"/api/projects/{project}"
-    _save_project(ProjectFolderService(tmp_path), project, report_task_names_project())
+    save_project(ProjectFolderService(tmp_path).root / project, report_task_names_project())
     rollout = {"variant": "default", "step": "rollout", "row": "default"}
     plot = rollout | {"step": "plot"}
 
@@ -277,7 +276,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
     }
     path = "/api/projects/stack"
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "stack", Project.model_validate(definition))
+    save_project(folders.root / "stack", Project.model_validate(definition))
     plot = {"variant": "default", "step": "plot", "row": "default"}
     store = ImmutableArtifactBlobProvider(tmp_path / "stack" / "results")
 
@@ -349,7 +348,7 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
 
         hold_signal["label"] = "Held position"
         hold_variables["size"]["label"] = "Held size"
-        _save_project(folders, "stack", Project.model_validate(definition))
+        save_project(folders.root / "stack", Project.model_validate(definition))
         catalog_names()
         _, window, relabelled = current()
         assert heading(relabelled).startswith(f"{reach_signal['label']} / {hold_signal['label']}")
@@ -366,32 +365,6 @@ def test_relabelling_one_member_renames_its_stacked_field_without_changing_resul
         assert products(rerun) == stored
 
 
-def _saved_light_definition(*, paired=False):
-    project = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
-    evaluation = managed_evaluation_definition()
-    train = evaluation["steps"]["train"]
-    task = load_shipped_projects()["point-mass-reaching"].documents["simple-reaches-task"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    task["payload"]["fixed_steps"] = 8
-    del task["payload"]["validation_trials"]
-    task["payload"]["epochs"]["move"]["end"]["length"] = "8 st"
-    evaluation["documents"]["task"] = task
-    project["documents"] = evaluation["documents"] | {
-        name: project["documents"][name]
-        for name in ("velocity-analysis", "velocity-figure", "velocity-report")
-    }
-    project["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]["style"] = {"label": "{condition}"}
-    project["steps"]["train"] = train
-    step = "conditions" if paired else "baseline"
-    project["steps"][step] = evaluation["steps"][step]
-    for evaluate in project["steps"].values():
-        if evaluate.get("kind") == "evaluate":
-            evaluate["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": len(_TRIALS)}
-    project["documents"]["velocity-analysis"]["payload"]["operations"]["align"]["params"]["target"] = (
-        "/v1/task/output/target_pos"
-    )
-    return project
-
-
 def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
@@ -399,7 +372,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     folders = ProjectFolderService(tmp_path / "projects")
     service = ProjectPlanService(folders, jobs)
     project = "stopped-train"
-    definition = _saved_light_definition()
+    definition = saved_light_definition()
     definition["steps"] = {step: definition["steps"][step] for step in ("train", "baseline")}
     training = definition["steps"]["train"]["base"]["inline"]["training_config"]
     training.update(n_batches=6, checkpoints=[{"every": 2}])
@@ -409,7 +382,7 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
     evaluate = RunKey("default", "baseline", "default")
 
     def save():
-        _save_project(folders, project, Project.model_validate(definition))
+        save_project(folders.root / project, Project.model_validate(definition))
         settled = folders.read_plan(project, revision=None)
         assert not settled.plan.diagnostics
         return settled
@@ -453,14 +426,14 @@ def test_run_uses_the_exact_checkpoint_a_stopped_train_holds(host, tmp_path, mon
 def test_an_invalid_upstream_refuses_only_its_own_branch(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     folders = ProjectFolderService(tmp_path)
-    definition = _saved_light_definition()
+    definition = saved_light_definition()
     definition["steps"]["broken-train"] = broken = deepcopy(definition["steps"]["train"])
     broken["base"]["inline"]["trial_documents"]["objective"] = {"document": "broken-objective"}
     definition["documents"]["broken-objective"] = objective = deepcopy(definition["documents"]["objective"])
     objective["payload"]["terms"]["effort"]["weight"] = "undefined_weight + 1"
     definition["steps"]["broken-evaluate"] = broken = deepcopy(definition["steps"]["baseline"])
     broken["inputs"]["subject"]["step"] = "broken-train"
-    _save_project(folders, "reaching", Project.model_validate(definition))
+    save_project(folders.root / "reaching", Project.model_validate(definition))
     snapshot = folders.open("reaching").snapshot
     path = "/api/projects/reaching/train-runs"
 
@@ -516,9 +489,9 @@ def test_authored_train_from_another_folder_joins_the_shared_store_attempt(host,
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     host.policy(compute=1)
     folders = ProjectFolderService(tmp_path)
-    project = Project.model_validate(_saved_light_definition())
-    _save_project(folders, "first", project)
-    _save_project(folders, "second", project)
+    project = Project.model_validate(saved_light_definition())
+    save_project(folders.root / "first", project)
+    save_project(folders.root / "second", project)
     store = tmp_path / "first" / "results"
     store.mkdir()
     (tmp_path / "second" / "results").symlink_to(store, target_is_directory=True)
@@ -565,7 +538,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "reaching", Project.model_validate(_saved_light_definition()))
+    save_project(folders.root / "reaching", Project.model_validate(saved_light_definition()))
     revision = folders.open("reaching").snapshot.revision
     path = "/api/projects/reaching/train-runs"
     release = tmp_path / "fail-train"
@@ -633,7 +606,7 @@ def test_running_train_is_joined_and_a_failed_chain_can_be_retried(host, tmp_pat
     ids=["train-evaluate", "train-continuation", "evaluate-operation", "operation-report"],
 )
 def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch, edge, target, cut, downstream):
-    definition = _saved_light_definition()
+    definition = saved_light_definition()
     definition["steps"]["independent"] = independent = deepcopy(definition["steps"]["train"])
     independent["base"]["inline"]["seed"] = 7
     definition["steps"]["successor"] = {
@@ -647,7 +620,7 @@ def test_a_late_host_refusal_prunes_only_descendants(host, tmp_path, monkeypatch
     registry = new_application_registry_bundle()
     folders = ProjectFolderService(tmp_path / "projects", operations=registry.operations,
                                    figure_templates=registry.figure_templates)
-    _save_project(folders, "late-admission", Project.model_validate(definition))
+    save_project(folders.root / "late-admission", Project.model_validate(definition))
     reviewed = folders.read_plan("late-admission", revision=None)
     assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
     jobs = JobService(host, registry)
@@ -729,7 +702,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    definition = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    definition = report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     shipped = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = shipped["documents"]["simple-reaches-task"]
     authored = task["payload"]["validation_trials"]
@@ -762,7 +735,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
 
     path = "/api/projects/datasets"
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "datasets", Project.model_validate(definition))
+    save_project(folders.root / "datasets", Project.model_validate(definition))
 
     def expect(response, status=200):
         assert response.status_code == status, response.text
@@ -818,7 +791,7 @@ def test_saved_operation_products_can_be_read_without_a_figure(host, tmp_path, m
         expect(client.get(f"{url}/values", params={"field": "mean", "limit": 257}), 422)
 
         analysis["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
-        _save_project(folders, "datasets", Project.model_validate(definition))
+        save_project(folders.root / "datasets", Project.model_validate(definition))
         _, revised = projection()
         previous = revised["summarize"]["previous"]
         assert revised["summarize"]["status"] == "stale"
@@ -835,11 +808,11 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
     projects = tmp_path / "projects"
     project = "reaching"
     folder = str(projects / project)
-    definition = _saved_light_definition()
+    definition = saved_light_definition()
     model_key = definition["steps"]["train"]["base"]["inline"]["trial_documents"]["model"]["document"]
     definition["documents"][model_key]["payload"]["interior"]["components"]["plant"]["label"] = "Point mass"
     folders = ProjectFolderService(projects)
-    _save_project(folders, project, Project.model_validate(definition))
+    save_project(folders.root / project, Project.model_validate(definition))
     project_id = folders.open(project).snapshot.project_id
     path = f"/api/projects/{project}"
     runs = f"{path}/train-runs"
@@ -982,7 +955,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         assert projection(rev) == (elements, report)
 
         definition["documents"]["velocity-analysis"]["payload"]["operations"]["summarize"]["params"]["bounds_scale"] = 2.0
-        _save_project(folders, project, Project.model_validate(definition))
+        save_project(folders.root / project, Project.model_validate(definition))
         edited = revision()
         edited_window = window(edited)
         assert {row["key"]["step"]: row["on_run"] for row in edited_window["rows"]} == {
@@ -1039,7 +1012,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
         step_subject = definition["steps"]["baseline"]["inputs"]["subject"]
         definition["steps"]["baseline"]["inputs"]["subject"] = {"run": by_kind["train"]["request"]}
-        _save_project(folders, project, Project.model_validate(definition))
+        save_project(folders.root / project, Project.model_validate(definition))
         code, out, _ = command(client.app.state, "run", folder)
         assert code == 0 and out.count(" reused ") == 6
         assert {job["id"] for job in host.jobs(project=project_id)} == set(rerun_jobs)
@@ -1059,7 +1032,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
         subject = retained.inputs["subject"][0].evaluation_subject
         assert subject.terminal_receipt.model_dump(mode="json") == new_train["outcome"]["store_success"]
         definition["steps"]["baseline"]["inputs"]["subject"] = step_subject
-        _save_project(folders, project, Project.model_validate(definition))
+        save_project(folders.root / project, Project.model_validate(definition))
 
     store_id = ImmutableArtifactBlobProvider(root).store_id.encode()
     forbidden = (str(root).encode(), project_id.encode())
@@ -1098,7 +1071,7 @@ def test_saved_light_chain_starts_once_reuses_exact_receipts_and_moves_with_its_
 
         definition["steps"]["baseline"]["base"]["inline"]["params"]["seed"] += 1
         moved_folders = client.app.state.project_folders
-        _save_project(moved_folders, project, Project.model_validate(definition))
+        save_project(moved_folders.root / project, Project.model_validate(definition))
         response = expect(client.post(runs, json={
             "revision": expect(client.get(path)).json()["revision"], "token": token("evaluate-moved-store"),
             "run_keys": [key("baseline")],
@@ -1132,7 +1105,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
     folders = ProjectFolderService(projects)
-    definition = _saved_light_definition()
+    definition = saved_light_definition()
     shipped = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     documents = definition["documents"]
     shipped["documents"]["simple-reaches-task"] = documents["task"]
@@ -1143,7 +1116,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
     definition["steps"]["train"]["label"] = "Fit reaching controller"
     definition["steps"]["baseline"]["label"] = "Check reaching trials"
     definition["steps"]["copy"] = deepcopy(definition["steps"]["baseline"])
-    _save_project(folders, "reaching", Project.model_validate(definition))
+    save_project(folders.root / "reaching", Project.model_validate(definition))
     project_id = folders.open("reaching").snapshot.project_id
     path = "/api/projects/reaching"
 
@@ -1170,7 +1143,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
             with monkeypatch.context() as patch:
                 patch.setattr(client.app.state.job_service, "read_plan_attempts", refuse_project_wide_read)
                 return expect(client.post(f"{path}/evaluate-replay", json={
-                    "revision": revision, "job_id": job_id, "key": key(step), "show": {"kind": "trial", "id": _TRIALS[0]},
+                    "revision": revision, "job_id": job_id, "key": key(step), "show": {"kind": "trial", "id": TRIALS[0]},
                 }), code)
 
         original_snapshot = expect(client.get(path))
@@ -1217,7 +1190,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         baseline = next(row for row in before["window_map"]["evaluations"] if row["key"]["step"] == "baseline")
         (saved_trials,) = step_trials(revision, "baseline")["recorded"]
         assert baseline["result"]["trials"] == len(saved_trials)
-        assert [trial["id"] for trial in saved_trials] == _TRIALS
+        assert [trial["id"] for trial in saved_trials] == TRIALS
         assert [trial["name"] for trial in saved_trials] == ["Trial 1", "Trial 2"]
         replayed = replay(revision, evaluate["job_id"], "baseline")
         figure = next(
@@ -1250,7 +1223,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
         assert binding["element"]["end"]["port"] == "target_pos"
         assert next(row["label"] for row in projection["task_signals"] if row["id"] == "target_pos") == "Aim"
         jobs_before_undo = {job["id"] for job in host.jobs(project=project_id)}
-        expect(client.post(f"{path}/history/replay", json=_replay_body(
+        expect(client.post(f"{path}/history/replay", json=replay_body(
             client, snapshot, original_snapshot, ("document", "point-mass"), url=path,
         )))
         undone = expect(client.get(path))
@@ -1309,7 +1282,7 @@ def test_model_edit_retains_exact_saved_attempts_and_waits_on_the_train(host, tm
             )
 
         monkeypatch.setattr(ProjectValidity, "inspect", inspect_with_changed_train_source)
-        expect(client.post(f"{path}/history/replay", json=_replay_body(
+        expect(client.post(f"{path}/history/replay", json=replay_body(
             client, undone, snapshot, ("document", "point-mass"), url=path,
         )))
         restored_revision = expect(client.get(path))["revision"]
@@ -1332,7 +1305,7 @@ def test_kicks_with_different_set_signals_finish_one_analysis_and_report(host, t
     host.policy(compute=1, light=1)
     project = load_shipped_projects()["point-mass-set-campaign"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     del project["steps"]["kick-analysis"]["inputs"]["states"]["where"]
-    _save_project(ProjectFolderService(tmp_path), "campaign", Project.model_validate(project))
+    save_project(ProjectFolderService(tmp_path).root / "campaign", Project.model_validate(project))
 
     path = "/api/projects/campaign"
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -1377,7 +1350,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
     projects = tmp_path / "projects"
     project = "paired"
     path = f"/api/projects/{project}"
-    definition = _saved_light_definition(paired=True)
+    definition = saved_light_definition(paired=True)
     analysis = definition["documents"]["velocity-analysis"]["payload"]
     analysis["operations"]["speed"] = {
         "label": "Speed",
@@ -1435,7 +1408,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
 
     bundle = load_application().bundle
     folders = ProjectFolderService(projects, operations=bundle.operations, figure_templates=bundle.figure_templates)
-    _save_project(folders, project, Project.model_validate(definition))
+    save_project(folders.root / project, Project.model_validate(definition))
 
     def address(step, row="default"):
         return {"variant": "default", "step": step, "row": row}
@@ -1510,7 +1483,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
             assert declared.dtype == data.field_dtype(hand)
             assert declared.dims == ("checkpoint", "condition", "trial", "state_time", "xy")
             conditions.extend(data.data("condition").tolist())
-            assert data.data("trial").tolist() == _TRIALS
+            assert data.data("trial").tolist() == TRIALS
             assert data.data("checkpoint").tolist() == [trained.continuation.clock.completed_updates]
             times.append(np.asarray(data.data("state_time")).copy())
             source_attrs.append(data.descriptor.attrs)
@@ -1535,7 +1508,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
             assert {name: data.data(name).tolist() for name in varied} == varied
     with open_stored_dataset(store, dataset_member(summarized.products["summary"][0])) as data:
         mean = np.asarray(data.data("mean")).copy()
-        assert np.all(data.data("count") == len(_TRIALS))
+        assert np.all(data.data("count") == len(TRIALS))
     assert mean.shape == (2, 1, 1, len(times[0]))
     assert not np.allclose(mean[0], mean[1])
 
@@ -1591,7 +1564,7 @@ def test_saved_paired_evaluate_rows_make_one_figure_and_report(host, tmp_path, m
         ]
         assert [trace.meta.model_dump() for trace in product.data] == [
             {"layer": "trial-speed", "group": {"member": member, "condition": condition, "trial": trial}}
-            for member, condition in zip(members, conditions, strict=True) for trial in _TRIALS
+            for member, condition in zip(members, conditions, strict=True) for trial in TRIALS
         ]
         averaged = reopened.post(f"{path}/figures/mean", json={
             "revision": revision, "job_id": by_trial["result"]["job_id"], "mean": {"by": [], "align": "move"},
@@ -1627,11 +1600,11 @@ def test_a_states_input_without_a_row_reads_every_saved_run_of_its_step(host, tm
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
     projects = tmp_path / "projects"
-    definition = _saved_light_definition(paired=True)
+    definition = saved_light_definition(paired=True)
     definition["steps"]["analyze"]["inputs"]["states"] = {"step": "conditions"}
     del definition["steps"]["baseline"]
     folders = ProjectFolderService(projects, operations=_operations())
-    _save_project(folders, "rowless", Project.model_validate(definition))
+    save_project(folders.root / "rowless", Project.model_validate(definition))
     review = folders.read_plan("rowless", revision=None)
     evaluations = [run.key for run in review.plan.runs if run.key.step == "conditions"]
     assert len(evaluations) == 2

@@ -8,14 +8,14 @@ from feedbax.bin.client import COMMAND_ROUTE
 from feedbax.bin.command_route import register_command_route
 from feedbax.host import HostClient
 from feedbax.web.app import create_app
-from tests.test_text_project_plan_cli import _write_walkthrough
+from tests.support.text_project_plan_cli import write_walkthrough
 
 
 def test_the_route_runs_argv_from_the_clients_directory_and_streams_its_lines_and_code(tmp_path):
     """Caught: paths resolved against the backend's directory, or lines, their stream or the exit code lost on the way
     back."""
     root = tmp_path / "saved"
-    _write_walkthrough(root)
+    write_walkthrough(root)
     app = create_app(projects_dir=tmp_path, automatic_run="off", host=HostClient(tmp_path / "host", interpreter=None))
     register_command_route(app)
 

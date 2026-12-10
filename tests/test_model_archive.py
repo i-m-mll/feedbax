@@ -2,13 +2,11 @@
 
 from io import BytesIO
 import json
-from shutil import rmtree
 from typing import Annotated, ClassVar
 from zipfile import ZipFile
 
 import equinox as eqx
 import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 from pydantic import BaseModel
@@ -46,7 +44,9 @@ from feedbax.contracts.model_values import ModelFacts
 from feedbax.contracts.portable import Ports
 from feedbax.runtime.graph import Component, Graph
 from tests.support.checked_runs import whole_train_runs, with_run_details
-from tests.support.native_model_archive import publish_model_archive
+from tests.support.model_archive import delay_archive, publish_archive
+from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -55,43 +55,8 @@ def host(inline_host):
 
 
 @pytest.fixture(scope="module")
-def native_archive(tmp_path_factory):
-    project = load_shipped_projects()["point-mass-reaching"]
-    model = StoredModelDocument.model_validate(project.documents["point-mass"].payload).lower()
-    task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
-    registry = new_application_registry_bundle()
-    return model, registry.components, *_publish_archive(model, task, registry, tmp_path_factory.mktemp("native-train"))
-
-
-def _publish_archive(model, task, registry, transaction):
-    def edited(graph):
-        weight = graph.nodes["readout"].layer.weight
-        return eqx.tree_at(lambda model: model.nodes["readout"].layer.weight, graph, jnp.full_like(weight, 0.25))
-
-    result = publish_model_archive(
-        model, task, registry, transaction, input_bindings={"target_pos": "target_pos"}, second_replica=edited,
-    )
-    rmtree(transaction)
-    return result
-
-
-
-def _delay_archive(root, *, x64):
-    project = load_shipped_projects()["point-mass-reaching"]
-    raw = thaw_json(project.documents["point-mass"].payload)
-    raw["interior"]["wires"]["command"]["attachments"] = {
-        "lag": {"kind": "delay", "delay": "2 st"},
-    }
-    model = StoredModelDocument.model_validate(raw).lower()
-    task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
-    registry = new_application_registry_bundle()
-    with jax.enable_x64(x64):
-        return model, registry, *_publish_archive(model, task, registry, root)
-
-
-@pytest.fixture(scope="module")
 def float32_delay_archive(tmp_path_factory):
-    return _delay_archive(tmp_path_factory.mktemp("float32-delay-archive"), x64=False)
+    return delay_archive(tmp_path_factory.mktemp("float32-delay-archive"), x64=False)
 
 
 class _ReadoutSettings(BaseModel):
@@ -185,7 +150,7 @@ def test_x64_import_validates_the_original_float32_archive(float32_delay_archive
 
 
 def test_float64_archive_cannot_narrow_to_float32(tmp_path):
-    model, registry, _, _, raw, _ = _delay_archive(tmp_path / "float64-delay-archive", x64=True)
+    model, registry, _, _, raw, _ = delay_archive(tmp_path / "float64-delay-archive", x64=True)
     store = ImmutableArtifactBlobProvider(tmp_path / "rejected")
     with jax.enable_x64(False), stage_model_archive(raw, model, store, components=registry.components) as rejected:
         assert isinstance(rejected, ModelFitReport), rejected
@@ -254,7 +219,7 @@ def test_archive_fits_changed_noise_without_changing_learned_weights(tmp_path):
     task = StoredTaskDocument.model_validate(project.documents["simple-reaches-task"].payload).lower()
     registry = new_application_registry_bundle()
     trained = StoredModelDocument.model_validate(raw).lower()
-    first, second, archive, checkpoint = _publish_archive(trained, task, registry, tmp_path / "trained")
+    first, second, archive, checkpoint = publish_archive(trained, task, registry, tmp_path / "trained")
     noise = raw["interior"]["components"]["motor-noise"]["fields"]
     noise["sd"] = 0.0
     selected = StoredModelDocument.model_validate(raw).lower()
@@ -303,8 +268,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.trial_replay import trial_rows
     from tests.support.host import job_row, token, wait_until
-    from tests.test_canonical_evaluate_admission import _save_project
-    from tests.test_project_report_plan import _report_project
+    from tests.support.project_report_plan import report_project
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
@@ -321,7 +285,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
 
     monkeypatch.setattr("feedbax.web.app.compose_application", supply_application)
     _, _, _, _, archive, _ = native_archive
-    raw = _report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw = report_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     example = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
     task = example["documents"]["simple-reaches-task"]
     task["payload"]["fixed_steps"] = 8
@@ -350,7 +314,7 @@ def test_a_loaded_models_replicas_are_planned_rendered_and_retained(native_archi
             },
         },
     }
-    _save_project(ProjectFolderService(tmp_path), "replicated", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path).root / "replicated", Project.model_validate(raw))
     path = "/api/projects/replicated"
 
     def expect(response, status=200):

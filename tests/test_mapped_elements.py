@@ -7,17 +7,17 @@ from feedbax.host import HostClient
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.support.commands import command
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_list_inputs import _two_model_definition
-from tests.test_list_subsets import listed_best
-from tests.test_map_dims import MASSES, _card, _compile, _operations_of, _plan
+from tests.support.saved_project import save_project
+from tests.support.list_inputs import two_model_definition
+from tests.support.list_subsets import listed_best
+from tests.support.map_dims import MASSES, _card, _compile, operations_of, _plan
 
 PROJECT = "mapped"
 
 
 def _mapped(operation="map_probe.align_each", **params):
-    definition = _two_model_definition(MASSES)
-    align = _operations_of(definition)["align"]
+    definition = two_model_definition(MASSES)
+    align = operations_of(definition)["align"]
     align["operation"] = operation
     align["params"] |= params
     return definition
@@ -43,8 +43,8 @@ def test_member_ids_name_label_values_and_a_model_edit_changes_only_the_requests
 
 def test_whole_taken_roles_with_different_labels_carry_the_role_the_output_names_or_are_refused():
     definition = _mapped()
-    operations = _operations_of(definition)
-    whole = _operations_of(_two_model_definition(MASSES))["align"]["operation"]
+    operations = operations_of(definition)
+    whole = operations_of(two_model_definition(MASSES))["align"]["operation"]
     operations["pair"] = {
         "label": "Pair",
         "operation": "map_probe.pair", "params": {"ddof": 0, "bounds_scale": 1.0},
@@ -78,7 +78,7 @@ def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_i
     folders = ProjectFolderService(tmp_path / "projects", operations=probe_operations)
     state = backend_at(tmp_path / "projects")
     root = tmp_path / "projects" / PROJECT
-    _save_project(folders, PROJECT, Project.model_validate(_mapped()))
+    save_project(folders.root / PROJECT, Project.model_validate(_mapped()))
 
     view = ProjectPlanRead.without_history(folders.read_plan(PROJECT, revision=None))
     (row,) = (row for row in view.status_rows() if getattr(row.key, "name", None) == "align")
@@ -94,9 +94,9 @@ def test_a_mapped_element_is_one_entry_in_each_projection_and_addresses_select_i
     code, _, err = command(state, "status", root, "align:model=nobody")
     assert code == 2 and "names nothing" in err
 
-    _save_project(folders, PROJECT, Project.model_validate(_mapped("map_probe.align_over", whole=["source", "mass"])))
+    save_project(folders.root / PROJECT, Project.model_validate(_mapped("map_probe.align_over", whole=["source", "mass"])))
     assert _status(state, root, "align:model=train") == ["analyze/align:model=train"]
-    _save_project(folders, PROJECT, Project.model_validate(_mapped("map_probe.align_over", whole=["source"])))
+    save_project(folders.root / PROJECT, Project.model_validate(_mapped("map_probe.align_over", whole=["source"])))
     assert sorted(_status(state, root, "align:model=train")) == [
         f"analyze/align:model=train,mass={mass}" for mass in ("heavier", "heavy", "light", "nominal")
     ]
@@ -114,7 +114,7 @@ def test_a_ranked_list_row_is_printed_and_selected_by_its_rank_key(tmp_path, mon
     folders = ProjectFolderService(tmp_path / "projects")
     state = backend_at(tmp_path / "projects")
     root = tmp_path / "projects" / "ranked"
-    _save_project(folders, "ranked", Project.model_validate(listed_best()))
+    save_project(folders.root / "ranked", Project.model_validate(listed_best()))
 
     printed = _status(state, root, "baseline")
     assert "baseline:subject=train/rank-1" in printed

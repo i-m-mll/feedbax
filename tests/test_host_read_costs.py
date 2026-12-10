@@ -11,7 +11,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import sqlite3
 
@@ -19,11 +18,9 @@ import pytest
 
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.application.composition import load_application
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_checkpoint import model_replica_array_path
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.jobs import StudioActivityJob
 from feedbax.host import AdmissionItem, Edge, HostClient, HostError
 from feedbax.jobs import JobService, take_custody
@@ -37,7 +34,9 @@ from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
-from tests.test_exact_operation_checkpoint import _PROBE
+from tests.support.exact_operation_checkpoint import PROBE
+from tests.support.saved_project import save_project
+from tests.support.probe_plugin import install_plugin
 
 SHORT, LONG = 4, 8
 """The two Train lengths compared, in updates, each saving every update: a cost that follows the length doubles."""
@@ -47,15 +46,7 @@ SHORT, LONG = 4, 8
 def collected(tmp_path, monkeypatch):
     """Two Trains of SHORT and LONG updates run on another Host and collected here, and one Analyze of each that
     reads its update 2, run here. Yields this Host, the project, its Store and each Analyze's request."""
-    package = tmp_path / "checkpoint_probe"
-    package.mkdir()
-    (package / "__init__.py").write_text(_PROBE)
-    metadata = tmp_path / "checkpoint_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: checkpoint-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nprobe = checkpoint_probe\n")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(tmp_path), os.environ.get("PYTHONPATH")))))
+    install_plugin(monkeypatch, tmp_path, "checkpoint_probe", PROBE, entry="probe")
     registries = load_application().bundle
     folders = ProjectFolder(
         tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,
@@ -85,12 +76,7 @@ def collected(tmp_path, monkeypatch):
         }
 
     def save(store: Path):
-        for name, data in dump_text_project(
-            Project.model_validate(raw), ProjectConfiguration(project="probe", store=str(store)),
-        ).items():
-            path = folders.root / "probe" / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
+        save_project(folders.root / "probe", Project.model_validate(raw), store=str(store))
         review = folders.read_plan("probe", revision=None)
         assert not review.plan.diagnostics, [(d.path, d.detail) for d in review.plan.diagnostics]
         return review, {row.key.step: row.key for row in review.plan.rows}

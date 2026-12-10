@@ -10,9 +10,9 @@ from web.e2e.studio.fixtures.canonical_evaluate import _seed
 
 
 def seed(home: str, project_id: str):
-    from tests.test_followed_bindings import _campaign, _following, _replay
+    from tests.support.followed_bindings import _campaign, following, _replay
 
-    raw = _following(_campaign(), {"of": "adversary", "value": "settings.grad_clip"})
+    raw = following(_campaign(), {"of": "adversary", "value": "settings.grad_clip"})
     replay = raw["steps"].pop("replay")
     analysis = raw["documents"].pop("replay-analysis")
     _replay(raw, {"adversary": {"kind": "definition"}}, {"adversary": {"step": "campaign"}},

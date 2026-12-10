@@ -6,7 +6,7 @@ from web.e2e.studio.fixtures.canonical_evaluate import _seed
 
 
 def seed(home: str, project_id: str):
-    from tests.test_list_subsets import listed_best
+    from tests.support.list_subsets import listed_best
 
     return _seed(home, project_id, listed_best())
 

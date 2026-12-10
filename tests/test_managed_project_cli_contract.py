@@ -35,7 +35,8 @@ from tests.support.commands import command
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.store_damage import writable_store_object
 from tests.support.inline_host import deliveries_held
-from tests.test_text_project_plan_cli import _edit, _write_walkthrough
+from tests.support.text_project_plan_cli import _edit, write_walkthrough
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -263,15 +264,10 @@ def test_managed_commands_share_http_contracts_and_exit_codes(host, tmp_path, mo
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     projects = tmp_path / "projects"
     walkthrough = projects / "reaching"
-    _, files = _write_walkthrough(walkthrough)
+    _, files = write_walkthrough(walkthrough)
     train = tmp_path / "external" / "managed checkout"
     declaration = train / "managed.feedbax"
-    for relative, data in dump_text_project(
-        managed_train_project(), ProjectConfiguration(project="managed", store="results"),
-    ).items():
-        path = train / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(train, managed_train_project(), name="managed")
 
     baseline = tmp_path / "review.json"
     declared_store = ImmutableArtifactBlobProvider(train / "results")
@@ -505,9 +501,7 @@ def test_check_names_grouped_steps_by_path_and_reports_a_redundant_label_on_its_
         "slow": evaluate("Responses", ["Study", "Slow"], "slow-ensemble"),
         "overview": evaluate("Study overview", ["Study"], "other-ensemble"),
     }})
-    for name, data in dump_text_project(project, ProjectConfiguration(project="study", store="results")).items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_bytes(data)
+    save_project(tmp_path, project, name="study")
 
     assert main(["check", str(tmp_path), "--json"]) == 0
     raw = json.loads(capsys.readouterr().out)
@@ -527,12 +521,7 @@ def test_run_until_and_resume_stop_and_resume_a_train_from_the_command_line(inli
 
     projects = tmp_path / "projects"
     declaration = projects / "managed" / "managed.feedbax"
-    for relative, data in dump_text_project(
-        managed_train_project(batches=15), ProjectConfiguration(project="managed", store="results"),
-    ).items():
-        path = declaration.parent / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(declaration.parent, managed_train_project(batches=15), name="managed")
     state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
 
     def call(*args):
@@ -583,12 +572,7 @@ def test_a_side_run_is_launched_listed_promoted_and_dismissed_from_the_command_l
 
     projects = tmp_path / "projects"
     declaration = projects / "managed" / "managed.feedbax"
-    for relative, data in dump_text_project(
-        managed_train_project(batches=10), ProjectConfiguration(project="managed", store="results"),
-    ).items():
-        path = declaration.parent / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(declaration.parent, managed_train_project(batches=10), name="managed")
     state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
 
     def call(*args):
@@ -642,13 +626,12 @@ def test_results_are_kept_stopped_recomputed_and_listed_from_the_command_line(
     from feedbax.persistence.retirement import retirement_records
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.host import job_row, wait_until
-    from tests.test_canonical_evaluate_admission import _save_project
-    from tests.test_held_outputs import PRODUCER, READER, _definition
+    from tests.support.held_outputs import PRODUCER, READER, _definition
 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     projects = tmp_path / "projects"
-    _save_project(ProjectFolderService(projects), "held", Project.model_validate(_definition(False)))
+    save_project(ProjectFolderService(projects).root / "held", Project.model_validate(_definition(False)))
     project = projects / "held"
     state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
 
@@ -715,10 +698,7 @@ def test_a_side_run_of_a_project_with_variants_is_of_the_default_variants_row(in
     project = managed_train_project(batches=4).model_copy(update={"sweep": Sweep.model_validate({"rows": {
         "base": {}, "longer": {"patches": {"steps.train.base.inline.training_config.n_batches": {"value": 6}}},
     }})})
-    for relative, data in dump_text_project(project, ProjectConfiguration(project="managed", store="results")).items():
-        path = declaration.parent / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(declaration.parent, project, name="managed")
     state = backend_at(projects, host=HostClient(inline_host.root, interpreter=None))
     assert command(state, "status", declaration, "--json")[0] == 0
     code, out, err = command(state, "run", declaration, "train", "--set", "training_config.batch_size=2", "--json")

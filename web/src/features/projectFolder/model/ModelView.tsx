@@ -22,16 +22,13 @@ import { knownRun, pendingRun, type NamedRun } from '../namedRun';
 import { savedRunId } from '../projectWindowPlan';
 import { canonicalJsonV2 } from '@/utils/canonicalJsonV2';
 import { Box, House, Search, TriangleAlert, X } from 'lucide-react';
-import clsx from 'clsx';
 import { Button, IconButton } from '@/components/ui/Button';
 import { carryKind } from '@/components/ui/carry';
-import { focusRing } from '@/components/ui/styles';
 import { Dialog } from '@/components/ui/Dialog';
 import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem } from '@/components/ui/Menu';
 import { MentionRow } from '@/features/projectWindow/StudioProblems';
 import { Inspector, InspectorAddRow } from '@/components/ui/Inspector';
 import { Tree, type TreeHandle, type TreeNode } from '@/components/ui/Tree';
-import { Select } from '@/components/ui/Select';
 import { TextField } from '@/components/ui/TextField';
 import { ChangeMark, type ChangeMarkProps } from '@/components/ui/ChangeMark';
 import { DensityStrip } from '@/components/values/DrawParts';
@@ -161,7 +158,6 @@ const emptyPath: string[] = [];
 const inputCard = '@inputs';
 const outputCard = '@outputs';
 const emptyPorts: Port[] = [];
-const emptySelection: readonly ModelAddress[] = [];
 let clipboard: ModelClipboard | undefined;
 
 function idFor(end: { owner: string; component?: string }) {
@@ -1198,7 +1194,6 @@ export function useStoredModelView({ model, saved, editor, elements: state, acti
    * The document the shown one's differences are from: its base, or in an evaluation the nearest document the read one
    * shares with the subject's.
    */
-  const shownDocument = model && saved.project.documents?.[model.id];
   const comparedName = evaluate ? attachments.data?.changed_from ?? undefined
     : baseOf(saved.project.documents, model?.id);
   const compared = (() => {

@@ -13,9 +13,7 @@ import threading
 
 import pytest
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.cli import main
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop import control
 from feedbax.desktop.control import call_control
 from feedbax.desktop.release import AppPaths, addressed_home
@@ -25,15 +23,11 @@ from feedbax.host import HostClient, HostError
 from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
+from tests.support.saved_project import save_project
 
 
 def _write_project(root: Path) -> Path:
-    for relative, data in dump_text_project(
-        managed_train_project(), ProjectConfiguration(project="managed", store="results"),
-    ).items():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, managed_train_project(), name="managed")
     return root / "managed.feedbax"
 
 

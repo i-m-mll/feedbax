@@ -25,20 +25,11 @@ from feedbax.execution.trial_resolution import PreparedTrialExecution, compile_t
 from feedbax.linear import Linearization, QuadraticCost, linearize, quadratic_cost
 from feedbax.objectives.document import ObjectiveExecutor, compile_objective
 from feedbax.tasks.document import TaskParameters
+from tests.support.linearize import _port, _trial
 
 
 A = np.array([[1, .1, .2, 0], [0, .91, 0, .3], [0, 0, .82, 0], [.1, 0, 0, .73]])
 B = np.array([[1, 0], [.1, .2], [0, 1], [.3, 0]])
-
-
-def _port(owner, port, direction):
-    return ModelAddress.model_validate({
-        "composites": [], "element": {"kind": "port", "end": (
-            {"owner": owner, "port": port}
-            if owner in {"inputs", "outputs"} else
-            {"owner": "component", "component": owner, "port": port, "direction": direction}
-        )},
-    })
 
 
 def _pair(delayed, *, grouped=False, objective=None, passthrough=False, noise_sd=None):
@@ -126,11 +117,6 @@ def _pair(delayed, *, grouped=False, objective=None, passthrough=False, noise_sd
         model, task, bundle.components, bundle.expression_functions,
         python_tasks=bundle.python_tasks, objective=objective, initialization_key=jax.random.key(1),
     )
-
-
-def _trial(pairing):
-    key = jax.random.key(0)
-    return sample_trial(pairing.execution.task, TaskParameters(), key, key)
 
 
 @pytest.mark.parametrize(("delayed", "grouped"), [(False, False), (True, True)])
@@ -312,7 +298,6 @@ def test_objective_conditions_on_an_unperturbed_passthrough_target():
     np.testing.assert_array_equal(d[-1], np.zeros_like(d[-1]))
     (problem,) = refused
     assert problem.path == ("objective", "terms", "error")
-
 
 
 def test_objective_checks_temporal_coupling_across_different_weight_scales():

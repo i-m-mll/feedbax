@@ -14,38 +14,15 @@ from feedbax.jobs import JobService
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_saved_best_evaluate import authored_best
+from tests.support.host import run_rows
+from tests.support.saved_project import save_project
+from tests.support.saved_best_evaluate import authored_best
+from tests.support.list_subsets import rates, listed_best
 
 
 @pytest.fixture
 def host(inline_host):
     return inline_host
-
-
-RATE = "settings.optimizer.learning_rate.value"
-
-
-def _rates(values):
-    return {"axes": {"rate": {"values": {
-        name: {"value": value, "patches": {RATE: {"value": value}}} for name, value in values.items()
-    }}}}
-
-
-def listed_best():
-    """One Evaluate over the best two runs of each of two Train steps, and a named subset of the first."""
-    raw = authored_best()
-    steps = raw["steps"]
-    steps["train_b"] = deepcopy(steps["train"]) | {"label": "Train b", "sweep": _rates({"d": 0.004, "e": 0.0005, "f": 0.0015})}
-    best = {"rule": "lowest 2 train_loss"}
-    raw["documents"]["chosen"] = {"label": "Chosen", "schema": "subset", "payload": {"clauses": [{"rate": [{"id": "b", "label": "b"}]}]}}
-    steps["baseline"]["inputs"]["subject"] = [
-        {"step": "train", "checkpoint": "last", "where": deepcopy(best)},
-        {"step": "train_b", "checkpoint": "last", "where": deepcopy(best)},
-        {"step": "train", "checkpoint": "last", "where": {"subset": "chosen"}},
-    ]
-    return raw
 
 
 def _subjects(plan):
@@ -70,7 +47,7 @@ def test_each_selection_ranks_its_own_step_by_name_and_records_its_subset():
     assert labels["train_b/rank-2"] == "Train b · Rank 2"
 
     edited = listed_best()
-    edited["steps"]["train_b"]["sweep"] = _rates({"d": 0.004, "e": 0.0005, "f": 0.0015, "g": 0.0025})
+    edited["steps"]["train_b"]["sweep"] = rates({"d": 0.004, "e": 0.0005, "f": 0.0015, "g": 0.0025})
     after = compile_project(Project.model_validate(edited))
     assert not after.diagnostics, after.diagnostics
     before_requests = {run.key.row: run.request_id for run in plan.runs if run.kind == "evaluate"}
@@ -117,17 +94,13 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_
     authored = listed_best()
     for step in ("train", "train_b"):
         authored["steps"][step]["base"]["inline"]["training_config"] = {"n_batches": 2, "batch_size": 4}
-    _save_project(folders, project, Project.model_validate(authored))
+    save_project(folders.root / project, Project.model_validate(authored))
     saved = folders.read_plan(project, revision=None)
     plan = saved.plan
     assert not plan.diagnostics, plan.diagnostics
 
     def settle(keys, name):
-        admitted = jobs.admit_plan(folders, saved, run_keys=tuple(keys), token=token(name))
-        assert {item.disposition for item in admitted.items} == {"admitted"}, admitted.items
-        for item in admitted.items:
-            row = wait_until(lambda: current if (current := job_row(host, item.job_id))["outcome"] is not None else None)
-            assert row["state"] == "succeeded", row["outcome"]
+        run_rows(jobs, folders, saved, keys, name=name)
 
     first = ["train/rank-1", "train/rank-2"]
     settle((run.key for run in plan.runs if run.key.step == "train"), "train")

@@ -19,17 +19,16 @@ from feedbax.contracts.model_checkpoint import (
     model_replica_array_path,
 )
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.request_identity import encode_request
 from feedbax.contracts.request_refs import ContentRef, InputMember, NamedMember, ProductRef
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.persistence.array_container import encode_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.effective_success import SuccessView, run_ref_name, store_request
-from tests.test_request_identity import _managed_train
+from tests.support.request_identity import managed_train
 from scripts.proofs.effective_binding_witness import report_request
 from tests.support.commands import backend, command
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -48,17 +47,12 @@ def main(tmp_path):
 def test_selected_model_tree_publishes_binds_and_imports(tmp_path, monkeypatch, capsys, main):
     source_dir, destination_dir = tmp_path / "source", tmp_path / "destination"
     for root in (source_dir, destination_dir):
-        for name, raw in dump_text_project(
-            Project(), ProjectConfiguration(project=root.name, store="custom-store")
-        ).items():
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
+        save_project(root, Project(), store="custom-store")
     source = ImmutableArtifactBlobProvider(source_dir / "custom-store")
     packet_dir = tmp_path / "packet"
     destination = ImmutableArtifactBlobProvider(destination_dir / "custom-store")
     graph = GraphSpec()
-    spec = _managed_train()
+    spec = managed_train()
     request = store_request(source, encode_request(spec, {}))
     encoded = encode_array_container(
         {"weight": np.array([1.25, -2], dtype=np.float32)}, metadata={}

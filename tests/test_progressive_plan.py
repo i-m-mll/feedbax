@@ -15,18 +15,13 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax import project_folder
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStructure
 from feedbax.host import HostClient, HostError
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner import collection
-from feedbax.project_folder import ProjectFolderLocation
 from feedbax.planner.collection import collect_less_often
 from feedbax.jobs import JobService
-from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.web.api import projects as project_routes
-from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.event_stream import frames_until
 from tests.support.checked_runs import requested_train_runs, sent_event, with_step_event
@@ -34,13 +29,10 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.populated_project import SMALL, saved_project
-from tests.test_studio_costs import _absent_host  # noqa: F401  (the fixture applies here too)
-
-
-@pytest.fixture(autouse=True)
-def _home(tmp_path, monkeypatch):
-    monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
-    (tmp_path / "home").mkdir()
+from tests.support.progressive_plan import answered, open_in_place, project_id, project_url
+from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
+from tests.support.progressive_plan import home  # noqa: F401 -- autouse pytest fixture
+from tests.support.saved_project import save_project
 
 
 class _Gate:
@@ -75,25 +67,6 @@ def _hold(monkeypatch, gate: _Gate, owner, name: str) -> None:
     monkeypatch.setattr(owner, name, held)
 
 
-def _open_in_place(tmp_path: Path, folder: Path):
-    location = ProjectFolderLocation.selected(folder)
-    return create_app(projects_dir=tmp_path / "projects", recorded_folders=lambda: (location,), automatic_run="off")
-
-
-def _project_id(client: TestClient) -> str:
-    (location,) = client.app.state.project_folders._recorded_folders()
-    return location.project_id
-
-
-def _project_url(client: TestClient) -> str:
-    return f"/api/projects/{_project_id(client)}"
-
-
-def _answered(response):
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
 def _continued_train(folder: Path) -> None:
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["continued"] = {
@@ -103,11 +76,7 @@ def _continued_train(folder: Path) -> None:
             {"path": "checkpoint_initialization", "op": "add", "value": "initialize_from"},
         ]}],
     }
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=folder.name, store="results"),
-    ).items():
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(data)
+    save_project(folder, Project.model_validate(raw))
 
 
 def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, monkeypatch, gate):
@@ -121,10 +90,10 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
     workers = ThreadPoolExecutor()
 
     def ask(send, *args, **kwargs):
-        return _answered(workers.submit(send, *args, **kwargs).result(HANG_SECONDS / 2))
+        return answered(workers.submit(send, *args, **kwargs).result(HANG_SECONDS / 2))
 
-    with TestClient(_open_in_place(tmp_path, folder)) as client:
-        url = _project_url(client)
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        url = project_url(client)
         revision = ask(client.get, url)["revision"]
         planned = workers.submit(client.get, f"{url}/train-runs", params={"revision": revision})
         assert gate.reached.wait(HANG_SECONDS)
@@ -140,7 +109,7 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
         assert edited["project"]["steps"]["train"]["label"] == "Renamed"
         assert not gate.opened.is_set()
         gate.opened.set()
-        _answered(planned.result(HANG_SECONDS))
+        answered(planned.result(HANG_SECONDS))
 
 
 def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, monkeypatch):
@@ -155,11 +124,11 @@ def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, mo
         start(thread)
 
     monkeypatch.setattr(Thread, "start", recorded)
-    with TestClient(_open_in_place(tmp_path, folder)) as client:
-        revision = _answered(client.get(_project_url(client)))["revision"]
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        revision = answered(client.get(project_url(client)))["revision"]
         arrived = Event()
-        with client.app.state.project_folders.step_events.subscribed([_project_id(client)], arrived.set) as events:
-            _answered(client.get(f"{_project_url(client)}/train-runs", params={"revision": revision}))
+        with client.app.state.project_folders.step_events.subscribed([project_id(client)], arrived.set) as events:
+            answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
             # A check thread starts once a step compiles; the application closes while it may still be checking.
             while not any(isinstance(event, StudioPlanStepChecked) for event in events()):
                 assert arrived.wait(HANG_SECONDS)
@@ -190,11 +159,11 @@ def test_a_check_waiting_on_the_host_does_not_hold_the_application_open(tmp_path
 
     monkeypatch.setattr(JobService, "read_plan_attempts", answered_on_close)
     monkeypatch.setattr(HostClient, "close", closing)
-    client = TestClient(_open_in_place(tmp_path, folder)).__enter__()
-    project = _project_id(client)
+    client = TestClient(open_in_place(tmp_path, folder)).__enter__()
+    project = project_id(client)
     with client.app.state.project_folders.step_events.subscribed([project]) as events:
-        revision = _answered(client.get(_project_url(client)))["revision"]
-        _answered(client.get(f"{_project_url(client)}/train-runs", params={"revision": revision}))
+        revision = answered(client.get(project_url(client)))["revision"]
+        answered(client.get(f"{project_url(client)}/train-runs", params={"revision": revision}))
         assert waiting.wait(HANG_SECONDS)
         ThreadPoolExecutor().submit(client.__exit__, None, None, None).result(HANG_SECONDS / 2)
         assert not [event for event in events() if isinstance(event, StudioPlanCheckFailed)]
@@ -211,12 +180,12 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
         raise HostError("unavailable", "The Host is not running.")
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
-    with TestClient(_open_in_place(tmp_path, folder)) as client:
-        project, url = _project_id(client), _project_url(client)
-        revision = _answered(client.get(url))["revision"]
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        project, url = project_id(client), project_url(client)
+        revision = answered(client.get(url))["revision"]
         arrived = Event()
         with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
-            runs = _answered(client.get(f"{url}/train-runs", params={"revision": revision}))
+            runs = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
             failed: dict[tuple[str, str], str] = {}
             while len(failed) < SMALL:
                 assert arrived.wait(HANG_SECONDS)
@@ -228,7 +197,7 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
         assert set(failed.values()) == {"unavailable"} and "step_checks" not in runs
         monkeypatch.setattr(ProjectPlanService, "_check_steps", check)
         with client.app.state.project_folders.step_events.subscribed([project], arrived.set) as events:
-            again = _answered(client.get(f"{url}/train-runs", params={"revision": revision}))
+            again = answered(client.get(f"{url}/train-runs", params={"revision": revision}))
             checked = again
             while checked.get("failed"):
                 assert arrived.wait(HANG_SECONDS)
@@ -263,9 +232,9 @@ def test_a_windows_two_plan_requests_share_one_compile(tmp_path, monkeypatch):
 
     monkeypatch.setattr(project_folder, "open_compiler", counted)
     monkeypatch.setattr(project_folder, "SavedPlanMemo", created)
-    with TestClient(_open_in_place(tmp_path, folder)) as client:
-        url = _project_url(client)
-        revision = _answered(client.get(url))["revision"]
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        url = project_url(client)
+        revision = answered(client.get(url))["revision"]
         compiled.clear()
         client.app.state.project_folders._plan_memos.cache_clear()
         together.reset()
@@ -274,7 +243,7 @@ def test_a_windows_two_plan_requests_share_one_compile(tmp_path, monkeypatch):
                 workers.submit(client.get, f"{url}/{name}", params={"revision": revision})
                 for name in ("plan-structure", "train-runs")
             ]:
-                _answered(reply.result(HANG_SECONDS))
+                answered(reply.result(HANG_SECONDS))
     assert compiled["plan"] == 1
 
 
@@ -291,13 +260,13 @@ def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_o
     saved_project(SMALL, folder)
     _hold(monkeypatch, gate, JobService, "read_plan_attempts")
     workers = ThreadPoolExecutor()
-    with TestClient(_open_in_place(tmp_path, folder)) as client:
-        url = _project_url(client)
-        revision = _answered(client.get(url))["revision"]
-        full = workers.submit(requested_train_runs, client, _project_id(client), revision)
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        url = project_url(client)
+        revision = answered(client.get(url))["revision"]
+        full = workers.submit(requested_train_runs, client, project_id(client), revision)
         assert gate.reached.wait(HANG_SECONDS)
-        client.app.state.project_folders.read_plan(_project_id(client), revision=revision)
-        structure = _answered(workers.submit(
+        client.app.state.project_folders.read_plan(project_id(client), revision=revision)
+        structure = answered(workers.submit(
             client.get, f"{url}/plan-structure", params={"revision": revision},
         ).result(HANG_SECONDS / 2))
         assert not full.done()
@@ -367,15 +336,15 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
         raise HostError("unavailable", "The Host is not running.")
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
-    with TestClient(_open_in_place(tmp_path, folder)) as client:
-        project, url = _project_id(client), _project_url(client)
+    with TestClient(open_in_place(tmp_path, folder)) as client:
+        project, url = project_id(client), project_url(client)
         replies = []
 
         async def until(frames):
             kinds = [frame.event for frame in frames]
             if not replies and "folders_ready" in kinds:
-                revision = _answered(await asyncio.to_thread(client.get, url))["revision"]
-                replies.append(_answered(await asyncio.to_thread(
+                revision = answered(await asyncio.to_thread(client.get, url))["revision"]
+                replies.append(answered(await asyncio.to_thread(
                     client.get, f"{url}/train-runs", params={"revision": revision},
                 )))
             failed = {

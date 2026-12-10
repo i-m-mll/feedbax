@@ -15,8 +15,8 @@ from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.host import job_row, token, wait_until
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_saved_update_series import definition
+from tests.support.saved_project import save_project
+from tests.support.saved_update_series import definition
 
 
 @pytest.fixture
@@ -56,7 +56,7 @@ def test_final_metric_condition_excludes_one_replicated_candidate(host, tmp_path
         "inputs": {"states": {"step": "baseline"}},
     }
     project = "metric-condition"
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     saved = folders.read_plan(project, revision=None)
     assert not saved.plan.diagnostics, saved.plan.diagnostics
     trains = [run for run in saved.plan.runs if run.kind == "train"]

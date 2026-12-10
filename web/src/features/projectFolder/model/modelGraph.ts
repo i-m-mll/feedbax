@@ -1,6 +1,6 @@
 import { joinText, referentName, type ShownText } from '@/components/ui/ShownText';
 import type {
-  AddComponent, ComponentDefinition, DynamicPortPolicy, ModelAddress, ModelPhysicalConnection, RegisteredComponent, ModelRemovedElement, PortElement, PortType, SignalType,
+  ComponentDefinition, DynamicPortPolicy, ModelAddress, ModelPhysicalConnection, ModelRemovedElement, PortElement, PortType, SignalType,
   StoredCompositeComponent, StoredDelayAttachment, StoredGraphInterior, StoredHoldAttachment, StoredInterventionAttachment,
   StoredLeafComponent, StoredModelDocument, StoredModelPorts, StoredModelWire, StoredPhysicalInterior, StoredProbeAttachment,
 } from '@/generated/studioContracts';

@@ -27,8 +27,6 @@ from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.execution_target import SessionTargetProfile, attempt_target
 from feedbax.contracts.jobs import GPU_COMPUTE_SLOTS
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.host.protocol import HostError
 from feedbax.jobs import JobService
 from feedbax.orchestration.repo_snapshot import seal_repo_snapshot
@@ -49,10 +47,11 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.runpod_native import ACCOUNT_KEY, NativeLoopbackRunPod
 from tests.support.runpod_session import runpod_platform, runpod_resources
 from tests.support.session_venue import verify_authorization
-from tests.test_document_train_pair import authored_documents, document_project
-from tests.test_session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN, _authorization, _jobs, _terminal_without_rpc
+from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.session_rehearsal import EVALUATE, ISSUER_KEY, PROJECT, TRAIN, _authorization, _jobs, terminal_without_rpc
 from tests.support.host import wait_until
 from tests.support.hang import HANG_SECONDS
+from tests.support.saved_project import save_project
 
 
 
@@ -200,13 +199,7 @@ def test_approved_runpod_offer_opens_in_another_region_and_projects_its_stages(
     provider, driver, fake = run.provider, run.driver, run.fake
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     projects = run.controller / "projects"
-    for name, data in dump_text_project(
-        Project.model_validate(document_project(authored_documents(), evaluation=True)),
-        ProjectConfiguration(project=PROJECT, store=str(run.controller / "results")),
-    ).items():
-        target = projects / PROJECT / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    save_project(projects / PROJECT, Project.model_validate(document_project(authored_documents(), evaluation=True)), store=str(run.controller / "results"))
     folders = ProjectFolderService(projects)
     reviewed = folders.read_plan(PROJECT, revision=None)
     profile = SessionTargetProfile(
@@ -360,12 +353,7 @@ def observe(state, ctx):
     authored = raw["steps"]["train"]["base"]["inline"]
     authored.update(method="remote_method_probe.observe", settings={})
     projects = run.controller / "projects"
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=PROJECT, store="results"),
-    ).items():
-        path = projects / PROJECT / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(projects / PROJECT, Project.model_validate(raw))
     provider = run.provider
     profile = SessionTargetProfile(
         kind="session", id="runpod-witness", label="RunPod witness", driver=provider.target,
@@ -411,7 +399,7 @@ def observe(state, ctx):
             def terminal():
                 opening = remote_opening_rows(remote.state(), reviewed).get(TRAIN)
                 assert opening is None or opening.status != "failed", opening.reason if opening else None
-                return _terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
+                return terminal_without_rpc(run.venue / "host" / "host.sqlite", count=1)
 
             settled = wait_until(terminal)
             assert [row[1] for row in settled] == ["succeeded"], settled
@@ -468,13 +456,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     local_folders = ProjectFolderService(controller / "projects")
     project_root = local_folders.root / PROJECT
     local_store = project_root / "local-results"
-    for name, data in dump_text_project(
-        Project.model_validate(document_project(authored_documents(), evaluation=True)),
-        ProjectConfiguration(project=PROJECT, store=str(local_store)),
-    ).items():
-        target = project_root / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    save_project(project_root, Project.model_validate(document_project(authored_documents(), evaluation=True)), name=PROJECT, store=str(local_store))
     approved = local_folders.read_plan(PROJECT, revision=None)
     assert approved.store_path == local_store
     project_id = approved.project_id
@@ -510,7 +492,7 @@ def test_runpod_saved_plan_uses_real_venue_paths_and_collects_over_ssh(host, nat
     (project_root / changed_file).write_bytes(approved_files[changed_file] + b"\n")
     assert local_folders.read_plan(project_id, revision=None).revision != approved.revision
     gate.touch()
-    rows = wait_until(lambda: _terminal_without_rpc(venue / "host" / "host.sqlite"))
+    rows = wait_until(lambda: terminal_without_rpc(venue / "host" / "host.sqlite"))
     assert [row[1] for row in rows] == ["succeeded", "succeeded"], rows
     gate.unlink()
 

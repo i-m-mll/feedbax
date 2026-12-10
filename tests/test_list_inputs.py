@@ -5,47 +5,12 @@ from copy import deepcopy
 from feedbax.contracts.project import Project
 from feedbax.planner.project_plan import PlannedAnalyzeRun, compile_project
 from feedbax.contracts.request_identity import decode_request
-from tests.test_project_analyze_plan import _operations
-from tests.test_saved_light_run import _saved_light_definition
-
-
-def _two_model_definition(masses=None):
-    """Two Evaluate steps over a mass axis, each taking the Train step and one chosen row of a second.
-
-    ``masses`` renames and revalues the second Evaluate's masses, so that no two Evaluate rows are one request.
-    """
-    definition = _saved_light_definition(paired=True)
-    steps = definition["steps"]
-    del steps["baseline"]
-    steps["train_b"] = deepcopy(steps["train"]) | {"sweep": {"axes": {"rate": {
-        "values": {
-            key: {"value": rate, "patches": {"settings.optimizer.learning_rate.value": {"value": rate}}}
-            for key, rate in (("low", 0.001), ("high", 0.003))
-        },
-    }}}}
-    conditions = steps["conditions"]
-    conditions["inputs"]["subject"] = [
-        {"step": "train", "checkpoint": "last"},
-        {"step": "train_b", "checkpoint": "last", "where": {"clauses": [{"rate": [{"id": "high", "label": "0.003"}]}]}},
-    ]
-    conditions["sweep"]["axes"] = {"model": {"input": "subject"}, **conditions["sweep"]["axes"]}
-    steps["conditions_b"] = deepcopy(conditions)
-    values = steps["conditions_b"]["sweep"]["axes"]["mass"]["values"]
-    for old, (new, mass) in (masses or {}).items():
-        value = values.pop(old)
-        value["value"] = mass
-        for patch in value["patches"].values():
-            patch["value"] = mass
-        values[new] = value
-    steps["analyze"]["inputs"]["states"] = [{"step": "conditions"}, {"step": "conditions_b"}]
-    bounds = definition["documents"]["velocity-figure"]["payload"]["layers"]["bounds"]
-    bounds["group"] = ["member"]
-    bounds["style"] = {"label": "{member}"}
-    return definition
+from tests.support.project_analyze_plan import _operations
+from tests.support.list_inputs import checkpointed, two_model_definition
 
 
 def test_zip_pairs_two_inputs_by_label_and_refuses_a_partial_pairing():
-    definition = _two_model_definition()
+    definition = two_model_definition()
     analysis = definition["documents"]["velocity-analysis"]["payload"]
     analysis["inputs"] = {"left": {"kind": "dataset"}, "right": {"kind": "dataset"}}
     analysis["operations"]["align"]["inputs"]["states"] = {"input": "left"}
@@ -88,7 +53,7 @@ def _figures_by(definition):
 
 
 def test_a_rename_recomputes_no_operation_and_redraws_the_figures_that_print_the_name():
-    base = _figures_by(_two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)}))
+    base = _figures_by(two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)}))
     plan, before = _request_ids(base)
     operations = {name for name, request in before.items() if request.startswith("analyze:")}
     assert operations == {"align", "summarize"}
@@ -108,7 +73,7 @@ def test_a_key_two_selections_share_is_qualified_by_its_step_and_kept_across_the
         (run,) = (run for run in plan.rows if isinstance(run, PlannedAnalyzeRun))
         return sorted(binding.member.key for binding in run.inputs["states"])
 
-    base = _two_model_definition()
+    base = two_model_definition()
     before = keys(base)
     assert {key.split("/")[0] for key in before} == {"conditions", "conditions_b"}
     edited = deepcopy(base)
@@ -117,7 +82,7 @@ def test_a_key_two_selections_share_is_qualified_by_its_step_and_kept_across_the
 
 
 def test_a_duplicate_step_read_in_place_of_the_original_plans_the_same_operations():
-    base = _two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)})
+    base = two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)})
     _, before = _request_ids(base)
     duplicated = deepcopy(base)
     duplicated["steps"]["conditions_copy"] = deepcopy(duplicated["steps"]["conditions"]) | {"label": "Copy"}
@@ -127,7 +92,7 @@ def test_a_duplicate_step_read_in_place_of_the_original_plans_the_same_operation
 
 
 def test_two_roles_over_the_same_members_agree_on_label_ids():
-    definition = _two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)})
+    definition = two_model_definition({"nominal": ("light", 0.5), "heavy": ("heavier", 3)})
     definition["documents"]["velocity-analysis"]["payload"]["inputs"]["again"] = {"kind": "dataset"}
     analyze = definition["steps"]["analyze"]["inputs"]
     analyze["again"] = deepcopy(analyze["states"])
@@ -188,15 +153,6 @@ def test_an_analyze_model_input_lists_two_train_steps():
     assert all("train" in problem.detail and "train-b" in problem.detail for problem in problems)
 
 
-def _checkpointed(definition):
-    """``definition`` with one Evaluate over both Trains, each saving every second of eight updates."""
-    for step in ("train", "train_b"):
-        definition["steps"][step]["base"]["inline"]["training_config"].update(n_batches=8, checkpoints=[{"every": 2}])
-    del definition["steps"]["conditions_b"]
-    definition["steps"]["analyze"]["inputs"]["states"] = [{"step": "conditions"}]
-    return definition
-
-
 def _evaluations(definition):
     plan = compile_project(Project.model_validate(definition), operations=_operations())
     rows = {row.key.row: row for row in plan.rows if row.key.step == "conditions"}
@@ -209,7 +165,7 @@ def test_an_update_axis_on_some_subjects_keeps_every_run_and_adds_one_per_update
     """Caught: the write goes to the step's list and is refused, an existing run changes its id or request, a run of
     a subject the rule does not pick is divided, an added run reads another checkpoint than its update, a step name
     does not choose its runs, or a consumer reading the trained runs by rule sees the added runs."""
-    base = _checkpointed(_two_model_definition())
+    base = checkpointed(two_model_definition())
     _, before = _evaluations(base)
     swept = deepcopy(base)
     swept["steps"]["conditions"]["sweep"]["axes"]["update"] = {
@@ -249,7 +205,7 @@ def test_an_update_axis_on_some_subjects_keeps_every_run_and_adds_one_per_update
 
 def test_an_update_axis_over_every_run_keeps_its_ids_and_reads_each_update():
     """Caught: moving the update axis onto the shared expansion renames its runs or changes what they read."""
-    base = _checkpointed(_two_model_definition())
+    base = checkpointed(two_model_definition())
     swept = deepcopy(base)
     swept["steps"]["conditions"]["sweep"]["axes"]["update"] = {"checkpoint_rule": [{"every": 4}]}
     _, before = _evaluations(base)

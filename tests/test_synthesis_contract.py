@@ -7,7 +7,7 @@ from feedbax.contracts.request_identity import decode_request, encode_request
 from feedbax.contracts.request_specs import SynthesisRequestSpec, TrialDocuments
 from feedbax.contracts.synthesis import SynthesisStepPayload
 from feedbax.web.app import create_app
-from tests.test_document_train_pair import authored_documents
+from tests.support.document_train_pair import authored_documents
 
 
 def test_served_catalog_offers_synthesis_beside_training_as_a_model_producer(tmp_path):

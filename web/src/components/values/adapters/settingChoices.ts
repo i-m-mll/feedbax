@@ -1,5 +1,5 @@
 import type {
-  JsonValue, OperationDefinition, StudioDirectSettingChoices, StudioListedValues, StudioRunValues, StudioSettingChoices,
+  JsonValue, OperationDefinition, StudioDirectSettingChoices, StudioListedValues, StudioRunValues,
 } from '@/generated/studioContracts';
 import { studioFormat, studioReason, type StudioNameId } from '@/components/activity/studioVocabulary';
 import { studioLabel } from '@/help/StudioName';

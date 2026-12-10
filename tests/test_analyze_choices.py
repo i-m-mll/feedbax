@@ -25,10 +25,10 @@ from feedbax.web.app import create_app
 from feedbax.web.services.analyze_authoring import _states_port
 from feedbax.web.services.analyze_choices import setting_choices
 from feedbax.web.services.project_folder import ProjectFolderService
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
-from tests.test_project_analyze_plan import _operations
-from tests.test_trial_gain import _DRIVE, _MODULATION, _RESPONSE, _managed_project
+from tests.support.saved_project import save_project
+from tests.support.evaluate_condition_coordinates import BEARING, DISTANCE, DRAW, LOAD, _project
+from tests.support.project_analyze_plan import _operations
+from tests.support.trial_gain import DRIVE, MODULATION, RESPONSE, managed_project
 
 
 @pytest.fixture
@@ -136,7 +136,7 @@ def test_select_offers_distinct_coordinate_choices_for_each_arm_and_dimension(tm
     key = RunKey("default", "analyze", "default")
     project = Project.model_validate(raw)
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "choices", project)
+    save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         response = client.post("/api/projects/choices/authoring/analyze", json={
             "revision": folders.read("choices").revision,
@@ -252,7 +252,7 @@ def test_registration_refuses_missing_or_conflicting_output_dtypes(dtype, resolv
 
 def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(host, tmp_path, monkeypatch):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
-    raw = _managed_project()
+    raw = managed_project()
     analysis = raw["documents"]["analysis"]["payload"]
     operations = analysis["operations"]
     complete = deepcopy(operations["gain"]["params"])
@@ -263,7 +263,7 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(hos
     project = Project.model_validate(raw)
     assert not compile_project(project).row(key).elements
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "choices", project)
+    save_project(folders.root / "choices", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         response = client.post("/api/projects/choices/authoring/analyze", json={
             "revision": folders.read("choices").revision,
@@ -279,13 +279,13 @@ def test_blank_linearizations_offer_authored_signals_and_only_openable_wires(hos
     command = ModelAddress(composites=(), element=WireElement(kind="wire", id="command"))
     boundary = ModelAddress(composites=(), element=WireElement(kind="wire", id="response"))
     for operation in ("gain", "trajectory", "roots"):
-        assert labels(operation, "inputs", _DRIVE) == ["Force"]
-        assert labels(operation, "outputs", _RESPONSE) == ["Response"]
+        assert labels(operation, "inputs", DRIVE) == ["Force"]
+        assert labels(operation, "outputs", RESPONSE) == ["Response"]
         assert choices[operation]["openings"]["kind"] == "model_wires"
         assert labels(operation, "openings", command) == ["Inputs · Force → Command · Operand 1"]
         assert not labels(operation, "openings", boundary)
     for operation in ("gain", "trajectory"):
-        assert labels(operation, "hold", _MODULATION) == ["Signal dependent disturbance · Output"]
+        assert labels(operation, "hold", MODULATION) == ["Signal dependent disturbance · Output"]
         assert labels(operation, "outputs", "objective") == ["Objective"]
     assert "hold" not in choices["roots"]
     assert not labels("roots", "outputs", "objective")

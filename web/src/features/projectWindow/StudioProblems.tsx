@@ -1,7 +1,7 @@
 import { TriangleAlert, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { appTip } from '@window-shell/browser/tooltip';
-import { studioAccessibleName, studioChangeDetail, studioName, studioPlaceName, studioProblemDetail, studioProblemName, studioRunReason } from '@/components/activity/studioVocabulary';
+import { studioAccessibleName, studioChangeDetail, studioPlaceName, studioProblemDetail, studioProblemName, studioRunReason } from '@/components/activity/studioVocabulary';
 import type { StudioDefinitionChange, StudioProjectWindowMapProblem, StudioSavedTrainChange } from '@/generated/studioContracts';
 import { commandTip, type StudioCommand } from './studioCommands';
 import { Button, IconButton } from '@/components/ui/Button';

@@ -45,6 +45,7 @@ from tests.support.managed_train_fixture import managed_stored_train_payload
 from tests.support.finite_train import install_inline_finite_gate
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, run_job, token, wait_until
 from tests.support.host import no_guards
+from tests.support.canonical_train_admission import CHAIN_UPDATES, saved_chain, saved_step
 
 
 @pytest.fixture
@@ -465,75 +466,9 @@ def test_saved_train_admission_uses_exact_plan_request_through_terminal_custody(
     assert json.loads(item.run_key) == ["default", "train", "default"]
 
 
-def _saved_step(folders, snapshot, name, step):
-    return folders.create_files(
-        snapshot.project_id,
-        StudioProjectCreateFiles.model_validate(
-            {
-                "revision": snapshot.revision,
-                "files": [{"kind": "step", "id": name, "step": step}],
-            }
-        ),
-    ).snapshot
-
-
 def _checkpoint(job):
     checkpoint = PublishedTrainingCheckpoint.model_validate(job["checkpoint"])
     return read_method_checkpoint_manifest(checkpoint.checkpoint_root, checkpoint.pointer)
-
-
-_CHAIN_UPDATES = 4
-
-
-def _saved_chain(folders, *, updates=_CHAIN_UPDATES, every=2):
-    """A saved prefix Train of ``updates`` updates with a checkpoint every ``every``, and a child continuing it."""
-    snapshot = folders.new("saved-chain").snapshot
-    payload = managed_stored_train_payload(batches=updates)
-    payload["settings"]["optimizer"] = {"type": "adam", "learning_rate": {"type": "constant_schedule", "value": 0.002}}
-    payload["training_config"]["checkpoints"] = [{"every": every}]
-    snapshot = _saved_step(
-        folders,
-        snapshot,
-        "prefix",
-        {
-            "label": "Train",
-            "kind": "train",
-            "base": {"inline": payload},
-        },
-    )
-    snapshot = _saved_step(
-        folders,
-        snapshot,
-        "child",
-        {
-            "label": "Train",
-            "kind": "train",
-            "base": {"step": "prefix"},
-            "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
-            "deltas": [
-                {
-                    "layer_id": "initialize",
-                    "patches": [
-                        {
-                            "path": "checkpoint_initialization",
-                            "op": "add",
-                            "value": "initialize_from",
-                        },
-                        {"path": "seed", "op": "add", "value": 7},
-                        {
-                            "path": "settings.optimizer.learning_rate.value",
-                            "value": 0.0005,
-                        },
-                    ],
-                }
-            ],
-        },
-    )
-    prefix = RunKey("default", "prefix", "default")
-    child = RunKey("default", "child", "default")
-    reviewed = folders.read_plan(snapshot.project_id, revision=snapshot.revision)
-    assert not reviewed.plan.diagnostics, reviewed.plan.diagnostics
-    return reviewed, prefix, child
 
 
 def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_path, monkeypatch, request):
@@ -545,7 +480,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
         functions=registries.expression_functions, python_tasks=registries.python_tasks,
         training_methods=registries.training_methods,
     )
-    reviewed, prefix, child = _saved_chain(folders)
+    reviewed, prefix, child = saved_chain(folders)
     project = reviewed.project_id
     plan_rows = {row.key: row for row in reviewed.plan.runs}
     source_input = plan_rows[child].inputs["checkpoint"]
@@ -554,7 +489,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     host.policy(compute=1)
     gate = pytest.MonkeyPatch()
     request.addfinalizer(gate.undo)
-    install_inline_finite_gate(gate, tmp_path, stop_at=_CHAIN_UPDATES // 2, resume_at=_CHAIN_UPDATES + 1)
+    install_inline_finite_gate(gate, tmp_path, stop_at=CHAIN_UPDATES // 2, resume_at=CHAIN_UPDATES + 1)
     actor = StudioSubmissionActor(client="cli", label="original chain")
     submitted = jobs.admit_plan(folders, reviewed, run_keys=(child, prefix), token=token("chain"), actor=actor)
     child_item, parent_item = submitted.items
@@ -570,7 +505,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     (tmp_path / "before-stop").unlink()
     jobs.stop([prefix_id], "checkpoint")
     stopped_prefix = wait_until(lambda: job_row(host, prefix_id, "stopped"))
-    assert 0 < stopped_prefix["outcome"]["checkpoint"]["completed_updates"] < _CHAIN_UPDATES
+    assert 0 < stopped_prefix["outcome"]["checkpoint"]["completed_updates"] < CHAIN_UPDATES
     waiting = job_row(host, child_id, "queued")
     assert waiting["delivery"] == 0 and waiting["edges"][0]["binding"] is None
 
@@ -583,7 +518,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     succeeded = wait_until(lambda: job_row(host, prefix_resume.job_id, "succeeded"))
     producer = succeeded["outcome"]["completion"]
     verify_bound_training_completion(reviewed.store_path, producer)
-    assert producer["checkpoint"]["completed_updates"] == _CHAIN_UPDATES
+    assert producer["checkpoint"]["completed_updates"] == CHAIN_UPDATES
     child_running = wait_until(lambda: job_row(host, child_id, "running"))
     assert child_running["request"] == plan_rows[child].request_id
     assert child_running["edges"][0]["binding"] == {
@@ -596,7 +531,7 @@ def test_saved_train_successor_waits_for_and_reuses_exact_completion(host, tmp_p
     stopped_child = wait_until(lambda: job_row(host, child_id, "stopped"))
     child_outcome = stopped_child["outcome"]
     child_checkpoint = _checkpoint(stopped_child)
-    assert 0 < child_checkpoint.clock.completed_updates < _CHAIN_UPDATES
+    assert 0 < child_checkpoint.clock.completed_updates < CHAIN_UPDATES
     assert child_checkpoint.clock.seed == 7 and child_checkpoint.clock.segment_start == 0
     manifest = load_manifest(canonical_manifest_path(
         "TrainingRunManifest", child_outcome["receipt"]["manifest_id"], root=reviewed.store_path,
@@ -648,7 +583,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
     snapshot = folders.new("authored-source").snapshot
     source_payload = managed_stored_train_payload(batches=4)
     source_payload["seed"] = 12
-    snapshot = _saved_step(folders, snapshot, "prefix", {
+    snapshot = saved_step(folders, snapshot, "prefix", {
         "label": "Train",
         "kind": "train", "base": {"inline": source_payload},
     })
@@ -668,7 +603,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
             child["settings"]["optimizer"]["type"] = "adamw"
             child["trial_documents"]["model"]["interior"]["components"]["cell"]["fields"]["trainable"] = False
         forks[state_policy] = child
-        snapshot = _saved_step(folders, snapshot, state_policy, {
+        snapshot = saved_step(folders, snapshot, state_policy, {
             "label": "Train",
             "kind": "train", "base": {"inline": child},
             "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
@@ -676,7 +611,7 @@ def test_saved_stateful_train_fork(host, tmp_path, monkeypatch):
     incompatible = deepcopy(forks["preserve"])
     incompatible["checkpoint_initialization"]["state"] = "preserve"
     incompatible["settings"]["optimizer"]["type"] = "sgd"
-    snapshot = _saved_step(folders, snapshot, "incompatible", {
+    snapshot = saved_step(folders, snapshot, "incompatible", {
         "label": "Train",
         "kind": "train", "base": {"inline": incompatible},
         "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
@@ -730,7 +665,7 @@ def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatc
     )
     snapshot = folders.new("selected-values").snapshot
     source = managed_stored_train_payload(batches=2)
-    snapshot = _saved_step(folders, snapshot, "prefix", {"label": "Train", "kind": "train", "base": {"inline": source}})
+    snapshot = saved_step(folders, snapshot, "prefix", {"label": "Train", "kind": "train", "base": {"inline": source}})
     child = deepcopy(source)
     child["seed"] = 19
     child["training_config"]["n_batches"] = 3
@@ -742,7 +677,7 @@ def test_a_train_that_lists_values_updates_only_those(host, tmp_path, monkeypatc
         "type": "adamw", "weight_decay": {"type": "constant_schedule", "value": 0.5}, "learning_rate": {"type": "constant_schedule", "value": 0.01},
     }
     child["trial_documents"]["model"]["interior"]["components"]["cell"]["fields"]["trainable"] = ["recurrent_kernel"]
-    snapshot = _saved_step(folders, snapshot, "selected", {
+    snapshot = saved_step(folders, snapshot, "selected", {
         "label": "Train", "kind": "train", "base": {"inline": child},
         "inputs": {"checkpoint": {"step": "prefix", "checkpoint": "last"}},
     })

@@ -6,22 +6,24 @@ from fastapi.testclient import TestClient
 from feedbax.desktop.last_seen import register_last_seen
 from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_plan_structure
-from tests.test_desktop_project_open import _write_train
-from tests.test_progressive_plan import _absent_host, _answered, _home, _open_in_place, _project_url  # noqa: F401
+from tests.support.desktop_project_open import write_train
+from tests.support.progressive_plan import answered, open_in_place, project_url
+from tests.support.progressive_plan import home  # noqa: F401 -- autouse pytest fixture
+from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
 
 
 def test_a_restarted_app_returns_each_project_its_own_last_seen_record(tmp_path):
     """Caught: after quitting Studio, the project reopens with no runs, or with another project's."""
     project, cache = tmp_path / "project", tmp_path / "cache" / "last-seen"
-    _write_train(project)
+    write_train(project)
 
     def desktop(app: FastAPI) -> TestClient:
         register_last_seen(app, cache)
         return TestClient(app)
 
-    with desktop(_open_in_place(tmp_path, project)) as client:
-        url = _project_url(client)
-        opened = _answered(client.get(url))
+    with desktop(open_in_place(tmp_path, project)) as client:
+        url = project_url(client)
+        opened = answered(client.get(url))
         structure = whole_plan_structure(client, opened["project_id"], opened["revision"])
         (row,) = structure["window_map"]["rows"]
         record = {
@@ -33,5 +35,5 @@ def test_a_restarted_app_returns_each_project_its_own_last_seen_record(tmp_path)
         assert saved.status_code == 204, saved.text
 
     with desktop(create_app(projects_dir=tmp_path / "projects", automatic_run="off")) as client:
-        assert _answered(client.get(route)) == record
-        assert _answered(client.get("/api/desktop/last-seen/another")) is None
+        assert answered(client.get(route)) == record
+        assert answered(client.get("/api/desktop/last-seen/another")) is None

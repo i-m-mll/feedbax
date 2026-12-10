@@ -29,37 +29,21 @@ from feedbax.web.app import create_app
 from feedbax.web.services import project_plan as window_service
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.trial_replay import trial_rows
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_task_parity import _model_payload
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_task_parity import model_payload
+from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import job_row, token, wait_until
 from tests.support.python_task import reaching_python_task  # noqa: F401
 from tests.support.plugins.reaching_task import REACHING_TASK, ReachingParameters, reaching_document
+from tests.support.studio_trial_authoring import python_project
 
 pytestmark = pytest.mark.usefixtures("reaching_python_task")
 
 
 def _stored_model_payload():
-    return StoredModelDocument.from_lowered(ModelDocument.model_validate(_model_payload())).model_dump(
+    return StoredModelDocument.from_lowered(ModelDocument.model_validate(model_payload())).model_dump(
         mode="json", exclude_unset=True,
     )
-
-
-def _python_project():
-    raw = document_project(authored_documents(), evaluation=True)
-    model = raw["documents"]["reach-model"]["payload"]
-    raw["documents"]["reach-model"]["payload"] = {"step_seconds": model["step_seconds"], "ports": {}, "interior": {}}
-    raw["documents"]["task"] = {
-        "label": "Task",
-        "schema": "feedbax.spec.python_task",
-        "payload": {"type": REACHING_TASK, "params": {}},
-    }
-    raw["documents"]["objective"]["payload"]["terms"] = {}
-    documents = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
-    documents.pop("input_bindings")
-    documents.update(task=None, python_task={"document": "task"})
-    raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "sample", "count": 1}
-    return raw
 
 
 def _install_python_model(raw):
@@ -80,7 +64,7 @@ def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
     run = RunKey("default", "simple-reaches", "default")
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, "implicit-binding", renamed)
+        save_project(folders.root / "implicit-binding", renamed)
         snapshot = folders.read("implicit-binding")
         response = client.post("/api/projects/implicit-binding/authoring/trials", json={
             "revision": snapshot.revision,
@@ -97,7 +81,7 @@ def test_task_pairing_prefers_the_matching_signal_id(tmp_path, competing_label):
 def test_evaluate_of_a_synthesized_controller_shows_its_authored_task_names(tmp_path):
     project = load_shipped_projects()["point-mass-reaching"]
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "reaching", project)
+    save_project(folders.root / "reaching", project)
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         response = client.post("/api/projects/reaching/authoring/trials", json={
             "revision": folders.read("reaching").revision,
@@ -144,7 +128,7 @@ def test_renaming_keeps_each_delayed_reaches_pairing(tmp_path, rename):
     with TestClient(app) as client:
         folders = app.state.project_folders
         bundle = app.state.bootstrap_state.bundle
-        _save_project(folders, "rename", Project.model_validate(raw))
+        save_project(folders.root / "rename", Project.model_validate(raw))
         url = "/api/projects/rename"
         train = {"variant": "default", "step": "train", "row": "default"}
         baseline = train | {"step": "baseline"}
@@ -246,7 +230,7 @@ def test_root_rename_keeps_different_bindings_in_the_same_variant(tmp_path):
     app = create_app(projects_dir=tmp_path)
     with TestClient(app) as client:
         folders = app.state.project_folders
-        _save_project(folders, "rename-variant", Project.model_validate(raw))
+        save_project(folders.root / "rename-variant", Project.model_validate(raw))
         url = "/api/projects/rename-variant"
         snapshot = folders.read("rename-variant")
 
@@ -288,7 +272,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
         folders = app.state.project_folders
         jobs = app.state.job_service
         project = "trial-authoring"
-        raw = _python_project()
+        raw = python_project()
         raw["documents"]["test-task"] = {
             "label": "Test task",
             "schema": "feedbax.spec.python_task",
@@ -311,7 +295,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
             "control": {"patches": {"params.seed": {"value": 1}}},
             "test": {"patches": {"params.seed": {"value": 1}}},
         }}}}
-        _save_project(folders, project, Project.model_validate(raw))
+        save_project(folders.root / project, Project.model_validate(raw))
         revision = folders.read(project).revision
         run = {"variant": "default", "step": "train", "row": "default"}
 
@@ -358,7 +342,7 @@ def test_revision_bound_task_and_objective_edits_run_on_host(inline_host, tmp_pa
         model = _stored_model_payload()
         model["ports"]["inputs"]["task-input"]["label"] = "reach_input"
         saved["documents"]["reach-model"]["payload"] = model
-        _save_project(folders, project, Project.model_validate(saved))
+        save_project(folders.root / project, Project.model_validate(saved))
         revision = folders.read(project).revision
         view = author(revision)
         (port,) = view.inputs
@@ -515,7 +499,7 @@ def test_task_saves_unknown_references_as_keys(tmp_path):
     terms["disabled"] = terms["effort"] | {"enabled": False}
     project = "held-expression"
     folders = app.state.project_folders
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     revision = folders.read(project).revision
     run = {"variant": "default", "step": "train", "row": "default"}
     path = "/task/variables/target/value"
@@ -584,7 +568,7 @@ def test_task_saves_unknown_references_as_keys(tmp_path):
 
 
 def test_python_task_integer_sweep_uses_registered_site():
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["documents"]["task"]["payload"]["params"]["n_steps"] = 11
     raw["steps"].pop("baseline")
@@ -602,7 +586,7 @@ def test_python_task_integer_sweep_uses_registered_site():
 
 
 def test_memoized_plan_uses_supplied_python_tasks():
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
     reaching = application_python_tasks().declaration_record(REACHING_TASK)
@@ -648,7 +632,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
         return tasks
 
     compiler_tasks, window_tasks = registry("compiler"), registry("window")
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
     raw["documents"]["objective"]["payload"]["terms"] = {
@@ -658,7 +642,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
     folders = ProjectFolderService(tmp_path, python_tasks=compiler_tasks)
 
     def read(expected):
-        _save_project(folders, "cohort", Project.model_validate(raw))
+        save_project(folders.root / "cohort", Project.model_validate(raw))
         settled = folders.read_plan("cohort", revision=None)
         (run,) = settled.plan.runs
         original = decode_request(settled.plan.requests[run.request_id], settled.plan.documents.__getitem__).spec
@@ -679,7 +663,7 @@ def test_saved_window_applies_current_registry_to_canonical_python_selection(tmp
 
 
 def test_window_gives_unadmitted_train_runs_their_task_conditions(tmp_path):
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
     tasks = application_python_tasks()
@@ -687,7 +671,7 @@ def test_window_gives_unadmitted_train_runs_their_task_conditions(tmp_path):
 
     def row(terms):
         raw["documents"]["objective"]["payload"]["terms"] = terms
-        _save_project(folders, "cohort", Project.model_validate(raw))
+        save_project(folders.root / "cohort", Project.model_validate(raw))
         view = window_service.ProjectPlanRead.without_history(folders.read_plan("cohort", revision=None))
         (row,) = view.window_map(evaluation_tasks=tasks).rows
         return row
@@ -702,7 +686,7 @@ def test_window_gives_unadmitted_train_runs_their_task_conditions(tmp_path):
 
 @pytest.mark.parametrize("kind", ["step", "axis_value", "rows", "variant"])
 def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
     selected, other = RunKey("default", "train", "default"), RunKey("default", "other", "default")
@@ -725,7 +709,7 @@ def test_scoped_objective_writes_preserve_other_requests(tmp_path, kind):
         scope.update({"axis": "length", "value": "short"} if kind == "axis_value" else {"rows": [selected.row]})
     folders = ProjectFolderService(tmp_path)
     project = "scoped-objective"
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     before = folders.read_plan(project, revision=None)
     previous = {item.key: item.request_id for item in before.plan.runs}
     assert {selected, other} <= previous.keys(), before.plan.diagnostics
@@ -818,7 +802,7 @@ def test_trial_authoring_refuses_a_row_removed_by_a_saved_sweep(tmp_path):
     app = create_app(projects_dir=tmp_path)
     with TestClient(app) as client:
         folders = app.state.project_folders
-        _save_project(folders, "reach", Project.model_validate(raw))
+        save_project(folders.root / "reach", Project.model_validate(raw))
         snapshot = folders.read("reach")
         response = client.post("/api/projects/reach/authoring/trials", json={
             "revision": snapshot.revision,
@@ -838,7 +822,7 @@ def test_trial_authoring_preserves_field_presence_when_editing_objective_terms(t
         del term[field]
     folders = ProjectFolderService(tmp_path)
     project = "term-defaults"
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     route = f"/api/projects/{project}"
     body = {
         "revision": folders.read(project).revision,
@@ -883,7 +867,7 @@ def test_trial_authoring_preserves_field_presence_when_editing_objective_terms(t
 def test_studio_saves_an_objective_ramp_weighted_by_a_delayed_signal(tmp_path):
     project = "objective-ramp"
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, project, Project.model_validate(document_project(authored_documents())))
+    save_project(folders.root / project, Project.model_validate(document_project(authored_documents())))
     route = f"/api/projects/{project}"
     body = {
         "revision": folders.read(project).revision,
@@ -1011,7 +995,7 @@ def test_objective_offsets_project_paired_editable_fields(tmp_path):
         "value": "0.1 s",
     }
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "window", Project.model_validate(raw))
+    save_project(folders.root / "window", Project.model_validate(raw))
     route = "/api/projects/window"
     body = {
         "revision": folders.read("window").revision,
@@ -1071,7 +1055,7 @@ def test_objective_offsets_project_paired_editable_fields(tmp_path):
 
 
 def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader(tmp_path):
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
     raw["steps"]["other"] = {"label": "Other", "kind": "train", "base": {"step": "train"}}
@@ -1081,7 +1065,7 @@ def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader
     }
     folders = ProjectFolderService(tmp_path)
     project = "inherited-objective"
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     route = f"/api/projects/{project}"
     revision = folders.read(project).revision
     body = {
@@ -1138,13 +1122,13 @@ def test_shared_objective_rename_asks_before_writing_and_can_copy_for_one_reader
 
 
 def test_whole_step_weight_sweep_writes_without_asking_about_its_new_rows(tmp_path):
-    raw = _python_project()
+    raw = python_project()
     raw["steps"].pop("baseline")
     raw["documents"]["objective"]["payload"]["terms"] = {
         "effort": {"label": "Effort", "measure": 1},
     }
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "weight", Project.model_validate(raw))
+    save_project(folders.root / "weight", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         route = "/api/projects/weight"
         revision = folders.read("weight").revision
@@ -1171,7 +1155,7 @@ def test_whole_step_weight_sweep_writes_without_asking_about_its_new_rows(tmp_pa
 
 
 def test_scoped_rename_asks_before_changing_an_unselected_inheritor(tmp_path):
-    raw = _python_project()
+    raw = python_project()
     _install_python_model(raw)
     raw["steps"].pop("baseline")
     raw["steps"]["other"] = {"label": "Other", "kind": "train", "base": {"step": "train"}}
@@ -1183,7 +1167,7 @@ def test_scoped_rename_asks_before_changing_an_unselected_inheritor(tmp_path):
         "long": {"patches": {"trial_documents.python_task.params.n_steps": {"op": "add", "value": 13}}},
     }}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "scoped-name", Project.model_validate(raw))
+    save_project(folders.root / "scoped-name", Project.model_validate(raw))
     revision = folders.read("scoped-name").revision
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         refused = client.post("/api/projects/scoped-name/authoring/trials", json={
@@ -1204,14 +1188,14 @@ def test_scoped_rename_asks_before_changing_an_unselected_inheritor(tmp_path):
 
 
 def test_an_evaluate_task_choice_in_a_variant_is_its_row_s_task_reference(tmp_path):
-    raw = _python_project()
+    raw = python_project()
     raw["documents"]["test-task"] = {
         "label": "Test task",
         "schema": "feedbax.spec.python_task", "payload": {"type": REACHING_TASK, "params": {"n_steps": 12, "x": 0.31}},
     }
     raw["sweep"] = {"rows": {"control": {}, "treated": {}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "variants", Project.model_validate(raw))
+    save_project(folders.root / "variants", Project.model_validate(raw))
     saved_steps = folders.read("variants").project.steps
     before = folders.read_plan("variants", revision=None)
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -1250,7 +1234,7 @@ def test_a_whole_step_task_edit_of_a_plain_evaluate_is_its_own_document(tmp_path
     if variant != "default":
         raw["sweep"] = {"rows": {"control": {}, "treated": {}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "check", Project.model_validate(raw))
+    save_project(folders.root / "check", Project.model_validate(raw))
     saved_steps = folders.read("check").project.steps
     before = folders.read_plan("check", revision=None)
     run = {"variant": variant, "step": "check", "row": "default"}
@@ -1311,7 +1295,7 @@ def test_initial_model_evaluate_uses_and_edits_its_own_objective(tmp_path):
     with TestClient(app) as client:
         folders = app.state.project_folders
         project = "initial-evaluate"
-        _save_project(folders, project, Project.model_validate(raw))
+        save_project(folders.root / project, Project.model_validate(raw))
         revision = folders.read(project).revision
         planned = folders.read_plan(project, revision=revision).plan
         hand = "/v1/model/state/plant/effector~1position"
@@ -1349,8 +1333,8 @@ def test_initial_model_evaluate_uses_and_edits_its_own_objective(tmp_path):
 @pytest.mark.parametrize("subject", ["train", "synthesize", "best"])
 def test_evaluate_edits_its_own_objective_and_refuses_an_unresolved_term(tmp_path, subject):
     from feedbax.contracts.objective_document import STORED_OBJECTIVE_DOCUMENT_SCHEMA_ID
-    from tests.test_saved_best_evaluate import authored_best
-    from tests.test_synthesis_runtime import synthesis_project
+    from tests.support.saved_best_evaluate import authored_best
+    from tests.support.synthesis_runtime import synthesis_project
 
     if subject == "best":
         raw = authored_best()
@@ -1369,7 +1353,7 @@ def test_evaluate_edits_its_own_objective_and_refuses_an_unresolved_term(tmp_pat
     app = create_app(projects_dir=tmp_path)
     with TestClient(app) as client:
         folders = app.state.project_folders
-        _save_project(folders, project, Project.model_validate(raw))
+        save_project(folders.root / project, Project.model_validate(raw))
         before = folders.read_plan(project, revision=None)
         assert not before.plan.diagnostics, before.plan.diagnostics
         run = next(row for row in before.plan.runs if row.key.step == "baseline")
@@ -1488,7 +1472,7 @@ def test_until_authoring_switches_and_refuses_a_limit_that_rounds_to_zero(tmp_pa
     raw = document_project(authored_documents())
     project = "until-expression"
     folders = app.state.project_folders
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     revision = folders.read(project).revision
     run = {"variant": "default", "step": "train", "row": "default"}
     name = next(iter(raw["documents"]["task"]["payload"]["epochs"]))
@@ -1569,7 +1553,7 @@ def test_a_loaded_model_evaluate_keeps_its_model_when_its_task_does_not_lower(tm
     run = {"variant": "default", "step": "loaded-check", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, project, Project.model_validate(raw))
+        save_project(folders.root / project, Project.model_validate(raw))
         response = client.post(f"{url}/loaded-models/import", params={
             "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
         }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
@@ -1624,7 +1608,7 @@ def test_a_missing_loaded_model_is_named_by_its_use_and_not_its_key(tmp_path):
     missing = raw["steps"]["loaded-check"]["inputs"]["subject"]["source"]["document"]
     assert missing not in raw["documents"]
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "gone", Project.model_validate(raw))
+    save_project(folders.root / "gone", Project.model_validate(raw))
     plan = folders.read_plan("gone", revision=None).plan
     [problem] = [item for item in plan.diagnostics if (item.step, item.path) == ("loaded-check", "inputs.subject")]
     assert problem.missing_subject == missing
@@ -1649,7 +1633,7 @@ def test_a_loaded_model_evaluate_names_its_components_by_their_labels(tmp_path):
     project = "loaded-labels"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, project, Project.model_validate(raw))
+        save_project(folders.root / project, Project.model_validate(raw))
         response = client.post(f"/api/projects/{project}/loaded-models/import", params={
             "revision": folders.read(project).revision, "name": HOLD_CAMPAIGN_LOADED, "model": HOLD_CAMPAIGN_MODEL,
         }, content=b64decode(hold_campaign_archive()), headers={"Content-Type": "application/octet-stream"})
@@ -1666,7 +1650,7 @@ def test_editing_a_draw_bound_replaces_the_authored_expression(tmp_path):
     project = "draw-bound"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, project, load_shipped_projects()["point-mass-reaching"])
+        save_project(folders.root / project, load_shipped_projects()["point-mass-reaching"])
         revision = folders.read(project).revision
         route = f"/api/projects/{project}"
         path = "/task/epochs/hold/end/length/args/0"
@@ -1688,7 +1672,7 @@ def test_expression_menu_reuses_the_exact_projected_pairing(tmp_path, monkeypatc
 
     app = create_app(projects_dir=tmp_path)
     project = "expression-menu"
-    _save_project(app.state.project_folders, project, Project.model_validate(document_project(authored_documents())))
+    save_project(app.state.project_folders.root / project, Project.model_validate(document_project(authored_documents())))
     url = f"/api/projects/{project}/authoring/trials"
     run = {"variant": "default", "step": "train", "row": "default"}
     pointer = "/task/variables/target/value"
@@ -1791,7 +1775,7 @@ def test_objective_add_allocates_across_based_documents_and_order_keeps_local_va
     route = f"/api/projects/{name}"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, name, Project.model_validate(raw))
+        save_project(folders.root / name, Project.model_validate(raw))
         revision = folders.read(name).revision
         run = {"variant": "default", "step": "train", "row": "default"}
 
@@ -1836,7 +1820,7 @@ def test_task_structure_allocates_a_valid_key_without_changing_the_label(tmp_pat
     name = "keyed-task-add"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, name, Project.model_validate(raw))
+        save_project(folders.root / name, Project.model_validate(raw))
         reply = client.post(f"/api/projects/{name}/authoring/trials", json={
             "revision": folders.read(name).revision,
             "run": {"variant": "default", "step": "train", "row": "default"},
@@ -1856,7 +1840,7 @@ def test_order_in_a_variant_creates_a_based_collection_order(tmp_path):
     route = f"/api/projects/{name}"
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, name, Project.model_validate(raw))
+        save_project(folders.root / name, Project.model_validate(raw))
         revision = folders.read(name).revision
         run = {"variant": "treated", "step": "train", "row": "default"}
         order = ["later", "effort"]

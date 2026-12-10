@@ -25,7 +25,7 @@ from feedbax.contracts.task_document import Cell, Signal
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.project_folder import AppliedModelEdit, ProjectFolder, write_new_project_folder
 from feedbax.compiler import model_edit
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.hang import HANG_SECONDS
 
 

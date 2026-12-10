@@ -14,11 +14,10 @@ from uuid import UUID
 
 import pytest
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.backends import end_group
 from feedbax.contracts.execution_target import KeepOpen, SessionTargetProfile
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration, project_declaration_name
+from feedbax.contracts.project_io import project_declaration_name
 from feedbax.desktop.attestation import DesktopApproval
 from feedbax.desktop.backends import BackendRecord, OpenedFolder
 from feedbax.desktop.control import _LocalConnection, call_ticket
@@ -44,7 +43,8 @@ from tests.support.managed_train_fixture import managed_train_project
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
 from tests.support.store_transport import loopback_store
 from tests.support.uvicorn_thread import serving
-from tests.test_run_project_runtime import _interpreter
+from tests.support.run_project_runtime import _interpreter
+from tests.support.saved_project import save_project
 
 host = host_fixture
 PROJECT = "remote_probe_project"
@@ -83,11 +83,7 @@ def _project(folder: Path, store: Path) -> None:
     second["label"] = "Second"
     second["base"]["inline"]["seed"] = 23
     raw["steps"]["second"] = second
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=PROJECT, store=str(store)),
-    ).items():
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(data)
+    save_project(folder, Project.model_validate(raw), name=PROJECT, store=str(store))
 
 
 def _lock(root: Path) -> ProjectLock:

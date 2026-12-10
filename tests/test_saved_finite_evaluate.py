@@ -23,8 +23,8 @@ from feedbax.contracts.rollout import CannotRun
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.trial_replay import trial_rows
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 from tests.support.host import admit, held_until_released, job_row, restart, run_job, token, wait_until
 from tests.support.finite_train import damaged_checkpoint_model, install_finite_gate
 from tests.support.host import no_guards
@@ -83,7 +83,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     jobs = JobService(host, new_application_registry_bundle())
     folders = ProjectFolderService(tmp_path / "projects")
     project = "finite"
-    _save_project(folders, project, _fixture())
+    save_project(folders.root / project, _fixture())
     plan = folders.read_plan(project, revision=None)
     assert not plan.plan.diagnostics and not plan.store_path.exists()
     by_step = {run.key.step: run for run in plan.plan.runs}
@@ -260,7 +260,7 @@ def test_saved_finite_selection_releases_across_resume_and_retains_exact_checkpo
     short_binding = terminal(short_evaluation.job_id, "succeeded")["edges"][0]["binding"]["checkpoint_selection"]
     assert [member["checkpoint"]["completed_updates"] for member in short_binding["members"]] == [1, 2]
 
-    _save_project(folders, project, _fixture(late=True))
+    save_project(folders.root / project, _fixture(late=True))
     edited = folders.read_plan(project, revision=None)
     by_edited_step = {run.key.step: run for run in edited.plan.runs}
     assert by_edited_step["train"].request_id == by_step["train"].request_id
@@ -305,7 +305,7 @@ def test_saved_exact_stopped_checkpoint_is_distinct_from_last(host, tmp_path, mo
     }
 
     def save():
-        _save_project(folders, project, Project.model_validate(definition | {"steps": steps}))
+        save_project(folders.root / project, Project.model_validate(definition | {"steps": steps}))
         saved = folders.read_plan(project, revision=None)
         assert not saved.plan.diagnostics
         return saved, {run.key.step: run for run in saved.plan.runs}
@@ -510,7 +510,7 @@ def test_saved_fixed_evaluate_reuses_only_equal_current_train_model(inline_host,
     project = "fixed-current"
     raw = document_project(authored_documents(), evaluation=True)
     raw["steps"]["baseline"]["inputs"]["subject"]["checkpoint"] = {"at": 2}
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     saved = folders.read_plan(project, revision=None)
     by_step = {run.key.step: run for run in saved.plan.runs}
     train, evaluate = by_step["train"], by_step["baseline"]

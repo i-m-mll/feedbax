@@ -9,7 +9,7 @@ from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.task_document import STORED_TASK_DOCUMENT_SCHEMA_ID
 from feedbax.contracts.training_document import TRAINING_DOCUMENT_SCHEMA_ID
 from feedbax.web.app import create_app
-from tests.test_project_history_replay import _replay_body
+from tests.support.project_history_replay import replay_body
 
 
 URL = "/api/projects/study"
@@ -107,7 +107,7 @@ def test_an_order_edit_writes_and_replays_the_typed_member_order(study):
 
     for current, desired, data in [(after, before, original), (before, after, written)]:
         replay = client.post(
-            f"{URL}/history/replay", json=_replay_body(client, current, desired, ("document", "loss"), url=URL),
+            f"{URL}/history/replay", json=replay_body(client, current, desired, ("document", "loss"), url=URL),
         )
         assert replay.status_code == 200, replay.text
         assert path.read_bytes() == data

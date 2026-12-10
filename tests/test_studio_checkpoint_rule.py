@@ -15,8 +15,8 @@ from feedbax.web.services.project_folder import (
     ProjectFolderInvalid, ProjectFolderService, ProjectRevisionConflict, preview_authored_files,
 )
 from tests.support.checked_runs import whole_train_runs
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_saved_update_series import definition
+from tests.support.saved_project import save_project
+from tests.support.saved_update_series import definition
 
 
 def test_checkpoint_draft_is_only_raw_text_in_a_saved_reference():
@@ -40,7 +40,7 @@ def test_bad_rule_commits_and_reopens_for_repair(tmp_path, monkeypatch, site):
     raw = definition([{"every": 2}])
     if site == "checkpoint":
         raw["sweep"] = {"rows": {"case": {}}}
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     before = folders.read_plan(project, revision=None)
     run = next(run for run in before.plan.runs if run.kind == "evaluate")
     variant, row = run.key.variant, run.key.row
@@ -136,7 +136,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
         "replicate": {"values": {"control": {}, "test": {"patches": {"params.seed": {"value": 9}}}}},
     }}
     project = Project.model_validate(raw)
-    _save_project(folders, "series", project)
+    save_project(folders.root / "series", project)
 
     def plan():
         return folders.read_plan("series", revision=None)
@@ -158,7 +158,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
         "rule": [{"at": 3}],
     })
     named = preview_authored_files(project, axis_edit.files)
-    _save_project(folders, "series", named)
+    save_project(folders.root / "series", named)
     after_axis = plan()
     axis_rows = {row.key: row for row in after_axis.plan.runs}
     assert baseline.keys() == axis_rows.keys()
@@ -170,7 +170,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
     row_edit = prepare(after_axis, control, {
         "kind": "set", "scope": {"kind": "rows", "rows": [control.key.row]}, "rule": [{"at": 4}],
     })
-    _save_project(folders, "series", preview_authored_files(named, row_edit.files))
+    save_project(folders.root / "series", preview_authored_files(named, row_edit.files))
     assert {
         row.key for row in plan().plan.runs if row.request_id != axis_rows[row.key].request_id
     } == {control.key}
@@ -192,17 +192,17 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
     assert plan().revision == after_row.revision
     chosen = prepare(after_row, test_row, change, option.id)
     saved = folders.read("series", revision=after_row.revision)
-    _save_project(folders, "series", preview_authored_files(saved.project, chosen.files))
+    save_project(folders.root / "series", preview_authored_files(saved.project, chosen.files))
     original_requests = {run.key: run.request_id for run in after_row.plan.runs}
     assert {
         (run.key.variant, run.key.step, run.key.row) for run in plan().plan.runs
         if run.request_id != original_requests[run.key]
     } == {(key.variant, key.step, key.row) for key in option.runs}
 
-    _save_project(folders, "series", project)
+    save_project(folders.root / "series", project)
     conversion = prepare(plan(), test_row, {"kind": "to_sweep"})
     swept = preview_authored_files(project, conversion.files)
-    _save_project(folders, "series", swept)
+    save_project(folders.root / "series", swept)
     split = plan()
     assert not split.plan.diagnostics
     assert swept.steps["baseline"].inputs["subject"].checkpoint is None
@@ -222,7 +222,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
     patches = train.sweep.axes["budget"].values["long"].patches
     for write in patches.values():
         write.value = 8
-    _save_project(folders, "series", swept)
+    save_project(folders.root / "series", swept)
     grown = plan().plan
     assert not grown.diagnostics
     assert {row.key for row in original} <= {row.key for row in grown.runs}
@@ -234,7 +234,7 @@ def test_checkpoint_rule_sweep_keeps_subject_fanout_and_replans_horizons(tmp_pat
         "chosen": {"patches": {SUBJECT_CHECKPOINT: {"value": [{"at": 3}]}}},
     }}
     inherited["steps"]["child"] = {"label": "Child", "kind": "evaluate", "base": {"step": "baseline", "row": "chosen"}}
-    _save_project(folders, "series", Project.model_validate(inherited))
+    save_project(folders.root / "series", Project.model_validate(inherited))
     inherited_rows = {row.key.step: row for row in plan().plan.runs}
     assert inherited_rows["child"].request_id == inherited_rows["baseline"].request_id
     assert inherited_rows["child"].inputs["subject"].member.reference.select.updates == (3,)

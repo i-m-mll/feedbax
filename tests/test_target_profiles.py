@@ -20,7 +20,8 @@ from feedbax.persistence.store_sync import collect_success
 from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.session_venue import ENVIRONMENT, LocalVenueProvider
-from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
+from tests.support.saved_project import save_project
+from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 from tests.support.host import token, wait_until
 
 
@@ -48,7 +49,7 @@ def test_target_catalog_and_default_saved_submission_share_one_contract(tmp_path
     host.policy(compute=1)
     root = tmp_path / "projects"
     folders = ProjectFolderService(root)
-    _save_project(folders, "reaching", Project.model_validate(managed_evaluation_definition()))
+    save_project(folders.root / "reaching", Project.model_validate(managed_evaluation_definition()))
     provider = LocalVenueProvider(tmp_path / "venue")
     ready = SessionTargetProfile(
         kind="session", id="demo", label="Demo venue", driver=provider.target, resources={"compute": 1},

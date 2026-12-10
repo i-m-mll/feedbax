@@ -346,6 +346,20 @@ def job_row(host, name, state=None):
     return rows[0] if rows and (state is None or rows[0]["state"] == state) else None
 
 
+def run_rows(jobs, folders, plan, keys, *, name: str | None = None, again=()) -> list[dict]:
+    """Admit the runs ``keys`` of the saved ``plan`` through ``jobs`` and wait for each job to end; each job's row, in
+    admission order. Every run must be admitted and must succeed."""
+    keys = tuple(keys)
+    items = jobs.admit_plan(folders, plan, run_keys=keys, token=token(name or keys[0].step), again=tuple(again)).items
+    rows = []
+    for item in items:
+        assert item.disposition == "admitted", item
+        row = wait_until(lambda job=item.job_id: current if (current := job_row(jobs.host, job))["outcome"] else None)
+        assert row["state"] == "succeeded", row["outcome"]
+        rows.append(row)
+    return rows
+
+
 @contextmanager
 def _following(root: Path, namespace: str) -> Iterator[None]:
     global _listening, _namespace

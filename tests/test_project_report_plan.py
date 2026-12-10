@@ -2,17 +2,14 @@
 
 from copy import deepcopy
 from dataclasses import replace
-import json
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.figure_document import PlotlyFigurePort
-from feedbax.contracts.project import BasedDocument, RootDocument, Project, SetDocumentValue, Step
+from feedbax.contracts.project import BasedDocument, Project, SetDocumentValue, Step
 from feedbax.contracts.project_inputs import StepReference
-from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
+from feedbax.contracts.project_io import load_text_project
 from feedbax.contracts.report_document import REPORT_DOCUMENT_SCHEMA_ID, ReportDocument
 from feedbax.contracts.table_document import TablePort
 from feedbax.contracts.project_resolution import BaseReaders
@@ -33,49 +30,27 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.support.documents import editing
-from tests.test_project_analyze_plan import _operations, _project
+from tests.support.project_analyze_plan import _operations
+from tests.support.project_report_plan import _REPORT, _compile, report_project
+from tests.support.saved_project import save_project
 
 
-_FIXTURES = Path(__file__).resolve().parents[1] / "web/e2e/studio/fixtures"
-_REPORT = RunKey("default", "report", "default")
 _ANALYZE = RunKey("default", "analyze", "default")
 _PROFILE = ElementKey(_ANALYZE, "profile")
-
-
-def _report_project() -> Project:
-    project = _project()
-    project.documents["velocity-report"] = RootDocument.model_validate(
-        {
-            "label": "Velocity report",
-            "schema": "feedbax.report_document.v1",
-            "payload": json.loads((_FIXTURES / "velocity-summary.report.json").read_bytes()),
-        }
-    )
-    project.steps["report"] = Step.model_validate_json(
-        (_FIXTURES / "velocity-report-step.json").read_bytes()
-    )
-    return project
 
 
 def _report_run(plan):
     return next(run for run in plan.runs if run.key == _REPORT)
 
 
-def _compile(project, operations, memo=None):
-    return compile_project(project, operations=operations, source_runs=(_REPORT,), memo=memo)
-
-
 def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(tmp_path):
-    project = _report_project()
+    project = report_project()
     project.documents["partial-report"] = BasedDocument(
         label="Partial report", schema=REPORT_DOCUMENT_SCHEMA_ID, base={"document": "velocity-report"},
         differences={"/completeness": {"value": "allow_omissions"}},
     )
     root = tmp_path / "reach"
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(root, project, name="reach")
     report_path = root / "documents/velocity-report.json"
     original = report_path.read_bytes()
     client = TestClient(create_app(projects_dir=tmp_path))
@@ -103,13 +78,10 @@ def test_snapshot_projects_report_completeness_apart_from_the_authored_presence(
 
 
 def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path):
-    project = _report_project()
+    project = report_project()
     with editing(project, "velocity-report") as report:
         report["blocks"] = []
-    for name, content in dump_text_project(project, ProjectConfiguration(project="reach", store="results")).items():
-        path = tmp_path / "reach" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(tmp_path / "reach", project)
 
     plan = ProjectFolderService(tmp_path, operations=_operations()).read_plan("reach", revision=None)
     window = ProjectPlanRead.without_history(plan).window_map()
@@ -122,7 +94,7 @@ def test_an_empty_report_keeps_its_row_and_reports_the_old_figure_input(tmp_path
 
 
 def test_report_binds_the_typed_figure_and_preserves_other_requests():
-    project = _report_project()
+    project = report_project()
     operations = _operations()
     upstream = deepcopy(project)
     upstream.steps.pop("report")
@@ -153,7 +125,7 @@ def test_report_binds_the_typed_figure_and_preserves_other_requests():
 
 
 def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
-    project = _report_project()
+    project = report_project()
     operations = _operations()
     memo = ProjectPlanMemo()
     initial = _compile(project, operations, memo)
@@ -182,7 +154,7 @@ def test_report_text_and_upstream_figure_edits_have_distinct_attribution():
 
 
 def test_second_figure_edit_and_analyze_sibling_diagnostic_keep_precise_authority():
-    project = _report_project()
+    project = report_project()
     operations = _operations()
     memo = ProjectPlanMemo()
     with editing(project, "velocity-analysis") as analysis:
@@ -216,7 +188,7 @@ def test_second_figure_edit_and_analyze_sibling_diagnostic_keep_precise_authorit
 
 
 def test_completeness_is_per_request_and_repeated_placements_share_one_binding():
-    project = _report_project()
+    project = report_project()
     operations = _operations()
     initial = _compile(project, operations)
     with editing(project, "velocity-report") as document:
@@ -246,7 +218,7 @@ def test_completeness_is_per_request_and_repeated_placements_share_one_binding()
 
 
 def test_wrong_or_ambiguous_figure_ref_is_refused_and_text_report_needs_no_registry():
-    project = _report_project()
+    project = report_project()
     operations = _operations()
     source = project.steps["report"].inputs["velocity_summary"]
     project.steps["report"].inputs["velocity_summary"] = source.model_copy(
@@ -324,7 +296,7 @@ _TABLE = {"rows": ["condition"], "columns": [{"value": "condition"}, {"value": "
 
 
 def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
-    project = _report_project()
+    project = report_project()
     table = deepcopy(_TABLE)
     _summary_table(project, table)
     operations = _operations()
@@ -351,7 +323,7 @@ def test_table_requires_an_explicit_choice_for_every_dimension_outside_rows():
 
 
 def test_table_format_requires_a_floating_point_field():
-    project = _report_project()
+    project = report_project()
     _summary_table(project, {
         "rows": ["condition", "checkpoint", "state_time"],
         "columns": [{"value": "count", "format": ".2f"}],
@@ -365,7 +337,7 @@ def test_table_format_requires_a_floating_point_field():
 
 @pytest.mark.parametrize("role_collision", [False, True], ids=["figure-product", "shared-role"])
 def test_report_table_refuses_figures_at_the_block(role_collision):
-    project = _report_project()
+    project = report_project()
     role = "velocity_summary"
     with editing(project, "velocity-report") as report:
         if not role_collision:
@@ -382,7 +354,7 @@ def test_report_table_refuses_figures_at_the_block(role_collision):
 
 @pytest.fixture
 def compile_forty_step_project(tmp_path):
-    project = _report_project()
+    project = report_project()
     analysis = project.steps["analyze"]
     project.documents["edited-analysis"] = BasedDocument(
         label="Edited analysis", schema=project.documents["velocity-analysis"].schema_id,
@@ -399,12 +371,7 @@ def compile_forty_step_project(tmp_path):
     memo = SavedPlanMemo()
 
     def save():
-        for name, content in dump_text_project(
-            project, ProjectConfiguration(project="reaching", store="results"),
-        ).items():
-            path = tmp_path / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
+        save_project(tmp_path, project, name="reaching")
         return load_text_project(tmp_path)
 
     def read(text, *source_runs):
@@ -500,7 +467,7 @@ def _repeat_request(plan):
 
 
 def test_a_repeated_block_binds_every_run_of_its_role_by_value():
-    project = _repeating(_report_project(), "scale", analyze={"sweep": _scaled("one", "two")})
+    project = _repeating(report_project(), "scale", analyze={"sweep": _scaled("one", "two")})
     operations = _operations()
     plan = _compile(project, operations)
     assert not plan.diagnostics
@@ -521,9 +488,9 @@ def test_a_repeated_block_binds_every_run_of_its_role_by_value():
 
 
 def test_a_repeat_reads_a_value_carried_through_an_input_axis_and_the_rule_narrows_it():
-    from tests.test_project_analyze_plan import _conditions
+    from tests.support.project_analyze_plan import _conditions
 
-    project = _report_project()
+    project = report_project()
     conditions = _conditions().model_dump(mode="json", exclude_unset=True)
     conditions["sweep"]["axes"]["mass"]["values"]["light"] = deepcopy(
         conditions["sweep"]["axes"]["mass"]["values"]["nominal"]
@@ -546,9 +513,9 @@ def test_a_repeat_reads_a_value_carried_through_an_input_axis_and_the_rule_narro
 
 def test_a_repeat_that_cannot_name_each_run_is_one_problem_on_its_block():
     operations = _operations()
-    unknown = _compile(_repeating(_report_project(), "ensemble", analyze={"sweep": _scaled("one", "two")}), operations)
+    unknown = _compile(_repeating(report_project(), "ensemble", analyze={"sweep": _scaled("one", "two")}), operations)
     shared = _compile(
-        _repeating(_report_project(), "scale", analyze={"sweep": _scaled("one", "two", other=("x", "y"))}), operations,
+        _repeating(report_project(), "scale", analyze={"sweep": _scaled("one", "two", other=("x", "y"))}), operations,
     )
     for plan, detail in ((unknown, "ensemble is not swept in Analyze"), (shared, "2 runs have scale One")):
         (problem,) = plan.diagnostics
@@ -567,7 +534,7 @@ def test_a_repeat_that_cannot_name_each_run_is_one_problem_on_its_block():
 
 
 def test_a_report_without_a_repeat_stores_and_requests_nothing_of_it():
-    plan = _compile(_report_project(), _operations())
+    plan = _compile(report_project(), _operations())
     report = _report_run(plan)
     raw = plan.requests[report.request_id]
     assert b"repeat" not in raw

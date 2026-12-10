@@ -5,7 +5,8 @@ from pathlib import Path
 from feedbax.desktop.release import AppPaths
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.browser_seed_actions import HomeSeed, NonSeed, print_action
-from tests.support.populated_project import LARGE, SMALL, copy_results, write_project
+from tests.support.populated_project import LARGE, SMALL, copy_results, populated_project
+from tests.support.saved_project import save_project
 
 
 def _folder(home: str, project: str) -> Path:
@@ -14,7 +15,7 @@ def _folder(home: str, project: str) -> Path:
 
 def seed(home: str, project: str, steps: str = str(SMALL)) -> str:
     root = _folder(home, project)
-    write_project(root, int(steps))
+    save_project(root, populated_project(int(steps)))
     return ProjectFolderService(root.parent).open(project).snapshot.project_id
 
 

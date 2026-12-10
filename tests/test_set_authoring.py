@@ -14,8 +14,8 @@ from feedbax.web.app import create_app
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanRead
 from tests.support.managed_train_fixture import managed_train_project
-from tests.test_canonical_evaluate_admission import _save_project
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
+from tests.support.document_train_pair import authored_documents, document_project
 
 PROJECT = "sets"
 BASE = f"/api/projects/{PROJECT}"
@@ -52,7 +52,7 @@ def _raw():
 @pytest.fixture
 def studio(tmp_path):
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(_raw()))
+    save_project(folders.root / PROJECT, Project.model_validate(_raw()))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         yield folders, client
 
@@ -297,7 +297,7 @@ def test_duplicate_run_names_match_window_and_activity_and_the_kept_run_is_selec
     evaluate = raw["steps"]["baseline"]
     evaluate["label"] = "Check reach"
     evaluate["sweep"] = {"axes": {"subject": {"input": "subject"}}}
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     _, result = read()
     assert next(step for step in result["window_map"]["steps"] if step["step_id"] == "baseline")["label"] == "Check reach"
     assert [
@@ -305,11 +305,11 @@ def test_duplicate_run_names_match_window_and_activity_and_the_kept_run_is_selec
     ] == ["Run 1", "Run 2"]
 
     evaluate["inputs"]["subject"]["where"] = {"clauses": [{"run": [{"id": "", "label": "Run 1"}]}]}
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     assert [row.label for row in _rows(folders, "baseline").values()] == ["Run 1"]
 
     raw["steps"]["train"]["sweep"]["axes"]["mode"] = {"values": {"unset": {"value": None}}}
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     plan, _ = read()
     kept = next(row for row in plan.rows if row.key.step == "train" and "run" in row.kept_axes)
     assert _plan_run_data("a", plan, kept)["coordinates"] == {"mode": None}
@@ -396,7 +396,7 @@ def test_same_named_trial_set_variables_keep_their_entry_origins(tmp_path):
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, PROJECT, Project.model_validate(raw))
+        save_project(folders.root / PROJECT, Project.model_validate(raw))
         reviewed = folders.read_plan(PROJECT, revision=None)
         (row,) = reviewed.plan.rows
         assert not row.problems, row.problems
@@ -481,7 +481,7 @@ def test_a_set_sweep_adds_variables_to_an_evaluates_inherited_task(tmp_path):
     raw["steps"]["baseline"]["sweep"] = {"axes": {"window": {"set": "entry-set"}}}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, PROJECT, Project.model_validate(raw))
+        save_project(folders.root / PROJECT, Project.model_validate(raw))
         before = _runs(folders, "baseline")
         assert set(before) == {"window=ordinary", "window=pulse"}
         revision = folders.read(PROJECT).revision
@@ -595,7 +595,7 @@ def test_evaluate_set_fields_use_the_subject_task_and_plan_one_run(tmp_path, sub
             raw["steps"]["baseline"]["set_fields"] = {
                 "loads": {"axis": {"set": "loads"}, "sampling": {"kind": "listed"}},
             }
-        _save_project(folders, PROJECT, Project.model_validate(raw))
+        save_project(folders.root / PROJECT, Project.model_validate(raw))
         if sampling == "weighted":
             applied = _set_edit(folders, client, {"kind": "apply_set", "step": "baseline", "set": "loads"})
             assert not applied.get("problems"), applied
@@ -647,7 +647,7 @@ def test_trial_expression_edits_and_removes_a_saved_set_condition(tmp_path):
         },
     }
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     run = {"variant": "default", "step": "train", "row": "default"}
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         def author(axis, edit=None, *, save=False):
@@ -731,7 +731,7 @@ def test_set_field_weight_changes_only_the_named_part_of_the_selected_train(tmp_
     if variants:
         raw["sweep"] = {"rows": {"base": {}, "compare": {"from": "base"}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     before = folders.read(PROJECT)
     train, other = (_runs(folders, step) for step in ("train", "other"))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -778,7 +778,7 @@ def test_a_sampling_change_keeps_each_entrys_chance_and_remove_leaves_a_plain_st
         "axis": {"set": "loads"}, "sampling": {"kind": "weighted", "weights": {"heavy": 3}}, "condition": "1 > 0",
     }}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     run = {"variant": "default", "step": "train", "row": "default"}
 
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -828,7 +828,7 @@ def test_set_field_edits_on_a_derived_step_store_its_changes_to_the_base_steps_f
     raw["steps"]["train"]["set_fields"] = {"load": field}
     raw["steps"]["derived"] = {"kind": "train", "label": "Derived", "base": {"step": "train"}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     train = _runs(folders, "train")
     assert _runs(folders, "derived") == train
 
@@ -858,7 +858,7 @@ def test_required_set_can_be_emptied_and_repaired(tmp_path):
     }
     raw["steps"]["train"]["sweep"] = {"axes": {"draft": {"set": "draft"}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         before = _runs(folders, "train")
         remove = {"kind": "remove_value", "step": "train", "axis": "draft"}
@@ -889,7 +889,7 @@ def test_removing_a_shared_set_entry_can_keep_the_other_reader(tmp_path):
     raw["steps"]["train"]["sweep"] = {"axes": {"draft": {"set": "draft", "label": "Draft"}}}
     raw["steps"]["other"] = deepcopy(raw["steps"]["train"])
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         before = {step: _runs(folders, step) for step in ("train", "other")}
         command = {"kind": "remove_value", "step": "train", "axis": "draft", "value": "one"}
@@ -912,7 +912,7 @@ def test_applying_an_inapplicable_set_stores_the_reference_and_marks_the_differe
         "entries": {"heavy": {"label": "Heavy", "differences": {pointer: {"value": 2.0}}}},
     }}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         applied = _set_edit(folders, client, {"kind": "apply_set", "step": "train", "set": "draft"})
         assert applied["files"] and applied["problems"][0]["address"] == "documents/draft.json"
@@ -1012,7 +1012,7 @@ def _loaded(model: str) -> dict:
 def _loaded_project(*subjects: str) -> dict:
     """Loaded Models of ``point-mass`` (``a``, ``b``) and of ``heavy`` (``h``), Sets that fit and do not fit the point
     mass, an Evaluate ``single`` of ``a``, and an Evaluate ``listed`` of ``subjects`` with an axis over them."""
-    from tests.test_document_subjects import _evaluate, _project
+    from tests.support.document_subjects import _evaluate, _project
 
     def loaded(name):
         return {"kind": "loaded_model", "source": {"document": name}}
@@ -1046,7 +1046,7 @@ def test_a_set_applies_to_listed_loaded_models_that_read_one_model(tmp_path):
     """Catches a list of Loaded Models of one Model that the Set view, Use Set or the offered Sets treat as reading
     no Model, or as reading another than its single-subject step."""
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(_loaded_project("a", "b")))
+    save_project(folders.root / PROJECT, Project.model_validate(_loaded_project("a", "b")))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
         single = _sets_reading(folders, client, "single")
         listed = _sets_reading(folders, client, "listed")
@@ -1063,7 +1063,7 @@ def test_a_set_on_listed_train_steps_of_one_model_applies_as_on_one(studio):
     both["inputs"]["subject"] = [{"step": "train", "checkpoint": "last"}, {"step": "other", "checkpoint": "last"}]
     both["sweep"] = {"axes": {"model": {"input": "subject"}}}
     raw["steps"]["both"] = both
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     assert _sets_reading(folders, client, "baseline") == _sets_reading(folders, client, "both") == (
         ["masses"], ["Light"], [],
     )
@@ -1077,7 +1077,7 @@ def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
     raw = _loaded_project("a", "h")
     raw["steps"]["listed"]["set_fields"] = {"masses": {"axis": {"set": "masses"}, "sampling": {"kind": "listed"}}}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
 
     def problems():
         plan = folders.read_plan(PROJECT, revision=None).plan
@@ -1085,17 +1085,17 @@ def test_listed_models_that_differ_refuse_the_use_of_a_set_once(tmp_path):
 
     assert problems() == [(ResolutionCode.MODELS_DIFFER, "set_fields.masses")]
     raw["steps"]["listed"]["base"]["inline"]["trial_documents"] = {"model": {"document": "point-mass"}}
-    _save_project(folders, PROJECT, Project.model_validate(raw))
+    save_project(folders.root / PROJECT, Project.model_validate(raw))
     assert all(code != ResolutionCode.MODELS_DIFFER for code, _ in problems())
 
 
 def test_set_in_trials_edits_of_one_axis_values_runs_are_patches_on_that_value(tmp_path):
     """Catches a Use in Trials, weight or Remove made with some runs selected that reaches the step's other runs, or a
     Remove that leaves a patch behind on the value."""
-    from tests.test_trial_set_fields import _bank_axis, _bank_evaluate
+    from tests.support.trial_set_fields import bank_axis, bank_evaluate
 
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, PROJECT, Project.model_validate(_bank_evaluate(fields={}, axes=_bank_axis({}))))
+    save_project(folders.root / PROJECT, Project.model_validate(bank_evaluate(fields={}, axes=bank_axis({}))))
 
     def uses():
         plan = folders.read_plan(PROJECT, revision=None).plan

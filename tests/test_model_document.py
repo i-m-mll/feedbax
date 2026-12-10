@@ -8,9 +8,9 @@ from pydantic import ValidationError
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.model_document import ModelDocument
 from feedbax.contracts.project import RootDocument, Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration, load_text_project
+from feedbax.contracts.project_io import load_text_project
 from feedbax.contracts.stored_model import STORED_MODEL_DOCUMENT_SCHEMA_ID, StoredModelDocument
+from tests.support.saved_project import save_project
 
 
 def _leaf(name: str = "Gain") -> dict:
@@ -41,10 +41,7 @@ def test_text_project_preserves_one_recursive_model(tmp_path: Path) -> None:
     )
     document = RootDocument(label="Document", schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, payload=payload)
     project = Project(documents={"model": document})
-    for name, data in dump_text_project(project, ProjectConfiguration(project="model", store="store")).items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(tmp_path, project, name="model", store="store")
     assert load_text_project(tmp_path).project.documents["model"].payload == payload
     del payload["interior"]["components"]["outer"]["interior"]
     with pytest.raises(ValidationError, match="interior"):
@@ -142,11 +139,7 @@ def test_saved_numeric_constant_uses_model_precision(tmp_path: Path, x64: bool) 
     project = Project(documents={"sources": RootDocument(
         schema=STORED_MODEL_DOCUMENT_SCHEMA_ID, label="Sources", payload=model.model_dump(mode="json"),
     )}, steps={})
-    configuration = ProjectConfiguration(project="sources", store="results")
-    for name, content in dump_text_project(project, configuration).items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
+    save_project(tmp_path, project, name="sources")
     bundle = load_application().bundle
     saved = load_text_project(tmp_path).project.documents["sources"]
     model = StoredModelDocument.model_validate(saved.payload).lower(bundle.components)

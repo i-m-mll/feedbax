@@ -25,7 +25,6 @@ from fastapi.testclient import TestClient
 import pytest
 
 from feedbax.analysis.operations import RegisteredOperation
-from feedbax.application.project_writer import dump_text_project
 from feedbax.compiler.model_document import COMPLETED
 from feedbax.compiler.model_signals import model_wire_paths
 from feedbax.contracts._request_codec import encode
@@ -36,7 +35,6 @@ from feedbax.contracts.expression_check import CHECKED
 from feedbax.contracts.expression_text import _parsed_stored_text, parse_stored_expression
 from feedbax.contracts.project import Project
 from feedbax.contracts.train_guard import Guard
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.project_resolution import StepTemplate, compose_step
 from feedbax.contracts.request_identity import decode_request, encode_request, restore_encoded_spec
 from feedbax.execution.trial_resolution import PAIRS
@@ -56,34 +54,13 @@ from tests.support.checked_runs import whole_train_runs
 from tests.support.compile_projects import analyzed_model, kept_runs, repeated_report, shared_rows
 from tests.support.device_number import boot
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.support.populated_project import NAME, SMALL, saved_project
+from tests.support.populated_project import NAME, SMALL
+from tests.support.studio_costs import URL, _plan, studio
+from tests.support.studio_costs import absent_host  # noqa: F401 -- autouse pytest fixture
+from tests.support.saved_project import save_project
 
-_URL = f"/api/projects/{NAME}"
 LARGE = 2 * SMALL
 """The larger size compared: a cost that grows with the project doubles between the two."""
-
-
-@contextmanager
-def _studio(root: Path, steps: int) -> Iterator[tuple[TestClient, Path, str]]:
-    """A Studio with a new home, and a new copy of the project, with the copy's Store and revision."""
-    saved_project(steps, root / NAME)
-    with pytest.MonkeyPatch.context() as patch, TemporaryDirectory(dir=root.parent) as home:
-        patch.setenv(WEB_DATA_VARIABLE, str(Path(home)))
-        with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-            opened = client.get(_URL)
-            assert opened.status_code == 200, opened.text
-            yield client, root / NAME / "results", opened.json()["revision"]
-
-
-@pytest.fixture(autouse=True)
-def _absent_host(tmp_path, monkeypatch):
-    monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
-    monkeypatch.setenv("FEEDBAX_ORCHESTRATION_ROOT", str(tmp_path / "orchestration"))
-    monkeypatch.setenv("FEEDBAX_CONTROLLER_EVENT_LOG", str(tmp_path / "controller.jsonl"))
-
-
-def _plan(client: TestClient, revision: str) -> dict:
-    return whole_train_runs(client, client.get(_URL).json()["project_id"], revision)["window_map"]
 
 
 def _row(step: str) -> dict:
@@ -163,7 +140,7 @@ def test_a_repeated_plan_read_compiles_nothing_and_opens_no_object(tmp_path, mon
     each object it has belongs to a saved result. A repeat that does no work does none at any size.
     """
     steps = SMALL
-    with _studio(tmp_path, steps) as (client, store, revision):
+    with studio(tmp_path, steps) as (client, store, revision):
         with _compiled() as first_work, _opened(store, monkeypatch) as first_opened:
             first = _plan(client, revision)
         _saved_results(first, steps)
@@ -184,22 +161,16 @@ def test_a_repeated_plan_read_decodes_no_request_of_an_evaluate(tmp_path, monkey
     refused["base"]["inline"]["evaluation_type"] = "test.unavailable"
     raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(3)} | {"refused": refused}
     root = tmp_path / "projects" / NAME
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=NAME, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, Project.model_validate(raw), name=NAME)
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
-        revision = client.get(_URL).json()["revision"]
+        revision = client.get(URL).json()["revision"]
         first = _plan(client, revision)
         assert len(first["evaluations"]) == 4
         assert ("refused", "/evaluation_type") in {(problem["step"], problem["path"]) for problem in first["problems"]}
         with _compiled() as work:
             assert _plan(client, revision) == first
     assert dict(work) == {}
-
 
 
 def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypatch):
@@ -213,7 +184,7 @@ def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypat
     refused["base"]["inline"]["evaluation_type"] = "test.unavailable"
     raw["steps"] |= {f"evaluate-{index}": managed_evaluation_step("train") for index in range(3)} | {"refused": refused}
     root = tmp_path / "projects" / NAME
-    _write_project(root, Project.model_validate(raw))
+    save_project(root, Project.model_validate(raw))
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     decoded: Counter[str] = Counter()
     decode = canonical_evaluate.decode_rollout_request
@@ -225,7 +196,7 @@ def test_a_results_check_of_evaluate_rows_decodes_no_request(tmp_path, monkeypat
     monkeypatch.setattr(canonical_evaluate, "decode_rollout_request", counted)
     monkeypatch.setattr(project_plan, "decode_rollout_request", counted)
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
-        plan = _plan(client, client.get(_URL).json()["revision"])
+        plan = _plan(client, client.get(URL).json()["revision"])
     assert len(plan["evaluations"]) == 4 and not decoded, decoded
     problems = [(problem["step"], problem["path"]) for problem in plan["problems"] if problem["step"] == "refused"]
     assert problems == [("refused", "/evaluation_type")], problems
@@ -247,14 +218,14 @@ def test_the_first_read_of_a_step_compiles_at_most_that_step_at_either_size(read
     resolves = 2 if read == "train-form" else 1  # The form resolves its own step besides its run.
     composed, calls = {SMALL: Counter(), LARGE: Counter()}, {}
     for steps in (SMALL, LARGE):
-        with _studio(tmp_path / str(steps), steps) as (client, _, revision):
+        with studio(tmp_path / str(steps), steps) as (client, _, revision):
             _plan(client, revision)
             if read == "analysis":
                 # The read opens its producer's result, whose detail checks re-encode its request; that is not compile.
-                shown = client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
+                shown = client.post(f"{URL}/run-details", json={"revision": revision, "keys": [_row("evaluate-0")]})
                 assert shown.status_code == 200, shown.text
             with _compiled(composed[steps]) as work:
-                response = client.post(f"{_URL}/{path}", json={
+                response = client.post(f"{URL}/{path}", json={
                     "revision": revision, ("key" if path.endswith("analyze") else "run"): _row(step),
                 })
             assert response.status_code == 200, response.text
@@ -270,10 +241,10 @@ def test_a_field_edit_reads_the_saved_plan_once(tmp_path, monkeypatch):
     reads = []
     read_plan = ProjectFolder.read_plan
     monkeypatch.setattr(ProjectFolder, "read_plan", lambda *args, **kwargs: reads.append(1) or read_plan(*args, **kwargs))
-    with _studio(tmp_path, SMALL) as (client, _, revision):
+    with studio(tmp_path, SMALL) as (client, _, revision):
         _plan(client, revision)
         reads.clear()
-        response = client.post(f"{_URL}/authoring/train/train-0/fields", json={
+        response = client.post(f"{URL}/authoring/train/train-0/fields", json={
             "revision": revision, "run": _row("train-0"), "field": "/seed", "edit": {"kind": "text", "text": "7"},
         })
     assert response.status_code == 200 and response.json()["files"], response.text
@@ -284,7 +255,7 @@ def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp
     """Caught: a figure waits for every saved result of the project to be read."""
     others, opens = {}, {}
     for steps in (SMALL, LARGE):
-        with _studio(tmp_path / f"shown-{steps}", steps) as (client, _, revision):
+        with studio(tmp_path / f"shown-{steps}", steps) as (client, _, revision):
             window = _plan(client, revision)
             _saved_results(window, steps)
             (url,) = {
@@ -295,13 +266,13 @@ def test_the_first_figure_read_opens_only_that_figures_result_at_either_size(tmp
             }
         job = url.split("/")[-3]
 
-        with _studio(tmp_path / f"read-{steps}", steps) as (client, store, _):
+        with studio(tmp_path / f"read-{steps}", steps) as (client, store, _):
             attempts = decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts
             receipts = {ref.sha256 for ref in attempts.values()}
             assert len(receipts) == 7 * (steps // 5)
             with _opened(store, monkeypatch) as opened:
                 # A copy has an id of its own, and the name that both copies have also selects it.
-                response = client.get(f"{_URL}/light-results/{url.split('/light-results/')[1]}")
+                response = client.get(f"{URL}/light-results/{url.split('/light-results/')[1]}")
             assert response.status_code == 200 and response.json()["data"], response.text
         own = attempts[job].sha256
         assert own in opened
@@ -488,10 +459,10 @@ def test_a_step_that_keeps_some_runs_of_its_base_does_work_only_for_the_runs_it_
 def test_an_update_axis_on_some_subjects_selects_once_per_update_whatever_their_runs(first_compile):
     """Caught: a run that reads another checkpoint selects its role's members again for each run, rather than once
     for each update its axis writes, or the axis compiles its step more than once."""
-    from tests.test_list_inputs import _checkpointed, _two_model_definition
+    from tests.support.list_inputs import checkpointed, two_model_definition
 
     def work(rates: int) -> Counter[str]:
-        definition = _checkpointed(_two_model_definition())
+        definition = checkpointed(two_model_definition())
         definition["steps"]["train_b"]["sweep"]["axes"]["rate"] = {
             "path": "settings.optimizer.learning_rate.value", "values": [0.001 * (1 + rate) for rate in range(rates)],
         }
@@ -543,9 +514,9 @@ def test_step_family_advice_composes_each_step_once_and_compares_only_steps_that
     pair of steps of a kind rather than those reading one producer through one input or sweeping one axis."""
     from feedbax.bin.family_advice import _related, step_family_advice
     from feedbax.bin.label_advice import redundant_label_advice
-    from tests.test_followed_bindings import _member, _read_family
+    from tests.support.followed_bindings import _member, read_family
 
-    raw = _read_family()
+    raw = read_family()
     for name in ("one", "two"):
         _member(raw, name, {"kind": "loaded_model", "source": {"document": f"model-{name}"}}, "calibration-low")
         del raw["steps"][name]["inputs"]["budget"]
@@ -565,14 +536,8 @@ def _branching_folder(root: Path) -> tuple[ProjectFolder, str]:
     """`branching()` saved as the project ``branching`` under ``root``, and a folder service over ``root``."""
     from tests.support.compile_projects import branching
 
-    _write_project(root / "branching", branching())
+    save_project(root / "branching", branching())
     return ProjectFolder(root), "branching"
-
-
-def _write_project(folder: Path, project: Project) -> None:
-    for name, data in dump_text_project(project, ProjectConfiguration(project=folder.name, store="results")).items():
-        (folder / name).parent.mkdir(parents=True, exist_ok=True)
-        (folder / name).write_bytes(data)
 
 
 def test_asking_for_one_step_compiles_the_steps_it_reads_and_then_each_step_once(tmp_path):
@@ -633,18 +598,14 @@ def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_co
         "steps.fit.base.inline.training_config.n_batches": {"value": 3},
     }}}}
     root = tmp_path / "projects" / NAME
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project=NAME, store="results"),
-    ).items():
-        (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_bytes(data)
+    save_project(root, Project.model_validate(raw), name=NAME)
     session = CompileSession.__init__
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
     # The saved revision's compile session, not the previews an edit compiles of its candidates.
     by_step = Derivation("feedbax.planner.compile_session:CompileSession._step", key=lambda arguments: arguments["at"])
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
     with TestClient(create_app(projects_dir=root.parent, automatic_run="off")) as client:
-        revision = client.get(_URL).json()["revision"]
+        revision = client.get(URL).json()["revision"]
         row = client.app.state.project_folders.read_plan(NAME, revision=revision, steps={("compare", "fit")}).plan
         row = next(planned.key.row for planned in row.rows if (planned.key.variant, planned.key.step) == ("compare", "fit"))
         owner = {"composites": [], "element": {"kind": "component", "id": "plant"}}
@@ -656,9 +617,9 @@ def test_a_model_field_read_compiles_its_step_and_an_edit_that_asks_for_users_co
             "document": fit["base"]["inline"]["trial_documents"]["model"]["document"], "owner": owner,
         }
         with counting(by_step) as read:
-            assert client.post(f"{_URL}/model/fields", json=body).status_code == 200
+            assert client.post(f"{URL}/model/fields", json=body).status_code == 200
         with counting(by_step) as edited:
-            narrowed = client.post(f"{_URL}/model/fields", json=body | {
+            narrowed = client.post(f"{URL}/model/fields", json=body | {
                 "address": field.model_dump(mode="json"), "edit": {"kind": "text", "text": "3"}, "chosen_steps": ["fit"],
             })
             assert narrowed.status_code == 200, narrowed.text
@@ -679,7 +640,7 @@ def test_a_new_revision_compiles_only_the_step_it_changed(tmp_path):
     folders.read_plan(project, revision=folders.read(project).revision)
     edited = branching()
     edited.steps["alone"].label = "Alone, renamed"
-    _write_project(tmp_path / project, edited)
+    save_project(tmp_path / project, edited)
     revision = folders.read(project).revision
     by_step = Derivation(compose_step, key=lambda arguments: arguments["step"])
     with counting(by_step) as counts:
@@ -697,7 +658,7 @@ def test_the_compile_sessions_alive_stay_within_the_memos_bound_however_many_rev
     edited = branching()
     for number in range(3 * _SAVED_PLAN_CACHE_SIZE):
         edited.steps["alone"].label = f"Alone {number}"
-        _write_project(tmp_path / project, edited)
+        save_project(tmp_path / project, edited)
         folders.read_plan(project, revision=folders.read(project).revision)
     gc.collect()
     assert sum(isinstance(item, CompileSession) for item in gc.get_objects()) <= _SAVED_PLAN_CACHE_SIZE
@@ -711,12 +672,12 @@ def test_moving_a_group_composes_no_step(tmp_path):
     beneath = ("evaluate", "velocity", "wide")
     for name in beneath:
         grouped.steps[name].group = ["Study", "Test bank", "Responses"]
-    _write_project(tmp_path / "branching", grouped)
+    save_project(tmp_path / "branching", grouped)
     folders, project = ProjectFolder(tmp_path), "branching"
     folders.read_plan(project, revision=folders.read(project).revision)
     for name in beneath:
         grouped.steps[name].group = ["Other study", "Responses"]
-    _write_project(tmp_path / project, grouped)
+    save_project(tmp_path / project, grouped)
     revision = folders.read(project).revision
     with counting(compose_step) as counts:
         plan = folders.read_plan(project, revision=revision).plan
@@ -989,7 +950,7 @@ def test_keep_adds_no_derivation_and_no_encode_and_changes_no_request(first_comp
 def test_refusing_a_train_that_reads_an_output_not_kept_adds_no_derivation(budget_bundle, first_compile):
     """Caught: the check that a Train reads no output not kept composing, lowering or encoding anything, or failing
     to refuse it."""
-    from tests.test_train_dataset_inputs import budget_project, compile_budget
+    from tests.support.train_dataset_inputs import budget_project, compile_budget
 
     work = (*_COMPILE_WORK, *_SHARED_DOCUMENT_WORK, encode)
     compile_budget(budget_bundle, budget_project())  # Builds the application's registries, which a compile does not repeat.
@@ -1013,7 +974,7 @@ def test_a_plan_read_of_results_not_kept_calls_the_host_and_opens_objects_as_one
     superseded, asking the Host again or opening the output's descriptor or bytes, or a receipt the read reads no other
     way."""
     from feedbax.host.client import HostClient
-    from tests.test_held_outputs import PRODUCER, _session
+    from tests.support.held_outputs import PRODUCER, _session
 
     calls: Counter[str] = Counter()
     call = HostClient._call
@@ -1056,7 +1017,7 @@ def test_a_light_submission_calls_the_host_as_often_as_before_outputs_could_be_n
     was merged into it, for the same submissions of a kept producer."""
     from feedbax.host.client import HostClient
     from tests.support.host import token
-    from tests.test_held_outputs import _session
+    from tests.support.held_outputs import _session
 
     calls: Counter[str] = Counter()
     call = HostClient._call
@@ -1114,16 +1075,16 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
     from tests.support.host import admit, inline_job, job_row, token, wait_until
 
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
-    with _studio(tmp_path, SMALL) as (client, _, revision):
+    with studio(tmp_path, SMALL) as (client, _, revision):
         # Beside the Trains, Evaluates fed by them and Analyses: a Train with no Objective, which cannot run, and a
         # Train whose run failed.
-        project = client.get(_URL).json()
+        project = client.get(URL).json()
         steps = project["project"]["steps"]
         unrunnable = deepcopy(steps["train-0"])
         del unrunnable["base"]["inline"]["trial_documents"]["objective"]
         failing = deepcopy(steps["train-0"])
         failing["base"]["inline"]["seed"] = 99
-        added = client.post(f"{_URL}/files", json={"revision": revision, "files": [
+        added = client.post(f"{URL}/files", json={"revision": revision, "files": [
             {"kind": "step", "id": "unrunnable", "step": unrunnable}, {"kind": "step", "id": "failing", "step": failing},
         ]})
         assert added.status_code == 201, added.text
@@ -1140,14 +1101,14 @@ def test_the_checked_reply_answers_before_any_step_and_the_step_checks_complete_
             # An Evaluate whose subject is a Train reads the Train's metrics into its own share, and its checkpoint
             # rule's `from` is a field stored under another name, which a reply and an event must spell alike.
             subject = {"step": "train-0", "checkpoint": [{"every": 1, "from": 1}]}
-            edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": "evaluate-0"},
+            edited = client.patch(URL, json={"revision": revision, "address": {"kind": "step", "id": "evaluate-0"},
                                               "patches": [{"op": "replace", "path": "/inputs/subject", "value": subject}]})
             assert edited.status_code == 200, edited.text
             revision = edited.json()["revision"]
             checked = Event()
             with client.app.state.project_folders.step_events.subscribed([project["project_id"]], checked.set) as events:
                 with counting(compose_step) as counts:
-                    reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+                    reply = client.get(f"{URL}/train-runs", params={"revision": revision})
                     assert reply.status_code == 200, reply.text
                     assert counts["compose_step"].calls == 0
                 runs = reply.json()
@@ -1178,8 +1139,8 @@ def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monk
     from feedbax.web.services import project_plan
     from tests.support.host import wait_until
 
-    with _studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(_URL).json()["project_id"]
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
         whole_train_runs(client, project, revision)
         gates: list[Event] = []
         read = project_plan.read_settled_project_plan
@@ -1194,10 +1155,10 @@ def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monk
         checked = Event()
         try:
             with client.app.state.project_folders.step_events.subscribed([project], checked.set) as events:
-                started = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+                started = client.get(f"{URL}/train-runs", params={"revision": revision}).json()
                 first = started["started_check"]
                 steps = {(step["variant"], step["step_id"]) for step in started["pending"]}
-                client.get(f"{_URL}/train-runs", params={"revision": revision})
+                client.get(f"{URL}/train-runs", params={"revision": revision})
                 wait_until(lambda: gates)
                 gates[0].set()
                 sent: set[tuple[str, str]] = set()
@@ -1208,7 +1169,7 @@ def test_a_superseded_check_keeps_and_sends_the_steps_it_finished(tmp_path, monk
                         (event.step.variant, event.step.step_id) for event in events()
                         if isinstance(event, StudioPlanStepChecked) and event.check == first
                     }
-                reply = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+                reply = client.get(f"{URL}/train-runs", params={"revision": revision}).json()
         finally:
             for gate in gates:
                 gate.set()
@@ -1229,12 +1190,12 @@ def _rechecked(
     from tests.support.checked_runs import requested_train_runs
     from tests.support.host import wait_until
 
-    with _studio(root, steps) as (client, store, revision):
-        project = client.get(_URL).json()["project_id"]
+    with studio(root, steps) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
         service = client.app.state.project_plan
         requested_train_runs(client, project, revision)
         for edit in range(edits):
-            edited = client.patch(_URL, json={"revision": revision, "address": {"kind": "step", "id": step},
+            edited = client.patch(URL, json={"revision": revision, "address": {"kind": "step", "id": step},
                                               "patches": [{"op": "replace", "path": "/label", "value": f"Edit {edit}"}]})
             assert edited.status_code == 200, edited.text
             revision = edited.json()["revision"]
@@ -1310,8 +1271,8 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
 
     limit = 64
     """The reads after which the job stops reporting if the whole check has not ended."""
-    with _studio(tmp_path, SMALL) as (client, _, revision):
-        project = client.get(_URL).json()["project_id"]
+    with studio(tmp_path, SMALL) as (client, _, revision):
+        project = client.get(URL).json()["project_id"]
         service = client.app.state.project_plan
         settled = client.app.state.project_folders.read_plan(project, revision=revision)
         request = next(run.request_id for run in settled.plan.runs if run.key.step == "train-0")
@@ -1339,7 +1300,7 @@ def test_a_whole_check_sends_every_step_and_admits_while_reports_arrive_faster_t
 
             monkeypatch.setattr(project_plan, "read_settled_project_plan", reported)
             monkeypatch.setattr(service.jobs, "admit_automatic", lambda *args: admitted.append(len(reads)))
-            reply = client.get(f"{_URL}/train-runs", params={"revision": revision}).json()
+            reply = client.get(f"{URL}/train-runs", params={"revision": revision}).json()
             wait_until(lambda: reads and not reads[-1] and not service._shown[project].check.draining)
     assert all(reads[:-1]) and len(reads) <= limit
     assert {at for check, at in sent if check >= reply["started_check"]} == set(settled.plan.steps)
@@ -1371,18 +1332,17 @@ def _whole_check_calls(root: Path, steps: int, width: int) -> int:
     """The Python calls of one whole check of the swept project of ``steps`` steps of ``width`` runs, compiled."""
     from threading import Event
 
-    from tests.support.environment_project import write_project
     from tests.support.populated_project import swept_project
 
-    write_project(root / NAME, swept_project(steps, width))
+    save_project(root / NAME, swept_project(steps, width))
     with TestClient(create_app(projects_dir=root, automatic_run="off")) as client:
-        opened = client.get(_URL).json()
+        opened = client.get(URL).json()
         project, revision = opened["project_id"], opened["revision"]
         folders = client.app.state.project_folders
         folders.read_plan(project, revision=revision)
         checked = Event()
         with folders.step_events.subscribed([project], checked.set) as events, _python_calls() as calls:
-            reply = client.get(f"{_URL}/train-runs", params={"revision": revision})
+            reply = client.get(f"{URL}/train-runs", params={"revision": revision})
             assert reply.status_code == 200, reply.text
             pending = {(step["variant"], step["step_id"]) for step in reply.json()["pending"]}
             assert len(pending) == steps
@@ -1413,9 +1373,9 @@ def test_checking_one_step_reads_the_receipts_of_its_own_requests_and_no_others(
     from feedbax.web.services.project_plan import read_settled_project_plan
 
     steps = LARGE
-    with _studio(tmp_path, steps) as (client, store, revision):
+    with studio(tmp_path, steps) as (client, store, revision):
         jobs = client.app.state.job_service
-        settled = client.app.state.project_folders.read_plan(client.get(_URL).json()["project_id"], revision=revision)
+        settled = client.app.state.project_folders.read_plan(client.get(URL).json()["project_id"], revision=revision)
         upstream = {("default", "train-1"), ("default", "evaluate-1")}
         shown = ("default", "velocity-analysis-1")
         checked = read_settled_project_plan(settled, jobs, steps=upstream)
@@ -1450,8 +1410,8 @@ def test_one_steps_runs_compile_and_read_that_step_and_what_it_reads_and_start_n
     # A session compiles every step after the ones asked for; without that, the read's own demand is what compiles.
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
     shown, read = ("default", "velocity-analysis-1"), {("default", "evaluate-1")}
-    with _studio(tmp_path, LARGE) as (client, store, revision):
-        project = client.get(_URL).json()["project_id"]
+    with studio(tmp_path, LARGE) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
         view = ResultView(store)
         receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
         composed: Counter[str] = Counter()
@@ -1501,13 +1461,13 @@ def test_a_stopped_checkpoint_is_one_host_call_and_starts_no_check(tmp_path, mon
     checks = []
     check = ProjectPlanService.check
     monkeypatch.setattr(ProjectPlanService, "check", lambda *args, **kwargs: checks.append(args) or check(*args, **kwargs))
-    with _studio(tmp_path, SMALL) as (client, store, revision):
+    with studio(tmp_path, SMALL) as (client, store, revision):
         calls = []
         host = client.app.state.job_service.host
         monkeypatch.setattr(host, "stopped_checkpoint", lambda job_id, **scope: calls.append((job_id, scope)) or 3)
-        project = client.get(_URL).json()["project_id"]
+        project = client.get(URL).json()["project_id"]
         with counting(compose_step) as counts:
-            reply = client.get(f"{_URL}/jobs/job-1/stopped-checkpoint", params={"revision": revision})
+            reply = client.get(f"{URL}/jobs/job-1/stopped-checkpoint", params={"revision": revision})
     assert reply.status_code == 200 and reply.json() == {"at": 3}, reply.text
     assert calls == [("job-1", {"project": project, "manifest_root": str(store)})]
     assert counts["compose_step"].calls == 0 and not checks
@@ -1530,7 +1490,7 @@ def kept_code(tmp_path, monkeypatch) -> Path:
     (tmp_path / "pyproject.toml").write_text("")
     (tmp_path / "uv.lock").write_text("version = 1\n")
     projects = tmp_path / "projects"
-    _write_project(projects / "branching", branching())
+    save_project(projects / "branching", branching())
     return projects
 
 
@@ -1592,7 +1552,7 @@ def test_kept_work_is_not_used_for_a_step_whose_document_changed(kept_code, tmp_
     _kept_read(kept_code, tmp_path / "cache")
     edited = branching()
     edited.documents["wide-analysis"] = edited.documents["wide-analysis"].model_copy(update={"label": "Wide, renamed"})
-    _write_project(kept_code / "branching", edited)
+    save_project(kept_code / "branching", edited)
     _, composed = _kept_read(kept_code, tmp_path / "cache")
     assert composed == Counter({"wide": 1})
 
@@ -1628,27 +1588,6 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         readers = BaseReaders(terminal_train=lambda _name, stored=stored: stored)
         compiler = open_compiler(project, readers, registries, work)
         assert (compiler.previous is work) == reused
-
-
-@pytest.fixture
-def recorded_plugin(tmp_path, monkeypatch):
-    """The registries with a plug-in whose Train method declares a metric whose coordinates are a lambda, which pickles
-    by no name, as a method may build its metrics in a function."""
-    from feedbax.application.composition import load_application
-    from tests.support import array_metric_method
-
-    plugins = tmp_path / "plugins"
-    package = plugins / "array_metric_probe"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(Path(array_metric_method.__file__).read_text())
-    metadata = plugins / "array_metric_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: array-metric-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\narray_metric_probe = array_metric_probe\n")
-    monkeypatch.syspath_prepend(str(plugins))
-    yield load_application().bundle
-    for name in [name for name in sys.modules if name.split(".")[0] == "array_metric_probe"]:
-        del sys.modules[name]
 
 
 def _recorded_project(rows: int, others: int) -> Project:
@@ -1695,22 +1634,22 @@ def _kept_misses(projects: Path, cache: Path, registries, project: str = "record
 
 @pytest.mark.parametrize(("rows", "others"), [(1, 0), (2, 0), (1, 1)])
 def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pickles_by_no_name(
-    rows, others, kept_code, recorded_plugin, tmp_path, caplog,
+    rows, others, kept_code, array_metric_bundle, tmp_path, caplog,
 ):
     """Caught: a step that reaches a plug-in method whose metric holds a local function is not kept, without a word,
     so every new backend compiles it again."""
     project = _recorded_project(rows, others)
-    _write_project(kept_code / "recorded", project)
-    _, first = _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)
+    save_project(kept_code / "recorded", project)
+    _, first = _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     assert first.keys() == set(project.steps)
-    assert _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)[1] == Counter()
+    assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1] == Counter()
     (kept,) = (tmp_path / "cache").glob("*/*")
     assert len(list(kept.iterdir())) == len(project.steps) + 1, "one file per step, and the external reads"
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
 def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
-    kept_code, recorded_plugin, tmp_path, caplog, monkeypatch,
+    kept_code, array_metric_bundle, tmp_path, caplog, monkeypatch,
 ):
     """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
     the same batch."""
@@ -1724,13 +1663,13 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
         return reduce(self, obj)
 
     project = _recorded_project(1, 1)
-    _write_project(kept_code / "recorded", project)
+    save_project(kept_code / "recorded", project)
     with monkeypatch.context() as patch:
         patch.setattr(kept_compile._Pickler, "reducer_override", refused_train)
-        _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)
+        _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(refused) == 1 and "'recorded'" in refused[0], refused
-    assert _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)[1].keys() == {"recorded"}
+    assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1].keys() == {"recorded"}
 
 
 def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path, inline_host):
@@ -1750,12 +1689,7 @@ def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path,
     )
     raw = managed_train_project(batches=updates).model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["train"]["base"]["inline"]["training_config"].update(batch_size=2)
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="paced", store=str(tmp_path / "results")),
-    ).items():
-        path = folders.root / "paced" / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / "paced", Project.model_validate(raw), store=str(tmp_path / "results"))
     plan = folders.read_plan("paced", revision=None)
     (run,) = plan.plan.runs
     (item,) = JobService(inline_host, registries).admit_plan(folders, plan, run_keys=(run.key,), token="paced").items
@@ -1816,8 +1750,8 @@ def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_co
     step = RunKey("default", "evaluate-0", "default")
     work = []
     for size in (SMALL, LARGE):
-        with _studio(tmp_path / str(size), size) as (client, store, revision):
-            project = client.get(_URL).json()["project_id"]
+        with studio(tmp_path / str(size), size) as (client, store, revision):
+            project = client.get(URL).json()["project_id"]
             client.app.state.project_folders.read_plan(project, revision=revision)
             composed: Counter[str] = Counter()
             # The first launch also fills caches the process keeps; the second is the one compared.
@@ -1829,8 +1763,8 @@ def test_a_side_run_compiles_its_step_alone_and_its_listing_and_the_plan_read_co
             work.append((dict(compiled), dict(composed)))
     assert work[0] == work[1] and work[0][1].keys() == {"evaluate-0"}, work
 
-    with _studio(tmp_path / "read", SMALL) as (client, store, revision):
-        project = client.get(_URL).json()["project_id"]
+    with studio(tmp_path / "read", SMALL) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
         blobs = ImmutableArtifactBlobProvider(store)
         record = SideRunRecord(
             schema_version=SIDE_RUN_SCHEMA, step="evaluate-0", row="default", patches={"params.seed": SetValue(value=5)},
@@ -1885,8 +1819,8 @@ def test_a_run_compiles_and_checks_its_steps_and_what_they_read(run, route, tmp_
     monkeypatch.setattr(JobService, "_admit_with_reuse", admit)
     session = CompileSession.__init__
     monkeypatch.setattr(CompileSession, "__init__", lambda self, *args, **kwargs: session(self, *args, **kwargs | {"background": False}))
-    with _studio(tmp_path, SMALL) as (client, store, revision):
-        project = client.get(_URL).json()["project_id"]
+    with studio(tmp_path, SMALL) as (client, store, revision):
+        project = client.get(URL).json()["project_id"]
         view = ResultView(store)
         receipts = {ref.sha256 for ref in decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts.values()}
         composed: Counter[str] = Counter()
@@ -1925,7 +1859,7 @@ def test_admitting_a_train_waits_for_the_steps_that_read_it_and_a_refused_train_
     fixed["inputs"]["subject"]["checkpoint"] = {"batches": [1]}
     raw["steps"] |= {"fixed": fixed, "last": managed_evaluation_step("train"), "other": deepcopy(raw["steps"]["train"])}
     root = tmp_path / "projects" / NAME
-    _write_project(root, Project.model_validate(raw))
+    save_project(root, Project.model_validate(raw))
     monkeypatch.setenv(WEB_DATA_VARIABLE, str(tmp_path / "home"))
 
     class Admitted(Exception):
@@ -1978,7 +1912,7 @@ def test_a_backend_starts_without_reading_its_recorded_folders_and_reads_only_th
 
     recorded = []
     for name in ("first", "second"):
-        _write_project(tmp_path / name, branching())
+        save_project(tmp_path / name, branching())
         recorded.append(ProjectFolderLocation.selected(tmp_path / name))
     locked, sessions = Counter(), Counter()
     lock = project_folder._folder_lock
@@ -2013,7 +1947,7 @@ def test_a_command_holds_the_background_compile_until_it_has_answered(tmp_path, 
     def admit(*_, **__):
         raise Admitted
 
-    _write_project(tmp_path / "branching", branching())
+    save_project(tmp_path / "branching", branching())
     asked = {"velocity", "evaluate", "train"}
     mark = phases.Phases.mark
     during: set[str] = set()
@@ -2066,9 +2000,9 @@ def _admitted(tmp_path: Path, steps: int, monkeypatch, host, *, again: bool) -> 
             return original(*args, **kwargs)
         return counted
 
-    with _studio(root, steps) as (client, _, _):
+    with studio(root, steps) as (client, _, _):
         selectors = sorted({
-            name for name, step in client.get(_URL).json()["project"]["steps"].items() if step["kind"] != "train"
+            name for name, step in client.get(URL).json()["project"]["steps"].items() if step["kind"] != "train"
         })
         with monkeypatch.context() as patch:
             patch.setattr(HostClient, "_call", counted_call)
@@ -2098,9 +2032,9 @@ def test_a_repeated_admission_of_current_rows_reads_no_host_job_and_decides_no_v
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(inline_host.root))
     repeated = {}
     for steps in (SMALL, LARGE):
-        with _studio(tmp_path / str(steps), steps) as (client, _, _):
+        with studio(tmp_path / str(steps), steps) as (client, _, _):
             selectors = sorted({
-                name for name, step in client.get(_URL).json()["project"]["steps"].items() if step["kind"] != "train"
+                name for name, step in client.get(URL).json()["project"]["steps"].items() if step["kind"] != "train"
             })
 
             def run() -> tuple[int, Counter[str]]:
@@ -2151,8 +2085,7 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.commands import command_on
     from tests.support.populated_project import evaluate_step
-    from tests.test_canonical_evaluate_admission import _save_project
-    from tests.test_train_dataset_inputs import budget_project
+    from tests.support.train_dataset_inputs import budget_project
 
     raw = budget_project(arms={"arm": "low"})
     raw["steps"]["campaign"]["base"]["inline"]["seed"] = 0
@@ -2167,7 +2100,7 @@ def _first_build(tmp_path: Path, host, *, arms: int, others: int, earlier: int) 
         raw["steps"][f"other-{index}"] = deepcopy(raw["steps"]["calibration-low"]) | {"label": f"Other {index}"}
         raw["steps"][f"other-{index}"]["deltas"][0]["patches"][0]["value"] = 10.0 + index
     root = tmp_path / f"{arms}-{others}-{earlier}"
-    _save_project(ProjectFolderService(root), "budgets", Project.model_validate(raw))
+    save_project(ProjectFolderService(root).root / "budgets", Project.model_validate(raw))
     store = ImmutableArtifactBlobProvider(root / "budgets" / "results")
     for index in range(earlier):
         store.store_rooted_object(f"earlier {index}".encode(), namespace="studio-train-request")
@@ -2251,7 +2184,6 @@ def test_rows_that_start_share_their_documents_and_one_store_transaction(tmp_pat
     assert project == history == first
 
 
-
 def test_a_plan_reads_walk_of_each_steps_rows_does_not_grow_with_the_rest_of_the_project(tmp_path, monkeypatch):
     """Caught: each step's share of a plan read walking the rows of every step compiled so far, such as to find which
     Train or Evaluate reads an output, so that a whole read's cost grows with the square of the project's steps. Each
@@ -2269,7 +2201,7 @@ def test_a_plan_reads_walk_of_each_steps_rows_does_not_grow_with_the_rest_of_the
     per_step = {}
     for steps in (SMALL, LARGE):
         walked.clear()
-        with _studio(tmp_path / str(steps), steps) as (client, _, revision):
+        with studio(tmp_path / str(steps), steps) as (client, _, revision):
             _plan(client, revision)
         assert walked
         per_step[steps] = max(walked.values())
@@ -2291,11 +2223,7 @@ def _lone_analysis(root: Path, steps: int, monkeypatch, *, keep: bool | None = N
     raw["steps"]["lone-analysis"] = raw["steps"]["velocity-analysis-0"] | {
         "label": "Lone analysis", "base": {"document": "lone-analysis"}, **({} if keep is None else {"keep": keep}),
     }
-    for name, data in dump_text_project(
-        Project.model_validate(raw), ProjectConfiguration(project="edited", store="results"),
-    ).items():
-        (root / "edited" / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / "edited" / name).write_bytes(data)
+    save_project(root / "edited", Project.model_validate(raw))
     return ProjectFolderService(root)
 
 
@@ -2431,7 +2359,7 @@ def _cold_run_decodes(
     decoded: dict[str, Counter[str]] = {
         name: Counter() for name in ("receipt", "request", "binding", "sources", "standing", "validity")
     }
-    with _studio(root, steps) as (client, _, _):
+    with studio(root, steps) as (client, _, _):
         for _ in range(again):
             run(*asked, "--again")
         if edited:
@@ -2615,7 +2543,7 @@ def _shown_detail_decodes(
     from feedbax.validity.kept import KeptValidity
 
     reads: dict[str, dict[str, Counter[str]]] = {}
-    with _studio(root, steps) as (client, _, revision):
+    with studio(root, steps) as (client, _, revision):
         for _ in range(again):
             out = io.StringIO()
             code = run_project_command(
@@ -2630,7 +2558,7 @@ def _shown_detail_decodes(
         result_accounts._store_accounts.cache_clear()
         for phase, read in (
             ("map", lambda: _plan(client, revision)),
-            ("detail", lambda: client.post(f"{_URL}/run-details", json={"revision": revision, "keys": [
+            ("detail", lambda: client.post(f"{URL}/run-details", json={"revision": revision, "keys": [
                 _row(f"evaluate-{index}") for index in range(shown)
             ]})),
         ):

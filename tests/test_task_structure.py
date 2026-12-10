@@ -14,8 +14,8 @@ from feedbax.contracts.task_document import BLANK_STORED_TASK, Marker, StoredTas
 from feedbax.web.app import create_app
 from feedbax.web.rules import create_rules_app
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
-from tests.test_model_document_edits import _URL, _Project
-from tests.test_task_document_fields import _save
+from tests.support.model_document_edits import URL, _Project
+from tests.support.task_document_fields import save
 
 TASK = "delayed-reaches-task"
 LINKED = ModelAddress.at_state((), "plant", "effector/position")
@@ -34,7 +34,7 @@ def _project(tmp_path, task: StoredTaskDocument | None = None):
 
 def _change(project, change, *, body=None, step="train", store_choice=None) -> StudioTrialAuthoring:
     """The trial authoring of `step`'s one run, with `change` or `body` applied but not saved."""
-    response = project.client.post(f"{_URL}/authoring/trials", json={
+    response = project.client.post(f"{URL}/authoring/trials", json={
         "revision": project.snapshot()["revision"],
         "run": {"variant": "default", "step": step, "row": "default"},
         "change": body if change is None else {"kind": "structure", "changes": change if isinstance(change, list) else [change]},
@@ -48,7 +48,7 @@ def _made(project, change) -> list:
     """The problems of the task once ``change`` is saved."""
     view = _change(project, change)
     assert view.files, (change, view.problems)
-    _save(project, view)
+    save(project, view)
     return _change(project, None).problems
 
 
@@ -109,7 +109,7 @@ def test_evaluate_structure_edit_preserves_its_task_store_scope(tmp_path, subjec
             choice = next(option for option in edit.store_choices if option.kind == "selected_readers")
             edit = _change(project, change, step="evaluate", store_choice=choice.id)
         assert edit.files, edit.problems
-        _save(project, edit)
+        save(project, edit)
         for step, expected in (("evaluate", marker), ("train", None)):
             task = _change(project, None, step=step).task
             assert isinstance(task, StoredTaskDocument)
@@ -166,7 +166,7 @@ def test_making_a_cell_present_keeps_the_typed_text_in_the_same_write(tmp_path):
         field = next(field for field in invalid.fields if field.path == path)
         assert invalid.files and field.text == "unknown"
         assert [problem.code for problem in field.problems] == ["unknown_name"]
-        _save(project, invalid)
+        save(project, invalid)
         extra = project.composed(TASK)["signals"]["extra"]
         assert extra["cells"]["hold"]["value"] == "unknown"
         repaired = _change(project, [
@@ -174,7 +174,7 @@ def test_making_a_cell_present_keeps_the_typed_text_in_the_same_write(tmp_path):
             {"op": "present", "signal": "extra", "epoch": "hold", "text": "2"},
         ])
         assert not repaired.problems
-        _save(project, repaired)
+        save(project, repaired)
         extra = project.composed(TASK)["signals"]["extra"]
         assert extra["cells"]["hold"]["value"] == 2
 
@@ -186,12 +186,12 @@ def test_a_value_is_stored_in_a_task_that_already_has_problems(tmp_path):
     with project.client:
         for change in ({"op": "add", "member": "variable", "name": "start"},
                        {"op": "set_type", "member": "variable", "id": "start", "type": POINT}):
-            _save(project, _change(project, change))
+            save(project, _change(project, change))
         view = _change(project, None, body={
             "kind": "expression", "path": "/task/variables/start/value", "edit": {"kind": "text", "text": "[0 m, 0 m]"},
         })
         assert view.files, view.problems
-        _save(project, view)
+        save(project, view)
         task = StoredTaskDocument.model_validate(project.composed(TASK))
         assert task.variables["start"].value == CallValue(
             function="vector", args=(LiteralValue(value=0, unit="m"), LiteralValue(value=0, unit="m")),
@@ -229,7 +229,7 @@ def test_epoch_instances_use_the_resolved_count_and_keep_authored_columns(tmp_pa
             "kind": "expression", "path": "/task/variables/total/value", "edit": {"kind": "text", "text": "1 + 1"},
         })
         assert count.files and not count.problems
-        _save(project, count)
+        save(project, count)
         assert _made(project, {"op": "repeat", "first_epoch": "hold", "last_epoch": "cue",
                                "count": {"kind": "name", "reference": "total"}}) == []
         view = _change(project, None)
@@ -293,11 +293,11 @@ def test_an_end_s_text_makes_a_rest_epoch_a_length_and_rest_makes_it_rest_again(
         assert move() == {"kind": "rest"}
         view = _change(project, None, body=end("0.2 s"))
         assert view.files, view.problems
-        _save(project, view)
+        save(project, view)
         assert move() == {"kind": "length", "length": "0.2 s"}
         view = _change(project, None, body=end("rest"))
         assert view.files, view.problems
-        _save(project, view)
+        save(project, view)
         assert move() == {"kind": "rest"}
 
 
@@ -313,7 +313,7 @@ def test_a_problem_about_a_name_carries_the_name_s_place_in_the_field_s_text(tmp
 
         row = next(row for row in project.plan().rows if row.kind == "train")
         text = "where(scale, start, target)"
-        response = project.client.post(f"{_URL}/authoring/trials", json={
+        response = project.client.post(f"{URL}/authoring/trials", json={
             "revision": project.snapshot()["revision"],
             "run": {"variant": row.key.variant, "step": row.key.step, "row": row.key.row},
             "change": {"kind": "expression", "path": path, "edit": {"kind": "text", "text": text}},
@@ -392,7 +392,7 @@ def test_each_structural_change_is_drawn_as_stored_and_leaves_a_document_that_co
             assert drawn.kind == "drawn", (changes, drawn)
             stored = _change(project, changes)
             assert stored.files, (changes, stored.problems)
-            _save(project, stored)
+            save(project, stored)
             read = _change(project, None)
             assert read.problems == [], (changes, read.problems)
             assert drawn.task == read.task, changes
@@ -442,7 +442,7 @@ def test_a_validation_trial_made_a_family_by_hand_draws_as_stored_and_lists_its_
             assert drawn.kind == "drawn", (changes, drawn)
             stored = _change(project, changes)
             assert stored.files, (changes, stored.problems)
-            _save(project, stored)
+            save(project, stored)
             view = _change(project, None)
             assert drawn.task == view.task, changes
         assert view.families["/task/validation_trials/Hold"].member_count == 8
@@ -466,7 +466,7 @@ def test_a_trial_added_below_a_family_starts_from_its_first_member_without_probl
     project = _project(tmp_path)
     with project.client:
         view = _change(project, [{"op": "add_validation_trial", "name": "Hold"}])
-        _save(project, view)
+        save(project, view)
         view = _change(project, None)
     assert not [problem for problem in view.problems if tuple(map(str, problem.path))[:2] == ("validation_trials", "Hold")]
     assert view.task.validation_trials["reach"].over

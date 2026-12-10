@@ -14,7 +14,7 @@ from feedbax.host.io import JAX_CACHE_ENV
 from feedbax.web.app import create_app
 from tests.support.hang import HANG_SECONDS
 from tests.support.trial_replay import trial_rows
-from tests.test_document_task_parity import _model_payload, _pair_model, example
+from tests.support.document_task_parity import model_payload, pair_model, example
 from feedbax.contracts.expression_values import LENGTH, CallValue, NameValue, ValueBase, ValueType
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.objective_document import ObjectiveDocument, ObjectiveTerm
@@ -23,6 +23,7 @@ from feedbax.contracts.task_document import StoredTaskDocument
 from feedbax.contracts.window import Window, WindowEpoch
 from feedbax.expression_builtins import register_builtins
 from feedbax.contracts.expression_registry import FunctionRegistry
+from tests.support.saved_project import save_project
 
 
 @pytest.fixture
@@ -40,10 +41,10 @@ def client(tmp_path):
 
 
 def authored_preview(kind, expression_functions):
-    interface, _ = _pair_model()
+    interface, _ = pair_model()
     document, _ = example(kind, expression_functions, interface=interface)
     return {
-        "model": _model_payload(),
+        "model": model_payload(),
         "task": document.model_dump(mode="json"),
         "input_bindings": {"task-input": "target_pos"},
         "seed": 17,
@@ -170,7 +171,6 @@ def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
     from feedbax.web.services.project_folder import ProjectFolderService
     from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
     from tests.support.model_documents import read_changed_model
-    from tests.test_canonical_evaluate_admission import _save_project
 
     raw = managed_train_project().model_dump(mode="json", by_alias=True, exclude_unset=True)
     raw["steps"]["late"] = managed_evaluation_step("train")
@@ -187,7 +187,7 @@ def test_a_saved_evaluate_sample_uses_its_own_window(tmp_path):
             }]},
         },
     }], base="point-mass", components=new_application_registry_bundle().components)
-    _save_project(ProjectFolderService(tmp_path), "timed", Project.model_validate(raw))
+    save_project(ProjectFolderService(tmp_path).root / "timed", Project.model_validate(raw))
     with TestClient(create_app(projects_dir=tmp_path)) as studio:
         revision = studio.get("/api/projects/timed").json()["revision"]
         body = {

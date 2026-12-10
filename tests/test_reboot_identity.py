@@ -19,8 +19,8 @@ from feedbax.web.app import create_app
 from tests.support.checked_runs import whole_train_runs
 from tests.support.device_number import FIRST_BOOT, Boot, boot
 from tests.support.inline_host import inline_host_at
-from tests.test_desktop_project_open import _ticket_result, _write_train
-from tests.test_run_project_runtime import STUDIO, _fake_uv, _interpreter, _uv_project
+from tests.support.desktop_project_open import ticket_result, write_train
+from tests.support.run_project_runtime import STUDIO, _fake_uv, _interpreter, uv_project
 
 _ARRANGEMENT = {
     "mode": "details", "primaryView": "model", "secondaryView": "scene", "mapDrawerOpen": False,
@@ -51,7 +51,7 @@ class _Studio:
 
     def open(self, **request) -> dict:
         """The window the private ticket opens, its page signed in."""
-        issued = _ticket_result(self.control.post("/_desktop/ticket", json=request))
+        issued = ticket_result(self.control.post("/_desktop/ticket", json=request))
         exchanged = self.browser.post(
             "/_desktop/exchange", headers={**self.origin, "X-Feedbax-Ticket": issued["ticket"]},
         )
@@ -59,7 +59,7 @@ class _Studio:
         return issued
 
     def refusal(self, **request) -> str:
-        return _ticket_result(self.control.post("/_desktop/ticket", json=request), state="refused")["fault"]
+        return ticket_result(self.control.post("/_desktop/ticket", json=request), state="refused")["fault"]
 
     def arrangement(self, project_id: str) -> dict | None:
         return self.browser.get(f"/api/desktop/preferences/windows/{project_id}").json()
@@ -107,8 +107,8 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, mo
     booted = boot(monkeypatch, tmp_path)
     paths = _home(tmp_path, monkeypatch)
     repo = tmp_path / "checkout"
-    _write_train(repo)
-    environment = _uv_project(tmp_path / "environment")
+    write_train(repo)
+    environment = uv_project(tmp_path / "environment")
     calls = tmp_path / "calls"
     uv = _fake_uv(tmp_path / "bin", _interpreter(environment.parent / ".venv"), calls=calls) / "uv"
     assert not isinstance(
@@ -132,7 +132,7 @@ def test_a_project_keeps_its_id_window_and_compile_through_a_reboot(tmp_path, mo
     assert _recorded_devices(paths, booted, environment.parent / ".venv" / ".feedbax-studio-sync.json") == []
 
     moved = repo.rename(tmp_path / "moved")
-    _write_train(repo)
+    write_train(repo)
     assert after.refusal(project_folder=str(repo), folder_inode=opened["folder"]["inode"]) == "not_found"
     assert after.open(project_folder=str(moved))["project"]["id"] != project_id
 
@@ -143,7 +143,7 @@ def test_a_kept_id_names_the_folder_and_its_earlier_submissions_after_a_reboot(t
     booted = boot(monkeypatch, tmp_path)
     paths = _home(tmp_path, monkeypatch)
     repo = tmp_path / "checkout"
-    _write_train(repo)
+    write_train(repo)
     kept = f"external-{sha256_bytes(b'an id recorded before this home kept ids')}"
     write_private_json(
         paths.settings / "studio-projects.json", [{"id": kept, "path": str(repo.resolve()), "inode": repo.stat().st_ino}],

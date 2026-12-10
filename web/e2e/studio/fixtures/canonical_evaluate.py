@@ -12,8 +12,6 @@ from feedbax.contracts.analysis_document import ANALYSIS_SCHEMA
 from feedbax.contracts.model_address import ModelAddress
 from feedbax.contracts.manifest import canonical_manifest_path, load_manifest
 from feedbax.contracts.project import Project
-from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.contracts.rollout import ROLLOUT_TYPE
 from feedbax.desktop.release import AppPaths
 from feedbax.host import HostClient
@@ -25,10 +23,11 @@ from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from feedbax.contracts.project_sweep import model_field_path
-from tests.test_document_train_pair import authored_documents, document_project
-from tests.test_linearize import _port
-from tests.test_managed_dynamics_operations import _dynamics_project
+from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.linearize import _port
+from tests.support.managed_dynamics_operations import dynamics_project
 from tests.support.browser_seed_actions import FileSeed, HomeSeed, NonSeed, print_action
+from tests.support.saved_project import save_project
 
 
 _MASS = model_field_path(ModelAddress.model_validate({
@@ -80,12 +79,7 @@ def _seed(home: str, project_id: str, raw: dict, presentation: dict | None = Non
     paths = AppPaths.resolve(instance_root=Path(home))
     folders = ProjectFolderService(paths.web / "projects")
     project = Project.model_validate(raw)
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project=project_id, store="results"),
-    ).items():
-        path = folders.root / project_id / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(folders.root / project_id, project)
     if presentation is not None:
         (folders.root / project_id / "presentation.json").write_text(json.dumps(presentation) + "\n")
     return folders.open(project_id).snapshot.project_id
@@ -112,7 +106,7 @@ def seed_stated_objectives(home: str, project_id: str):
 def seed_analyze_objective(home: str, project_id: str):
     """The point-mass project with two Analyze steps whose linearization reads the Objective: `Trained` reads the
     Train's Model, and `Initial` reads the Model document, whose only Problem is that nothing states its Objective."""
-    raw = _dynamics_project()
+    raw = dynamics_project()
     documents = raw["steps"]["train"]["base"]["inline"]["trial_documents"]
     objective = raw["documents"][documents["objective"]["document"]]
     objective["label"] = "Objective"
@@ -144,7 +138,7 @@ def seed_analyze_objective(home: str, project_id: str):
 def seed_analyze_progress(home: str, project_id: str):
     """The point-mass project with an Analyze step `Roots` that seeks fixed points at every saved update of an
     eight-update Train, long enough per update to be seen running."""
-    raw = _dynamics_project()
+    raw = dynamics_project()
     config = raw["steps"]["train"]["base"]["inline"]["training_config"]
     config.update(n_batches=8, checkpoints=[{"every": 1}])
     analysis = raw["documents"]["dynamics-analysis"]["payload"]
@@ -447,12 +441,7 @@ def seed_series_variants(home: str):
     })
     project_id = "series-variants"
     root = AppPaths.resolve(instance_root=Path(home)).web / "projects" / project_id
-    for name, data in dump_text_project(
-        project, ProjectConfiguration(project=project_id, store="results"),
-    ).items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(root, project, name=project_id)
     return ProjectFolderService(root.parent).open(project_id).snapshot.project_id
 
 

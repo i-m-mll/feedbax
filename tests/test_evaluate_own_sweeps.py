@@ -12,7 +12,8 @@ from feedbax.planner.project_plan import compile_project
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.host import job_row, token, wait_until
 from tests.support.python_task import REACHING_TASK, reaching_python_task  # noqa: F401
-from tests.test_canonical_evaluate_admission import _save_project, managed_evaluation_definition
+from tests.support.saved_project import save_project
+from tests.support.canonical_evaluate_admission import managed_evaluation_definition
 
 pytestmark = pytest.mark.usefixtures("reaching_python_task")
 
@@ -92,7 +93,7 @@ def test_a_task_field_value_reaches_the_evaluated_states(inline_host, tmp_path, 
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     folders = ProjectFolderService(tmp_path / "projects")
-    _save_project(folders, "own-sweeps", _project([], {"x": _axis(X, [0.2, 0.3])}))
+    save_project(folders.root / "own-sweeps", _project([], {"x": _axis(X, [0.2, 0.3])}))
     plan = folders.read_plan("own-sweeps", revision=None)
     train = next(run for run in plan.plan.runs if run.kind == "train")
     row = next(run for run in plan.plan.runs if run.kind == "evaluate" and run.key.row.endswith("x=v1"))
@@ -120,7 +121,7 @@ def test_a_task_document_field_edit_on_some_evaluate_runs_reaches_their_requests
     raw["steps"] = {"train": raw["steps"]["train"], "baseline": evaluate}
     target = "vector(0.25 m, -0.1 m)"
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "fields", Project.model_validate(raw))
+    save_project(folders.root / "fields", Project.model_validate(raw))
     before = folders.read_plan("fields", revision=None)
     far = next(run.key for run in before.plan.runs if run.kind == "evaluate" and run.key.row.endswith("far"))
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -150,7 +151,7 @@ def test_a_task_document_field_edit_on_some_evaluate_runs_reaches_their_requests
 def test_a_set_applies_to_an_evaluate_that_runs_its_subjects_model():
     """Catches a Set an Evaluate cannot sweep unless it names a Model of its own, or whose entries plan alike."""
     from feedbax.contracts.set_document import sets_offered
-    from tests.test_set_document_plan import _plan, _project as _set_project
+    from tests.support.set_document_plan import _plan, _project as _set_project
 
     raw = _set_project()
     del raw["steps"]["baseline"]["base"]["inline"]["trial_documents"]
@@ -172,7 +173,7 @@ def test_a_list_typed_in_an_evaluate_s_trials_sweeps_them_across_its_subjects(tm
     from feedbax.web.app import create_app
 
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "trials", _project([0, 1, 2], {}))
+    save_project(folders.root / "trials", _project([0, 1, 2], {}))
     before = folders.read_plan("trials", revision=None)
     assert sum(run.kind == "evaluate" for run in before.plan.runs) == 3
     with TestClient(create_app(projects_dir=tmp_path)) as client:
@@ -227,7 +228,7 @@ def test_a_sweep_typed_in_an_evaluate_s_task_field_leaves_its_subject_alone(tmp_
     raw = managed_evaluation_definition()
     raw["steps"] = {"train": raw["steps"]["train"], "baseline": raw["steps"]["baseline"]}
     folders = ProjectFolderService(tmp_path)
-    _save_project(folders, "task-sweep", Project.model_validate(raw))
+    save_project(folders.root / "task-sweep", Project.model_validate(raw))
     before = folders.read_plan("task-sweep", revision=None)
     (run,) = (run.key for run in before.plan.runs if run.kind == "evaluate")
     field = "/task/signals/fixation/cells/hold-cue/value"

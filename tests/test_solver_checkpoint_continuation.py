@@ -23,6 +23,7 @@ from feedbax.builtins.runtime.filters import LowPassFilter
 from feedbax.runtime.graph import Graph
 from feedbax.runtime.state import CartesianState
 from tests.support.hang import HANG_SECONDS
+from tests.support.solver_checkpoint_continuation import assert_same_arrays
 
 
 pytestmark = pytest.mark.usefixtures("enable_jax_x64")
@@ -98,14 +99,6 @@ def _state_values(kind, model, state):
     return {name: state.get(index) for name, index in _indices(kind, model).items()}
 
 
-def _assert_same_arrays(actual, expected):
-    assert jt.structure(actual) == jt.structure(expected)
-    for actual_leaf, expected_leaf in zip(jt.leaves(actual), jt.leaves(expected), strict=True):
-        np.testing.assert_array_equal(actual_leaf, expected_leaf)
-        if eqx.is_array(expected_leaf):
-            assert actual_leaf.dtype == expected_leaf.dtype
-
-
 def _exercise_checkpoint_continuation(tmp_path, kind, solver_type, *, publish=True):
     key = jax.random.PRNGKey(0)
     model = _build(kind, solver_type, 0.2)
@@ -150,23 +143,23 @@ def _exercise_checkpoint_continuation(tmp_path, kind, solver_type, *, publish=Tr
     )
     if solver_type is dfx.ImplicitEuler:
         assert restored.root_finder is restored.solver.root_finder
-        _assert_same_arrays(restored.root_finder, model.root_finder)
+        assert_same_arrays(restored.root_finder, model.root_finder)
         replacement = optx.Newton(rtol=1e-6, atol=1e-9)
         updated = eqx.tree_at(
             lambda component: component.solver, restored, dfx.ImplicitEuler(root_finder=replacement)
         )
         assert updated.root_finder is updated.solver.root_finder
-        _assert_same_arrays(updated.root_finder, replacement)
+        assert_same_arrays(updated.root_finder, replacement)
         assert restored.root_finder.rtol == 1e-8
-    _assert_same_arrays(_parameter(kind, restored), _parameter(kind, model))
+    assert_same_arrays(_parameter(kind, restored), _parameter(kind, model))
     assert not eqx.tree_equal(_parameter(kind, restored), _parameter(kind, fresh))
     markers = [index.marker for index in _indices(kind, restored).values()]
     assert markers == [index.marker for index in _indices(kind, model).values()]
     assert len(set(markers)) == len(markers)
-    _assert_same_arrays(
+    assert_same_arrays(
         _state_values(kind, restored, jt.map(lambda value: value, restored_state)), saved_value
     )
-    _assert_same_arrays(_state_values(kind, restored, restored.init_state(key=key)), initial_value)
+    assert_same_arrays(_state_values(kind, restored, restored.init_state(key=key)), initial_value)
 
     for step, (expected_output, expected_state) in zip(
         (restored, eqx.filter_jit(restored)), expected_steps, strict=True
@@ -174,8 +167,8 @@ def _exercise_checkpoint_continuation(tmp_path, kind, solver_type, *, publish=Tr
         actual_output, actual_state = step(
             next_input, jt.map(lambda value: value, restored_state), key=key
         )
-        _assert_same_arrays(actual_output, expected_output)
-        _assert_same_arrays(
+        assert_same_arrays(actual_output, expected_output)
+        assert_same_arrays(
             _state_values(kind, restored, actual_state), _state_values(kind, model, expected_state)
         )
         if kind == "filter":
@@ -216,9 +209,7 @@ def test_solver_checkpoint_continuation_survives_cold_and_warm_processes(tmp_pat
         configure_native_threads()
         import diffrax as dfx
         import jax
-        from tests.test_solver_checkpoint_continuation import (
-            _exercise_checkpoint_continuation,
-        )
+        from tests.test_solver_checkpoint_continuation import _exercise_checkpoint_continuation
 
         class SolverCacheHits(logging.Handler):
             def __init__(self):

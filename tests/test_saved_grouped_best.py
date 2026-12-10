@@ -28,9 +28,9 @@ from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderInvalid, ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.test_canonical_evaluate_admission import _save_project
+from tests.support.saved_project import save_project
 from tests.support.host import admit, held_until_released, job_row, restart, inline_job, token, wait_until
-from tests.test_saved_best_evaluate import authored_best
+from tests.support.saved_best_evaluate import authored_best
 
 
 @pytest.fixture
@@ -177,7 +177,7 @@ def test_saved_grouped_best_binds_and_freezes_each_group(host, tmp_path, monkeyp
     raw = grouped_project()
     trial_ids = list(raw["documents"]["task"]["payload"]["validation_trials"])[:2]
     raw["steps"]["baseline"]["base"]["inline"]["params"]["trial_set"] = {"kind": "conditions", "ids": trial_ids}
-    _save_project(folders, project, Project.model_validate(raw))
+    save_project(folders.root / project, Project.model_validate(raw))
     saved = folders.read_plan(project, revision=None)
     assert not saved.plan.diagnostics, saved.plan.diagnostics
     trains = [run for run in saved.plan.runs if run.kind == "train"]

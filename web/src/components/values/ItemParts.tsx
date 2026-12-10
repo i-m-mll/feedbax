@@ -1,4 +1,3 @@
-import { studioName } from '@/components/activity/studioVocabulary';
 import type { StudioFieldName } from '@/generated/studioContracts';
 import type { FieldEdit, FieldModel } from './fieldModel';
 import { ValueField } from './ValueField';

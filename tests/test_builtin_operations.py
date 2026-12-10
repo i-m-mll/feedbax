@@ -20,47 +20,9 @@ from feedbax.dataset import Dataset, Variable
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.dataset import open_dataset, publish_dataset
 from feedbax.application.composition import load_application
-from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA, state_key
+from feedbax.persistence.canonical_evaluate import RAW_STATES_SCHEMA
 from feedbax.plugins.declarations import DistributionSource
-
-
-_POSITION = state_key("plant", "effector/position")
-_VELOCITY = state_key("plant", "effector/velocity")
-_TARGET = "/v1/task/output/reach_target"
-_PARAMETERS = AlignedVelocityParameters(position=_POSITION, velocity=_VELOCITY, target=_TARGET)
-
-
-def _states(*, changing_target=False, conditions=("control", "perturbed")):
-    members = ("checkpoint", "condition", "trial")
-    state_axes = (*members, "state_time", "xy")
-    transition_axes = (*members, "transition", "xy")
-    position = np.full((2, 2, 3, 3, 2), 0.5, dtype=np.float32)
-    position[..., 1:, :] += 1.0
-    velocities = np.arange(position.size, dtype=np.float32).reshape(position.shape) / 4
-    directions = np.broadcast_to(np.array([[1, 0], [0, -1], [-1, 0]], np.float32), (2, 2, 3, 2))
-    target = np.repeat((position[..., 0, :] + directions)[..., None, :], 2, axis=-2)
-    if changing_target:
-        target[..., 0, :] = position[..., 0, :]
-    time = np.array([0, 0.01, 0.02], dtype=np.float64)
-    dataset = Dataset.from_arrays(
-        {
-            _POSITION: Variable(position, state_axes, units="m", frame="world"),
-            _VELOCITY: Variable(velocities, state_axes, units="m/s", frame="world"),
-            _TARGET: Variable(target, transition_axes, units="m", frame="world"),
-        },
-        coords={
-            "checkpoint": Variable(np.array([10, 20]), ("checkpoint",)),
-            "condition": Variable(np.array(conditions), ("condition",)),
-            "trial": Variable(np.array(["alpha", "beta", "gamma"]), ("trial",)),
-            "state_time": Variable(time, ("state_time",), units="s"),
-            "transition_start": Variable(time[:-1], ("transition",), units="s"),
-            "transition_end": Variable(time[1:], ("transition",), units="s"),
-        },
-        schema_id=RAW_STATES_SCHEMA,
-    )
-    parallel = np.einsum("...ti,...i->...t", velocities, directions)
-    lateral = directions[..., 0, None] * velocities[..., 1] - directions[..., 1, None] * velocities[..., 0]
-    return dataset, parallel, lateral
+from tests.support.builtin_operations import PARAMETERS, POSITION, TARGET, VELOCITY, _states
 
 
 def test_registering_an_operation_refuses_an_unlabelled_dataset_input():
@@ -89,7 +51,7 @@ def test_registered_operations_publish_typed_products_from_saved_states(tmp_path
         store.open_owned_object(states_ref.object_ref) as path,
         open_dataset(path, expected_descriptor_sha256=states_ref.descriptor_sha256) as saved,
     ):
-        velocity = run.defining_object(saved, run.value.parameter_model.model_validate(_PARAMETERS.model_dump()))
+        velocity = run.defining_object(saved, run.value.parameter_model.model_validate(PARAMETERS.model_dump()))
     np.testing.assert_allclose(velocity.data("parallel_velocity"), parallel, atol=1e-6)
     np.testing.assert_allclose(velocity.data("lateral_velocity"), lateral, atol=1e-6)
     run = operations.resolve("feedbax.summarize")
@@ -114,8 +76,8 @@ def test_registered_operations_publish_typed_products_from_saved_states(tmp_path
 
 def test_velocity_uses_the_authored_reference_transition():
     states, parallel, _ = _states(changing_target=True)
-    np.testing.assert_allclose(aligned_velocity(states, _PARAMETERS).data("parallel_velocity"), parallel)
-    first = AlignedVelocityParameters(position=_POSITION, velocity=_VELOCITY, target=_TARGET, target_transition=0)
+    np.testing.assert_allclose(aligned_velocity(states, PARAMETERS).data("parallel_velocity"), parallel)
+    first = AlignedVelocityParameters(position=POSITION, velocity=VELOCITY, target=TARGET, target_transition=0)
     with pytest.raises(ValueError, match="finite nonzero length"):
         aligned_velocity(states, first)
 

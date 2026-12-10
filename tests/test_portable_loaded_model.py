@@ -17,7 +17,6 @@ from feedbax.contracts.graph import GraphSpec
 from feedbax.contracts.loaded_model import encode_imported_model_document
 from feedbax.contracts.project import LoadedModelDocument, Project
 from feedbax.contracts.request_identity import decode_request
-from feedbax.examples import load_shipped_projects
 from feedbax.host.model_archive import export_model_archive
 from feedbax.host.model_checkpoint import SemanticModelWriter
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
@@ -26,9 +25,9 @@ from feedbax.persistence.effective_success import SuccessView
 from feedbax.persistence.model_tree import MODEL_CHECKPOINT_STORE
 from feedbax.web.app import create_app
 from tests.support.host import job_row, token, wait_until
-from tests.support.managed_train_fixture import managed_evaluation_step
-from tests.test_canonical_evaluate_admission import _save_project
-from tests import test_model_archive
+from tests.support.saved_project import save_project
+from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
+from tests.support.model_archive import native_archive  # noqa: F401 -- pytest fixture
 
 
 @pytest.fixture
@@ -36,59 +35,8 @@ def host(inline_host):
     return inline_host
 
 
-archive_bundle = test_model_archive.native_archive
-
-
-def _seed(folders, name):
-    raw = load_shipped_projects()["point-mass-reaching"].model_dump(mode="json", by_alias=True, exclude_unset=True)
-    train = raw["steps"]["simple-reaches"]
-    subject = {"kind": "loaded_model", "source": {"document": "portable"}}
-    train["inputs"] = {"checkpoint": subject}
-    payload = train["base"]["inline"]
-    payload["checkpoint_initialization"] = "initialize_from"
-    payload["training_config"] = {"n_batches": 1, "batch_size": 2, "replicates": 2}
-    task = raw["documents"]["simple-reaches-task"]["payload"]
-    task["fixed_steps"] = 8
-    task["epochs"]["move"]["end"]["length"] = "8 st"
-    task["validation_trials"] = dict(list(task["validation_trials"].items())[:1])
-    evaluate = managed_evaluation_step("unused")
-    evaluate["inputs"] = {
-        "subject": subject,
-        "task": {"kind": "task", "source": payload["trial_documents"]["task"]},
-    }
-    _save_project(folders, name, Project.model_validate({"documents": raw["documents"], "steps": {
-        "evaluate": evaluate, "train": train,
-    }}))
-
-
-def _expect(response, status=200):
-    assert response.status_code == status, response.text
-    return response.json()
-
-
-def _load(client, project, raw, *, name="portable", model="point-mass", revision=None):
-    url = f"/api/projects/{project}"
-    revision = revision or _expect(client.get(url))["revision"]
-    return client.post(f"{url}/loaded-models/import", params={
-        "revision": revision, "name": name, "model": model,
-    }, content=raw, headers={"Content-Type": "application/octet-stream"})
-
-
-def _loaded(imported, name="portable"):
-    return LoadedModelDocument.model_validate(imported["snapshot"]["project"]["documents"][name]["payload"])
-
-
 def _clone(projects, name):
     return copytree(projects / "original", projects / name, ignore=ignore_patterns("results", ".studio-write.lock"))
-
-
-def _check_plan(folders, name):
-    settled = folders.read_plan(name, revision=None)
-    plan = settled.plan
-    assert not plan.diagnostics, plan.diagnostics
-    assert {row.key.step for row in plan.runs} == {"evaluate", "train"}
-    assert all(not row.problems for row in plan.runs), [(row.key, row.problems) for row in plan.runs]
-    return settled
 
 
 def _root_id(loaded):
@@ -125,8 +73,8 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
 
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _save_project(folders, project, Project.model_validate(authored))
-        imported = _expect(_load(
+        save_project(folders.root / project, Project.model_validate(authored))
+        imported = expect(load(
             client, project, b64decode(hold_campaign_archive()), name=HOLD_CAMPAIGN_LOADED, model=model_key,
         ), 201)
         loaded = _loaded(imported, name=HOLD_CAMPAIGN_LOADED)
@@ -142,13 +90,13 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         model["interior"]["components"]["cell"]["label"] = "Feedback controller"
         wires = model["interior"]["wires"]
         wires["sensed-target"] = wires.pop("target")
-        _save_project(folders, project, revised)
-        revision = _expect(client.get(path))["revision"]
+        save_project(folders.root / project, revised)
+        revision = expect(client.get(path))["revision"]
         after = folders.read_plan(project, revision=revision).plan
         assert [row.request_id for row in after.runs if row.key.step == run["step"]] == [request_id]
         assert pin.read_bytes() == pinned
 
-        view = _expect(client.post(f"{path}/model/projection", json={
+        view = expect(client.post(f"{path}/model/projection", json={
             "revision": revision, "run": run, "document": model_key,
         }))["resolved_model"]
         assert {key: item["label"] for key, item in view["interior"]["components"].items()} == {
@@ -158,7 +106,7 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         assert view["ports"]["inputs"][wire["source"]["port"]]["label"] == "Desired position"
         assert view["interior"]["components"][wire["target"]["component"]]["label"] == "Feedback controller"
 
-        task_view = _expect(client.post(f"{path}/authoring/trials", json={"revision": revision, "run": run}))
+        task_view = expect(client.post(f"{path}/authoring/trials", json={"revision": revision, "run": run}))
         assert {port["id"]: port["name"] for port in task_view["inputs"]} == {"target_pos": "Desired position"}
         assert any(
             output["address"]["element"].get("end") == {"owner": "outputs", "port": "command"}
@@ -166,9 +114,9 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         )
 
         del wires["sensed-target"]
-        _save_project(folders, project, revised)
-        revision = _expect(client.get(path))["revision"]
-        view = _expect(client.post(f"{path}/model/evaluate-model", json={
+        save_project(folders.root / project, revised)
+        revision = expect(client.get(path))["revision"]
+        view = expect(client.post(f"{path}/model/evaluate-model", json={
             "revision": revision, "run": run, "scope": {"kind": "step"},
         }))
         assert view["resolved_model"] is None
@@ -177,16 +125,16 @@ def test_loaded_evaluate_model_view_uses_current_authored_labels(tmp_path):
         assert "no matching wire" in problem["detail"]
 
 
-def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_assets(host, tmp_path, monkeypatch, archive_bundle):
+def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_assets(host, tmp_path, monkeypatch, native_archive):
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(host.root))
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
     host.policy(compute=1, light=1)
-    model, components, _, _, archive, checkpoint = archive_bundle
+    model, components, _, _, archive, checkpoint = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _seed(folders, "original")
-        loaded = _loaded(_expect(_load(client, "original", archive), 201))
+        seed(folders, "original")
+        loaded = _loaded(expect(load(client, "original", archive), 201))
         source = loaded.lower()
         assert loaded.archive is None
         assert source.weights == checkpoint.tree and source.encoding == checkpoint.encoding
@@ -200,12 +148,12 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         for pin in (source.model.sha256, source.weights.descriptor.sha256, source.encoding.descriptor_sha256):
             assert authored.count(pin.encode()) == 1
         assert (original / projection).read_bytes() == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
-        warm = _check_plan(folders, "original")
+        warm = check_plan(folders, "original")
 
         cold = _clone(tmp_path, "clone")
         rmtree(original)
         assert not (cold / "results").exists()
-        rebuilt = _check_plan(folders, "clone")
+        rebuilt = check_plan(folders, "clone")
         assert warm.plan.requests == rebuilt.plan.requests and warm.plan.documents == rebuilt.plan.documents
         store = ImmutableArtifactBlobProvider(rebuilt.store_path)
         assert store.get_object(loaded.lower().model) == (cold / projection).read_bytes()
@@ -215,7 +163,7 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
         decoded = {row.key.step: decode_request(rebuilt.plan.requests[row.request_id], rebuilt.plan.documents.__getitem__)
                    for row in rebuilt.plan.runs}
         assert decoded["evaluate"].inputs["subject"] == decoded["train"].inputs["checkpoint"]
-        started = _expect(client.post("/api/projects/clone/train-runs", json={
+        started = expect(client.post("/api/projects/clone/train-runs", json={
             "revision": rebuilt.revision,
             "token": token("portable-fresh-clone"),
             "run_keys": [{"variant": "default", "step": step, "row": "default"} for step in ("evaluate", "train")],
@@ -233,59 +181,59 @@ def test_copied_project_runs_loaded_evaluate_and_train_from_exact_portable_asset
             assert receipt.request.id in rebuilt.plan.requests
         (cold / asset).unlink()
         (cold / projection).unlink()
-        assert _check_plan(folders, "clone").plan.requests == warm.plan.requests
+        assert check_plan(folders, "clone").plan.requests == warm.plan.requests
 
 
-def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_revision(tmp_path, archive_bundle):
-    model, components, first, _, archive, _ = archive_bundle
+def test_same_name_load_reuses_pins_and_repairs_missing_assets_at_the_checked_revision(tmp_path, native_archive):
+    model, components, first, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _seed(folders, "original")
-        imported = _expect(_load(client, "original", archive), 201)
+        seed(folders, "original")
+        imported = expect(load(client, "original", archive), 201)
         loaded = _loaded(imported)
         revision = imported["snapshot"]["revision"]
-        assert _load(client, "original", archive, revision=revision).json() == imported
-        other = _loaded(_expect(_load(client, "original", archive, name="equal"), 201), "equal")
+        assert load(client, "original", archive, revision=revision).json() == imported
+        other = _loaded(expect(load(client, "original", archive, name="equal"), 201), "equal")
         assert other.lower() == loaded.lower()
         assert other.archive is None and other.archive_path("equal") != loaded.archive_path("portable")
         root = tmp_path / "original"
         assert len(list((root / "models").glob("*.model.json"))) == 1
-        assert _load(client, "original", archive, revision=revision).status_code == 409
-        current = _expect(client.get("/api/projects/original"))["revision"]
+        assert load(client, "original", archive, revision=revision).status_code == 409
+        current = expect(client.get("/api/projects/original"))["revision"]
         projection = next((root / "models").glob("*.model.json"))
         projection.unlink()
         rmtree(root / "results")
-        restored = _expect(_load(client, "original", archive, revision=current), 201)
+        restored = expect(load(client, "original", archive, revision=current), 201)
         assert _loaded(restored) == loaded and projection.read_bytes() == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
 
         authored = deepcopy(folders.read("original").project)
         authored.documents["point-mass"].payload["step_seconds"] = "0.02 s"
-        _save_project(folders, "original", authored)
-        latest = _expect(client.get("/api/projects/original"))["revision"]
+        save_project(folders.root / "original", authored)
+        latest = expect(client.get("/api/projects/original"))["revision"]
         store = ImmutableArtifactBlobProvider(root / "results")
         changed = _different_archive(tmp_path / "other", archive, first, components)
-        assert _load(client, "original", changed, revision=latest).status_code == 409
+        assert load(client, "original", changed, revision=latest).status_code == 409
 
         asset = root / loaded.archive_path("portable")
         asset.write_bytes(b"different user bytes")
-        assert _load(client, "original", archive, revision=latest).status_code == 409
+        assert load(client, "original", archive, revision=latest).status_code == 409
         assert asset.read_bytes() == b"different user bytes"
         asset.unlink()
         rmtree(store.root)
-        repaired = _expect(_load(client, "original", archive, revision=latest), 201)
+        repaired = expect(load(client, "original", archive, revision=latest), 201)
         assert repaired["snapshot"]["revision"] == latest
         assert _loaded(repaired) == loaded and asset.read_bytes() == archive
         assert store.get_object(loaded.lower().model) == encode_imported_model_document(complete_model_fields(model.with_keyed_root_ports(), components))
         assert len(read_active_roots(store, (_root_id(loaded),))) == 1
 
 
-def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, archive_bundle):
-    _, components, first, _, archive, _ = archive_bundle
+def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, native_archive):
+    _, components, first, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _seed(folders, "original")
-        loaded = _loaded(_expect(_load(client, "original", archive), 201))
-        warm = _check_plan(folders, "original")
+        seed(folders, "original")
+        loaded = _loaded(expect(load(client, "original", archive), 201))
+        warm = check_plan(folders, "original")
         asset = loaded.archive_path("portable")
         projection = f"models/{loaded.model_revision.sha256}.model.json"
         with pytest.raises(ValidationError):
@@ -302,7 +250,7 @@ def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, arc
         (swapped / asset).write_bytes(_different_archive(tmp_path / "other", archive, first, components))
         refused("swapped", "pinned weights or encoding")
         (swapped / asset).write_bytes(archive)
-        assert _check_plan(folders, "swapped").plan.requests == warm.plan.requests
+        assert check_plan(folders, "swapped").plan.requests == warm.plan.requests
 
         edited = _clone(tmp_path, "edited")
         (edited / projection).write_bytes(b"{}")
@@ -319,15 +267,15 @@ def test_cold_plan_checks_assets_before_publishing_any_store_bytes(tmp_path, arc
         refused("linked-dir", "symlink")
 
 
-def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path, archive_bundle):
-    _, _, _, _, archive, _ = archive_bundle
+def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path, native_archive):
+    _, _, _, _, archive, _ = native_archive
     with TestClient(create_app(projects_dir=tmp_path, automatic_run="off")) as client:
         folders = client.app.state.project_folders
-        _seed(folders, "original")
-        imported = _expect(_load(client, "original", archive), 201)
+        seed(folders, "original")
+        imported = expect(load(client, "original", archive), 201)
         loaded = _loaded(imported)
         asset = loaded.archive_path("portable")
-        requests = _check_plan(folders, "original").plan.requests
+        requests = check_plan(folders, "original").plan.requests
 
         respelled = _clone(tmp_path, "respelled")
         file = respelled / "documents/portable.json"
@@ -339,7 +287,7 @@ def test_loaded_model_locator_and_request_identity_survive_a_respelling(tmp_path
         task = json.loads(task_file.read_bytes())
         task["payload"]["epochs"]["move"]["end"]["length"] = "80 ms"
         task_file.write_text(json.dumps(task))
-        assert _check_plan(folders, "respelled").plan.requests == requests
+        assert check_plan(folders, "respelled").plan.requests == requests
 
         missing = _clone(tmp_path, "missing-projection")
         (missing / f"models/{loaded.model_revision.sha256}.model.json").unlink()

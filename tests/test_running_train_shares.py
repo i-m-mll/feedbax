@@ -9,9 +9,7 @@ from urllib.parse import urlencode
 from fastapi.testclient import TestClient
 import pytest
 
-from feedbax.application.project_writer import dump_text_project
 from feedbax.contracts.project import Project
-from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.desktop.release import AppPaths
 from feedbax.home import WEB_DATA_VARIABLE
 from feedbax.host import HostClient, progress, training_worker
@@ -21,7 +19,8 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.inline_host import inline_host_at
 from tests.support.managed_train_fixture import managed_evaluation_step
 from tests.support.python_task import PLUGINS
-from tests.test_document_train_pair import authored_documents, document_project
+from tests.support.document_train_pair import authored_documents, document_project
+from tests.support.saved_project import save_project
 
 _NAME = "running"
 _HELD = (2, 4)
@@ -93,10 +92,7 @@ def test_a_running_trains_reports_reach_the_window_before_it_ends(tmp_path, monk
     monkeypatch.setattr(progress, "INTERVAL", 0.0)
     (tmp_path / "home").mkdir()
     projects = tmp_path / "projects"
-    for name, data in dump_text_project(_project(), ProjectConfiguration(project=_NAME, store="results")).items():
-        path = projects / _NAME / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+    save_project(projects / _NAME, _project())
 
     released = {update: threading.Event() for update in _HELD}
     reached = {update: threading.Event() for update in _HELD}
