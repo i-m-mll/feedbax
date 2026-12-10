@@ -394,13 +394,16 @@ def test_release_is_refused_while_a_live_job_reads_the_output(tmp_path):
 
 
 def _counted_store(tmp_path, *, selected: int, rest: int, history: int):
-    """A Store with ``selected`` kept results to plan for, ``rest`` other kept results each with a reader, and
-    ``history`` superseded attempts of another result and as many earlier retirements."""
+    """A Store with ``selected`` kept results to plan for, ``rest`` other kept results each with a reader, a job ref
+    and a checkpoint ref, and ``history`` superseded attempts of another result and as many earlier retirements."""
     store = ImmutableArtifactBlobProvider(tmp_path / f"store-{selected}-{rest}-{history}")
     chosen = [_kept_producer(store, f"chosen-{index}", f"chosen-{index:02}", gain=10.0 + index) for index in range(selected)]
     for index in range(rest):
         other = _kept_producer(store, f"other-{index}", f"other-{index:02}", gain=100.0 + index)
         _read(store, f"other-reader-{index}", other, f"other-reader-{index:02}")
+        job = store.store_object(f"job of other-{index:02}".encode())
+        for name, root in ((f"jobs/other-{index:02}", job), (f"checkpoints/other-{index:02}/tx-0", ReceiptRoot(receipt=other.ref))):
+            assert store.compare_and_swap_ref(name, expected=None, replacement=StoreClosureRef(roots=(root,)).model_dump(mode="json"))
     for index in range(history):
         _kept_producer(store, "superseded", f"superseded-{index:02}", gain=1000.0 + index)
         retired = _kept_producer(store, f"retired-{index}", f"retired-{index:02}", gain=2000.0 + index)
@@ -527,7 +530,8 @@ def test_the_summary_lookup_keeps_exactly_what_a_forward_walk_reaches(tmp_path, 
     removes an object a root that stays still reaches, or keeps one none does.
 
     The Store shares objects: a twin keeps the same output, a rerun of the producer's request keeps it again, readers
-    read the rerun and the twin, and a packet imported into the Store holds the first reader. A copy of the Store applies each plan; a forward walk of the copy's roots
+    read the rerun and the twin, a packet imported into the Store holds the first reader, and the first reader's job
+    ref names the unique result's request. A copy of the Store applies each plan; a forward walk of the copy's roots
     must reach every object the plan kept and none it removed."""
     import shutil
 
@@ -547,6 +551,8 @@ def test_the_summary_lookup_keeps_exactly_what_a_forward_walk_reaches(tmp_path, 
     selection = StoreClosureRef(roots=(ReceiptRoot(receipt=reader.ref),), include_ancestry=True)
     sync_store(store, packet, selection, destination_ref="packets/export")
     import_packet(packet, store, packet_ref="packets/export", name="reader")
+    job = StoreClosureRef(roots=(unique.receipt.request.object,)).model_dump(mode="json")
+    assert store.compare_and_swap_ref("jobs/reader-01", expected=None, replacement=job)
     titles = {"linearisation": rerun, "twin": twin, "unique": unique}
     summaries = ReceiptSummaries(tmp_path / "cache")
     if kind == "release":

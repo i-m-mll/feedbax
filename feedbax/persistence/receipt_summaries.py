@@ -1,5 +1,8 @@
 """What each receipt names, kept by receipt digest, so that a question about who holds an object is a lookup.
 
+The same is kept for the refs an attempt writes (its job, checkpoint and execution refs), by Store, name and the ref
+file's identity on disk, since one is replaced only by writing a new file.
+
 A receipt is immutable and named by its digest, so its summary never changes: its attempt and request, the receipt it
 supersedes, the objects it names in its own form and the producer receipts its inputs bound. Summaries are kept in
 Studio's cache folder, in a file named by the summary's schema; they are never in a project or a Store, and deleting
@@ -50,6 +53,15 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     receipt TEXT NOT NULL, attempt TEXT NOT NULL, PRIMARY KEY (receipt, attempt)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS retirements (record TEXT PRIMARY KEY, attempts TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS refs (
+    store TEXT NOT NULL, name TEXT NOT NULL, signature TEXT NOT NULL, error TEXT, PRIMARY KEY (store, name)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ref_objects (
+    store TEXT NOT NULL, name TEXT NOT NULL, object TEXT NOT NULL, size INTEGER, receipt INTEGER NOT NULL,
+    PRIMARY KEY (store, name, object)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ref_objects_by_object ON ref_objects(store, object);
+CREATE INDEX IF NOT EXISTS ref_objects_receipts ON ref_objects(store, name) WHERE receipt = 1;
 CREATE TABLE IF NOT EXISTS trees (
     tree TEXT NOT NULL, object TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (tree, object)
 ) WITHOUT ROWID;
@@ -75,6 +87,17 @@ class ReceiptSummary:
     producers: tuple[ContentObjectRef, ...]
     checkpoints: tuple[str, ...]
     """The attempts whose checkpoint publications its inputs bound."""
+
+
+@dataclass(frozen=True)
+class RefSummary:
+    """What one ref names: objects it holds itself, and receipts whose holds it holds; or why it cannot be walked."""
+
+    name: str
+    signature: str
+    objects: frozenset[str] = frozenset()
+    receipts: tuple[ContentObjectRef, ...] = ()
+    error: str | None = None
 
 
 def format_error(error: BaseException) -> bool:
@@ -270,6 +293,48 @@ class ReceiptSummaries:
                 (digest, ref.sha256, ref.size_bytes) for ref in members
             ])
         return members
+
+    def ref_signatures(self, store: str) -> dict[str, str]:
+        """The identity on disk of each ref of ``store`` that has a summary, by name."""
+        return dict(self._query("SELECT name, signature FROM refs WHERE store=?", store))
+
+    def keep_refs(self, store: str, made: Iterable[RefSummary], gone: Collection[str]) -> None:
+        """Keep ``made``, replacing any earlier summary of the same names, and forget ``gone``."""
+        made = list(made)
+        with self._lock, self._db:
+            self._db.execute("BEGIN")
+            for name in (*gone, *(item.name for item in made)):
+                self._db.execute("DELETE FROM refs WHERE store=? AND name=?", (store, name))
+                self._db.execute("DELETE FROM ref_objects WHERE store=? AND name=?", (store, name))
+            for item in made:
+                self._db.execute("INSERT INTO refs VALUES (?, ?, ?, ?)", (store, item.name, item.signature, item.error))
+                self._db.executemany("INSERT OR IGNORE INTO ref_objects VALUES (?, ?, ?, ?, ?)", [
+                    *((store, item.name, digest, None, 0) for digest in item.objects),
+                    *((store, item.name, ref.sha256, ref.size_bytes, 1) for ref in item.receipts),
+                ])
+
+    def ref_holders(self, store: str, objects: Collection[str]) -> dict[str, set[str]]:
+        """Each of ``objects`` that a summarised ref of ``store`` names directly, with those refs' names."""
+        found: dict[str, set[str]] = {}
+        for digest, name in self._query(
+            "SELECT object, name FROM ref_objects WHERE store=? AND object IN (SELECT value FROM json_each(?))",
+            store, json.dumps(sorted(objects)),
+        ):
+            found.setdefault(digest, set()).add(name)
+        return found
+
+    def ref_receipts(self, store: str) -> dict[str, tuple[ContentObjectRef, ...]]:
+        """The receipts each summarised ref of ``store`` names as receipt roots, for those that name any."""
+        found: dict[str, list[tuple[str, int]]] = {}
+        for name, digest, size in self._query(
+            "SELECT name, object, size FROM ref_objects WHERE store=? AND receipt=1", store,
+        ):
+            found.setdefault(name, []).append((digest, size))
+        return {name: _refs(rows) for name, rows in found.items()}
+
+    def ref_errors(self, store: str) -> dict[str, str]:
+        """Why each summarised ref of ``store`` that cannot be walked cannot be."""
+        return dict(self._query("SELECT name, error FROM refs WHERE store=? AND error IS NOT NULL", store))
 
     def retired(self, records: Collection[str], read: Callable[[str], Iterable[str]]) -> frozenset[str]:
         """The attempts the retirement records ``records`` retired, reading with ``read`` only records not read

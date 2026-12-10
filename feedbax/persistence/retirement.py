@@ -55,7 +55,7 @@ from feedbax.persistence.reachability import (
     retention_roots,
 )
 from feedbax.persistence.receipt_closure import ReceiptClosure
-from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary
+from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary, RefSummary
 from feedbax.persistence.store_damage import clear_damage, inspect_without_recording, read_damage
 
 
@@ -198,9 +198,11 @@ class Planned:
 # The Store's root authorities, each read when a plan asks for it
 
 
+_ATTEMPT_FAMILIES = ("jobs", "checkpoints", "execution")
+"""The families of refs an attempt writes. Every plan checks them, through summaries kept by name and file identity."""
 _NAMED_FAMILIES = frozenset(("proof", "runs", "jobs", "checkpoints", "execution", "held", RETIRED_REFS, RETIRING_REF))
-"""Ref families whose names follow from an attempt or a request: a plan reads only those of its selection. Every
-other ref is read by every plan."""
+"""Ref families whose names follow from an attempt or a request: a plan reads only those of its selection, apart from
+the attempt families' summaries. Every other ref is read by every plan."""
 
 
 class _Roots:
@@ -213,6 +215,8 @@ class _Roots:
         self.closures = ReceiptClosure(store)
         self.errors: list[str] = []
         self._refs: dict[str, dict | None] = {}
+        self.attempt_ref_names: frozenset[str] = frozenset()
+        """The job, checkpoint and execution refs on disk, once ``attempt_refs`` has run."""
 
     def ref(self, name: str) -> dict | None:
         if name not in self._refs:
@@ -243,6 +247,36 @@ class _Roots:
                 continue
             found.extend(self.names(entry) if (self.store.root / "refs" / entry).is_dir() else [entry])
         return found
+
+    @cached_property
+    def attempt_refs(self) -> str:
+        """Bring the summaries of the Store's job, checkpoint and execution refs up to date, reading only refs whose
+        file is new or replaced; the key the summaries keep them under."""
+        key = str(self.store.root)
+        root = self.store.root / "refs"
+        on_disk: dict[str, str] = {}
+        for family in _ATTEMPT_FAMILIES:
+            for path in _files(root / family):
+                try:
+                    stat = path.lstat()
+                except FileNotFoundError:
+                    continue
+                on_disk[path.relative_to(root).as_posix()] = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
+        known = self.summaries.ref_signatures(key)
+        made = []
+        for name in sorted(name for name, signature in on_disk.items() if known.get(name) != signature):
+            phases.count("attempt refs read")
+            value = self.ref(name)
+            if value is None:
+                continue
+            try:
+                objects, receipts = _ref_parts(self, name, value)
+                made.append(RefSummary(name, on_disk[name], objects, receipts))
+            except (ValueError, OSError) as error:
+                made.append(RefSummary(name, on_disk[name], error=str(error)))
+        self.summaries.keep_refs(key, made, known.keys() - on_disk.keys())
+        self.attempt_ref_names = frozenset(on_disk)
+        return key
 
     @cached_property
     def index_value(self) -> dict:
@@ -306,21 +340,8 @@ class _Holds:
 
     def ref(self, name: str, value: dict) -> frozenset[str]:
         """What the ref ``name`` holds; raises when it cannot be walked."""
-        store = self.roots.store
-        if value.get("schema_version") == STORE_CLOSURE_REF_SCHEMA:
-            held: set[str] = set()
-            for root in read_store_closure_ref(value).roots:
-                if isinstance(root, ReceiptRoot):
-                    held |= self.receipt(root.receipt)
-                    held.update(item.sha256 for item in root.validity_records)
-                elif isinstance(root, CheckpointEvidenceRoot):
-                    held.update(item.sha256 for item in execution_evidence_objects(store, root))
-                elif isinstance(root, ContentObjectRef):
-                    held.add(root.sha256)
-                else:
-                    held |= self.roots.targets((ContentRetentionTarget(ref_kind="tree", tree=root),))
-            return frozenset(held)
-        return frozenset(self.roots.targets(ref_root(store, self.roots.committed, name, value, retention_gaps=[]).targets))
+        objects, receipts = _ref_parts(self.roots, name, value)
+        return frozenset(objects.union(*(self.receipt(receipt) for receipt in receipts)))
 
     def side_run(self, value: dict) -> frozenset[str]:
         """A side run keeps its record and the current result of its request."""
@@ -332,6 +353,26 @@ class _Holds:
         if (current := self.roots.index.authored.get(request)) is not None:
             held |= self.receipt(current)
         return frozenset(held)
+
+
+def _ref_parts(roots: _Roots, name: str, value: dict) -> tuple[frozenset[str], tuple[ContentObjectRef, ...]]:
+    """What the ref ``name`` holds itself, and the receipts whose holds it holds; raises when it cannot be walked."""
+    store = roots.store
+    if value.get("schema_version") != STORE_CLOSURE_REF_SCHEMA:
+        return frozenset(roots.targets(ref_root(store, roots.committed, name, value, retention_gaps=[]).targets)), ()
+    held: set[str] = set()
+    receipts: list[ContentObjectRef] = []
+    for root in read_store_closure_ref(value).roots:
+        if isinstance(root, ReceiptRoot):
+            receipts.append(root.receipt)
+            held.update(item.sha256 for item in root.validity_records)
+        elif isinstance(root, CheckpointEvidenceRoot):
+            held.update(item.sha256 for item in execution_evidence_objects(store, root))
+        elif isinstance(root, ContentObjectRef):
+            held.add(root.sha256)
+        else:
+            held |= roots.targets((ContentRetentionTarget(ref_kind="tree", tree=root),))
+    return frozenset(held), tuple(receipts)
 
 
 def _remaining_refs(
@@ -380,6 +421,23 @@ def _held(
     phases.mark("held by results", candidates=len(candidates), held=len(held))
 
     holds = _Holds(roots, after)
+    key = roots.attempt_refs
+    live = roots.attempt_ref_names - owned_refs
+    for digest, names in summaries.ref_holders(key, candidates | retired_receipts.keys()).items():
+        for name in sorted(names & live):
+            held |= {digest} & candidates
+            if digest in retired_receipts:
+                refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", (digest,), retired_receipts, labels)))
+    for name, receipts in summaries.ref_receipts(key).items():
+        if name in live:
+            reached = frozenset().union(*(holds.receipt(receipt) for receipt in receipts))
+            held |= reached & candidates
+            if used := reached & retired_receipts.keys():
+                refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
+    for name, error in summaries.ref_errors(key).items():
+        if name in live:
+            refusals.append(Refusal(f"ref:{name}", f"cannot be walked: {error}"))
+    phases.mark("held by attempt refs", refs=len(live))
     for name, reached in _remaining_refs(roots, holds, owned_refs, named_refs):
         phases.count("refs")
         if isinstance(reached, str):
@@ -564,17 +622,13 @@ def _side_run_refs(context: _Context, owned: _Owned) -> None:
             owned.refs.append(RefEntry(name=name, before=value))
 
 
-def _attempt_ref_names(roots: _Roots, attempt: str) -> list[str]:
-    """The names of the job, checkpoint and execution refs an attempt can have."""
+def _attempt_refs(context: _Context, owned: _Owned) -> None:
+    roots, attempt = context.roots, owned.attempt
     names = [f"jobs/{attempt}"]
     names.extend(name for name in roots.names(f"checkpoints/{attempt}") if name.count("/") == 2)
     names.extend(f"execution/{kind}/{attempt}" for kind in _directories(roots.store.root / "refs" / "execution"))
-    return sorted(names)
-
-
-def _attempt_refs(context: _Context, owned: _Owned) -> None:
-    for name in _attempt_ref_names(context.roots, owned.attempt):
-        if (value := context.roots.ref(name)) is not None:
+    for name in sorted(names):
+        if (value := roots.ref(name)) is not None:
             owned.refs.append(RefEntry(name=name, before=value))
 
 
@@ -894,7 +948,6 @@ def _plan(
 
     retention = dict(retention_roots(roots.retention, datetime.now(UTC), [], retention_gaps=[]))
     scanned: set[str] = set()
-    named_attempts: set[str] = set()
     for item in owned:
         if item.receipt is not None:
             for ref in (item.receipt, *_earlier_receipts(roots, item.receipt)):
@@ -906,7 +959,6 @@ def _plan(
                 if summary.scanned:
                     scanned.add(ref.sha256)
                 removed.update(part.sha256 for part in (*summary.own, *summary.products, *summary.inputs))
-                named_attempts.update(summary.checkpoints)
         for entry in item.refs:
             if not entry.name.startswith("runs/"):
                 walk(f"ref:{entry.name}", lambda e=entry: holds.ref(e.name, e.before))
@@ -926,16 +978,10 @@ def _plan(
     phases.mark("retire candidates", objects=len(removed))
 
     remaining = frozenset(ref.sha256 for attempt, ref in index.attempts.items() if attempt not in retired)
-    named_attempts.update(  # Attempts whose receipts what is removed names, as a scanned receipt names its producers'.
-        attempt for attempt, _ in roots.summaries.attempts(removed).values() if attempt in index.attempts
-    )
     refusals.extend(_readers(roots, retired_receipts, remaining, labels))
     held = _held(
         roots, removed, retired=retired, retired_receipts=retired_receipts, labels=labels, remaining=remaining,
-        owned_refs=owned_refs, named_refs=[
-            *(f"held/{request}" for request in sorted(requests)),
-            *(name for attempt in sorted(named_attempts - retired) for name in _attempt_ref_names(roots, attempt)),
-        ],
+        owned_refs=owned_refs, named_refs=[f"held/{request}" for request in sorted(requests)],
         skipped_retention=owned_retention | imports.keys(),
         owned_manifest_rows={row for item in owned for row in item.manifest_rows},
         observations=observations, after={},
