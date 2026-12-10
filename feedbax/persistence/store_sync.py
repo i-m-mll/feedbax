@@ -1,10 +1,11 @@
 """Transfer and publish exact typed closures between immutable Stores."""
 
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import errno
+from functools import partial
 import os
 from pathlib import Path
 import stat
@@ -112,31 +113,16 @@ def _open_directory(path: Path | str, *, create: bool, mode: int = 0o777):
     )
 
 
-@contextmanager
-def _locked_stores(
-    source: StoreEndpoint, destination: ImmutableArtifactBlobProvider,
-) -> Iterator[None]:
+def _open_destination(source: StoreEndpoint, destination: ImmutableArtifactBlobProvider) -> None:
     close_directory_chain(_open_directory(destination.root, create=True))
     if isinstance(source, RemoteStore):
-        with _locked_store(destination, create=True):
-            yield
         return
-
     source_identity = _directory_identity(source.root)
     destination_identity = _directory_identity(destination.root)
     if source_identity == destination_identity:
         raise ValueError("Store sync requires two distinct Store directories")
     if source_identity[0] != destination_identity[0]:
         raise OSError(errno.EXDEV, "Store sync requires both Stores on the same volume")
-
-    with ExitStack() as locks:
-        for identity, store in sorted(
-            ((source_identity, source), (destination_identity, destination))
-        ):
-            locks.enter_context(store._exclusive_lock(create=store is destination))
-            if _directory_identity(store.root) != identity:
-                raise ValueError(f"Store directory changed while taking its lock: {store.root}")
-        yield
 
 
 @contextmanager
@@ -231,8 +217,8 @@ def _inventory(store: ImmutableArtifactBlobProvider, selection: _Selection) -> _
     )
 
 
-def _verify_source(store: ImmutableArtifactBlobProvider, inventory: _Inventory) -> None:
-    for ref in inventory.objects:
+def _verify_source(store: ImmutableArtifactBlobProvider, objects: tuple[ContentObjectRef, ...]) -> None:
+    for ref in objects:
         store.verify_observed_object(ref, verifier="SSH Store transfer source")
 
 
@@ -249,19 +235,21 @@ def _transfer[T](
     """Bring a selection's objects into ``destination`` and hold its lock for admission.
 
     Yields the inventory, ``check``'s answer under the admission lock, and how many objects were transferred.
-    A download from another machine runs without the lock: what is missing is found under it, the bytes go to
-    ``.incoming``, and admission takes the lock again, asks ``check`` again, and verifies what arrived.
+    The objects are read, verified and installed without either Store's lock, since a Store's objects are
+    immutable; admission takes the destination's lock, asks ``check`` again, and moves the refs. A download from
+    another machine asks ``check`` first, so that a refused selection fetches nothing, and sends its bytes to
+    ``.incoming``.
     """
+    _open_destination(source, destination)
     if not isinstance(source, RemoteStore):
-        with _locked_stores(source, destination):
-            inventory = _inventory(source, selection)
-            checked = check(inventory)
-            yield inventory, checked, sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
+        inventory = source.read_section(partial(_inventory, source, selection))
+        transferred = sum(destination._clone_object_from(source, ref) for ref in inventory.objects)
+        with _locked_store(destination, create=True):
+            yield inventory, check(inventory), transferred
         return
     inventory = _Inventory.model_validate_json(source.call("inventory", selection))
-    with _locked_stores(source, destination):
-        check(inventory)
-        missing = _receive(inventory, destination, prepare=True)
+    destination.read_section(partial(check, inventory), create=True)
+    missing = _receive(inventory, destination, prepare=True)
     total_bytes = sum(ref.size_bytes for ref in inventory.objects)
     received = total_bytes - sum(ref.size_bytes for ref in missing)
     remaining = {ref.sha256 for ref in missing}
@@ -276,10 +264,9 @@ def _transfer[T](
     if progress is not None:
         progress(StoreTransferProgress(verified_bytes=received, total_bytes=total_bytes))
     source.connection.copy_objects(source.root, Path(destination.root) / _INCOMING, missing, pull=True)
-    with _locked_stores(source, destination):
-        checked = check(inventory)
-        _receive(inventory, destination, prepare=False, verified=verified if progress is not None else None)
-        yield inventory, checked, len(missing)
+    _receive(inventory, destination, prepare=False, verified=verified if progress is not None else None)
+    with _locked_store(destination, create=True):
+        yield inventory, check(inventory), len(missing)
 
 
 def _incoming_path(store: ImmutableArtifactBlobProvider, ref: ContentObjectRef) -> Path:
@@ -295,7 +282,8 @@ def _receive(
     for ref in inventory.objects:
         staged = _incoming_path(store, ref)
         if store._reuse_object(ref, store._replacement_validator(ref)):
-            store._settle_install(ref)
+            with store._exclusive_lock():
+                store._settle_install(ref)
             _remove_incoming(staged)
             if verified is not None:
                 verified(ref)
@@ -387,9 +375,7 @@ def _push(
     source: ImmutableArtifactBlobProvider, destination: RemoteStore, selection: _Selection,
     update: _RefUpdate,
 ) -> tuple[_Inventory, int]:
-    with _locked_store(source, create=False):
-        inventory = _inventory(source, selection)
-        _verify_source(source, inventory)
+    inventory = source.read_section(partial(_inventory, source, selection))
     request = _PublishRequest(
         inventory=inventory, ref=update, admit=selection if not isinstance(selection, _ClosureSource) else None,
     )
@@ -399,6 +385,7 @@ def _push(
         object_refs.get(ref.sha256) != ref for ref in missing
     ):
         raise ValueError("Destination asked for objects outside the exact Store closure")
+    _verify_source(source, missing)
     destination.connection.copy_objects(Path(source.root), destination.root / _INCOMING, missing, pull=False)
     destination.call("publish", request)
     return inventory, len(missing)
@@ -548,20 +535,19 @@ def _serve(operation: str, root: Path, raw: bytes) -> bytes:
     store = ImmutableArtifactBlobProvider(root)
     if operation == "inventory":
         selection = TypeAdapter(_Selection).validate_json(raw)
-        with store._exclusive_lock(create=False):
-            inventory = _inventory(store, selection)
-            _verify_source(store, inventory)
+        inventory = store.read_section(partial(_inventory, store, selection))
+        _verify_source(store, inventory.objects)
         return inventory.model_dump_json().encode()
     if operation not in {"missing", "publish"}:
         raise ValueError(f"Unknown Store transfer operation: {operation!r}")
     request = _PublishRequest.model_validate_json(raw)
     close_directory_chain(_open_directory(store.root, create=True, mode=0o700))
+    store.read_section(partial(_ref_before, store, request.inventory.closure, request.ref), create=True)
+    missing = _receive(request.inventory, store, prepare=operation == "missing")
+    if operation == "missing":
+        return TypeAdapter(tuple[ContentObjectRef, ...]).dump_json(missing)
     with store._exclusive_lock():
         current = _ref_before(store, request.inventory.closure, request.ref)
-        if operation == "missing":
-            missing = _receive(request.inventory, store, prepare=True)
-            return TypeAdapter(tuple[ContentObjectRef, ...]).dump_json(missing)
-        _receive(request.inventory, store, prepare=False)
         if (admitted := request.admit) is None:
             _verify_closure(store, request.inventory)
             SuccessView(store).adopt_custody(request.inventory.custody, request.inventory.supersession_times)

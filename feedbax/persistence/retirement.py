@@ -60,11 +60,10 @@ from feedbax.persistence.reachability import (
 from feedbax.persistence.receipt_closure import ReceiptClosure
 from feedbax.persistence.receipt_summaries import ReceiptSummaries, ReceiptSummary, RefSummary
 from feedbax.persistence.store_damage import clear_damage, inspect_without_recording, read_damage
+from feedbax.persistence.store_snapshot import RETIRED_REFS, RETIRING_REF
 
 
 RECORD_SCHEMA = "feedbax.store.retirement.v1"
-RETIRING_REF = "retiring"
-RETIRED_REFS = "retired"
 _MANIFEST_KINDS = ("TrainingRunManifest", "EvaluationRunManifest")
 _ATTEMPT = re.compile(r"[A-Za-z0-9_-]+")
 

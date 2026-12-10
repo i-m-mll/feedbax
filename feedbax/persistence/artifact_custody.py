@@ -1347,29 +1347,31 @@ class ImmutableArtifactBlobProvider:
     def _clone_object_from(
         self, source: ImmutableArtifactBlobProvider, object_ref: ContentObjectRef
     ) -> bool:
-        """Clone into canonical custody, or reuse a verified object, with both Stores locked."""
+        """Clone into canonical custody, or reuse a verified object. The source's objects are immutable, so only the
+        destination's lock is taken, for the install."""
         digest, size_bytes = _object_identity(object_ref)
         target = self._canonical_path(digest)
         source.verify_observed_object(object_ref, verifier="transfer source")
         validate = self._replacement_validator(object_ref)
         if self._reuse_object(object_ref, validate):
-            self._settle_install(object_ref)
+            with self._exclusive_lock():
+                self._settle_install(object_ref)
             return False
 
         self._validate_store_target(target)
-        with _open_blob_for_read(source.object_path(object_ref), size_bytes) as descriptor:
+        with self._exclusive_lock(), _open_blob_for_read(source.object_path(object_ref), size_bytes) as descriptor:
             _stage_blob(
                 target, (digest, size_bytes), partial(_clone_staged_file, source=descriptor),
                 on_corrupt=partial(self._record_publication_damage, object_ref),
                 validate=validate,
             )
-        self._settle_install(object_ref)
+            self._settle_install(object_ref)
         return True
 
     def _reuse_object(
         self, ref: ContentObjectRef, validate: Callable[[Path], None] | None,
     ) -> bool:
-        """Reuse sound canonical bytes under the publication lock."""
+        """Whether sound canonical bytes are already installed; a caller settles their damage record under the lock."""
         target = self.object_path(ref)
         try:
             _verify_blob(target, sha256=ref.sha256, size_bytes=ref.size_bytes, freeze=True)
