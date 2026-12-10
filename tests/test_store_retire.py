@@ -30,7 +30,7 @@ from feedbax.persistence.store_check import check_store
 from feedbax.persistence.store_sync import sync_store
 from feedbax.web.services.project_folder import ProjectFolderService
 from tests.support.commands import backend, command
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import job_row, token, wait_until, run_rows
 from tests.support.project_analyze_plan import _project
 from tests.support.saved_project import save_project
 
@@ -71,11 +71,7 @@ def _copy(store: Path, to: Path) -> Path:
 def _run(jobs: JobService, host, folders, name: str, step: str, label: str) -> list[str]:
     plan = folders.read_plan(name, revision=None)
     row = next(row for row in plan.plan.rows if row.key.step == step)
-    items = jobs.admit_plan(folders, plan, run_keys=(row.key,), token=token(label), again=(row.key,)).items
-    for item in items:
-        assert item.disposition == "admitted", item
-        wait_until(lambda job=item.job_id: job_row(host, job, "succeeded"))
-    return [item.job_id for item in items]
+    return [job["id"] for job in run_rows(jobs, folders, plan, (row.key,), name=label, again=(row.key,))]
 
 
 @pytest.fixture(scope="module")

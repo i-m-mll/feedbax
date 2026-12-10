@@ -14,7 +14,7 @@ from feedbax.jobs import JobService
 from feedbax.application.bundle import new_application_registry_bundle
 from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import run_rows
 from tests.support.saved_project import save_project
 from tests.support.saved_best_evaluate import authored_best
 from tests.support.list_subsets import rates, listed_best
@@ -100,11 +100,7 @@ def test_to_rows_freezes_one_selection_and_leaves_the_others_measured(host, tmp_
     assert not plan.diagnostics, plan.diagnostics
 
     def settle(keys, name):
-        admitted = jobs.admit_plan(folders, saved, run_keys=tuple(keys), token=token(name))
-        assert {item.disposition for item in admitted.items} == {"admitted"}, admitted.items
-        for item in admitted.items:
-            row = wait_until(lambda: current if (current := job_row(host, item.job_id))["outcome"] is not None else None)
-            assert row["state"] == "succeeded", row["outcome"]
+        run_rows(jobs, folders, saved, keys, name=name)
 
     first = ["train/rank-1", "train/rank-2"]
     settle((run.key for run in plan.runs if run.key.step == "train"), "train")

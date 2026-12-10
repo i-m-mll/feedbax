@@ -24,7 +24,7 @@ from feedbax.web.services.project_folder import ProjectFolderService
 from feedbax.web.services.project_plan import ProjectPlanService
 from tests.support.commands import backend, command
 from tests.support.managed_train_fixture import managed_train_project
-from tests.support.host import job_row, token, wait_until
+from tests.support.host import run_rows
 from tests.support.store_damage import writable_store_object
 from tests.support.portable_loaded_model import check_plan, expect, load, _loaded, seed
 from tests.support.text_project_plan_cli import _edit, _files as _all_files, write_walkthrough
@@ -51,14 +51,7 @@ def _status_table(output):
 
 
 def _retain_train(host, folders, reviewed, registries, key):
-    submission = JobService(host, registries).admit_plan(
-        folders, reviewed, run_keys=(key,), token=token("saved-train"),
-    )
-    (attempt,) = submission.items
-    finished = wait_until(
-        lambda: row if (row := job_row(host, attempt.job_id))["outcome"] else None,
-    )
-    assert finished["state"] == "succeeded", finished
+    run_rows(JobService(host, registries), folders, reviewed, (key,), name="saved-train")
     snapshot = host.jobs_snapshot(
         project=reviewed.project_id, start_host=False, include_launch=True,
     )

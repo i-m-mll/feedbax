@@ -1589,27 +1589,6 @@ def test_kept_work_is_not_used_once_a_store_object_it_read_reads_differently(kep
         assert (compiler.previous is work) == reused
 
 
-@pytest.fixture
-def recorded_plugin(tmp_path, monkeypatch):
-    """The registries with a plug-in whose Train method declares a metric whose coordinates are a lambda, which pickles
-    by no name, as a method may build its metrics in a function."""
-    from feedbax.application.composition import load_application
-    from tests.support import array_metric_method
-
-    plugins = tmp_path / "plugins"
-    package = plugins / "array_metric_probe"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(Path(array_metric_method.__file__).read_text())
-    metadata = plugins / "array_metric_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: array-metric-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\narray_metric_probe = array_metric_probe\n")
-    monkeypatch.syspath_prepend(str(plugins))
-    yield load_application().bundle
-    for name in [name for name in sys.modules if name.split(".")[0] == "array_metric_probe"]:
-        del sys.modules[name]
-
-
 def _recorded_project(rows: int, others: int) -> Project:
     """A Train ``recorded`` of the plug-in's method over ``rows`` seeds, its Evaluate, and ``others`` Trains of the
     built-in method."""
@@ -1654,22 +1633,22 @@ def _kept_misses(projects: Path, cache: Path, registries, project: str = "record
 
 @pytest.mark.parametrize(("rows", "others"), [(1, 0), (2, 0), (1, 1)])
 def test_a_new_process_misses_no_kept_entry_of_a_plugin_method_whose_metric_pickles_by_no_name(
-    rows, others, kept_code, recorded_plugin, tmp_path, caplog,
+    rows, others, kept_code, array_metric_bundle, tmp_path, caplog,
 ):
     """Caught: a step that reaches a plug-in method whose metric holds a local function is not kept, without a word,
     so every new backend compiles it again."""
     project = _recorded_project(rows, others)
     save_project(kept_code / "recorded", project)
-    _, first = _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)
+    _, first = _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     assert first.keys() == set(project.steps)
-    assert _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)[1] == Counter()
+    assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1] == Counter()
     (kept,) = (tmp_path / "cache").glob("*/*")
     assert len(list(kept.iterdir())) == len(project.steps) + 1, "one file per step, and the external reads"
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
 def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
-    kept_code, recorded_plugin, tmp_path, caplog, monkeypatch,
+    kept_code, array_metric_bundle, tmp_path, caplog, monkeypatch,
 ):
     """Caught: a step whose work cannot be written is dropped without a word, and takes with it the steps written in
     the same batch."""
@@ -1686,10 +1665,10 @@ def test_a_step_that_cannot_be_kept_is_a_logged_error_and_loses_no_other_step(
     save_project(kept_code / "recorded", project)
     with monkeypatch.context() as patch:
         patch.setattr(kept_compile._Pickler, "reducer_override", refused_train)
-        _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)
+        _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)
     refused = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]
     assert len(refused) == 1 and "'recorded'" in refused[0], refused
-    assert _kept_misses(kept_code, tmp_path / "cache", recorded_plugin)[1].keys() == {"recorded"}
+    assert _kept_misses(kept_code, tmp_path / "cache", array_metric_bundle)[1].keys() == {"recorded"}
 
 
 def test_a_trains_progress_events_are_at_most_one_each_report_interval(tmp_path, inline_host):

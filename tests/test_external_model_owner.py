@@ -24,7 +24,7 @@ from tests.support.installed_package import install_discovery_fixture
 from tests.support.model_documents import read_changed_model
 from tests.support.managed_train_fixture import managed_evaluation_step, managed_train_project
 from tests.support.saved_project import save_project
-from tests.support.host import job_row, token, wait_until, worker_environment
+from tests.support.host import worker_environment, run_rows
 
 
 @pytest.mark.real_process("A worker process must discover a plugin component on its own path and train with it.")
@@ -88,12 +88,7 @@ def test_external_owner_trains_checkpoints_and_records_an_evaluate_difference(ho
     worker_environment(jobs, {"PYTHONPATH": os.pathsep.join(filter(None, paths))})
 
     def run_to_success(key):
-        (admission,) = jobs.admit_plan(folders, reviewed, run_keys=(key,), token=token(key.step)).items
-        assert admission.disposition == "admitted", admission
-        row = wait_until(
-            lambda: job_row(host, admission.job_id, "succeeded") or job_row(host, admission.job_id, "failed"),
-        )
-        assert row["state"] == "succeeded", row["outcome"]
+        (row,) = run_rows(jobs, folders, reviewed, (key,))
         return row
 
     trained = run_to_success(train.key)

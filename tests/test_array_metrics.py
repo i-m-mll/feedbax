@@ -2,14 +2,10 @@
 
 from base64 import b64decode
 import json
-import os
-from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
 
-from feedbax.application.composition import load_application
 from feedbax.contracts.artifact_custody import ContentObjectRef
 from feedbax.contracts.effective_success import success_content_ref
 from feedbax.contracts.project import Project
@@ -32,23 +28,10 @@ _BANDS = ["low", "mid", "high", "top"]
 
 
 @pytest.fixture
-def recorded_method(tmp_path, monkeypatch):
-    """The recorded method installed as a plugin of this process and the Hosts it starts."""
-    plugins = tmp_path / "plugins"
-    package = plugins / "array_metric_probe"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text(Path(array_metric_method.__file__).read_text())
-    metadata = plugins / "array_metric_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: array-metric-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\narray_metric_probe = array_metric_probe\n")
-    monkeypatch.syspath_prepend(str(plugins))
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(plugins), os.environ.get("PYTHONPATH")))))
+def recorded_method(array_metric_bundle, monkeypatch):
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     monkeypatch.setenv("JAX_ENABLE_X64", "0")
-    yield load_application().bundle
-    for name in [name for name in sys.modules if name.split(".")[0] == "array_metric_probe"]:
-        del sys.modules[name]
+    return array_metric_bundle
 
 
 def test_a_record_is_saved_with_its_dimensions_and_left_out_of_live_progress_and_the_chart(

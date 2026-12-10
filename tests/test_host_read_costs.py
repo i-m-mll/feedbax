@@ -11,7 +11,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 import json
-import os
 from pathlib import Path
 import sqlite3
 
@@ -37,6 +36,7 @@ from tests.support.object_memo import forget_read_objects
 from tests.support.store_damage import writable_store_object
 from tests.support.exact_operation_checkpoint import PROBE
 from tests.support.saved_project import save_project
+from tests.support.probe_plugin import install_plugin
 
 SHORT, LONG = 4, 8
 """The two Train lengths compared, in updates, each saving every update: a cost that follows the length doubles."""
@@ -46,15 +46,7 @@ SHORT, LONG = 4, 8
 def collected(tmp_path, monkeypatch):
     """Two Trains of SHORT and LONG updates run on another Host and collected here, and one Analyze of each that
     reads its update 2, run here. Yields this Host, the project, its Store and each Analyze's request."""
-    package = tmp_path / "checkpoint_probe"
-    package.mkdir()
-    (package / "__init__.py").write_text(PROBE)
-    metadata = tmp_path / "checkpoint_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: checkpoint-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nprobe = checkpoint_probe\n")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(tmp_path), os.environ.get("PYTHONPATH")))))
+    install_plugin(monkeypatch, tmp_path, "checkpoint_probe", PROBE, entry="probe")
     registries = load_application().bundle
     folders = ProjectFolder(
         tmp_path / "projects", components=registries.components, python_tasks=registries.python_tasks,

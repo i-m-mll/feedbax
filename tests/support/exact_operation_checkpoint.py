@@ -1,7 +1,6 @@
 """Builders shared by the tests of exact operation checkpoint."""
 
 import json
-import os
 
 import pytest
 
@@ -13,6 +12,7 @@ from feedbax.project_folder import ProjectFolder
 from tests.support.host import job_row, wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.saved_project import save_project
+from tests.support.probe_plugin import install_plugin
 
 PROBE = '''
 from typing import Annotated
@@ -129,14 +129,6 @@ class Probe:
 
 @pytest.fixture
 def probe(request, tmp_path, monkeypatch):
-    package = tmp_path / "checkpoint_probe"
-    package.mkdir()
-    (package / "__init__.py").write_text(PROBE)
-    metadata = tmp_path / "checkpoint_probe-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: checkpoint-probe\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[feedbax.plugins]\nprobe = checkpoint_probe\n")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(tmp_path), os.environ.get("PYTHONPATH")))))
+    install_plugin(monkeypatch, tmp_path, "checkpoint_probe", PROBE, entry="probe")
     monkeypatch.setenv("JAX_PLATFORMS", "cpu")
     return Probe(request, tmp_path)
