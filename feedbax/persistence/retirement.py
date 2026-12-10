@@ -158,6 +158,8 @@ class Planned:
     refusals: tuple[Refusal, ...]
     remaining: frozenset[str]
     """Every object a remaining root or observation reaches, at the scan."""
+    labels: Mapping[str, str] = field(default_factory=dict)
+    """The step and node of each attempt the Host knows, as Studio showed them, by attempt."""
 
 
 # The Store's root authorities, read without the lock
@@ -597,13 +599,15 @@ def plan_retirement(
     observations: tuple[RootObservation, ...] = (),
     observation_errors: tuple[str, ...] = (),
     live_jobs: Iterable[tuple[str, str]] = (),
+    labels: Mapping[str, str] | None = None,
 ) -> Planned:
     """Plan the retirement of ``selection`` without the Store lock.
 
     ``observations`` are the project's and the Host's roots; ``live_jobs`` holds (job id, request) of every job the
-    Host has queued or running against this Store."""
+    Host has queued or running against this Store; ``labels`` names the step and node of each attempt the Host knows.
+    """
     with inspect_without_recording():
-        return _plan(read_snapshot(store), selection, observations, observation_errors, tuple(live_jobs))
+        return _plan(read_snapshot(store), selection, observations, observation_errors, tuple(live_jobs), labels or {})
 
 
 @dataclass(frozen=True)
@@ -652,8 +656,17 @@ def _retired_receipts(walker: _Walker, retired: Iterable[str]) -> frozenset[str]
     return frozenset(found)
 
 
+def _result(walker: _Walker, attempt: str, labels: Mapping[str, str]) -> str:
+    """A result by request id, with its step and node where known."""
+    ref = walker.index.attempts.get(attempt)
+    receipt = walker.receipt(ref) if ref is not None else None
+    name = receipt.request.id if receipt is not None else f"attempt {attempt}"
+    return f"{name} ({label})" if (label := labels.get(attempt)) else name
+
+
 def _walk_remaining(
     roots: Iterable[_Root], walker: _Walker, retired: frozenset[str], refusals: list[Refusal],
+    labels: Mapping[str, str],
 ) -> set[str]:
     retired_receipts = _retired_receipts(walker, retired)
     kept: set[str] = set()
@@ -665,7 +678,14 @@ def _walk_remaining(
             continue
         if used := reached & retired_receipts:
             attempts = sorted(a for a in retired if _retired_receipts(walker, (a,)) & used)
-            refusals.append(Refusal(root.subject, f"reaches the retired result of {', '.join(attempts)}"))
+            reader = (
+                f"The result of {_result(walker, root.subject.removeprefix('success:'), labels)}"
+                if root.receipt is not None else root.subject
+            )
+            refusals.append(Refusal(root.subject, (
+                f"{reader} reaches the retired result of "
+                f"{', '.join(_result(walker, attempt, labels) for attempt in attempts)}"
+            )))
         if root.receipt is not None and (receipt := walker.receipt(root.receipt)) is not None:
             if receipt.supersedes is not None and receipt.supersedes.sha256 in retired_receipts:
                 refusals.append(Refusal(root.subject, "supersedes a retired result"))
@@ -675,7 +695,7 @@ def _walk_remaining(
 
 def _plan(
     snapshot: StoreSnapshot, selection: Selection, observations: tuple[RootObservation, ...],
-    observation_errors: tuple[str, ...], live_jobs: tuple[tuple[str, str], ...],
+    observation_errors: tuple[str, ...], live_jobs: tuple[tuple[str, str], ...], labels: Mapping[str, str],
 ) -> Planned:
     store = snapshot.store
     refusals = [Refusal("Store", error) for error in snapshot.errors]
@@ -706,7 +726,7 @@ def _plan(
             snapshot, walker, retired=retired, owned_refs=owned_refs, owned_manifests=owned_manifests,
             skipped_retention=owned_retention | imports.keys(), observations=observations,
         ),
-        walker, retired, refusals,
+        walker, retired, refusals, labels,
     )
 
     removed: set[str] = set()
@@ -769,7 +789,7 @@ def _plan(
         damage=tuple(ref.sha256 for ref in objects if read_damage(store, ref.sha256) is not None),
         shared=tuple(shared),
     )
-    return Planned(plan, selection, snapshot, tuple(refusals), frozenset(kept))
+    return Planned(plan, selection, snapshot, tuple(refusals), frozenset(kept), labels)
 
 
 def _owned_plans(
@@ -865,7 +885,7 @@ def _changed_roots(planned: Planned, current: StoreSnapshot, retired: frozenset[
     before = {(root.subject, root.identity) for root in roots(planned.snapshot, _Walker(planned.snapshot))}
     changed = [root for root in roots(current, walker) if (root.subject, root.identity) not in before]
     refusals: list[Refusal] = []
-    kept = _walk_remaining(changed, walker, retired, refusals)
+    kept = _walk_remaining(changed, walker, retired, refusals, planned.labels)
     context = _Context(current, walker, retired, frozenset())
     for item in plan.attempts:
         now = _owned(context, item.attempt)
@@ -1090,7 +1110,7 @@ def finish_retirement(
                 & snapshot.manifest_refs.keys(),
                 skipped_retention=set(), observations=observations,
             ),
-            walker, retired, refusals,
+            walker, retired, refusals, {},
         )
         if any("cannot be walked" in refusal.detail for refusal in refusals):
             raise RetirementRefused(tuple(refusals))

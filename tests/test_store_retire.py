@@ -282,7 +282,8 @@ def test_retirement_refuses_what_a_remaining_root_still_uses(stores, tmp_path):
     store = _store(stores, stores.rerun, tmp_path)
     attempts = stores.attempts
     used = _refusals(_retire(store, [attempts["train"]]))
-    assert f"success:{attempts['evaluate']}" in used and attempts["train"] in used[f"success:{attempts['evaluate']}"]
+    train = next(key for key in _index(store).authored if key.startswith("train:"))
+    assert train in used[f"success:{attempts['evaluate']}"]
     superseded = _refusals(_retire(store, [attempts["evaluate"]]))
     assert superseded[f"success:{stores.rerun_attempt}"] == "supersedes a retired result"
     request = _index(store).attempts[attempts["render-0"]]

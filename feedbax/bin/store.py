@@ -189,8 +189,12 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
     live = () if observed.snapshot is None else tuple(
         (job["id"], job["request"]) for job in observed.snapshot["jobs"] if job["state"] in LIVE_STATES
     )
+    labels = {} if observed.snapshot is None else {
+        job["id"]: label for job in observed.snapshot["jobs"] if (label := job["data"].get("label"))
+    }
     planned = plan_retirement(
         store, selection, observations=observed.roots, observation_errors=observed.errors, live_jobs=live,
+        labels=labels,
     )
     if args.apply is None:
         _show_plan(planned, output)
