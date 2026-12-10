@@ -954,33 +954,29 @@ def _register_default_spec_families(registry: SpecSchemaRegistry) -> None:
                 schema_version,
                 description=description,
             )
-            for kind, schema_id, schema_version, emitter, description in (
+            for kind, schema_id, schema_version, description in (
                 (
                     "ContentRootRecord",
                     CONTENT_ROOT_RECORD_SCHEMA_ID,
                     CONTENT_ROOT_RECORD_SCHEMA_VERSION,
-                    "ImmutableArtifactBlobProvider.register_root",
                     "Explicit logical, run, export, import, or migration retention root.",
                 ),
                 (
                     "ContentLeaseRecord",
                     CONTENT_LEASE_RECORD_SCHEMA_ID,
                     CONTENT_LEASE_RECORD_SCHEMA_VERSION,
-                    "ImmutableArtifactBlobProvider.acquire_lease",
-                    "Explicit renewable lease with authored blocking or release expiry.",
+                    "Explicit lease with authored blocking or release expiry.",
                 ),
                 (
                     "ContentHoldRecord",
                     CONTENT_HOLD_RECORD_SCHEMA_ID,
                     CONTENT_HOLD_RECORD_SCHEMA_VERSION,
-                    "ImmutableArtifactBlobProvider.place_hold",
                     "Explicit scientific or owner retention hold.",
                 ),
                 (
                     "ContentRetentionIndex",
                     CONTENT_RETENTION_INDEX_SCHEMA_ID,
                     CONTENT_RETENTION_INDEX_SCHEMA_VERSION,
-                    "feedbax.persistence.content_retention",
                     "Generation-guarded canonical retention state.",
                 ),
             )

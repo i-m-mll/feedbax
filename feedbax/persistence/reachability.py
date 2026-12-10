@@ -337,15 +337,12 @@ def _store_refs(
 def retention_roots(
     index: ContentRetentionIndex,
     now: datetime,
-    gaps: list[str],
     *,
     retention_gaps: list[str],
     committed: Container[str],
 ) -> Iterator[tuple[str, RootObservation]]:
     """The records of a retention index that protect objects, each with its record id. A staging root whose attempt
     is in ``committed`` (has a committed receipt) protects nothing: the receipt holds what it held."""
-    if index.pending_gc is not None:
-        gaps.append("legacy Store collection has a pending generation")
     for record in index.roots:
         if not record.released and staging_attempt(record.root_id) not in committed:
             if record.nonterminal or record.restartable or record.root_kind == "migration":
@@ -367,12 +364,11 @@ def _legacy_roots(
     store: ImmutableArtifactBlobProvider,
     custody: SuccessIndex | None,
     now: datetime,
-    gaps: list[str],
     *,
     retention_gaps: list[str],
 ) -> Iterator[RootObservation]:
     committed = custody.attempts if custody is not None else {}
-    for _, root in retention_roots(_read_index(store), now, gaps, retention_gaps=retention_gaps, committed=committed):
+    for _, root in retention_roots(_read_index(store), now, retention_gaps=retention_gaps, committed=committed):
         yield root
 
 
@@ -397,7 +393,7 @@ def store_roots(
             store, custody, errors, retention_gaps=retention_gaps, include_history=include_history,
             visitors=visitors,
         ),
-        lambda: _legacy_roots(store, custody, now, errors, retention_gaps=retention_gaps),
+        lambda: _legacy_roots(store, custody, now, retention_gaps=retention_gaps),
     )
     for read in readers:
         try:

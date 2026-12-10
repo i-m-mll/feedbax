@@ -496,7 +496,7 @@ def _held(
         if used := reached & retired_receipts.keys():
             refusals.append(Refusal(f"ref:{name}", _reaches(roots, f"ref:{name}", used, retired_receipts, labels)))
     for key, root in retention_roots(
-        roots.retention, datetime.now(UTC), [], retention_gaps=[], committed=roots.index.attempts,
+        roots.retention, datetime.now(UTC), retention_gaps=[], committed=roots.index.attempts,
     ):
         if key not in skipped_retention:
             try:
@@ -998,7 +998,7 @@ def _plan(
             refusals.append(Refusal(subject, f"cannot be walked: {error}"))
 
     # The retired attempts' own records, committed or not: retiring removes them with what they hold.
-    retention = dict(retention_roots(roots.retention, datetime.now(UTC), [], retention_gaps=[], committed=()))
+    retention = dict(retention_roots(roots.retention, datetime.now(UTC), retention_gaps=[], committed=()))
     scanned: set[str] = set()
     for item in owned:
         if item.receipt is not None:
