@@ -29,6 +29,7 @@ from feedbax.project_environment import editable_source
 from feedbax.web.launcher import BrowserBackendRecord, LAUNCHER_VARIABLE, LauncherChannel
 from feedbax.web.origin import StudioOrigin, frontend_origins
 from feedbax.web.source_changes import source_changes
+from feedbax.web.start_phases import spawned_environment
 
 if TYPE_CHECKING:
     from _typeshed import FileDescriptorLike
@@ -66,19 +67,10 @@ def studio_app() -> ASGIApp:
     if record is None:
         return create_studio_app(rules=os.environ[RULES_VARIABLE])
     path = Path(record)
-
-    def opened(project: str):
-        for entry in BrowserBackendRecord.read(path).folders:
-            location = entry.location
-            if location.project_id == project:
-                return location
-        return None
-
     return create_studio_app(
         launcher=LauncherChannel(Path(channel)) if channel else None,
         rules=os.environ[RULES_VARIABLE], host=HostClient(interpreter=None) if running_environment() else None,
-        opened_folders=tuple((folder.path, folder.inode) for folder in BrowserBackendRecord.read(path).folders),
-        opened_location=opened,
+        recorded_folders=lambda: (folder.location for folder in BrowserBackendRecord.read(path).folders),
     )
 
 
@@ -110,13 +102,36 @@ def _preview(app: ASGIApp, path: Path) -> ASGIApp:
     return serve
 
 
+def log_config() -> dict:
+    """uvicorn's logging, with each line stamped with its time and process, since the Service and its backends share
+    one log."""
+    from uvicorn.config import LOGGING_CONFIG
+
+    formatters = {
+        name: formatter | {"fmt": "%(asctime)s %(process)d " + formatter["fmt"]}
+        for name, formatter in LOGGING_CONFIG["formatters"].items()
+    }
+    return LOGGING_CONFIG | {"formatters": formatters}
+
+
 def _serve_worker(factory: str, listeners: list[socket.socket]) -> None:
+    import logging
+
     import uvicorn
+
+    from feedbax.web import start_phases
+
+    class Server(uvicorn.Server):
+        async def startup(self, sockets=None):
+            await super().startup(sockets)
+            if self.started:
+                logging.getLogger("uvicorn.error").info("%s", start_phases.summary())
 
     config = uvicorn.Config(
         factory, factory=True, access_log=False, proxy_headers=False, timeout_graceful_shutdown=_GRACE_SECONDS,
+        log_config=log_config(),
     )
-    server = uvicorn.Server(config)
+    server = Server(config)
     try:
         server.run(sockets=listeners)
     finally:
@@ -156,7 +171,7 @@ class _Reload:
     def _start(self) -> subprocess.Popen:
         return subprocess.Popen(
             same_python_argv("-m", "feedbax.web.serve", "--worker", self.factory, *map(str, self.fds)),
-            pass_fds=self.fds,
+            pass_fds=self.fds, env=spawned_environment(),
         )
 
     def _save_bytecode(self) -> None:
@@ -231,6 +246,7 @@ def serve(factory: str, listeners: list[socket.socket], *, supervise: bool = Fal
     if watched or supervise:
         _Reload(factory, listeners, watched).run()
     else:
+        os.environ.update(spawned_environment())
         _serve_worker(factory, listeners)
 
 

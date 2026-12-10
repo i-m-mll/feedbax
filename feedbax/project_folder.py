@@ -1720,7 +1720,7 @@ class ProjectFolder:
 
     def read_plan(
         self, project_id: str, *, revision: str | None, source_runs: Iterable[RunKey] | None = (),
-        declaration: str | None = None, publish_models: bool = True, steps: Collection[StepAt] | None = None,
+        declaration: str | None = None, steps: Collection[StepAt] | None = None,
     ) -> SettledProjectPlan:
         """Compile the acknowledged folder snapshot and resolve its Store subjects.
 
@@ -1728,7 +1728,7 @@ class ProjectFolder:
         """
         location = self._folder(project_id)
         text = self._read_authored_snapshot(location, revision=revision, declaration=declaration)
-        return self._compile(location, text, source_runs, publish_models=publish_models, steps=steps)
+        return self._compile(location, text, source_runs, steps=steps)
 
     def read_variant_plan(
         self, project_id: str, *, revision: str | None, variant: str, source_runs: Iterable[RunKey] | None = (),
@@ -1766,12 +1766,12 @@ class ProjectFolder:
 
     def _compile(
         self, location: ProjectFolderLocation, text: TextProject, source_runs: Iterable[RunKey] | None = (),
-        *, publish_models: bool = True, steps: Collection[StepAt] | None = None,
+        *, steps: Collection[StepAt] | None = None,
     ) -> SettledProjectPlan:
         project_id = location.project_id
         return compile_saved_project(
             text, project_id=project_id, store=text.store_path, readers=self._base_readers(location, text),
-            source_runs=source_runs, memo=self.plan_memo(project_id), publish_models=publish_models, steps=steps,
+            source_runs=source_runs, memo=self.plan_memo(project_id), steps=steps,
             **self._registries(),
         )
 
@@ -1799,13 +1799,17 @@ class ProjectFolder:
     ) -> Iterator[SettledProjectPlan]:
         """Hold the project folder's writer lock through comparison and Host admission; with ``edit``, the plan is
         the edited project's, of its steps; with ``steps``, the plan waits for those steps and the steps they read."""
+        from feedbax import phases
+
         with self._locked_folder(project_id) as folder:
+            phases.mark("writer lock")
             text = self._load(folder.path)
             plan = (
                 self._compile(folder.location, text, steps=steps) if edit is None
                 else self._compile_edited(folder.location, text, edit)
             )
             folder.check()
+            phases.mark("compile under lock")
             yield plan
 
     def edited_plan(self, project_id: str, edit: PlanEdit, *, revision: str | None = None) -> SettledProjectPlan:

@@ -56,16 +56,15 @@ from feedbax.persistence.canonical_evaluate import (
     best_bound_rank,
     decode_evaluation_request,
     decode_rollout_request,
-    evaluation_checkpoint_coordinates,
     exact_evaluation_subject,
     evaluation_manifest_id,
     held_train_provenance,
     evaluation_subject_provenance,
     initial_evaluation_provenance,
-    initial_evaluation_references,
     read_evaluation_objective,
     verified_imported_subject,
 )
+from feedbax.contracts.rollout_request import evaluation_checkpoint_coordinates, initial_evaluation_references
 from feedbax.persistence.model_input import read_synthesized_model
 from feedbax.contracts.rollout import CannotRun
 from feedbax.persistence.canonical_train import ResolvedTrainBinding, train_input_driver
@@ -777,7 +776,7 @@ def _replay_preparations(
     _, params, subject = decode_rollout_request(decoded.id, store.get_object(receipt.request.object))
     registry = load_application().bundle
     if isinstance(subject, ContentRef):
-        refs = initial_evaluation_references(decoded)
+        refs = initial_evaluation_references(decoded.inputs)
         yield _prepare_initial_rollout(refs, params, registry=registry, store=store)
         return
     objective_override = read_evaluation_objective(decoded, store)
@@ -888,7 +887,7 @@ def main(argv: Sequence[str]) -> int:
         objective_override = None if isinstance(subject, ContentRef) else read_evaluation_objective(decoded, store)
         if isinstance(subject, ContentRef):
             binding = {}
-            refs = initial_evaluation_references(decoded)
+            refs = initial_evaluation_references(decoded.inputs)
             loaded_model, _ = verified_imported_subject(store, subject)
             model_origin = LoadedModelOrigin(kind="loaded") if loaded_model is not None else InitialModelOrigin(kind="initial")
             members = ((None, partial(_prepare_initial_rollout, refs, params, registry=registry, store=store)),)

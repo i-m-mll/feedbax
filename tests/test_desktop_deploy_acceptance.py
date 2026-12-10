@@ -197,6 +197,7 @@ def fixture(monkeypatch):
     _remove_fixture()
 
 
+@pytest.mark.xdist_group(FIXTURE)
 @pytest.mark.distribution(
     "The deploy of a fixture installs this branch over develop's release, then deploys Python-only and web-only "
     "merges in under a minute each, a launcher change with a warm Cargo target and a merge that changes no component without building, keeps the Keychain "
@@ -257,3 +258,77 @@ def test_deploys_follow_develop_on_a_fixture(fixture):
     fixture.trigger(hook=False)
     fixture.outcome(waiting, ("installed",))
     assert fixture.installed_commit() == waiting
+
+
+def _ticket(paths, folder: Path) -> dict:
+    from feedbax.desktop.control import call_ticket
+
+    return call_ticket(paths.service_socket, {"project_folder": str(folder)}, timeout=HANG_SECONDS)
+
+
+def _start_runs(ticket: dict) -> str:
+    """Exchange the ticket for a browser session and start every run of the project's plan; return the project's id."""
+    from http.cookiejar import CookieJar
+    from urllib.request import HTTPCookieProcessor, Request, build_opener
+
+    from tests.support.checked_runs import checked_train_runs
+
+    client = build_opener(HTTPCookieProcessor(CookieJar()))
+    origin = ticket["origin"]
+    exchange = Request(f"{origin}/_desktop/exchange", method="POST",
+                       headers={"Origin": origin, "X-Feedbax-Ticket": ticket["ticket"]})
+    with client.open(exchange, timeout=HANG_SECONDS) as response:
+        project_id = response.headers["X-Feedbax-Project"]
+    project = f"{origin}/api/projects/{project_id}"
+    with client.open(project, timeout=HANG_SECONDS) as response:
+        revision = json.load(response)["revision"]
+    plan = checked_train_runs(lambda path: client.open(f"{origin}/api{path}", timeout=HANG_SECONDS), project_id, revision)
+    assert plan["window_map"]["problems"] == []
+    run = json.dumps({
+        "revision": revision, "token": "release-feedbax", "run_keys": [row["key"] for row in plan["window_map"]["rows"]],
+    }).encode()
+    with client.open(Request(
+        f"{project}/train-runs", data=run, headers={"Origin": origin, "content-type": "application/json"},
+    ), timeout=HANG_SECONDS) as response:
+        assert response.status == 202
+    return project_id
+
+
+@pytest.mark.xdist_group(FIXTURE)
+@pytest.mark.distribution(
+    "A project that locks the fixture release's Feedbax project is granted a ticket while its jobs run after a merge"
+    " to the checkout the fixture was built from, its jobs finish, and after the next install it is granted one with"
+    " no edit, while the release stays as sealed."
+)
+def test_a_project_locking_the_release_feedbax_opens_through_merges_and_installs(fixture, tmp_path):
+    """Caught: a project environment that reads a checkout which merges move, refused as `feedbax_differs` until the
+    install; a release whose Feedbax project differs from the Feedbax its Service runs; or importing the release's
+    Feedbax project writing into the bundle."""
+    from feedbax.desktop.release import AppPaths
+    from feedbax.host import HostClient
+    from tests.support.environment_project import environment_project
+    from tests.support.host import wait_until
+
+    head = git(fixture.repository, "rev-parse", "HEAD")
+    fixture.trigger()
+    assert fixture.outcome(head)["outcome"] == "installed"
+    paths = AppPaths.resolve(instance_root=fixture.app.parent)
+    folder = environment_project(
+        tmp_path / "repository", feedbax=fixture.app / "Contents" / "Resources" / "feedbax-project",
+    )
+    host = HostClient(paths.host, interpreter=None)
+
+    project_id = _start_runs(_ticket(paths, folder))
+    fixture.commit("python")
+    assert fixture.deploy.post_merge.record(fixture.repository, fixture.state / "hooks.jsonl")
+    assert _ticket(paths, folder)["ticket"]
+    jobs = wait_until(lambda: (rows := host.jobs(project=project_id)) and all(row["outcome"] for row in rows) and rows)
+    assert {row["state"] for row in jobs} == {"succeeded"}, jobs
+
+    subprocess.run(
+        [folder.parent / ".venv" / "bin" / "python", "-c", "import feedbax.web.app"], check=True, timeout=HANG_SECONDS,
+    )
+    installed = fixture.installed_commit()
+    assert fixture.deploy_change("python")["outcome"] == "installed" and fixture.installed_commit() != installed
+    assert _ticket(paths, folder)["ticket"]
+    fixture.seal.verify(fixture.app)

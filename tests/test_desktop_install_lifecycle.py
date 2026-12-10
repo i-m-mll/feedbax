@@ -119,7 +119,7 @@ def _bundle(installer, app, revision, bundle=PRODUCTION, schema=None, requiremen
         "schema": schema or importlib.import_module("seal").RELEASE_SCHEMA, "bundle_id": bundle, "source_commit": revision,
         "requirement": requirement,
     }))
-    source = app / "Contents" / "Resources" / "runpod" / "source"
+    source = app / "Contents" / "Resources" / "feedbax-project"
     source.mkdir(parents=True)
     source_file = source / "pyproject.toml"
     source_file.write_text("[project]\nname = 'fixture'\n")

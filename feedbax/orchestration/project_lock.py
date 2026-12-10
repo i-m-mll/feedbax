@@ -12,6 +12,7 @@ import zipfile
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from feedbax._distribution_provenance import DistributionProvenanceError, load_and_verify_provenance
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.strict_json import strict_model_validate_json
 from feedbax.orchestration.repo_snapshot import (
@@ -22,7 +23,7 @@ from feedbax.orchestration.repo_snapshot import (
 
 class ProjectLock(StrictModel):
     """A uv project at one clean Git commit, sealed as its ``pyproject.toml``, its ``uv.lock`` and the wheel built from
-    it, beside the wheel of the Feedbax checkout the project imports when that is a local directory."""
+    it, beside the wheel of the Feedbax project the project imports when that is a local directory."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -31,7 +32,7 @@ class ProjectLock(StrictModel):
     snapshot: RepoSnapshotRecord
     """The sealed tree; its source state covers the two tracked files."""
     feedbax: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$", exclude_if=lambda value: value is None)
-    """The commit of the local Feedbax checkout whose wheel the sealed tree holds, or None when a venue installs the
+    """The commit of the local Feedbax project whose wheel the sealed tree holds, or None when a venue installs the
     Feedbax the lock names."""
 
     @field_validator("project_dir")
@@ -114,30 +115,50 @@ def _local_feedbax(root: Path) -> Path | None:
     return None if directory is None else (root / directory).resolve()
 
 
-def _feedbax_wheel(source: Path, cache: Path, uv: Path) -> tuple[str, Path]:
-    """The commit of the clean Feedbax checkout at ``source`` and the wheel built from a clone of it, kept in
-    ``cache`` while that commit is the checkout's ``HEAD``."""
+def _feedbax_commit(source: Path) -> tuple[str, bool]:
+    """The commit of the Feedbax project at ``source``, and whether it is a Git checkout. A project that is not, such as
+    the one a Studio release carries, is identified by the provenance its ``feedbax`` package carries, which must match
+    every byte of that package."""
+    try:
+        top = Path(_git(source, "rev-parse", "--show-toplevel")).resolve()
+    except (OSError, subprocess.SubprocessError):
+        top = None
+    if top != source:
+        try:
+            return load_and_verify_provenance(source / "feedbax")[1], False
+        except DistributionProvenanceError as error:
+            raise RepoSnapshotSourceFault(
+                f"The Feedbax at {source} is neither a Git checkout nor a Studio release's Feedbax project."
+            ) from error
     try:
         commit = _git(source, "rev-parse", "--verify", "HEAD^{commit}")
         dirty = bool(_git(source, "status", "--porcelain=v1", timeout=30))
     except (OSError, subprocess.SubprocessError) as error:
-        raise RepoSnapshotSourceFault(f"The Feedbax at {source} is not a Git checkout.") from error
+        raise RepoSnapshotSourceFault(f"Could not read the Git status of the Feedbax at {source}.") from error
     if dirty:
         raise RepoSnapshotSourceFault(f"Commit the changes to Feedbax at {source} before running remotely.")
+    return commit, True
+
+
+def _feedbax_wheel(source: Path, cache: Path, uv: Path) -> tuple[str, Path]:
+    """The commit of the Feedbax project at ``source`` and the wheel built from it, kept in ``cache`` by that commit.
+    A Git checkout is built from a clone of its ``HEAD``; any other project is built as it is."""
+    commit, checkout = _feedbax_commit(source)
     kept = cache / commit
     if not kept.is_dir():
         cache.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".feedbax-", dir=cache) as work:
-            clone, out = Path(work) / "feedbax", Path(work) / "wheel"
-            try:
-                subprocess.run(
-                    ["git", "clone", "--quiet", "--shared", "--no-checkout", str(source), str(clone)],
-                    capture_output=True, check=True, timeout=60,
-                )
-                _git(clone, "checkout", "--quiet", "--detach", commit, timeout=60)
-            except (OSError, subprocess.SubprocessError) as error:
-                raise RepoSnapshotSourceFault(f"Could not copy the Feedbax at {source} to build it.") from error
-            _build_wheel(clone, uv, out, source / "pyproject.toml")
+            root, out = (Path(work) / "feedbax" if checkout else source), Path(work) / "wheel"
+            if checkout:
+                try:
+                    subprocess.run(
+                        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(source), str(root)],
+                        capture_output=True, check=True, timeout=60,
+                    )
+                    _git(root, "checkout", "--quiet", "--detach", commit, timeout=60)
+                except (OSError, subprocess.SubprocessError) as error:
+                    raise RepoSnapshotSourceFault(f"Could not copy the Feedbax at {source} to build it.") from error
+            _build_wheel(root, uv, out, source / "pyproject.toml")
             out.rename(kept)
     (wheel,) = kept.glob("*.whl")
     return commit, wheel
@@ -175,8 +196,8 @@ def _cached(cache: Path, parent: Path) -> RepoSnapshotRecord | None:
 def seal_project_lock(root: Path, snapshot_parent: Path, *, uv: Path) -> ProjectLock:
     """Seal the uv project at ``root`` in a clean checkout, whose lock is current by ``uv`` on This Mac, as its
     ``pyproject.toml``, its ``uv.lock`` and the wheel that ``uv`` builds from it. When the lock names Feedbax from a
-    local directory, that directory must be a clean checkout, and the wheel built from its commit is sealed beside the
-    project's; otherwise a venue installs the Feedbax the lock names.
+    local directory, that directory must be a clean checkout or a Studio release's Feedbax project, and the wheel built
+    from its commit is sealed beside the project's; otherwise a venue installs the Feedbax the lock names.
 
     The sealed tree is built once for a commit, project directory and Feedbax commit, and reused while it is intact."""
     root = root.resolve(strict=True)

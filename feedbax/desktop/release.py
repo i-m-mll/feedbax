@@ -82,6 +82,14 @@ class ServiceRuntime:
         when the release goes. A Service at any other home owns none."""
         return self.release is not None
 
+    @property
+    def feedbax_project(self) -> Path:
+        """The Feedbax project whose ``feedbax`` package this Service imports, which a project's environment locks: the
+        installed release's own, or the checkout a Service outside a release runs from."""
+        if self.release is not None:
+            return self.release.resource("feedbax_project")
+        return Path(__file__).resolve().parents[2]
+
     def host_interpreter(self, environment: Path) -> Path:
         """What starts the home's Host for a project whose environment's interpreter is ``environment``: the release's
         own when it owns its runtime, else the environment's, which lasts as long as the jobs that need the Host."""

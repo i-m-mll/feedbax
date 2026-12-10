@@ -24,10 +24,11 @@ from feedbax.persistence.canonical_train import StoredTrainBinding
 from feedbax.contracts.rollout import ROLLOUT_TYPE, ResolvedRolloutMember, RolloutParameters
 from feedbax.contracts.jobs import JobReceipt
 from feedbax.persistence.canonical_evaluate import (
-    SynthesizedSubjectBinding,
-    decode_evaluation_manifest, evaluation_manifest_id, initial_evaluation_references, read_resolved_evaluation, states_product, states_ref,
-    verified_imported_subject, verify_initial_rollout, verify_rollout_selection, verify_rollout_trial_axis, verify_synthesized_rollout,
+    SynthesizedSubjectBinding, decode_evaluation_manifest, evaluation_manifest_id, read_resolved_evaluation,
+    states_product, states_ref, verified_imported_subject, verify_initial_rollout, verify_rollout_selection,
+    verify_rollout_trial_axis, verify_synthesized_rollout,
 )
+from feedbax.contracts.rollout_request import initial_evaluation_references
 from feedbax.persistence.array_container import open_array_container
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
 from feedbax.persistence.checkpoint_publication import model_product, read_retained_checkpoint
@@ -429,7 +430,7 @@ def verify_evaluation_success_evidence(
             visitors.object(manifest.resolved_binding)
     if isinstance(subject, ContentRef):
         decoded = read_effective_request(success, store.get_object)
-        refs = initial_evaluation_references(decoded)
+        refs = initial_evaluation_references(decoded.inputs)
         verify_initial_evaluation_states(store, manifest, refs, params)
         _, imported = verified_imported_subject(store, refs["subject"])
         if visitors is not None:

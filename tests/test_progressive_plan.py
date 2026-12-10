@@ -16,17 +16,15 @@ import pytest
 
 from feedbax import project_folder
 from feedbax.application.project_writer import dump_text_project
-from feedbax.contracts.effective_success import INDEX_REF, decode_success_index
 from feedbax.contracts.jobs import StudioPlanCheckFailed, StudioPlanStepChecked, StudioPlanStructure
 from feedbax.host import HostClient, HostError
 from feedbax.contracts.project import Project
 from feedbax.contracts.project_io import ProjectConfiguration
 from feedbax.planner import collection
+from feedbax.project_folder import ProjectFolderLocation
 from feedbax.planner.collection import collect_less_often
 from feedbax.jobs import JobService
 from feedbax.home import WEB_DATA_VARIABLE
-from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
-from feedbax.result_accounts import ResultView
 from feedbax.web.api import projects as project_routes
 from feedbax.web.app import create_app
 from feedbax.web.services.project_plan import ProjectPlanService
@@ -36,7 +34,7 @@ from tests.support.hang import HANG_SECONDS
 from tests.support.host import wait_until
 from tests.support.managed_train_fixture import managed_train_project
 from tests.support.populated_project import SMALL, saved_project
-from tests.test_studio_costs import _absent_host, _opened  # noqa: F401  (the fixture applies here too)
+from tests.test_studio_costs import _absent_host  # noqa: F401  (the fixture applies here too)
 
 
 @pytest.fixture(autouse=True)
@@ -60,14 +58,10 @@ class _Gate:
 
 @pytest.fixture
 def gate():
-    """A gate, opened when the test ends; a read ahead that it held is then waited for, so that it ends in its test."""
+    """A gate, opened when the test ends."""
     gate = _Gate()
     yield gate
     gate.opened.set()
-    for thread in gate.held:
-        if thread.name == "plan-read-ahead":
-            thread.join(HANG_SECONDS)
-            assert not thread.is_alive()
 
 
 def _hold(monkeypatch, gate: _Gate, owner, name: str) -> None:
@@ -82,13 +76,12 @@ def _hold(monkeypatch, gate: _Gate, owner, name: str) -> None:
 
 
 def _open_in_place(tmp_path: Path, folder: Path):
-    return create_app(
-        projects_dir=tmp_path / "projects", opened_folders=((folder, None),), automatic_run="off",
-    )
+    location = ProjectFolderLocation.selected(folder)
+    return create_app(projects_dir=tmp_path / "projects", recorded_folders=lambda: (location,), automatic_run="off")
 
 
 def _project_id(client: TestClient) -> str:
-    (location,) = client.app.state.project_folders._known_locations.values()
+    (location,) = client.app.state.project_folders._recorded_folders()
     return location.project_id
 
 
@@ -118,8 +111,8 @@ def _continued_train(folder: Path) -> None:
 
 
 def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, monkeypatch, gate):
-    """Caught: the project, the catalog or a Train's fields wait for the plan; or an edit waits for the early read to
-    end."""
+    """Caught: the project, the catalog or a Train's fields wait for the plan; or an edit waits for the compile a
+    window's plan request started."""
     folder = tmp_path / "authored"
     _continued_train(folder)
     _hold(monkeypatch, gate, project_folder, "open_compiler")
@@ -131,9 +124,10 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
         return _answered(workers.submit(send, *args, **kwargs).result(HANG_SECONDS / 2))
 
     with TestClient(_open_in_place(tmp_path, folder)) as client:
-        assert gate.reached.wait(HANG_SECONDS)
         url = _project_url(client)
         revision = ask(client.get, url)["revision"]
+        planned = workers.submit(client.get, f"{url}/train-runs", params={"revision": revision})
+        assert gate.reached.wait(HANG_SECONDS)
         assert ask(client.get, "/api/projects/authoring/catalog")["registries"]
         for step in ("train", "continued"):
             read = ask(client.post, f"{url}/authoring/train/{step}", json={"revision": revision})
@@ -146,6 +140,7 @@ def test_what_the_author_wrote_is_answered_while_the_plan_compiles(tmp_path, mon
         assert edited["project"]["steps"]["train"]["label"] == "Renamed"
         assert not gate.opened.is_set()
         gate.opened.set()
+        _answered(planned.result(HANG_SECONDS))
 
 
 def test_closing_the_application_ends_its_compile_and_check_threads(tmp_path, monkeypatch):
@@ -247,50 +242,8 @@ def test_a_failed_check_names_its_steps_and_the_next_request_checks_them_again(t
     assert {(item["variant"], item["step_id"]) for item in checked["step_checks"]} == failed.keys()
 
 
-def test_a_windows_first_plan_requests_join_the_early_read(tmp_path, monkeypatch):
-    """Caught: the page's first requests repeat the compile or open again receipts that the early read is opening."""
-    folder = tmp_path / "saved"
-    saved_project(SMALL, folder)
-    store = folder / "results"
-    attempts = decode_success_index(ImmutableArtifactBlobProvider(store).read_ref(INDEX_REF)).attempts
-    receipts = {ref.sha256 for ref in attempts.values()}
-
-    compiled, early, asked = Counter(), Event(), Event()
-    open_compiler, account, read_attempts = (
-        project_folder.open_compiler, ResultView.account, JobService.read_plan_attempts,
-    )
-
-    def counted(*args, **kwargs):
-        compiled["plan"] += 1
-        return open_compiler(*args, **kwargs)
-
-    def overlapped(*args, **kwargs):
-        if current_thread().name == "plan-read-ahead" and not early.is_set():
-            early.set()
-            assert asked.wait(HANG_SECONDS)
-        return account(*args, **kwargs)
-
-    def entered(*args, **kwargs):
-        if current_thread().name != "plan-read-ahead":
-            asked.set()
-        return read_attempts(*args, **kwargs)
-
-    monkeypatch.setattr(project_folder, "open_compiler", counted)
-    monkeypatch.setattr(ResultView, "account", overlapped)
-    monkeypatch.setattr(JobService, "read_plan_attempts", entered)
-    with _opened(store, monkeypatch) as opened, TestClient(_open_in_place(tmp_path, folder)) as client:
-        url = _project_url(client)
-        assert early.wait(HANG_SECONDS)
-        revision = _answered(client.get(url))["revision"]
-        _answered(client.get(f"{url}/plan-structure", params={"revision": revision}))
-        plan = requested_train_runs(client, _project_id(client), revision)
-    assert compiled["plan"] == 1
-    assert {digest: opened[digest] for digest in receipts} == dict.fromkeys(receipts, 1)
-    assert {row["result"]["validity"]["state"] for row in plan["window_map"]["evaluations"]} == {"current"}
-
-
 @pytest.mark.real_process("A request that creates a project's plan memo waits 0.5 s for a second one to create another.")
-def test_a_windows_two_plan_requests_share_one_compile_without_an_early_read(tmp_path, monkeypatch):
+def test_a_windows_two_plan_requests_share_one_compile(tmp_path, monkeypatch):
     """Caught: a project opened after the backend started is compiled twice at once, and its map takes twice as long."""
     folder = tmp_path / "saved"
     saved_project(SMALL, folder)
@@ -310,7 +263,6 @@ def test_a_windows_two_plan_requests_share_one_compile_without_an_early_read(tmp
 
     monkeypatch.setattr(project_folder, "open_compiler", counted)
     monkeypatch.setattr(project_folder, "SavedPlanMemo", created)
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with TestClient(_open_in_place(tmp_path, folder)) as client:
         url = _project_url(client)
         revision = _answered(client.get(url))["revision"]
@@ -331,37 +283,6 @@ def _files(*roots: Path) -> dict[Path, tuple[int, int, int]]:
         path: (state.st_ino, state.st_size, state.st_mtime_ns)
         for root in roots for path in (root, *root.rglob("*")) if (state := path.lstat())
     }
-
-
-def test_the_early_read_reads_the_results_and_writes_nothing(tmp_path, monkeypatch, gate):
-    """Caught: opening a project in a new backend writes to its Store or the Studio home, or starts a check or a Host."""
-    folder = tmp_path / "saved"
-    saved_project(SMALL, folder)
-    _hold(monkeypatch, gate, ProjectPlanService, "read_ahead")
-    read = Counter()
-    account = ResultView.account
-    monkeypatch.setattr(ResultView, "account", lambda *args: read.update(("account",)) or account(*args))
-    submitted = []
-    monkeypatch.setattr(JobService, "choose_automatic_runs", lambda *args, **kwargs: submitted.append(args))
-    threads = []
-    start = Thread.start
-
-    def started(thread):
-        if thread.name == "plan-read-ahead":
-            threads.append(thread)
-        start(thread)
-
-    monkeypatch.setattr(Thread, "start", started)
-    with TestClient(_open_in_place(tmp_path, folder)):
-        assert gate.reached.wait(HANG_SECONDS)
-        roots = folder / "results", tmp_path / "home"
-        before = _files(*roots)
-        gate.opened.set()
-        (thread,) = threads
-        thread.join(HANG_SECONDS)
-        assert not thread.is_alive() and read["account"]
-        assert _files(*roots) == before
-        assert not submitted and not (tmp_path / "host").exists()
 
 
 def test_the_structure_is_answered_while_the_results_are_read_and_cannot_state_one(tmp_path, monkeypatch, gate):
@@ -446,9 +367,6 @@ def test_a_window_receives_a_compiles_plan_events_while_the_host_is_refused(tmp_
         raise HostError("unavailable", "The Host is not running.")
 
     monkeypatch.setattr(ProjectPlanService, "_check_steps", unavailable)
-    # The steps compile after the connection subscribes: a read ahead could compile them all before it, and their
-    # events would then reach no one; a window reads those steps from its structure reply.
-    monkeypatch.setattr(ProjectPlanService, "read_ahead", lambda *_: None)
     with TestClient(_open_in_place(tmp_path, folder)) as client:
         project, url = _project_id(client), _project_url(client)
         replies = []

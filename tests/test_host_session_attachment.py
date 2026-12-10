@@ -18,7 +18,7 @@ from feedbax.host.client import StdioAttachment
 from feedbax.host.daemon import Host
 from feedbax.host.protocol import VERSION, SessionAccess
 from feedbax.host.session import SessionFence, initialize_session
-from tests.support.host import held_until_released, restart, wait_until
+from tests.support.host import held_until_released, host_identity, restart, wait_until
 from tests.support.inline_host import inline_host_at
 
 SESSION = "venue-session"
@@ -83,7 +83,7 @@ def test_real_attachments_share_one_host_and_start_its_successor(tmp_path):
     pid = started["pid"]
     try:
         assert type(pid) is int and pid != os.getpid()
-        assert attached(root, access).ping() == started
+        assert host_identity(attached(root, access).ping()) == host_identity(started)
         stop_daemon(first, pid)
         reopened = attached(root, access).ping()
         pid = reopened["pid"]
@@ -129,7 +129,7 @@ def test_adoption_fences_the_old_controller_and_its_close_survives_a_restart(tmp
             expect_code("session_fenced", old.acknowledge_collection, job.id, "a" * 64)
             expect_code("session_fenced", old.claim_session_close)
             current = scoped(root, SessionAccess(SESSION, epoch, token))
-            assert current.ping() == old_ping
+            assert host_identity(current.ping()) == host_identity(old_ping)
             assert current.jobs(job_id=job.id)[0]["worker_pid"] == running["worker_pid"]
             release.touch()
             wait_until(lambda: not current.session_status()["live_jobs"])
@@ -158,17 +158,24 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
         async def call(op, **params):
             return await host._call({"op": op, "version": VERSION, "session": access, **params})
 
+        def written(operation, *args, **kwargs):
+            """Run `operation` on the Host's writer thread, which alone uses its database connection."""
+            return host.writer.submit(operation, *args, **kwargs).result()
+
+        def finish(row, outcome):
+            with host.store.db:
+                host.store.finished(row, outcome)
+
         try:
             digest = "a" * 64
             ref = ContentObjectRef((digest, 1)).model_dump(mode="json")
             job = held_job(tmp_path / "release")
             await call("admit", token="seed", items=[asdict(AdmissionItem("key", job))], record={})
-            row = host.store.get(job.id)
+            row = written(host.store.get, job.id)
             assert row is not None
             # Supply the approved publication at the Store/Host boundary. The
             # managed worker's artifact verification is tested by its own suite.
-            with host.store.db:
-                host.store.finished(row, {"outcome": "succeeded", "store_success": ref})
+            written(finish, row, {"outcome": "succeeded", "store_success": ref})
             with pytest.raises(HostError, match="unacknowledged") as busy:
                 await call("claim_session_close")
             assert busy.value.code == "session_busy"
@@ -185,15 +192,17 @@ def test_close_requires_exact_acknowledgements_and_retains_evidence(tmp_path, mo
             queued = Job("queued", "project", "later", job.launch)
             await call("admit", token="later", items=[asdict(AdmissionItem("key", queued))], record={})
             monkeypatch.setattr("feedbax.host.session.time", SimpleNamespace(time=lambda: expires_at))
-            host._tick()
-            assert host.store.get(queued.id)["state"] == "queued"
+            written(host._tick)
+            assert written(host.store.get, queued.id)["state"] == "queued"
             assert host.workers == {}
             with pytest.raises(HostError) as expired:
                 await call("stop", job_ids=[queued.id], mode="force")
             assert expired.value.code == "session_expired"
         finally:
             host.file_changes.close()
-            host.store.db.close()
+            host.readers.shutdown()
+            written(host.store.db.close)
+            host.writer.shutdown()
             host.lock.close()
 
     asyncio.run(exchange())

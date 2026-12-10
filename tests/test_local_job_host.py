@@ -1368,6 +1368,110 @@ def _run_host(tmp_path, probe, *, accepted=None):
     return asyncio.run(main())
 
 
+def _held(monkeypatch, operation: str, holds) -> tuple["threading.Event", "threading.Event"]:
+    """Make the Store's `operation` wait, once `holds` accepts its arguments, until the returned release is set.
+
+    The first returned event is set once a held call has begun.
+    """
+    import threading
+
+    from feedbax.host.store import Store
+
+    entered, release = threading.Event(), threading.Event()
+    original = getattr(Store, operation)
+
+    def held(self, *args, **kwargs):
+        if holds(*args, **kwargs):
+            entered.set()
+            assert release.wait(HANG_SECONDS)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, operation, held)
+    return entered, release
+
+
+def _request(host, op: str, **params):
+    """One request to `host`, as a client sends it, and its reply."""
+    import socket
+
+    from feedbax.host.io import encode
+    from feedbax.host.protocol import VERSION
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(HANG_SECONDS)
+        sock.connect(str(host.address))
+        sock.sendall(encode({"version": VERSION, "op": op, **params}))
+        with sock.makefile("rb") as reply:
+            return json.loads(reply.readline())
+
+
+def test_a_slow_store_read_delays_no_other_request(tmp_path, monkeypatch):
+    """Caught: every request waiting behind one window's slow plan read, which timed out Studio's Host checks."""
+    entered, release = _held(monkeypatch, "jobs_snapshot", lambda **filters: filters.get("project") == "slow")
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        await asyncio.to_thread(client.record_put, "key", {"value": 1})
+        slow = asyncio.create_task(asyncio.to_thread(client.jobs_snapshot, project="slow"))
+        try:
+            await asyncio.to_thread(entered.wait, HANG_SECONDS)
+            answered = await asyncio.to_thread(lambda: (
+                client.ping()["pid"],
+                client.events(wait=0)["events"],
+                client.record_get("key"),
+                client.jobs_snapshot(project="other")["jobs"],
+            ))
+            waiting = not slow.done()
+        finally:
+            release.set()
+        return answered, waiting, (await slow)["jobs"]
+
+    assert _run_host(tmp_path, probe) == ((os.getpid(), [], {"value": 1}, []), True, [])
+
+
+def test_a_slow_admission_delays_only_the_writes_after_it(tmp_path, monkeypatch):
+    """Caught: a slow admission holding every client, and `ping` unable to say what the Host is doing."""
+    entered, release = _held(monkeypatch, "admit", lambda **message: message["token"] == "slow")
+
+    async def probe(host, task):
+        client = HostClient(host.root, interpreter=None)
+        client.prohibit_start()
+        slow = asyncio.create_task(asyncio.to_thread(_request, host, "admit", token="slow", items=[], record={}))
+        try:
+            await asyncio.to_thread(entered.wait, HANG_SECONDS)
+            ping = await asyncio.to_thread(client.ping)
+            read = await asyncio.to_thread(lambda: (client.events(wait=0)["events"], client.record_get("after")))
+            after = asyncio.create_task(asyncio.to_thread(client.record_put, "after", {}))
+            await wait_until_async(lambda: len(host.requests) == 2)
+            queued = not after.done()
+        finally:
+            release.set()
+        admitted = await slow
+        await after
+        return ping["writing"]["op"], read, queued, "error" not in admitted, await asyncio.to_thread(
+            client.record_get, "after",
+        )
+
+    assert _run_host(tmp_path, probe) == ("admit", ([], None), True, True, {})
+
+
+def test_a_read_that_writes_fails(tmp_path, monkeypatch):
+    from feedbax.host.store import Store
+
+    def submissions(self, **filters):
+        self.db.execute("INSERT INTO records VALUES ('written', '{}')")
+        return []
+
+    monkeypatch.setattr(Store, "submissions", submissions)
+
+    async def probe(host, task):
+        failed = await asyncio.to_thread(_request, host, "submissions", id=None, token=None, project=None)
+        return failed["error"]["code"], await asyncio.to_thread(_request, host, "record_get", key="written")
+
+    assert _run_host(tmp_path, probe) == ("host_failed", {"value": None})
+
+
 def test_shutdown_ends_a_connection_accepted_before_its_handler_ran(tmp_path):
     from feedbax.host.protocol import VERSION
 
@@ -1403,7 +1507,7 @@ def test_shutdown_does_not_wait_for_a_client_that_stopped_reading(tmp_path, monk
     monkeypatch.setattr(daemon, "HANG_SECONDS", 10 * HANG_SECONDS)
 
     async def probe(host, task):
-        host.store.record_put("large", {"value": "x" * 4_000_000})
+        host.writer.submit(host.store.record_put, "large", {"value": "x" * 4_000_000}).result()
         loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.setblocking(False)
@@ -1434,7 +1538,7 @@ def test_shutdown_does_not_wait_for_a_reply_its_handler_already_handed_off(tmp_p
             returned.set()
 
     async def probe(host, task):
-        host.store.record_put("large", {"value": "x" * 4_000_000})
+        host.writer.submit(host.store.record_put, "large", {"value": "x" * 4_000_000}).result()
         loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.setblocking(False)

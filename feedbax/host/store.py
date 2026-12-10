@@ -6,7 +6,8 @@ import re
 import sqlite3
 import time
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import uuid4
@@ -308,9 +309,36 @@ class Store:
                 ALTER TABLE edges ADD COLUMN binding TEXT;
                 COMMIT;
             """)
-        self.event_head = self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[
-            0
-        ]
+        self.event_head = self.head()
+
+    @classmethod
+    def reader(cls, path: Path) -> "Store":
+        """A Store over a read-only connection to the database at `path`, which a writer has already opened.
+
+        Its reads run inside `reading`; a write through it fails.
+        """
+        store = cls.__new__(cls)
+        store.db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None)
+        store.db.row_factory = sqlite3.Row
+        store.deferred = DeferredAdmissions(store)
+        store.event_head = 0
+        return store
+
+    def head(self) -> int:
+        return self.db.execute("SELECT coalesce(max(cursor), 0) FROM events").fetchone()[0]
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Run the block in one read transaction of a `reader`, so its rows and `event_head` are one state."""
+        self.db.execute("BEGIN")
+        try:
+            self.event_head = self.head()
+            yield
+            if not self.db.in_transaction:
+                raise RuntimeError("A Host read ended its own read transaction.")
+        finally:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
 
     def _upgrade_progress(self) -> None:
         """Rewrite a Train's progress recorded as updates done out of a total as the one progress record."""
@@ -628,14 +656,14 @@ class Store:
     ) -> "TrainJobEntry":
         from feedbax.host.job_completion import training_binding_path
         from feedbax.host.train_success import bind_train_inputs
-        from feedbax.persistence.train_job import TrainJobEntry, read_train_job
+        from feedbax.persistence.train_job import TrainJobEntry, read_train_job_entry
 
         binding = payload["canonical_request"]
         request = RequestObject.model_validate({
             "id": row["request"], "object": binding["request"], "documents": binding["documents"],
         })
         if source := payload.get("collected_resume"):
-            original = read_train_job(view.store, source)
+            original = read_train_job_entry(view.store, source)
             if original.request != request:
                 raise ValueError("Collected Resume differs from its original Train request")
             inputs = original.inputs
@@ -1222,9 +1250,9 @@ class Store:
                     elif initial is not None:
                         from feedbax.contracts.model_input import read_document_input
                         from feedbax.persistence.canonical_evaluate import (
-                            BoundEvaluationJobInput, decode_rollout_request, initial_evaluation_references,
-                            verified_imported_subject,
+                            BoundEvaluationJobInput, decode_rollout_request, verified_imported_subject,
                         )
+                        from feedbax.contracts.rollout_request import initial_evaluation_references
 
                         try:
                             launch = BoundEvaluationJobInput.model_validate(payload)
@@ -1238,7 +1266,7 @@ class Store:
                             _, _, subject = decode_rollout_request(launch.request_id, view.store.get_object(request.object))
                             if subject != launch.canonical_request.subject:
                                 raise ValueError("Initial Evaluate differs from its canonical request.")
-                            for content in initial_evaluation_references(view.read_request(request)).values():
+                            for content in initial_evaluation_references(view.read_request(request).inputs).values():
                                 read_document_input(content, view.store)
                             verified_imported_subject(view.store, launch.canonical_request.initial_model, verify_bytes=True)
                         except (OSError, TypeError, ValueError, KeyError) as error:

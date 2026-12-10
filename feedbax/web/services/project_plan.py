@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property
 from itertools import chain, count
@@ -162,9 +162,11 @@ from feedbax.host import HostError
 from feedbax.host.job_completion import read_stored_training_binding
 from feedbax.host.light_jobs import dataset_member
 from feedbax.contracts.train_guard import Guard
+from feedbax import phases
 from feedbax.jobs import (
     EVALUATION_SUBJECT_REQUIRED,
     admission_steps,
+    counted,
     AutomaticRuns,
     StepGuards,
     JobConflict,
@@ -1345,11 +1347,12 @@ def admit_run_selection(
     token: str, named: Collection[RunKey], confirmed: Collection[RunKey] = (), again: Collection[RunKey] = (),
     actor: StudioSubmissionActor = StudioSubmissionActor(client="studio"), until: int | None = None,
     side_run: tuple[SettledProjectPlan, SideRunAdmission] | None = None,
+    status: Callable[[str], None] = lambda text: None,
 ) -> StudioJobSubmission:
     """Admit ``targets`` and the rows they wait for, making each current: a current result is reused, except for the
     rows ``again``, and a long run starts only if the user ``named`` or ``confirmed`` it. With ``side_run``, the one
     target is the row a side run was launched from, and the side run's row in its edited plan is admitted in its
-    place."""
+    place. ``status`` hears what the admission waits for."""
     named = set(named)
     again = set(again)
     selected = run_selection(read, targets)
@@ -1374,10 +1377,11 @@ def admit_run_selection(
         if row.action == "submit" and not row.live_target
         and row.key in trains and row.key not in refused and row.key not in named and row.key not in confirmed
     )
+    phases.mark("selection", rows=len(keys))
     return jobs.admit_plan(
         folders, reviewed, run_keys=keys, token=token, actor=actor,
         again=again, expanded=PlanRunAdmission(targets, named, confirmed, refused, to_confirm), until=until,
-        side_run=side_run[1] if side_run is not None else None, steps=read.steps,
+        side_run=side_run[1] if side_run is not None else None, steps=read.steps, status=status,
     )
 
 
@@ -1479,7 +1483,6 @@ class ProjectPlanService:
         self.jobs = jobs
         self._remote_attempts = remote_attempts
         self._remote_openings = remote_openings
-        self._asked: set[str] = set()
         self._structures: OrderedDict[int, _SessionStructure] = OrderedDict()
         self._structures_lock = Lock()
         self._closing = Event()
@@ -1561,7 +1564,6 @@ class ProjectPlanService:
         The check reads each step's requests once the step has compiled, and sends each step's share to the event
         connections. Validity maintenance runs per step; automatic runs are admitted once every step is checked.
         """
-        self._asked.add(project_id)
         progress = self.folders.plan_progress(project_id, revision=revision)
         kept = self._session_structure(progress.session)
         with kept.lock:
@@ -1673,17 +1675,26 @@ class ProjectPlanService:
     def read(
         self, project_id: str, *, revision: str | None, steps: Collection[StepAt] | None = None,
         source_runs: Iterable[RunKey] = (), maintain_validity: bool = False,
+        status: Callable[[str], None] = lambda text: None,
     ) -> ProjectPlanRead:
         """Read one saved revision and its request-scoped attempt evidence: of ``steps`` and the steps they read, or
-        of every step. Waits for the compile of those steps only."""
-        self._asked.add(project_id)
+        of every step. Waits for the compile of those steps only. ``status`` hears when the results check starts."""
         settled = self.folders.read_plan(project_id, revision=revision, source_runs=source_runs, steps=steps)
+        phases.mark("compile", steps=len(
+            settled.plan.steps if steps is None else {at for step in steps for at in settled.plan.closure(step)}
+        ))
+        checked = None if steps is None else admission_steps(settled.plan, steps)
+        runs = sum(
+            isinstance(row, PlannedAnalyzeRun | PlannedRun)
+            and (checked is None or (row.key.variant, row.key.step) in checked)
+            for row in settled.plan.rows
+        )
+        status(f"Checking {counted(runs, 'run')}")
         remote = self._remote_attempts(settled) if self._remote_attempts is not None else ()
         openings = self._remote_openings(settled) if self._remote_openings is not None else None
         reads = self.jobs.open_store(settled.store_path, settled.project_root)
         view = read_settled_project_plan(
-            settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads,
-            steps=None if steps is None else admission_steps(settled.plan, steps),
+            settled, self.jobs, remote_attempts=remote, openings=openings, reads=reads, steps=checked,
         )
         if maintain_validity:
             self.jobs.admit_automatic(self.folders, settled, self.jobs.choose_automatic_runs(settled, view.jobs, reads))
@@ -1785,21 +1796,6 @@ class ProjectPlanService:
             include_window_map=True, evaluation_tasks=self.jobs.registries.python_tasks, steps={at},
             planned=part.window_map,
         )
-
-    def read_ahead(self, project_ids: Iterable[str], stopped: Event) -> None:
-        """Read each project's plan before a window asks, so that its requests find it read or join the read.
-
-        This writes nothing and answers no one: each request still reads what may change, which results are current
-        among it, and a project whose plan cannot be read is left for its window's own request to report. Once a window
-        has asked for a project's results, they are left to its request, which a second read would only slow.
-        """
-        for project_id in project_ids:
-            with suppress(Exception):
-                settled = self.folders.read_plan(project_id, revision=None, publish_models=False)
-                if not stopped.is_set() and project_id not in self._asked:
-                    read_settled_project_plan(settled, self.jobs)
-            if stopped.is_set():
-                return
 
     def response(self, view: ProjectPlanRead, *, include_window_map: bool) -> StudioSavedTrainRuns:
         evaluation_tasks = self.jobs.registries.python_tasks
@@ -2363,7 +2359,7 @@ def read_settled_project_plan(
     evaluation_problems = list(checked.evaluation_problems) if checked is not None else []
     for run in runs:
         if run.kind == "evaluate":
-            row, problem = _evaluation_row(settled, run, jobs, reader, history, view)
+            row, problem = _evaluation_row(settled, run, jobs, history, view)
             if (decision := decisions.get(run.key)) is not None:
                 status, reason = decision
                 row = row.model_copy(update={"status": status, "reason": reason, "can_run": False})
@@ -2379,6 +2375,7 @@ def read_settled_project_plan(
     )
     if steps is None:
         view.finish_project_read()
+    phases.mark("results store", rows=len(runs) + len(light), requests=len(requests))
     return ProjectPlanRead(
         settled,
         jobs,
@@ -2552,17 +2549,6 @@ def _evaluation_params(settled: SettledProjectPlan, run: PlannedRun) -> Mapping[
     return spec.params if isinstance(spec, EvaluationRequestSpec) else None
 
 
-def _evaluation_subject(
-    plan: ProjectPlan, run: PlannedRun, reader: PlanJobReader,
-) -> ProductRef | BestRank | ContentRef | CannotRun:
-    """The Model the run's request reads, or why its request cannot run."""
-    try:
-        _, subject = reader.evaluation_parameters(plan, run)
-    except CannotRun as error:
-        return CannotRun(error.path, error.reason)
-    return subject
-
-
 def _named_trials(ids: Sequence[str], names: TrialNameParts) -> list[StudioTrialName]:
     labels = trial_labels(ids, names)
     return [StudioTrialName(id=id, name=labels.get(id)) for id in ids]
@@ -2596,10 +2582,16 @@ def step_trials(
     return StudioStepTrials(conditions=stated, recorded=recorded, results=results)
 
 
+class _Refused(Exception):
+    """The row's request cannot run, for the reason its row's Problem states."""
+
+
 def _evaluation_row(
-    settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts, reader: PlanJobReader,
+    settled: SettledProjectPlan, run: PlannedRun, jobs: PlanJobAttempts,
     history: Mapping[RunKey, TrainRowHistory], view: ResultView,
 ) -> tuple[StudioSavedEvaluationRow, StudioProjectWindowMapProblem | None]:
+    """The run's row, and the Problem its saved inputs give it. The Model it reads is the plan's: the compile states
+    why its request cannot run as the row's Problem, and admission decodes the request it admits."""
     row = _planned_evaluation(run)
     key = row.key
     planned = run.inputs.get("subject")
@@ -2614,9 +2606,9 @@ def _evaluation_row(
     problem = None
     can_run = False
     try:
-        subject = settled.plan.once(("evaluation_subject", run.key), lambda: _evaluation_subject(settled.plan, run, reader))
-        if isinstance(subject, CannotRun):
-            raise CannotRun(subject.path, subject.reason)
+        if run.admission_problem is not None or not isinstance(reference, (ProductRef, BestRank, ContentRef)):
+            raise _Refused
+        subject = reference
         match subject:
             case ProductRef(request_id=request) if planned is None or planned.terminal is None:
                 has_terminal = isinstance(subject.select, LastMember) and (
@@ -2656,6 +2648,8 @@ def _evaluation_row(
                 f"Update {subject.select.batch} was not saved by {planned.producer.step!r}, "
                 f"which saved updates {', '.join(map(str, held)) or 'none'}.",
             )
+    except _Refused:
+        can_run = False
     except CannotRun as error:
         can_run = False
         problem = StudioProjectWindowMapProblem(
@@ -2676,9 +2670,9 @@ def _evaluation_row(
         success is not None and success.collected_evaluate
     )
     status, reason = saved_request_status(
-        attempts, success=success, refused=problem is not None and not retained, changed=prior is not None,
+        attempts, success=success, refused=(problem is not None or run.admission_problem is not None) and not retained, changed=prior is not None,
     )
-    if problem is None:
+    if problem is None and run.admission_problem is None:
         status, reason = _dependency_status(dependency, status, reason)
     displayed_attempt = active_plan_attempt(attempts)
     if displayed_attempt is None and attempts:
