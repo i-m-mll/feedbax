@@ -399,3 +399,89 @@ def test_a_slow_host_call_logs_its_arguments_times_and_rows(tmp_path, monkeypatc
     (line,) = lines
     assert "requests 3," in line and "returned 3 rows" in line
     assert "for its thread" in line and " ran " in line and "in all" in line
+
+
+_VOLATILE = {"worker_pid", "phase"}
+"""Fields of an inline job's row that vary between Hosts by how far its worker got, not by what was read."""
+
+
+def _standing_read(tmp_path: Path, monkeypatch, *, asked: int, others: int, history: int) -> dict[str, int]:
+    """What one standing read of `asked` Analyze requests costs, on a Host that also holds `others` requests not asked
+    and `history` succeeded attempts of each request, the last of which is its current receipt in the Store; the
+    first asked request also has a live attempt, queued behind a held job."""
+    from hashlib import sha256
+
+    from feedbax.contracts.artifact_custody import ContentObjectRef
+    from feedbax.contracts.effective_success import INDEX_REF, SuccessIndex
+    from feedbax.host_evidence import _LAUNCH_READ
+    from feedbax.persistence.effective_success import SuccessView
+
+    name = f"{asked}-{others}-{history}"
+    project, root = "probe", tmp_path / f"results-{name}"
+    root.mkdir()
+    requests = [f"analyze:{sha256(f'request-{index}'.encode()).hexdigest()}" for index in range(asked + others)]
+    attempts = {
+        request: [
+            replace(
+                inline_job(f"a{attempt}-r{index:02}", "pass", project=project, request=request),
+                data={"manifest_root": str(root)},
+            )
+            for attempt in range(history)
+        ]
+        for index, request in enumerate(requests)
+    }
+    release = tmp_path / f"release-{name}"
+    receipts: Counter[str] = Counter()
+    read_receipt = SuccessView.read_receipt
+
+    def counted(view, ref):
+        receipts[ref.sha256] += 1
+        return read_receipt(view, ref)
+
+    with inline_host_at(tmp_path / f"host-{name}") as host:
+        jobs = [job for made in attempts.values() for job in made]
+        for attempt in range(history):
+            made = [attempts[request][attempt] for request in requests]
+            host.admit(token(f"history-{attempt}"), [AdmissionItem(job.id, job) for job in made], record={})
+            for job in made:
+                wait_until(lambda job=job: host.jobs(job_id=job.id)[0]["outcome"])
+        gate = inline_job("gate", held_until_released(release), project=project)
+        live = replace(
+            inline_job("live-r00", "pass", project=project, request=requests[0], edges=(Edge(gate.id),)),
+            data={"manifest_root": str(root)},
+        )
+        host.admit(token("live"), [AdmissionItem(job.id, job) for job in (gate, live)], record={})
+        wait_until(lambda: host.jobs(job_id=gate.id)[0]["state"] == "running")
+        ref = {job.id: ContentObjectRef((sha256(job.id.encode()).hexdigest(), 1)) for job in jobs}
+        ImmutableArtifactBlobProvider(root).compare_and_swap_ref(INDEX_REF, expected=None, replacement=SuccessIndex(
+            authored={request: ref[made[-1].id] for request, made in attempts.items()},
+            attempts=ref,
+        ).model_dump(mode="json"))
+        with monkeypatch.context() as patch:
+            patch.setattr(SuccessView, "read_receipt", counted)
+            reply = host.jobs_snapshot(
+                project=project, include_launch=True, launch_states=_LAUNCH_READ, requests=requests[:asked],
+                standing_root=str(root), checkpoint_admission=(str(root), requests[:asked]),
+            )
+        release.touch()
+    rows = reply["jobs"]
+    assert {row["id"] for row in rows} == {
+        *(attempts[request][-1].id for request in requests[:asked]), live.id, gate.id,
+    }
+    return {
+        "jobs": len(rows), "launches": sum("launch" in row for row in rows), "receipts": sum(receipts.values()),
+        "bytes": len(json.dumps({**reply, "cursor": None, "jobs": [
+            {key: value for key, value in row.items() if key not in _VOLATILE} for row in rows
+        ]})),
+    }
+
+
+def test_a_standing_read_returns_live_jobs_and_current_receipts_whatever_the_rest_and_history(
+    tmp_path, monkeypatch,
+):
+    """Caught: a standing read returns, reads the receipt of, or sends the launch of every earlier attempt of a
+    request or the jobs of requests it did not ask for, so that its cost follows the project's history."""
+    base = _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=1)
+    assert _standing_read(tmp_path, monkeypatch, asked=3, others=0, history=1)["jobs"] == base["jobs"] + 1
+    assert _standing_read(tmp_path, monkeypatch, asked=2, others=3, history=1) == base
+    assert _standing_read(tmp_path, monkeypatch, asked=2, others=0, history=3) == base

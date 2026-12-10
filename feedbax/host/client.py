@@ -489,11 +489,14 @@ class HostClient:
         live_store_id: str | None = None,
         held_store: str | None = None,
         requests: Sequence[str] | None = None,
+        standing_root: str | None = None,
         states: Sequence[str] | None = None,
         launch_states: Sequence[str] | None = None,
         background: bool = False,
     ) -> JobsSnapshot:
-        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id."""
+        """``held_store`` adds what the Host holds (`feedbax.host.held_outputs.held_state`) for that Store id. With
+        ``requests`` and ``standing_root``, a request's jobs are its live jobs and the job of its current receipt in
+        the Store at ``standing_root`` (`feedbax.host.store.Store.jobs_snapshot`)."""
         snapshot = cast(
             JobsSnapshot,
             self._call(
@@ -508,6 +511,7 @@ class HostClient:
                 **({"live_store_id": live_store_id} if live_store_id is not None else {}),
                 **({"held_store": held_store} if held_store is not None else {}),
                 **({"requests": list(requests)} if requests is not None else {}),
+                **({"standing_root": standing_root} if standing_root is not None else {}),
                 **({"states": list(states)} if states is not None else {}),
                 **({"launch_states": list(launch_states)} if launch_states is not None else {}),
                 **({"terminal_train": list(terminal_train)} if terminal_train is not None else {}),
