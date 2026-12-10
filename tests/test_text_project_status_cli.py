@@ -140,7 +140,7 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
 
     def snapshot_rpc(
         self, *, project, start_host, include_launch, checkpoint_progress_root, checkpoint_admission,
-        attempt_addresses, live_store_id, held_store, requests, terminal_train=None,
+        attempt_addresses, live_store_id, held_store, requests, launch_states, terminal_train=None,
     ):
         assert project == reviewed.project_id
         assert not start_host
@@ -151,7 +151,11 @@ def test_cli_and_studio_verify_saved_status_and_authored_history(host, tmp_path,
             assert scope == checkpoint_progress_root
             assert plan_attempt_key(key) in addresses
         # The stand-in answers with all its jobs, so it names every request read in full.
-        return snapshot | {"requests": sorted({*requests, *(job["request"] for job in snapshot["jobs"])})}
+        jobs = [
+            job if job["state"] in launch_states else {key: value for key, value in job.items() if key != "launch"}
+            for job in snapshot["jobs"]
+        ]
+        return snapshot | {"jobs": jobs, "requests": sorted({*requests, *(job["request"] for job in jobs)})}
 
     monkeypatch.setattr(HostClient, "jobs_snapshot", snapshot_rpc)
     # The stand-in changes its jobs without events, so it names every request touched each time.
