@@ -31,6 +31,7 @@ from feedbax.execution.trial_execution import sample_evaluation_trials
 from feedbax.host.evaluate_worker import _prepare_initial_rollout, _prepare_stored_rollout
 from feedbax.host.model_checkpoint import ModelParameterLayout, SemanticModelWriter
 from feedbax.persistence.artifact_custody import ImmutableArtifactBlobProvider
+from feedbax.persistence.shared_build import SharedBuild
 from feedbax.persistence.canonical_train import (
     BoundStudioTrainingJobInput, bind_canonical_train, resolve_training_request_binding, train_input_driver,
 )
@@ -192,8 +193,8 @@ def test_input_driver_refusals_appear_on_the_train_method(driven_port_project, f
     assert run.admission_problem.path == "/method" and reason in run.admission_problem.detail
     with pytest.raises(ValueError, match=r"^/method: Input driver"):
         bind_canonical_train(
-            run.request_id, plan.requests[run.request_id], plan.documents, ImmutableArtifactBlobProvider(tmp_path),
-            registries=registry,
+            run.request_id, plan.requests[run.request_id],
+            SharedBuild(ImmutableArtifactBlobProvider(tmp_path), plan.documents, planned=True), registries=registry,
         )
 
 
@@ -204,9 +205,9 @@ def test_method_driven_input_defaults_overrides_and_native_evaluate(driven_port_
     assert not plan.diagnostics and not any(run.admission_problem for run in plan.runs), plan.diagnostics
     train = next(run for run in plan.runs if run.key.step == "train")
     store = ImmutableArtifactBlobProvider(tmp_path)
-    spec, canonical = bind_canonical_train(
-        train.request_id, plan.requests[train.request_id], plan.documents, store, registries=registry,
-    )
+    build = SharedBuild(store, plan.documents, planned=True)
+    spec, canonical = bind_canonical_train(train.request_id, plan.requests[train.request_id], build, registries=registry)
+    build.commit()
     launch = BoundStudioTrainingJobInput(
         project_id="driven", request_id=train.request_id, canonical_request=canonical, spec=spec, manifest_root=store.root,
     )

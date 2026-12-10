@@ -653,6 +653,11 @@ def _content_ref(digest: str, size: int) -> ContentObjectRef:
     return ContentObjectRef((digest, size))
 
 
+def content_object_ref(data: bytes) -> ContentObjectRef:
+    """The identity ``data`` has as a Store object."""
+    return _content_ref(hashlib.sha256(data).hexdigest(), len(data))
+
+
 def _read_blob(target: Path, expected_size: int) -> bytes:
     with _open_blob_for_read(target, expected_size) as descriptor:
         data = _read_file_descriptor(descriptor)
@@ -1033,11 +1038,11 @@ class ImmutableArtifactBlobProvider:
             if size != ref.size_bytes:
                 raise ArtifactBlobIntegrityError(f"a Store ref names an absent object: {ref.object_id}")
 
-    def register_root(self, root: ContentRootRecord) -> ContentRootRecord:
+    def register_root(self, root: ContentRootRecord) -> None:
         """Register one explicit canonical retention root."""
-        from feedbax.persistence.content_retention import register_root
+        from feedbax.persistence.content_retention import register_roots
 
-        return register_root(self, root)
+        register_roots(self, (root,))
 
     def set_run_state(
         self,
@@ -1184,14 +1189,10 @@ class ImmutableArtifactBlobProvider:
 
     def store_rooted_object(self, data: bytes, *, namespace: str) -> ContentObjectRef:
         """Store an imported object and retain its exact identity in one transaction."""
-        with self._exclusive_lock():
-            ref = self.store_object(data)
-            self.register_root(ContentRootRecord(
-                root_id=f"{namespace}:{ref.sha256}",
-                root_kind="import",
-                targets=(ContentRetentionTarget(ref_kind="object", object=ref),),
-            ))
-            return ref
+        imports = RootedImports(self)
+        ref = imports.add(data, namespace=namespace)
+        imports.commit()
+        return ref
 
     def _store_file(
         self,
@@ -2245,3 +2246,46 @@ def _stored_artifact_ref(
         uri=str(dest),
         metadata=artifact_metadata,
     )
+
+
+class RootedImports:
+    """Imported objects to store and retain, each once, all in one Store transaction at `commit`.
+
+    `add` names an object's identity without writing it, so nothing reads an added object from the Store before
+    `commit`.
+    """
+
+    def __init__(self, store: ImmutableArtifactBlobProvider):
+        self.store = store
+        self._pending: dict[str, tuple[ContentObjectRef, bytes]] = {}
+        self._committed: set[str] = set()
+
+    def add(self, data: bytes, namespace: str) -> ContentObjectRef:
+        """The identity of ``data``, retained under ``namespace`` once `commit` returns."""
+        ref = content_object_ref(data)
+        root_id = f"{namespace}:{ref.sha256}"
+        if root_id not in self._committed:
+            self._pending.setdefault(root_id, (ref, data))
+        return ref
+
+    def commit(self) -> None:
+        """Store each added object once and register every root, in one transaction."""
+        if not self._pending:
+            return
+        from feedbax.persistence.content_retention import register_roots
+
+        with self.store._exclusive_lock():
+            stored = set()
+            for ref, data in self._pending.values():
+                if ref.sha256 not in stored:
+                    stored.add(ref.sha256)
+                    self.store.store_object(data)
+            register_roots(self.store, (
+                ContentRootRecord(
+                    root_id=root_id, root_kind="import",
+                    targets=(ContentRetentionTarget(ref_kind="object", object=ref),),
+                )
+                for root_id, (ref, _) in self._pending.items()
+            ))
+        self._committed.update(self._pending)
+        self._pending.clear()

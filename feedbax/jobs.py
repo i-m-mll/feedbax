@@ -74,7 +74,7 @@ from feedbax.planner.project_plan import (
     ElementKey, PlannedAnalyzeRun, PlannedElement, PlannedRow, PlannedRun, ProjectPlan, RunKey, authored_sources,
     planned_input_groups,
 )
-from feedbax.contracts.request_identity import decode_request, encode_request
+from feedbax.contracts.request_identity import DecodedRequest, decode_request
 from feedbax.contracts.receipt_validity import InputDifference, ReceiptValidity
 from feedbax.contracts.effective_success import (
     EvaluationSubjectValue, ExcludedProduct, HeldTrainSubject, MetricExclusion, TerminalTrainSubject,
@@ -83,7 +83,7 @@ from feedbax.contracts.request_refs import (
     BatchMember, BatchSetMember, BestRank, ConditionalProduct, ContentRef, LastMember, ProductRef, RequestId, UpdateSeriesMember,
     is_synthesized_model_product,
 )
-from feedbax.contracts.request_specs import DocumentTrainingRequestSpec
+from feedbax.contracts.request_specs import DocumentTrainingRequestSpec, EvaluationRequestSpec
 from feedbax.contracts.train_guard import NO_ATTEMPT_POLICY, Guard, GuardViolation, TrainAttempt
 from feedbax.contracts.rollout import RolloutParameters
 from feedbax.contracts.validation_placement import ValidationPlacement
@@ -106,6 +106,7 @@ from feedbax.persistence.canonical_train import (
     StoreTrainStart,
     bind_canonical_train,
 )
+from feedbax.persistence.shared_build import SharedBuild
 from feedbax.persistence.train_start import store_train_start
 
 if TYPE_CHECKING:
@@ -388,13 +389,15 @@ class PlanJobReader:
         return RequestValidity(root, self._validity_registries)
 
     def evaluation_parameters(
-        self, plan: ProjectPlan, run: PlannedRun,
+        self, plan: ProjectPlan, decoded: DecodedRequest,
     ) -> tuple[RolloutParameters, ProductRef | BestRank | ContentRef]:
         """Resolve the saved request capability shared by Plan and admission."""
-        from feedbax.persistence.canonical_evaluate import decode_rollout_request
         from feedbax.contracts.rollout import CannotRun
+        from feedbax.contracts.rollout_request import check_rollout_request
 
-        _, params, checkpoint = decode_rollout_request(run.request_id, plan.requests[run.request_id])
+        if not isinstance(decoded.spec, EvaluationRequestSpec):
+            raise ValueError("Launch differs from the canonical Evaluate request.")
+        params, checkpoint = check_rollout_request(decoded.spec, decoded.inputs)
         if isinstance(checkpoint, ProductRef) and checkpoint.request_id in plan.requests:
             if checkpoint.request_id.partition(":")[0] not in {"train", "synthesize"}:
                 raise CannotRun("/inputs/subject", "Managed Evaluate needs a model product from resolved trial documents.")
@@ -794,6 +797,7 @@ class JobService(PlanJobReader):
             store = view.store
             pins = _HeldPins(store)
             space = _FreeSpace(current.store_path)
+            build = SharedBuild(store, current.plan.documents, planned=True)
             heavy_selection = {
                 name: key for name, key in selected.items()
                 if key not in refused and key not in light_rows and key not in light
@@ -861,7 +865,7 @@ class JobService(PlanJobReader):
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
                     candidate = _Candidate(
-                        name, uuid4().hex, run.request_id, data, partial(self._evaluation_job, project, current.plan, run, store, space),
+                        name, uuid4().hex, run.request_id, data, partial(self._evaluation_job, project, current.plan, run, build, space),
                         terminal=terminal, held=held,
                         last_checkpoint=checkpoint.request_id if isinstance(checkpoint, ProductRef)
                         and isinstance(checkpoint.select, LastMember) else None,
@@ -905,7 +909,7 @@ class JobService(PlanJobReader):
                 )
                 candidate = _Candidate(
                     name, uuid4().hex, run.request_id, data, partial(
-                        self._train_job, project, current.plan, run, store, guards=current.plan.steps[key.variant, key.step].guards,
+                        self._train_job, project, current.plan, run, build, guards=current.plan.steps[key.variant, key.step].guards,
                         until=until, catalog=checkpoint_catalog, requested=requested,
                     ),
                     checkpoint=checkpoint,
@@ -978,7 +982,7 @@ class JobService(PlanJobReader):
                         items[name] = _rejected(name, f"cannot_run {problem.path}: {problem.detail}")
                         continue
                     try:
-                        candidate = self._light_candidate(project, current.plan, view, row, node, items, pins)
+                        candidate = self._light_candidate(project, current.plan, view, build, row, node, items, pins)
                     except (ValueError, KeyError) as error:
                         items[name] = _rejected(name, f"cannot_run {error}")
                         continue
@@ -1048,10 +1052,10 @@ class JobService(PlanJobReader):
                 candidates.append(item)
             phases.mark("items", items=len(candidates))
             admitted = (
-                self._admit(token, _built(candidates), record)
+                self._admit(token, _built(candidates, build), record)
                 if not light and expanded is None and all(item.again for item in candidates if isinstance(item, _Candidate))
                 else self._admit_with_reuse(
-                    token, candidates, record, again=again_requests,
+                    token, candidates, record, build=build, again=again_requests,
                     current=current, automatic=automatic, directly_selected=directly_selected, pins=pins,
                     unconfirmed={
                         name: _run_of(key) for name, key in (
@@ -1087,7 +1091,7 @@ class JobService(PlanJobReader):
         )), None)
 
     def _light_candidate(
-        self, project: str, plan: ProjectPlan, view: ResultView,
+        self, project: str, plan: ProjectPlan, view: ResultView, build: SharedBuild,
         row: PlannedRow, node: PlannedRun | PlannedElement, items: Mapping[str, AdmissionItem | _Candidate],
         pins: _HeldPins,
     ) -> _Candidate:
@@ -1128,7 +1132,7 @@ class JobService(PlanJobReader):
                         continue
                     absent = excluded.get(reference.request_id)
                     if absent is None and not exact_checkpoint:
-                        absent = self._planned_metric_exclusion(plan, view, reference.request_id)
+                        absent = self._planned_metric_exclusion(plan, view, build, reference.request_id)
                     if absent is None:
                         raise ValueError(f"/inputs/{role}: no admitted exact producer for {reference.request_id}.")
                     excluded[reference.request_id] = absent
@@ -1142,31 +1146,32 @@ class JobService(PlanJobReader):
         if isinstance(node, PlannedElement):
             data["label"] = f"{data['label']} · {node.label or node.key.name}"
         return _Candidate(
-            name, job_id, node.request_id, data, partial(self._light_job, project, plan, store, node),
+            name, job_id, node.request_id, data, partial(self._light_job, project, plan, build, node),
             edges=tuple(parents.values()), excluded=excluded, retained=retained, held=held,
         )
 
     def _light_job(
-        self, project: str, plan: ProjectPlan, store: ImmutableArtifactBlobProvider, node: PlannedRun | PlannedElement,
+        self, project: str, plan: ProjectPlan, build: SharedBuild, node: PlannedRun | PlannedElement,
         candidate: _Candidate,
     ) -> Job:
         from feedbax.host.light_jobs import AdmittedDeclaration, LightDelivery, validate_light_request
-        from feedbax.contracts.model_input import decode_document_input
-        from feedbax.persistence.effective_success import store_document_inputs, store_request
 
+        raw = plan.requests[node.request_id]
         try:
-            decoded = decode_request(plan.requests[node.request_id], plan.documents.__getitem__)
+            decoded, _ = build.request(node.request_id, raw)
             _, operation = validate_light_request(
-                decoded, registry=self.registries,
-                read_document=lambda content: decode_document_input(content, plan.documents[content.sha256]),
+                decoded, registry=self.registries, read_document=build.document_input,
             )
         except (ValueError, KeyError) as error:
             raise _CannotStart(f"cannot_run {error}") from error
-        store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
+        build.store_document_inputs(decoded.inputs)
+        for excluded in candidate.excluded.values():
+            build.store_request(excluded.request.id, plan.requests[excluded.request.id])
+        store = build.store
         payload = LightDelivery(
             input_names=dict(node.input_names) if isinstance(node, PlannedElement) else {},
             project_id=project, manifest_root=Path(store.root),
-            request=store_request(store, encode_request(decoded.spec, decoded.inputs)),
+            request=build.store_request(node.request_id, raw),
             excluded=dict(candidate.excluded), retained=dict(candidate.retained), held=candidate.held,
             declaration=AdmittedDeclaration.of(operation) if operation is not None else None,
         )
@@ -1185,16 +1190,15 @@ class JobService(PlanJobReader):
 
     @staticmethod
     def _planned_metric_exclusion(
-        plan: ProjectPlan, view: ResultView, request_id: RequestId,
+        plan: ProjectPlan, view: ResultView, build: SharedBuild, request_id: RequestId,
     ) -> ExcludedProduct | None:
         """A settled false condition supplies evidence without an Evaluate attempt."""
         from feedbax.contracts.run_rule import metric_condition_holds
-        from feedbax.persistence.effective_success import store_request
 
         raw = plan.requests.get(request_id)
         if raw is None or not request_id.startswith(("train:", "evaluate:")):
             return None
-        decoded = decode_request(raw, plan.documents.__getitem__)
+        decoded, _ = build.request(request_id, raw)
         conditions = [
             member.reference for members in decoded.inputs.values() for member in members
             if isinstance(member.reference, ConditionalProduct)
@@ -1209,39 +1213,34 @@ class JobService(PlanJobReader):
             raise ValueError(held)
         if metric_condition_holds(condition.conditions, view.final_train_metrics(ref, condition.request_id)):
             return None
-        encoded = encode_request(decoded.spec, decoded.inputs)
-        if encoded.id != request_id or encoded.data != raw:
-            raise ValueError("The excluded producer differs from the saved request.")
-        return ExcludedProduct(
-            request=store_request(view.store, encoded), cause=MetricExclusion(train=ref),
-        )
+        return ExcludedProduct(request=build.request_object(request_id, raw), cause=MetricExclusion(train=ref))
 
     def _evaluation_job(
-        self, project: str, plan: ProjectPlan, run: PlannedRun, store: ImmutableArtifactBlobProvider, space: _FreeSpace,
+        self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild, space: _FreeSpace,
         candidate: _Candidate,
     ) -> Job:
         """The job of an Evaluate row that starts; raises `_CannotStart`."""
         from feedbax.contracts.rollout import CannotRun
         from feedbax.persistence.canonical_evaluate import BoundEvaluationJobInput, EvaluationRequestBinding
-        from feedbax.persistence.effective_success import store_document_inputs
 
+        raw = plan.requests[run.request_id]
         try:
-            params, subject = self.evaluation_parameters(plan, run)
+            decoded, _ = build.request(run.request_id, raw)
+            params, subject = self.evaluation_parameters(plan, decoded)
             if run.inputs["subject"].member.reference != subject:
                 raise ValueError("The saved Plan disagrees with the encoded Evaluate subject.")
         except (ValueError, KeyError, CannotRun) as error:
             raise _CannotStart(f"cannot_run {error}") from error
         if run.kept_size is not None:
             space.claim(run.kept_size.total)
-        raw = plan.requests[run.request_id]
-        decoded = decode_request(raw, plan.documents.__getitem__)
-        store_document_inputs(store, decoded.inputs, plan.documents.__getitem__)
+        store = build.store
+        build.store_document_inputs(decoded.inputs)
         payload = BoundEvaluationJobInput(
             project_id=project,
             request_id=run.request_id,
             manifest_root=store.root,
             canonical_request=EvaluationRequestBinding(
-                request=store.store_rooted_object(raw, namespace="studio-evaluate-request"),
+                request=build.imports.add(raw, "studio-evaluate-request"),
                 checkpoint=subject if not isinstance(subject, ContentRef) and not is_synthesized_model_product(subject) else None,
                 model=subject if is_synthesized_model_product(subject) else None,
                 initial_model=subject if isinstance(subject, ContentRef) else None,
@@ -1261,14 +1260,14 @@ class JobService(PlanJobReader):
         return Job(id=candidate.id, project=project, request=run.request_id, launch=launch, data=data)
 
     def _train_job(
-        self, project: str, plan: ProjectPlan, run: PlannedRun, store: ImmutableArtifactBlobProvider,
+        self, project: str, plan: ProjectPlan, run: PlannedRun, build: SharedBuild,
         candidate: _Candidate, *, guards: Sequence[Guard], until: int | None, catalog: tuple[int, ...],
         requested: Collection[int] | None,
     ) -> Job:
         """The job of a Train row that starts; raises `_CannotStart`."""
         try:
             spec, binding = bind_canonical_train(
-                run.request_id, plan.requests[run.request_id], plan.documents, store, registries=self.registries,
+                run.request_id, plan.requests[run.request_id], build, registries=self.registries,
             )
         except (ValueError, KeyError) as error:
             raise _CannotStart(diagnostic_detail(error)) from error
@@ -1286,12 +1285,13 @@ class JobService(PlanJobReader):
         if candidate.store_start:
             assert candidate.checkpoint is not None
             try:
-                start = store_train_start(store, candidate.checkpoint)
+                checkpoint = candidate.checkpoint
+                start = build.once(("train start", checkpoint.request_id), lambda: store_train_start(build.store, checkpoint))
             except (ValueError, KeyError, OSError) as error:
                 raise _CannotStart(f"/inputs/checkpoint: {diagnostic_detail(error)}") from error
         binding = binding.model_copy(update={"start": start, "dataset_receipts": dict(candidate.dataset_receipts)})
         item = self._training_item(
-            project, run.request_id, spec, {"run_key": candidate.run_key}, store.root,
+            project, run.request_id, spec, {"run_key": candidate.run_key}, build.store.root,
             canonical_request=binding, checkpoint_catalog=catalog, attempt=attempt,
         )
         assert item.job is not None
@@ -1542,7 +1542,7 @@ class JobService(PlanJobReader):
         token: str,
         candidates: list[AdmissionItem | _Candidate],
         record: dict[str, Any],
-        *, again: Collection[RequestId], current: SettledProjectPlan, automatic: bool,
+        *, build: SharedBuild, again: Collection[RequestId], current: SettledProjectPlan, automatic: bool,
         directly_selected: Collection[RequestId], pins: _HeldPins,
         unconfirmed: Mapping[str, RunKey] | None = None,
     ) -> Admission:
@@ -1720,7 +1720,7 @@ class JobService(PlanJobReader):
             chosen = [
                 replace(item, checked_through=decisions[built.id][0], deferred_reuse=decisions[built.id][1])
                 if (built := item.job) is not None else item
-                for item in _built(decided)
+                for item in _built(decided, build)
             ]
             phases.mark(f"admission {attempt + 1} build", items=sum(item.job is not None for item in chosen))
             try:
@@ -2036,11 +2036,14 @@ class JobService(PlanJobReader):
             request = success.request
         else:
             request = read_train_job(destination, attempt_id, expected=ref).request
-        spec, binding = bind_canonical_train(
-            request_id, destination.get_object(request.object),
-            {document.sha256: destination.get_object(document) for document in request.documents},
-            destination, registries=self.registries,
+        build = SharedBuild(
+            destination, {document.sha256: destination.get_object(document) for document in request.documents},
+            planned=False,
         )
+        spec, binding = bind_canonical_train(
+            request_id, destination.get_object(request.object), build, registries=self.registries,
+        )
+        build.commit()
         item = self._training_item(
             project, request_id, spec,
             {key: data[key] for key in ("run_key", "stage_id", "scenario_id", "label", "coordinates")}
@@ -2560,8 +2563,9 @@ class _Candidate:
         return replace(job, launch=launch, edges=self.edges, data=job.data | self.data)
 
 
-def _built(candidates: Sequence[AdmissionItem | _Candidate]) -> list[AdmissionItem]:
-    """Each candidate's job, in order; a candidate that cannot start, and every one whose edge reads it, rejected."""
+def _built(candidates: Sequence[AdmissionItem | _Candidate], build: SharedBuild) -> list[AdmissionItem]:
+    """Each candidate's job, in order; a candidate that cannot start, and every one whose edge reads it, rejected.
+    What the jobs import is in the Store when this returns."""
     items = []
     unstarted: set[str] = set()
     for candidate in candidates:
@@ -2579,6 +2583,7 @@ def _built(candidates: Sequence[AdmissionItem | _Candidate]) -> list[AdmissionIt
             items.append(_rejected(candidate.run_key, str(error)))
             continue
         items.append(AdmissionItem(run_key=candidate.run_key, job=job, force_execution=candidate.again))
+    build.commit()
     return items
 
 

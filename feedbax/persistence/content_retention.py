@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -226,31 +226,39 @@ def require_active_root(
         return root
 
 
-def register_root(
+def register_roots(
     provider: ImmutableArtifactBlobProvider,
-    root: ContentRootRecord,
-) -> ContentRootRecord:
-    """Register one exact durable root; a reused ID must carry identical meaning."""
-    if root.released:
-        raise ContentRetentionError("new roots must be active")
-    if root.domain != "canonical":
-        raise ContentRetentionError(
-            "remote attempt caches are non-authoritative and cannot be roots"
-        )
+    roots: Iterable[ContentRootRecord],
+) -> None:
+    """Register exact durable roots in one transaction; a reused ID must carry identical meaning."""
+    roots = tuple(roots)
+    for root in roots:
+        if root.released:
+            raise ContentRetentionError("new roots must be active")
+        if root.domain != "canonical":
+            raise ContentRetentionError(
+                "remote attempt caches are non-authoritative and cannot be roots"
+            )
     with provider._exclusive_lock():
         index = _read_index(provider)
         if index.pending_gc is not None:
             raise ContentRetentionError("recover the pending GC generation before changing roots")
-        _validate_targets(provider, root.targets)
-        existing = next((item for item in index.roots if item.root_id == root.root_id), None)
-        if existing is not None and existing != root:
-            raise ContentRetentionError(
-                f"root ID already has different exact content: {root.root_id}"
-            )
-        updated = _replace_record(index, "roots", root, "root_id")
-        if updated != index:
-            _write_index(provider, updated)
-        return root
+        known = {item.root_id: item for item in index.roots}
+        added = {}
+        for root in roots:
+            _validate_targets(provider, root.targets)
+            existing = known.get(root.root_id, added.get(root.root_id))
+            if existing is None:
+                added[root.root_id] = root
+            elif existing != root:
+                raise ContentRetentionError(
+                    f"root ID already has different exact content: {root.root_id}"
+                )
+        if added:
+            _write_index(provider, index.model_copy(update={
+                "roots": tuple(sorted((*index.roots, *added.values()), key=lambda item: item.root_id)),
+                "generation": index.generation + 1,
+            }))
 
 
 def set_run_state(
@@ -1197,7 +1205,7 @@ __all__ = [
     "launch_scheduled_lease_collection",
     "place_hold",
     "recover_garbage_collection",
-    "register_root",
+    "register_roots",
     "release_hold",
     "release_lease",
     "release_owned_lease",
