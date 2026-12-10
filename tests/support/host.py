@@ -7,8 +7,8 @@ is restored. A test that finds a different Host answering, or none, fails and th
 directly or through a child process, has its pytest process as owner and exits when that process exits.
 
 In-process tests start no Host process. A test that takes a Host fixture (`HOST_FIXTURES`) and is not marked
-`real_process` is refused at collection. A start by a `HostClient` in this process, and the `host` fixture, fail a
-test that is not marked `real_process` at the call. Starts by a child process of the test are not seen here; `make test-record` fails an in-process test that spawned a Host or a
+`real_process` or `timed` is refused at collection, as is one marked both. A start by a `HostClient` in this process,
+and the `host` fixture, fail a test that is not marked `real_process` or `timed` at the call. Starts by a child process of the test are not seen here; `make test-record` fails an in-process test that spawned a Host or a
 Studio server. `private_hosts` is where a test starts Hosts of its own, and it ends them afterwards;
 `private_host` is a started Host there. The session-end sweep fails the run if a Host is left. The default
 Host root (`FEEDBAX_HOST_ROOT`) is a file for the whole session, so nothing reads or writes `~/.feedbax/host`.
@@ -46,6 +46,7 @@ from feedbax.host import client as _client_module
 from feedbax.desktop.release import AppPaths
 from feedbax.home import HOME_VARIABLE
 from feedbax.host.io import OWNER_ENV
+from scripts.full_suite import PROCESS_MARKS
 from tests.support.hang import HANG_SECONDS
 
 
@@ -103,8 +104,12 @@ _NOT_ROUND = (
 )
 
 
+def _starts_processes(item: pytest.Item) -> bool:
+    return any(item.get_closest_marker(name) is not None for name in PROCESS_MARKS)
+
+
 def _require_round(item: pytest.Item | None) -> None:
-    if item is None or item.get_closest_marker("real_process") is None:
+    if item is None or not _starts_processes(item):
         pytest.fail(_NOT_ROUND.format(nodeid=item.nodeid if item is not None else "A fixture outside any test"))
 
 
@@ -679,12 +684,14 @@ def _reached(item: pytest.Item) -> Iterator:
 
 def _refusal(item: pytest.Item) -> str | None:
     """Why `item`'s marks refuse it, if they do."""
-    if item.get_closest_marker("real_process") is None and takes_host(item):
+    if all(item.get_closest_marker(name) is not None for name in PROCESS_MARKS):
+        return f"{item.nodeid} is marked both `real_process` and `timed`; a timed test is marked `timed` alone."
+    if not _starts_processes(item) and takes_host(item):
         return (
             f"{item.nodeid} takes a Host fixture and is not marked `real_process`. In-process tests start no Host"
             " process: run it in process, or mark it `real_process` with one sentence saying what must really happen."
         )
-    for name in ("real_process", "distribution"):
+    for name in (*PROCESS_MARKS, "distribution"):
         for mark in item.iter_markers(name):
             if mark.kwargs or len(mark.args) != 1 or not isinstance(mark.args[0], str) or not mark.args[0].strip():
                 return f"{item.nodeid}: `{name}` takes one sentence saying what must really happen."

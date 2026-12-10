@@ -55,8 +55,10 @@ EXECUTION_RELEVANT_UNTRACKED_PATHS = (
     "uv.lock",
 )
 # A command-line `-m` overrides the deselection in `addopts`, so each expression states whether `distribution` runs:
-# only a whole run of `make test-release` runs it. Every run except a profiled one runs its in-process and its
-# real-process tests as two invocations; tests/conftest.py caps and books the second.
+# only a whole run of `make test-release` runs it. Every run runs each group as its own invocation, in the order of
+# `GROUPS`, except that a profiled run profiles the in-process and real-process tests as one; tests/conftest.py caps
+# and books the real-process invocation. The timed tests compare a measured time with a budget, so they run last,
+# one at a time, with the machine's cores to themselves.
 SUITE_MARKER_EXPRESSIONS = {
     "core": "not optional_mjx",
     "mjx": "optional_mjx or not optional_mjx",
@@ -64,8 +66,10 @@ SUITE_MARKER_EXPRESSIONS = {
 }
 
 
-Group = Literal["in-process", "real-process"]
-GROUPS: tuple[Group, ...] = ("in-process", "real-process")
+Group = Literal["in-process", "real-process", "timed"]
+GROUPS: tuple[Group, ...] = ("in-process", "real-process", "timed")
+PROCESS_MARKS = ("real_process", "timed")
+"""The marks of the tests that may start real processes and read the real clock, each with one sentence."""
 NO_TESTS_COLLECTED = 5
 
 
@@ -443,8 +447,8 @@ def parse_size(text: str) -> int:
 
 def booked_worker_memory(group: Group, repo_root: Path) -> int:
     """Bytes `admit` books for each worker of `group`: admit.toml's `mem_per_worker` for the in-process tests,
-    tests/conftest.py's answer to `pytest_admit_cost` for the real-process tests."""
-    if group == "real-process":
+    tests/conftest.py's answer to `pytest_admit_cost` for the real-process and timed tests."""
+    if group != "in-process":
         from tests.conftest import REAL_PROCESS_COST
 
         return parse_size(REAL_PROCESS_COST["mem_per_worker"])
@@ -452,12 +456,13 @@ def booked_worker_memory(group: Group, repo_root: Path) -> int:
 
 
 def marker_expression(suite_profile: str, group: Group | None, *, distribution: bool = False) -> str:
-    """The `-m` expression of a profile, or of one of its groups, with or without `distribution`."""
+    """The `-m` expression of a profile's group, or of all but its timed tests, with or without `distribution`."""
     terms = [SUITE_MARKER_EXPRESSIONS[suite_profile]]
     if not distribution:
         terms.append("not distribution")
-    if group is not None:
-        terms.append("real_process" if group == "real-process" else "not real_process")
+    terms.append(
+        {None: "not timed", "in-process": "not real_process and not timed", "real-process": "real_process", "timed": "timed"}[group]
+    )
     return terms[0] if len(terms) == 1 else " and ".join([f"({terms[0]})", *terms[1:]])
 
 
@@ -470,8 +475,9 @@ def pytest_command(
     group: Group | None = None,
     distribution: bool = False,
 ) -> list[str]:
-    """The pytest command of a profile, or of one of its groups; see `marker_expression`."""
-    resolved_runner_args = xdist_args() if runner_args is None else runner_args
+    """The pytest command of a profile, or of one of its groups; see `marker_expression`. The timed group runs in
+    the pytest process, one test at a time."""
+    resolved_runner_args = (["-n", "0"] if group == "timed" else xdist_args()) if runner_args is None else runner_args
     return [
         sys.executable,
         "-m",
@@ -504,7 +510,7 @@ def affected_test_selection(repo_root: Path, base: str) -> dict[str, Any]:
     gate = selection.get("python")
     if not isinstance(gate, dict) or gate.get("scope") not in {"none", "selected", "all"}:
         raise RuntimeError("affected-test selection returned an invalid Python gate")
-    for field in ("tests", "real_process"):
+    for field in ("tests", "changed"):
         names = gate.get(field)
         if not isinstance(names, list) or any(
             not isinstance(name, str)
@@ -519,12 +525,12 @@ def affected_test_selection(repo_root: Path, base: str) -> dict[str, Any]:
 
 def group_collection_roots(selection: dict[str, Any] | None, group: Group) -> list[str]:
     """What `group` collects: everything without a selection; with one, the in-process group takes the selected
-    files or the whole tree, and the real-process group only the tests named in `real_process`."""
+    files or the whole tree, and the real-process and timed groups only the tests named in `changed`."""
     if selection is None:
         return ["tests"]
     gate = selection["python"]
-    if group == "real-process":
-        return list(gate["real_process"])
+    if group != "in-process":
+        return list(gate["changed"])
     return {"all": ["tests"], "selected": list(gate["tests"]), "none": []}[gate["scope"]]
 
 
@@ -549,13 +555,13 @@ def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[str
         "--affected-base",
         help=(
             "Run the in-process tests when Python changed since this Git commit (only the changed test files when"
-            " nothing else changed), and the real-process tests whose own code changed."
+            " nothing else changed), and the real-process and timed tests whose own code changed."
         ),
     )
     parser.add_argument(
         "--affected-tests",
         nargs="+",
-        help="Run these test files or test node ids, in both groups, without selecting.",
+        help="Run these test files or test node ids, in every group, without selecting.",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="Print the computed command and memo state."
@@ -613,7 +619,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "scope": "selected",
                 "tests": args.affected_tests,
                 "reason": "",
-                "real_process": args.affected_tests,
+                "changed": args.affected_tests,
             }
         }
     if selection is not None:
@@ -621,9 +627,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if selection is not None and args.profile_json:
         raise ValueError("--profile-json profiles a whole profile, not an affected run")
-    # A profile describes one pytest session, so a profiled run is one invocation.
+    # A profile describes one pytest session, so a profiled run profiles every group but the timed one at once.
     planned: list[tuple[Group | None, list[str]]] = (
-        [(None, ["tests"])]
+        [(None, ["tests"]), ("timed", ["tests"])]
         if args.profile_json
         else [(group, group_collection_roots(selection, group)) for group in GROUPS]
     )

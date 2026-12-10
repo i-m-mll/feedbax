@@ -44,7 +44,7 @@ def test_affected_run_omits_unselected_tests_in_both_groups(tmp_path: Path) -> N
     scripts.mkdir()
     (scripts / "affected_tests.py").write_text(
         'print(\'{"python": {"scope": "selected", "tests": ["tests/test_placeholder.py"], "reason": "", '
-        '"real_process": ["tests/test_placeholder.py::test_named"]}}\')\n',
+        '"changed": ["tests/test_placeholder.py::test_named"]}}\')\n',
         encoding="utf-8",
     )
     command = [
@@ -123,12 +123,8 @@ def test_green_memo_lookup_fails_closed_on_lockfile_drift(tmp_path: Path) -> Non
 @pytest.mark.parametrize(
     ("flag", "profile", "expression"),
     [
-        ("--include-mjx", "mjx", "optional_mjx or not optional_mjx"),
-        (
-            "--include-optional",
-            "all",
-            "optional_mjx or not optional_mjx",
-        ),
+        ("--include-mjx", "mjx", "(optional_mjx or not optional_mjx) and not timed"),
+        ("--include-optional", "all", "(optional_mjx or not optional_mjx) and not timed"),
     ],
 )
 def test_optional_profile_flags_select_expected_markers(
@@ -235,6 +231,8 @@ def test_mjx(): pass
 @pytest.mark.optional_mjx
 @pytest.mark.real_process("A process starts.")
 def test_mjx_real_process(): pass
+@pytest.mark.timed("A budget holds.")
+def test_timed(): pass
 """)
     core = {"test_core", "test_real_process", "test_distribution"}
     mjx = {"test_mjx", "test_mjx_real_process"}
@@ -247,6 +245,7 @@ def test_mjx_real_process(): pass
         ("all", "real-process", True): {"test_real_process", "test_mjx_real_process"},
         ("core", "in-process", False): {"test_core"},
         ("core", "real-process", False): {"test_real_process"},
+        ("core", "timed", False): {"test_timed"},
     }
     collection = ["--collect-only", "-q", "-p", "xdist.plugin"]
     for (profile, group, distribution), expected in cases.items():
@@ -494,12 +493,13 @@ REAL_PROCESS = "[{'mem_per_worker': '4.5GiB', 'min': 1}]"
         (lambda files: ["-m", "real_process"], 4, REAL_PROCESS),
         (lambda files: ["-m", "(not optional_mjx and not distribution) and real_process"], 4, REAL_PROCESS),
         (lambda files: ["-m", "real_process", files[0]], 0, REAL_PROCESS),
+        (lambda files: ["-m", "(not optional_mjx and not distribution) and timed", "-n", "0"], 0, REAL_PROCESS),
         (lambda files: ["-m", "not real_process"], 6, "[]"),
         (lambda files: ["-m", "optional_mjx or not optional_mjx"], 6, "[]"),
     ],
     ids=[
         "suite", "directory", "one-file", "two-files", "three-files", "collect-only", "collect-only-directory",
-        "real-process", "real-process-group", "real-process-one-file", "in-process", "both",
+        "real-process", "real-process-group", "real-process-one-file", "timed-group", "in-process", "both",
     ],
 )
 def test_session_worker_count_and_booking_follow_what_it_runs(tmp_path, selection, workers, cost) -> None:
@@ -563,6 +563,9 @@ def test_profile_runs_without_memo_and_redacts_argument_values(
     monkeypatch.setattr(full_suite, "write_green_memo", forbidden)
 
     def run_pytest(command, *, cwd, env, check):
+        if "scripts.pytest_suite_profile" not in command:
+            assert any(argument.endswith(" and timed") for argument in command)
+            return subprocess.CompletedProcess(command, 0)
         clock[0] += 2.0
         assert command[-2:] == ["-p", "scripts.pytest_suite_profile"]
         raw = Path(env["FEEDBAX_SUITE_PROFILE_RAW"])

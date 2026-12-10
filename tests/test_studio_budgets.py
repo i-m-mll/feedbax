@@ -52,7 +52,7 @@ def _served(response):
     return response
 
 
-@pytest.mark.real_process("A repeated plan read and a Report's files are read within real processor time.")
+@pytest.mark.timed("A repeated plan read and a Report's files are read within real processor time.")
 def test_a_repeated_plan_and_a_report_file_are_read_within_budget(tmp_path, monkeypatch):
     """Caught: an open project's map, or an open Report, takes seconds to answer."""
     monkeypatch.setenv("FEEDBAX_HOST_ROOT", str(tmp_path / "host"))
@@ -92,7 +92,7 @@ print(seconds)
 """
 
 
-@pytest.mark.real_process("The first structure reply of a new process compiles in real processor time.")
+@pytest.mark.timed("The first structure reply of a new process compiles in real processor time.")
 def test_a_new_backend_gives_the_plan_structure_within_budget(tmp_path):
     """Caught: a project opened on a new backend waits longer before its map and runs are drawn.
 
@@ -127,7 +127,7 @@ def _ticket(control: Path, folder: Path) -> tuple[float, dict]:
     return elapsed, json.loads(states[-1])
 
 
-@pytest.mark.real_process("A real Service starts a real backend in a project's own environment, in real time.")
+@pytest.mark.timed("A real Service starts a real backend in a project's own environment, in real time.")
 def test_a_cold_backend_gives_its_window_a_ticket_within_budget(tmp_path):
     """Caught: a project's window waits seconds longer for a backend that is not running."""
     folder = environment_project(tmp_path / "repository")
