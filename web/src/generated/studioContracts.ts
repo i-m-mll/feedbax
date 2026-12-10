@@ -2265,60 +2265,6 @@ export interface GraphUIState {
   assembly_view?: AssemblyViewUIState | null;
 }
 
-export interface AnalysisPageSpec {
-  id: string;
-  name: string;
-  graph_spec?: Record<string, unknown>;
-  eval_params?: Record<string, unknown>;
-  eval_run_id?: string | null;
-  expanded_field_paths?: string[];
-}
-
-export interface StudioValidationIssue {
-  type: string;
-  message: string;
-  location?: Record<string, string> | null;
-  severity?: "error" | "warning" | "info";
-}
-
-export interface StudioValidationState {
-  valid?: boolean | null;
-  checked_at?: string | null;
-  errors?: StudioValidationIssue[];
-  warnings?: StudioValidationIssue[];
-  metadata?: Record<string, unknown>;
-}
-
-export interface StudioManifestRef {
-  kind: string;
-  id: string;
-  role?: string | null;
-  provider?: string;
-  uri?: string | null;
-  metadata?: Record<string, unknown>;
-}
-
-export interface StudioArtifactRef {
-  kind: string;
-  id: string;
-  role?: string | null;
-  provider?: string;
-  uri?: string | null;
-  media_type?: string | null;
-  metadata?: Record<string, unknown>;
-}
-
-export interface StudioCollectionRef {
-  id: string;
-  kind: string;
-  label?: string | null;
-  source_stage_id?: string | null;
-  item_refs?: StudioManifestRef[];
-  filters?: Record<string, unknown>;
-  facets?: Record<string, unknown>;
-  metadata?: Record<string, unknown>;
-}
-
 export interface ValueSchema {
   id: string;
   label: string;
@@ -2426,12 +2372,6 @@ export interface StudioTaskBindingSpec {
   schema_version?: "feedbax.spec.studio.task_bindings.v3";
   exposed_data?: StudioTaskDataSpec[];
   bindings?: StudioTaskBinding[];
-  metadata?: Record<string, unknown>;
-}
-
-export interface StudioBiomechanicsSpec {
-  schema_id?: "feedbax.spec.studio.biomechanics";
-  schema_version?: "feedbax.spec.studio.biomechanics.v1";
   metadata?: Record<string, unknown>;
 }
 
@@ -11899,84 +11839,6 @@ export const GraphUIStateSchema: z.ZodType<GraphUIState> = z.lazy(() =>
     .strict()
 ) as unknown as z.ZodType<GraphUIState>;
 
-export const AnalysisPageSpecSchema: z.ZodType<AnalysisPageSpec> = z.lazy(() =>
-  z
-    .object({
-      "id": z.string(),
-      "name": z.string(),
-      "graph_spec": z.record(z.string(), z.unknown()).optional(),
-      "eval_params": z.record(z.string(), z.unknown()).optional(),
-      "eval_run_id": z.string().nullable().optional(),
-      "expanded_field_paths": z.array(z.string()).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<AnalysisPageSpec>;
-
-export const StudioValidationIssueSchema: z.ZodType<StudioValidationIssue> = z.lazy(() =>
-  z
-    .object({
-      "type": z.string(),
-      "message": z.string(),
-      "location": z.record(z.string(), z.string()).nullable().optional(),
-      "severity": z.union([z.literal("error"), z.literal("warning"), z.literal("info")]).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<StudioValidationIssue>;
-
-export const StudioValidationStateSchema: z.ZodType<StudioValidationState> = z.lazy(() =>
-  z
-    .object({
-      "valid": z.boolean().nullable().optional(),
-      "checked_at": z.string().nullable().optional(),
-      "errors": z.array(StudioValidationIssueSchema).optional(),
-      "warnings": z.array(StudioValidationIssueSchema).optional(),
-      "metadata": z.record(z.string(), z.unknown()).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<StudioValidationState>;
-
-export const StudioManifestRefSchema: z.ZodType<StudioManifestRef> = z.lazy(() =>
-  z
-    .object({
-      "kind": z.string(),
-      "id": z.string(),
-      "role": z.string().nullable().optional(),
-      "provider": z.string().optional(),
-      "uri": z.string().nullable().optional(),
-      "metadata": z.record(z.string(), z.unknown()).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<StudioManifestRef>;
-
-export const StudioArtifactRefSchema: z.ZodType<StudioArtifactRef> = z.lazy(() =>
-  z
-    .object({
-      "kind": z.string(),
-      "id": z.string(),
-      "role": z.string().nullable().optional(),
-      "provider": z.string().optional(),
-      "uri": z.string().nullable().optional(),
-      "media_type": z.string().nullable().optional(),
-      "metadata": z.record(z.string(), z.unknown()).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<StudioArtifactRef>;
-
-export const StudioCollectionRefSchema: z.ZodType<StudioCollectionRef> = z.lazy(() =>
-  z
-    .object({
-      "id": z.string(),
-      "kind": z.string(),
-      "label": z.string().nullable().optional(),
-      "source_stage_id": z.string().nullable().optional(),
-      "item_refs": z.array(StudioManifestRefSchema).optional(),
-      "filters": z.record(z.string(), z.unknown()).optional(),
-      "facets": z.record(z.string(), z.unknown()).optional(),
-      "metadata": z.record(z.string(), z.unknown()).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<StudioCollectionRef>;
-
 export const ValueSchemaSchema: z.ZodType<ValueSchema> = z.lazy(() =>
   z
     .object({
@@ -12225,16 +12087,6 @@ export const StudioTaskBindingSpecSchema: z.ZodType<StudioTaskBindingSpec> = z.l
     })
     .strict()
 ) as unknown as z.ZodType<StudioTaskBindingSpec>;
-
-export const StudioBiomechanicsSpecSchema: z.ZodType<StudioBiomechanicsSpec> = z.lazy(() =>
-  z
-    .object({
-      "schema_id": z.literal("feedbax.spec.studio.biomechanics").optional(),
-      "schema_version": z.literal("feedbax.spec.studio.biomechanics.v1").optional(),
-      "metadata": z.record(z.string(), z.unknown()).optional(),
-    })
-    .strict()
-) as unknown as z.ZodType<StudioBiomechanicsSpec>;
 
 export const ValidationErrorSchema: z.ZodType<ValidationError> = z.lazy(() =>
   z
