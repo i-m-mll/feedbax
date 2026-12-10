@@ -62,7 +62,7 @@ export async function storeKeep(editor: ProjectEditController, { step, element, 
     const settled = await stored;
     if (settled.status === 'refused') throw settled.error;
   }
-  if (keep) await keepHeldResults(project, { step, element: element ?? null });
+  if (keep) await keepHeldResults(project, { steps: [step, ...edit.reached ?? []], element: element ?? null });
 }
 
 /** Recompute Result: the released outputs `requests` of run `key` are made again and held for this window. */

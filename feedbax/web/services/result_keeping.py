@@ -256,16 +256,18 @@ class ResultKeeping:
             revision = self.folders.patch(project_id, StudioProjectPatchBatch(
                 revision=revision, files=stored.files, created=list(stored.created),
             )).revision
-        kept = self.keep_held(project_id, step, element) if keep else ()
+        kept = self.keep_held(project_id, {step} | stored.reached, element) if keep else ()
         return revision, stored.reached, kept
 
-    def keep_held(self, project_id: str, step: str, element: str | None) -> tuple[str, ...]:
-        """Give the Store each output the Host holds of the current results of the kept nodes of ``step`` (of
-        ``element`` alone when given), each with a kept receipt that supersedes the one that did not keep it."""
-        variants = self.folders.read_plan(project_id, revision=None, steps=()).plan.variants
-        settled = self.folders.read_plan(project_id, revision=None, steps={(variant, step) for variant in variants})
+    def keep_held(self, project_id: str, steps: Collection[str], element: str | None) -> tuple[str, ...]:
+        """Give the Store each output the Host holds of the current results of the kept nodes of ``steps`` (of
+        ``element`` alone when given), each with a kept receipt that supersedes the one that did not keep it. Keep
+        Result names the addressed step and the steps its edit reached."""
+        plan = self.folders.read_plan(project_id, revision=None, steps=()).plan
+        at = {(variant, step) for variant, authored in plan.variant_projects.items() for step in steps if step in authored.steps}
+        settled = self.folders.read_plan(project_id, revision=None, steps=at)
         requests = dict.fromkeys(
-            node.request_id for node in settled.plan.elements_of({(variant, step) for variant in variants})
+            node.request_id for node in settled.plan.elements_of(at)
             if (element is None or node.key.name == element) and node.kind == "analyze" and node.keep
         )
         store = ImmutableArtifactBlobProvider(settled.store_path)

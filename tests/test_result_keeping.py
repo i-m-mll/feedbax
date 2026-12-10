@@ -282,3 +282,22 @@ def test_stop_keeping_result_on_a_shared_document_is_refused_for_a_train_reading
         "read_by_heavy_step", "/steps/calibration-spare/crossing", "campaign",
     )
     assert "calibration-high" in refused.value.detail.lower().replace(" ", "-"), refused.value.detail
+
+
+@pytest.mark.usefixtures("reader_fails")
+def test_keep_result_on_a_shared_document_puts_the_held_output_of_every_step_it_reaches_in_the_store(
+    inline_host, tmp_path, monkeypatch,
+):
+    """Caught: Keep Result marking the node kept in every step that uses its Analysis document but copying only the
+    addressed step's held output to the Store."""
+    with _session(tmp_path, inline_host, monkeypatch, twin=True) as session:
+        jobs = session.submit("first", steps=("baseline", "twin-baseline", "analyze", "twin"))
+        producers = [job for job in jobs.values() if job["data"]["label"].endswith(PRODUCER.capitalize())]
+        products = [session.produced(job) for job in producers]
+        assert len(products) == 2 and all(session.held(product) for product in products)
+
+        _, reached, kept = _keeping(session).set_keep(session.project, "analyze", PRODUCER, True)
+
+        assert reached == {"analyze", "twin"}
+        assert sorted(kept) == sorted(job["request"] for job in producers)
+        assert all(session.in_store(product) for product in products)
