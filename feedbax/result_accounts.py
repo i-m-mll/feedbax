@@ -298,16 +298,20 @@ class ResultView(SuccessView):
         return self.keep(("source", ref.root), lambda: self.store.get_object(ref))
 
     def terminal_train_subject(self, run: RequestId) -> TerminalTrainSubject | None:
+        return terminal_train_subject(self.store, run, read=self.terminal_train_subject_at)
+
+    def terminal_train_subject_at(
+        self, receipt: ContentObjectRef, request: RequestId, selection: ProductRef | None = None,
+    ) -> TerminalTrainSubject:
+        """The model product ``selection`` of ``request`` chooses in the committed receipt ``receipt``, by default its
+        last."""
         from feedbax.persistence.evaluation_subject import terminal_train_subject_at
 
-        def read(receipt: ContentObjectRef, request: RequestId, selection: ProductRef | None) -> TerminalTrainSubject:
-            selected = selection.model_dump_json() if selection is not None else None
-            return self.keep(
-                ("terminal", receipt.root, request, selected),
-                lambda: terminal_train_subject_at(self.store, receipt, request, selection=selection),
-            )
-
-        return terminal_train_subject(self.store, run, read=read)
+        selected = selection.model_dump_json() if selection is not None else None
+        return self.keep(
+            ("terminal", receipt.root, request, selected),
+            lambda: terminal_train_subject_at(self.store, receipt, request, selection=selection),
+        )
 
     def evidence_objects(self, receipt: Success) -> tuple[ContentObjectRef, ...]:
         if self._receipt_segment(receipt) is None:
