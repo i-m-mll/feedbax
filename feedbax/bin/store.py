@@ -219,7 +219,7 @@ def _retire(text: TextProject, args: argparse.Namespace, output: CommandOutput, 
         job["id"]: label for job in observed.snapshot["jobs"] if (label := job["data"].get("label"))
     }
     planned = plan_retirement(
-        store, selection, observations=observed.roots, observation_errors=observed.errors, live_jobs=live,
+        store, selection, observations=observed.roots, observation_errors=observed.retirement_errors, live_jobs=live,
         labels=labels,
     )
     return _decide(planned, args, output)
@@ -293,7 +293,7 @@ def _show_record(
     plan = record.plan
     if output.json:
         print(json.dumps({
-            "record": name, "retired_at": record.retired_at.isoformat(), "reason": record.reason,
+            "record": name or record.id, "retired_at": record.retired_at.isoformat(), "reason": record.why,
             "source": record.source, "selectors": list(record.selectors),
             **plan_listing(store, plan, record.shared),
         }, indent=2), file=output.stdout)
@@ -301,7 +301,7 @@ def _show_record(
     subjects = f"{len(plan.releases)} releases" if plan.releases else f"{len(plan.attempts)} attempts"
     output.write(
         f"{record.retired_at.isoformat()}\t{subjects}\t{len(plan.objects)} objects "
-        f"({_size(sum(ref.size_bytes for ref in plan.objects))})\t{record.reason}"
+        f"({_size(sum(ref.size_bytes for ref in plan.objects))})\t{record.why}"
         + (f"\t{name}" if name else "")
     )
 

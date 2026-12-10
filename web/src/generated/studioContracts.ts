@@ -632,10 +632,30 @@ export interface StudioResultKeepRequest {
   chosen_steps?: string[];
 }
 
+export interface StudioKeptResults {
+  plan: string;
+  count: number;
+  size_bytes: number;
+}
+
 export interface StudioResultKeepEdit {
   files?: StudioProjectFilePatch[];
   created?: CreateNamedDocument[];
   reached?: string[];
+  kept?: StudioKeptResults | null;
+}
+
+export interface StudioRemoveKeptRequest {
+  command: "stopKeepingResult" | "removeKeptResult";
+  steps: string[];
+  element?: string | null;
+  plan?: string | null;
+}
+
+export interface StudioKeptRemoved {
+  record?: string | null;
+  count: number;
+  size_bytes: number;
 }
 
 export interface StudioResultKeepHeldRequest {
@@ -650,6 +670,8 @@ export interface StudioResultsKept {
 export interface StudioResultKeepSaved {
   reached: string[];
   kept: string[];
+  left?: StudioKeptResults | null;
+  removed?: StudioKeptRemoved[];
 }
 
 export interface StudioResultRecomputeRequest {
@@ -668,7 +690,7 @@ export interface StudioResultHoldRequest {
 }
 
 export interface StudioResultKeepingRefusal {
-  code: "unknown_result" | "not_an_operation" | "read_by_heavy_step";
+  code: "unknown_result" | "not_an_operation" | "read_by_heavy_step" | "release_refused";
   path: string;
   detail: string;
   reader?: string | null;
@@ -9078,15 +9100,47 @@ export const StudioResultKeepRequestSchema: z.ZodType<StudioResultKeepRequest> =
     .strict()
 ) as unknown as z.ZodType<StudioResultKeepRequest>;
 
+export const StudioKeptResultsSchema: z.ZodType<StudioKeptResults> = z.lazy(() =>
+  z
+    .object({
+      "plan": z.string().regex(new RegExp("^[a-f0-9]{64}$")),
+      "count": z.number().int().safe().gte(1),
+      "size_bytes": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioKeptResults>;
+
 export const StudioResultKeepEditSchema: z.ZodType<StudioResultKeepEdit> = z.lazy(() =>
   z
     .object({
       "files": z.array(StudioProjectFilePatchSchema).optional(),
       "created": z.array(CreateNamedDocumentSchema).optional(),
       "reached": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).optional(),
+      "kept": StudioKeptResultsSchema.nullable().optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioResultKeepEdit>;
+
+export const StudioRemoveKeptRequestSchema: z.ZodType<StudioRemoveKeptRequest> = z.lazy(() =>
+  z
+    .object({
+      "command": z.union([z.literal("stopKeepingResult"), z.literal("removeKeptResult")]),
+      "steps": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))).min(1),
+      "element": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
+      "plan": z.string().regex(new RegExp("^[a-f0-9]{64}$")).nullable().optional(),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioRemoveKeptRequest>;
+
+export const StudioKeptRemovedSchema: z.ZodType<StudioKeptRemoved> = z.lazy(() =>
+  z
+    .object({
+      "record": z.string().regex(new RegExp("^[a-f0-9]{64}$")).nullable().optional(),
+      "count": z.number().int().safe().gte(0),
+      "size_bytes": z.number().int().safe().gte(0),
+    })
+    .strict()
+) as unknown as z.ZodType<StudioKeptRemoved>;
 
 export const StudioResultKeepHeldRequestSchema: z.ZodType<StudioResultKeepHeldRequest> = z.lazy(() =>
   z
@@ -9110,6 +9164,8 @@ export const StudioResultKeepSavedSchema: z.ZodType<StudioResultKeepSaved> = z.l
     .object({
       "reached": z.array(z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$"))),
       "kept": z.array(z.string().regex(new RegExp("^(train|synthesize|evaluate|analyze|render|report):[0-9a-f]{64}$"))),
+      "left": StudioKeptResultsSchema.nullable().optional(),
+      "removed": z.array(StudioKeptRemovedSchema).optional(),
     })
     .strict()
 ) as unknown as z.ZodType<StudioResultKeepSaved>;
@@ -9144,7 +9200,7 @@ export const StudioResultHoldRequestSchema: z.ZodType<StudioResultHoldRequest> =
 export const StudioResultKeepingRefusalSchema: z.ZodType<StudioResultKeepingRefusal> = z.lazy(() =>
   z
     .object({
-      "code": z.union([z.literal("unknown_result"), z.literal("not_an_operation"), z.literal("read_by_heavy_step")]),
+      "code": z.union([z.literal("unknown_result"), z.literal("not_an_operation"), z.literal("read_by_heavy_step"), z.literal("release_refused")]),
       "path": z.string(),
       "detail": z.string(),
       "reader": z.string().regex(new RegExp("^[A-Za-z0-9_][A-Za-z0-9_-]*$")).nullable().optional(),
@@ -19637,7 +19693,10 @@ export const contractSchemas = {
   StudioSideRunRerun: StudioSideRunRerunSchema,
   StudioSideRuns: StudioSideRunsSchema,
   StudioResultKeepRequest: StudioResultKeepRequestSchema,
+  StudioKeptResults: StudioKeptResultsSchema,
   StudioResultKeepEdit: StudioResultKeepEditSchema,
+  StudioRemoveKeptRequest: StudioRemoveKeptRequestSchema,
+  StudioKeptRemoved: StudioKeptRemovedSchema,
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequestSchema,
   StudioResultsKept: StudioResultsKeptSchema,
   StudioResultKeepSaved: StudioResultKeepSavedSchema,
@@ -19935,7 +19994,10 @@ export interface ContractTypeMap {
   StudioSideRunRerun: StudioSideRunRerun;
   StudioSideRuns: StudioSideRuns;
   StudioResultKeepRequest: StudioResultKeepRequest;
+  StudioKeptResults: StudioKeptResults;
   StudioResultKeepEdit: StudioResultKeepEdit;
+  StudioRemoveKeptRequest: StudioRemoveKeptRequest;
+  StudioKeptRemoved: StudioKeptRemoved;
   StudioResultKeepHeldRequest: StudioResultKeepHeldRequest;
   StudioResultsKept: StudioResultsKept;
   StudioResultKeepSaved: StudioResultKeepSaved;

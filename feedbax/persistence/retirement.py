@@ -19,11 +19,13 @@ import re
 import sqlite3
 from typing import Literal
 
-from pydantic import AwareDatetime, Field, JsonValue, ValidationError
+from pydantic import AwareDatetime, Field, JsonValue, ValidationError, model_validator
 
 from feedbax.contracts.artifact_custody import ContentObjectRef, ContentRetentionIndex, ContentTreeRef
 from feedbax.contracts.base import StrictModel
 from feedbax.contracts.canonical_json import canonical_json_v2_bytes
+from feedbax.contracts.jobs import StudioSubmissionActor
+from feedbax.contracts.request_refs import Sha256
 from feedbax.contracts.effective_success import INDEX_REF, Success, SuccessIndex, decode_success_index
 from feedbax.contracts.manifest import canonical_manifest_path, training_run_manifest_id
 from feedbax.contracts.store_closure import ReceiptRoot, StoreClosureRef, read_store_closure_ref
@@ -143,14 +145,46 @@ class RetirementPlan(StrictModel):
         return sha256(canonical_json_v2_bytes(self.model_dump(mode="json"))).hexdigest()[:16]
 
 
+class RetirementCommand(StrictModel):
+    """The command that released kept outputs, recorded in place of a reason: Studio's, or `feedbax result
+    stop-keeping --remove-kept`."""
+
+    command: Literal["stopKeepingResult", "removeKeptResult"]
+    subject: str
+    """The node or step it was invoked on, as ``/steps/<step>[/<operation>]``."""
+    actor: StudioSubmissionActor
+    revision: Sha256
+    """The saved revision whose marks it released."""
+
+
 class RetirementRecord(StrictModel):
     schema_version: Literal["feedbax.store.retirement.v1"] = RECORD_SCHEMA
     retired_at: AwareDatetime
     source: str
-    reason: str = Field(min_length=1)
+    reason: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    command: RetirementCommand | None = Field(default=None, exclude_if=lambda value: value is None)
     selectors: tuple[str, ...]
     plan: RetirementPlan
     shared: tuple[ContentObjectRef, ...] = ()
+
+    @model_validator(mode="after")
+    def _one_cause(self) -> RetirementRecord:
+        if (self.reason is None) == (self.command is None):
+            raise ValueError("A retirement record states a reason or the command that made it, not both")
+        return self
+
+    @property
+    def why(self) -> str:
+        """Its reason, or the command and what it was invoked on."""
+        if self.command is None:
+            assert self.reason is not None
+            return self.reason
+        return f"{self.command.command} {self.command.subject}"
+
+    @property
+    def id(self) -> str:
+        """The digest it is stored under."""
+        return sha256(canonical_json_v2_bytes(self.model_dump(mode="json"))).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -1013,7 +1047,8 @@ def _write_release(store: ImmutableArtifactBlobProvider, walker: _Walker, releas
 
 
 def apply_retirement(
-    planned: Planned, plan_id: str, *, reason: str, source: str,
+    planned: Planned, plan_id: str, *, reason: str | None = None, command: RetirementCommand | None = None,
+    source: str,
 ) -> RetirementRecord:
     """Commit ``planned`` under the Store lock, after walking only the roots that changed since its scan.
 
@@ -1049,7 +1084,8 @@ def apply_retirement(
             "releases": tuple(_write_release(store, walker, release, retired_at) for release in plan.releases),
         })
         record = RetirementRecord(
-            retired_at=retired_at, source=source, reason=reason, selectors=planned.selection.selectors,
+            retired_at=retired_at, source=source, reason=reason, command=command,
+            selectors=planned.selection.selectors,
             plan=committed, shared=(*plan.shared, *(ref for ref in plan.objects if ref.sha256 in kept)),
         )
         ref = store.store_object(canonical_json_v2_bytes(record.model_dump(mode="json")))
@@ -1336,5 +1372,5 @@ def no_committed_receipt(store: ImmutableArtifactBlobProvider, attempt: str) -> 
         return f"No committed receipt for attempt {attempt!r}"
     return (
         f"No committed receipt for attempt {attempt!r}: it was retired on {record.retired_at.isoformat()} "
-        f"({record.reason})"
+        f"({record.why})"
     )

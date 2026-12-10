@@ -74,7 +74,9 @@ import { useStudioJobActions, useStudioJobs } from '@/hooks/useStudioJobs';
 import { authoredPointer, declarationAddress, ownDefinition, modelDocumentId, presentationAddress, trialDocumentId } from './authoredEdits';
 import { withBaseDescendants } from './baseDescendants';
 import { documentPayload, stepDocument } from './documentPayload';
-import { keepCommand, KeepRow, stepKeeps, storeKeep } from './resultKeeping';
+import {
+  keepCommand, keepsMarkedResults, KeepRow, removeKept, removeKeptCommand, stepKeeps, storeKeep, useKeptResultsDialog,
+} from './resultKeeping';
 import type { SceneMarking, SceneRelate } from '@/components/scene/SceneRegion';
 import { reasonOf } from '@/components/values/fieldModel';
 import { useManagedProjectDetails, useRecordedTerms, useStoredModel, type NamedDocumentScope } from './managedProjectDetails';
@@ -420,6 +422,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     }, { subject: run.label, instance: run.id, enabled: !!updates });
   }
   const runRemoval = useRunRemovalDialog(plans.read);
+  const keptResults = useKeptResultsDialog();
   const choiceMenu = useChoiceMenu();
   const sets = setAuthoring({
     editor, project: saved.project, applies: !outside && reachable && variantApplies,
@@ -1074,11 +1077,13 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       applySubmission(submission);
       void refetchPlan();
     },
+    askKeptResults: keptResults.ask,
   });
   const pinnedAnalyzeInputs = (slot: ProjectWindowSlot) => ({
     editor, key: held[slot].step?.kind === 'analyze' ? held[slot].namedRun : undefined, heldRun, projection: shown, wholeStep: false,
     savePositions: saveElementPositions, selection: elements, sections: drawerSections, steps: plan.steps,
     failures: stepFailures(undefined), selectStep: (source: string) => selection.select(selectStep(state, source)),
+    askKeptResults: keptResults.ask,
   });
   const pinnedAnalyze = {
     primary: useManagedAnalyze(pinnedAnalyzeInputs('primary')),
@@ -2218,8 +2223,22 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
     return keepCommand({
       keeps: stepKeeps(addressedStep({ step: target.id, variant: null })), applies, subject: stepName(target), instance: target.id,
       perform: (keep) => void perform(() => storeKeep(editor, {
-        step: target.id, keep, stepLabel, name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', stepName(target)),
+        step: target.id, keep, stepLabel, ask: keptResults.ask,
+        name: studioAccessibleName(keep ? 'keepResult' : 'stopKeepingResult', stepName(target)),
       }), refuseStep(target.id)),
+    });
+  }
+  /**
+   * Remove Kept Result on Analyze step `target` marked not kept: the kept results of its nodes marked not kept. While
+   * the shown plan has none of its elements, whether it has kept results is not known and the command stays offered.
+   */
+  function stepRemoveKeptCommand(target: PlanStepView) {
+    if (saved.project.steps?.[target.id]?.kind !== 'analyze' || stepKeeps(addressedStep({ step: target.id, variant: null }))) return undefined;
+    const elements = shown?.window_map?.analysis_elements;
+    const known = elements?.some(({ key }) => key.step === target.id);
+    return removeKeptCommand({
+      applies: applies && (!known || keepsMarkedResults(elements, target.id)), subject: stepName(target), instance: target.id,
+      perform: () => void perform(() => removeKept(editor, { step: target.id }), refuseStep(target.id)),
     });
   }
   /** The commands on a step: its context menu, and the palette's for the selected step. */
@@ -2235,7 +2254,8 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
       setWindowState((window) => showProjectWindowView({ ...window, inspectorOpen: true }, 'runs', focusSlot));
       setFieldFocus({ key: crypto.randomUUID(), step: target.id, target: 'baseRuns' });
     }, { subject: stepName(target), instance: target.id, enabled: applies && !saved.project.sweep })] : [],
-    ...[baseOptionalCommand(target.id, stepName(target)), stepKeepCommand(target)].filter((command) => command !== undefined),
+    ...[baseOptionalCommand(target.id, stepName(target)), stepKeepCommand(target), stepRemoveKeptCommand(target)]
+      .filter((command) => command !== undefined),
     ...mergeCommand(target),
     ...stepGroupCommands(groupEditing, groupedWith(target)),
     ...mapIsolation.commands(target),
@@ -2854,6 +2874,7 @@ function ManagedProjectWindow({ session, onNewStep }: { session: EditorSession }
         }}
       />
       {runRemoval.dialog}
+      {keptResults.dialog}
       {choiceMenu.menu}
     </FigureClockContext.Provider></AskStoreContext.Provider></RunRemovalContext.Provider>
   );

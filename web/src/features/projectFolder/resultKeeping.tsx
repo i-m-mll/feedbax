@@ -1,9 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
-import { holdResults, keepHeldResults, ReadByStep, recomputeResults, resultKeepEdit } from '@/api/resultKeeping';
-import { studioBytes, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { useCallback, useState, type ReactNode } from 'react';
+import {
+  holdResults, keepHeldResults, ReadByStep, recomputeResults, removeKeptResults, resultKeepEdit,
+} from '@/api/resultKeeping';
+import { studioBytes, studioFormat, studioName, studioReason } from '@/components/activity/studioVocabulary';
+import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
+import { Dialog } from '@/components/ui/Dialog';
 import { FieldRow } from '@/components/ui/FieldRow';
-import type { StudioJobSubmission, StudioPlanStep, StudioSavedLightResult, StudioSavedTrainKey } from '@/generated/studioContracts';
+import type {
+  StudioJobSubmission, StudioKeptResults, StudioPlanElement, StudioPlanStep, StudioSavedLightResult, StudioSavedTrainKey,
+} from '@/generated/studioContracts';
+import { StudioName } from '@/help/StudioName';
 import { bindStudioCommand, commandTip, type StudioCommand } from '@/features/projectWindow/studioCommands';
 import type { ProjectEditController } from './projectEditController';
 
@@ -37,11 +45,17 @@ export function keepCommand({ keeps, applies, subject, instance, perform }: {
     : bindStudioCommand('keepResult', () => perform(true), { subject, instance, enabled: applies });
 }
 
+/** What Stop Keeping Result does with the kept results of the nodes it marks: remove them, leave them, or nothing. */
+export type KeptResultsChoice = 'remove' | 'leave' | 'cancel';
+export type AskKeptResults = (kept: StudioKeptResults) => Promise<KeptResultsChoice>;
+
 /**
  * Saves whether the Store keeps `element`'s output, or with none the step's operations' that set nothing, as one Undo
- * entry; Keep Result then gives the Store the outputs the Host still holds.
+ * entry; Keep Result then gives the Store the outputs the Host still holds. When Stop Keeping Result marks nodes with
+ * kept results, `ask` chooses first: Remove Kept Results releases them once the mark is saved, all or none, and a
+ * refusal leaves the mark saved and the results kept.
  */
-export async function storeKeep(editor: ProjectEditController, { step, element, keep, chosen, name, stepLabel }: {
+export async function storeKeep(editor: ProjectEditController, { step, element, keep, chosen, name, stepLabel, ask }: {
   step: string;
   element?: string;
   keep: boolean;
@@ -49,6 +63,7 @@ export async function storeKeep(editor: ProjectEditController, { step, element, 
   chosen?: Iterable<string>;
   name: string;
   stepLabel(step: string): string;
+  ask: AskKeptResults;
 }) {
   const { project_id: project, revision } = editor.getSnapshot().saved;
   const edit = await resultKeepEdit(project, {
@@ -56,13 +71,69 @@ export async function storeKeep(editor: ProjectEditController, { step, element, 
   }).catch((cause: unknown) => {
     throw cause instanceof ReadByStep ? new Error(studioReason('readBy', stepLabel(cause.reader))) : cause;
   });
+  const choice = !keep && edit.kept ? await ask(edit.kept) : 'leave';
+  if (choice === 'cancel') return;
   if (edit.files?.length || edit.created?.length) {
     const stored = editor.storeEdit(name, { files: edit.files ?? [], created: edit.created ?? [] }, { reviewedRevision: revision });
     await editor.flush();
     const settled = await stored;
     if (settled.status === 'refused') throw settled.error;
   }
-  if (keep) await keepHeldResults(project, { steps: [step, ...edit.reached ?? []], element: element ?? null });
+  const steps = [step, ...edit.reached ?? []];
+  if (keep) await keepHeldResults(project, { steps, element: element ?? null });
+  if (choice === 'remove' && edit.kept) {
+    await removeKeptResults(project, { command: 'stopKeepingResult', steps, element: element ?? null, plan: edit.kept.plan });
+  }
+}
+
+/** Remove Kept Result: releases from the Store the kept outputs of `element`, or of the step's nodes marked not kept. */
+export async function removeKept(editor: ProjectEditController, { step, element }: { step: string; element?: string }) {
+  await editor.flush();
+  await removeKeptResults(editor.getSnapshot().saved.project_id, {
+    command: 'removeKeptResult', steps: [step], element: element ?? null,
+  });
+}
+
+/** Whether the shown plan has a kept result of `step`'s nodes marked not kept, `element`'s alone when given. */
+export function keepsMarkedResults(elements: readonly (Omit<StudioPlanElement, 'requests'> & {
+  requests: readonly { result?: Pick<StudioSavedLightResult, 'not_kept'> | null }[];
+})[] | undefined, step: string, element?: string) {
+  return (elements ?? []).some((item) => item.kind === 'analyze' && item.key.step === step && item.keep === false &&
+    (element === undefined || item.name === element) &&
+    item.requests.some((request) => !!request.result && !request.result.not_kept));
+}
+
+/** Remove Kept Result on an Analyze node (`element`) or step marked not kept that has kept results. */
+export function removeKeptCommand({ applies, subject, instance, perform }: {
+  applies: boolean;
+  subject: string;
+  instance: string;
+  perform(): void;
+}): StudioCommand {
+  return bindStudioCommand('removeKeptResult', perform, { subject, instance, enabled: applies });
+}
+
+/**
+ * The question Stop Keeping Result asks when the nodes it marks have kept results: their count and size, Remove Kept
+ * Results or Leave. Escape cancels the command. The window draws `dialog` and passes `ask` to its commands.
+ */
+export function useKeptResultsDialog() {
+  const [asking, setAsking] = useState<{ kept: StudioKeptResults; answer(choice: KeptResultsChoice): void }>();
+  const ask = useCallback<AskKeptResults>((kept) => new Promise((resolve) => setAsking({
+    kept, answer: (choice) => { setAsking(undefined); resolve(choice); },
+  })), []);
+  const title = asking && studioFormat(asking.kept.count === 1 ? 'keptResult' : 'keptResults', {
+    count: asking.kept.count, size: studioBytes(asking.kept.size_bytes),
+  });
+  const dialog: ReactNode = asking && <Dialog ariaLabel={title} manageFocus closeOnBackdrop={false}
+    onClose={() => asking.answer('cancel')} panelClassName="grid w-80 gap-3">
+    <h2 className="font-medium">{title}</h2>
+    <div className="flex justify-end gap-2">
+      <Button onClick={() => asking.answer('leave')}><StudioName id="leaveKeptResults" /></Button>
+      <Button variant="primary" data-dialog-autofocus onClick={() => asking.answer('remove')}><StudioName id="removeKeptResults" /></Button>
+    </div>
+  </Dialog>;
+  return { ask, dialog };
 }
 
 /** Recompute Result: the released outputs `requests` of run `key` are made again and held for this window. */

@@ -28,6 +28,16 @@ class StudioResultKeepRequest(StrictModel):
     """The steps an edit of the element's Analysis document is for; none means every step that reads it."""
 
 
+class StudioKeptResults(StrictModel):
+    """The current results the Store keeps of the nodes Stop Keeping Result marks, which Remove Kept Results
+    releases."""
+
+    plan: Sha256
+    """Names the results with their receipts; a release refuses when they changed since."""
+    count: int = Field(ge=1)
+    size_bytes: int = Field(ge=0)
+
+
 class StudioResultKeepEdit(StrictModel):
     """The edit that sets ``keep``, to be saved as one change; empty when the project already has the setting."""
 
@@ -35,6 +45,30 @@ class StudioResultKeepEdit(StrictModel):
     created: list[CreateNamedDocument] = Field(default_factory=list)
     reached: list[ProjectName] = Field(default_factory=list)
     """The steps whose setting the edit changes: every step that reads an edited shared Analysis document."""
+    kept: StudioKeptResults | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For Stop Keeping Result, the kept results of the nodes it marks, when there are any."""
+
+
+class StudioRemoveKeptRequest(StrictModel):
+    """Remove Kept Result, or the first choice Stop Keeping Result offers once its mark is saved: release the kept
+    outputs of the current results of the nodes the saved project marks not kept, of ``element`` of ``steps`` or of
+    the steps' operations when there is no element."""
+
+    command: Literal["stopKeepingResult", "removeKeptResult"]
+    steps: list[ProjectName] = Field(min_length=1)
+    """The step it was invoked on, then the steps the edit reached."""
+    element: ProjectName | None = None
+    plan: Sha256 | None = None
+    """The results the edit named; refused when they changed since."""
+
+
+class StudioKeptRemoved(StrictModel):
+    """What a release removed: its retirement record, with how many kept results and their bytes; no record when
+    there was none to remove."""
+
+    record: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
+    count: int = Field(ge=0)
+    size_bytes: int = Field(ge=0)
 
 
 class StudioResultKeepHeldRequest(StrictModel):
@@ -57,6 +91,10 @@ class StudioResultKeepSaved(StrictModel):
 
     reached: list[ProjectName]
     kept: list[RequestId]
+    left: StudioKeptResults | None = Field(default=None, exclude_if=lambda value: value is None)
+    """For Stop Keeping Result, the kept results of the nodes it marked, left in the Store."""
+    removed: list[StudioKeptRemoved] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """For Stop Keeping Result with ``--remove-kept``, what it released: one record for each address."""
 
 
 class StudioResultRecomputeRequest(StrictModel):
@@ -83,7 +121,7 @@ class StudioResultHoldRequest(StrictModel):
     request_ids: list[RequestId] = Field(min_length=1)
 
 
-type ResultKeepingRefusalCode = Literal["unknown_result", "not_an_operation", "read_by_heavy_step"]
+type ResultKeepingRefusalCode = Literal["unknown_result", "not_an_operation", "read_by_heavy_step", "release_refused"]
 
 
 class StudioResultKeepingRefusal(StrictModel):
