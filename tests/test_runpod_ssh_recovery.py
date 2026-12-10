@@ -2,7 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-import getpass
+import os
+import pwd
 import secrets
 import select
 import shutil
@@ -105,7 +106,7 @@ def test_silent_runpod_ssh_stall_expires_and_replays_the_same_stream(tmp_path, m
             strict_ssh_host_key=True, ssh_known_hosts_path=str(tmp_path / f"known-hosts-{port}"),
             ssh_boot_public_key=boot_key,
         )
-        connection = SSHStoreConnection(f"{getpass.getuser()}@127.0.0.1", transport.pinned_ssh_argv())
+        connection = SSHStoreConnection(f"{pwd.getpwuid(os.getuid()).pw_name}@127.0.0.1", transport.pinned_ssh_argv())
         attach = [sys.executable, "-I", "-m", "feedbax.host", "--root", str(host_root), "attach", "--no-start"]
         if mark_ready:
             attach = [
