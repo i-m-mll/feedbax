@@ -118,7 +118,7 @@ def test_a_running_trains_reports_reach_the_window_before_it_ends(tmp_path, monk
         shown.read(frames)
         if reached[_HELD[0]].is_set() and {"running", "held"} <= shown.observed and shown.progress:
             released[_HELD[0]].set()
-        return (reached[_HELD[1]].is_set() and shown.observed == _ALL) or monotonic() > deadline
+        return (reached[_HELD[1]].is_set() and shown.observed == _ALL) or monotonic() > deadline  # real clock: the read must end within the hang limit when a state never arrives
 
     url = f"/api/projects/{_NAME}"
     with inline_host_at(AppPaths.resolve(instance_root=tmp_path / "instance").host) as host:

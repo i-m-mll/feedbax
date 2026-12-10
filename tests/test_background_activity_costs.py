@@ -145,8 +145,8 @@ def test_an_idle_host_exits_while_the_activity_read_polls_it(tmp_path, monkeypat
                     polls += 1
                 except HostError:
                     if not serving.done():
-                        time.sleep(0.01)
-                time.sleep(idle / 10)
+                        time.sleep(0.01)  # real clock: a refused poll must recur within the idle limit
+                time.sleep(idle / 10)  # real clock: polls must recur several times within the idle limit
 
         try:
             await asyncio.wait_for(asyncio.gather(serving, asyncio.to_thread(poll)), HANG_SECONDS)
