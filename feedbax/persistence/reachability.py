@@ -159,7 +159,9 @@ def _success_roots(
         except (ValueError, OSError) as error:
             gaps.append(f"success {ref.sha256}: {error}")
 
-    predecessors: set[str] = set()
+    predecessors: set[tuple[str, bool]] = set()
+    """Each superseded receipt, with whether its successor is of its own attempt: a receipt has at most one successor
+    of its own attempt (the next custody receipt) and one of another (a rerun of its request)."""
     for ref, successor in receipts.values():
         previous = successor.supersedes
         when = index.supersession_times.get(ref.sha256)
@@ -171,9 +173,10 @@ def _success_roots(
             predecessor = receipt_at(previous)
             if predecessor.request.id != successor.request.id or previous == ref:
                 raise ContentRetentionError("supersession differs from the authored request")
-            if previous.sha256 in predecessors:
+            succession = previous.sha256, predecessor.attempt == successor.attempt
+            if succession in predecessors:
                 raise ContentRetentionError("predecessor has more than one successor")
-            predecessors.add(previous.sha256)
+            predecessors.add(succession)
             if when is None and not include_history:
                 gaps.append(
                     f"success {successor.attempt}: authoritative supersession time unavailable"
