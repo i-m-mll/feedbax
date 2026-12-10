@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from scripts.develop_run import Commit, Origin, RunRecord, Told, develop_run
+from scripts.develop_run import Commit, Origin, Refused, RunRecord, Started, Told, develop_run
 from scripts import post_merge
 from scripts.post_merge import Job, Run, trigger
 from tests.support.git_fixtures import run_fixture_git
@@ -36,6 +36,7 @@ class FakeLedger:
     issues: dict[str, Issue] = field(default_factory=dict)
     told: list[str] = field(default_factory=list)
     sessions: list[str] = field(default_factory=list)
+    refuse: bool = False
 
     def origin(self, commit: Commit) -> Origin | None:
         return self.origins.get(commit.sha)
@@ -62,9 +63,11 @@ class FakeLedger:
     def reach(self, message: str) -> str:
         return self.reaches[message]
 
-    def start_session(self, label: str, prompt: str) -> str:
+    def start_session(self, label: str, prompt: str) -> Started | Refused:
+        if self.refuse:
+            return Refused("the app is not running")
         self.sessions.append(label)
-        return f"agent:fake:session{len(self.sessions)}"
+        return Started(f"agent:fake:session{len(self.sessions)}")
 
     def open_issues(self) -> set[str]:
         return {issue for issue, state in self.issues.items() if state.open}
@@ -144,32 +147,33 @@ def test_alone_only():
 
 
 @pytest.mark.real_process("The develop run starts pytest in its own checkout of a repository, as it does on develop.")
-def test_an_unexplained_failure_and_a_flaky_test_each_keep_one_issue_until_they_pass(
+def test_an_unexplained_failure_and_a_flaky_test_each_keep_one_issue_and_get_one_session(
     repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("scripts.develop_run.WALK_LIMIT", 1)
     commit_files(repo, {"tests/test_broken.py": "def test_broken():\n    assert False\n", "tests/test_flaky.py": FLAKY_TEST}, "Add tests")
     merge(repo, "feature/docs", {"README.md": "Docs\n"}, "Add docs")
-    ledger = FakeLedger()
+    ledger = FakeLedger(refuse=True)
     run = Runner(repo, tmp_path, ledger)
 
     run()
     assert len(ledger.issues) == 2
     [broken] = [issue for issue, state in ledger.issues.items() if state.priority == "urgent"]
     [flaky] = [issue for issue, state in ledger.issues.items() if state.priority == "high"]
-    assert ledger.sessions == [f"develop-run-{broken}"]
+    assert ledger.sessions == [] and len(ledger.issues[broken].comments) == 1
     assert ledger.issues[flaky].comments == []
 
+    ledger.refuse = False
     run()
     assert len(ledger.issues) == 2 and run.checkouts == 1
-    assert ledger.sessions == [f"develop-run-{broken}", f"develop-run-{flaky}"]
+    assert sorted(ledger.sessions) == sorted([f"develop-run {broken}", f"develop-run {flaky}"])
     assert len(ledger.issues[flaky].comments) == 2
 
     ledger.issues[broken].open = False
     run()
     [refiled] = ledger.open_issues() - {flaky}
     assert ledger.issues[refiled].priority == "urgent"
-    assert ledger.sessions == [f"develop-run-{broken}", f"develop-run-{flaky}", f"develop-run-{refiled}"]
+    assert ledger.sessions[2:] == [f"develop-run {refiled}"]
     assert len(ledger.issues[flaky].comments) == 3
 
     commit_files(repo, {"tests/test_broken.py": "def test_broken():\n    assert True\n"}, "Fix the test")
@@ -198,11 +202,11 @@ def test_a_merge_finding_tells_its_request_and_starts_one_session_when_nobody_re
     assert {state.priority for state in ledger.issues.values()} == {"urgent"}
     assert ledger.told == ["ra", "rb"] or ledger.told == ["rb", "ra"]
     by_cause = {state.caused_by: issue for issue, state in ledger.issues.items()}
-    assert sorted(ledger.sessions) == sorted([f"develop-run-{by_cause[('ia',)]}", f"develop-run-{by_cause[()]}"])
+    assert sorted(ledger.sessions) == sorted([f"develop-run {by_cause[('ia',)]}", f"develop-run {by_cause[()]}"])
 
     run()
     assert len(ledger.issues) == 3 and len(ledger.told) == 2 and run.checkouts == 1
-    assert ledger.sessions[2:] == [f"develop-run-{by_cause[('ib',)]}"]
+    assert ledger.sessions[2:] == [f"develop-run {by_cause[('ib',)]}"]
 
     run()
     assert len(ledger.told) == 2 and len(ledger.sessions) == 3

@@ -105,6 +105,25 @@ class Told:
     reach: str
 
 
+@dataclass(frozen=True)
+class Unanswered:
+    """No session answers for the request a message was addressed to."""
+
+
+@dataclass(frozen=True)
+class Started:
+    """A session started for a finding, by its agent ref."""
+
+    ref: str
+
+
+@dataclass(frozen=True)
+class Refused:
+    """A session start that `agent-spawn` refused, with what it said; no session was started."""
+
+    reason: str
+
+
 Priority = Literal["high", "urgent"]
 UNREACHED = {"ended", "unknown"}
 """Reaches of a message that no session will read unless something resumes it."""
@@ -118,27 +137,31 @@ class Ledger(Protocol):
     def comment(self, issue: str, body: str) -> None: ...
     def is_open(self, issue: str) -> bool: ...
     def close(self, issue: str, body: str) -> None: ...
-    def tell(self, request: str, text: str) -> Told: ...
+    def tell(self, request: str, text: str) -> Told | Unanswered: ...
     def reach(self, message: str) -> str: ...
-    def start_session(self, label: str, prompt: str) -> str: ...
+    def start_session(self, label: str, prompt: str) -> Started | Refused: ...
 
 
-def _command(*args: str, timeout: float = 60) -> str:
-    result = subprocess.run(list(args), capture_output=True, text=True, check=False, timeout=timeout)
-    if result.returncode != 0:
-        raise RuntimeError(f"{' '.join(args[:4])} failed: {result.stderr.strip() or result.stdout.strip()}")
-    return result.stdout
+def _run(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(list(args), capture_output=True, text=True, check=False, timeout=timeout)
+
+
+def _failure(args: Sequence[str], result: subprocess.CompletedProcess[str]) -> str:
+    return f"{' '.join(args[:4])} failed: {result.stderr.strip() or result.stdout.strip()}"
 
 
 def _mandible(*args: str) -> str:
-    return _command("mandible", *args)
+    result = _run("mandible", *args)
+    if result.returncode != 0:
+        raise RuntimeError(_failure(["mandible", *args], result))
+    return result.stdout
 
 
 @dataclass(frozen=True)
 class MandibleLedger:
     """Mandible reached through its CLI. A merge commit's subject names its branch; the branch's work units name
     their merge requests, and a request whose merge head is the commit's second parent is the commit's request.
-    Sessions are started with `agent-spawn` in `repository`."""
+    Sessions are started in the Claude desktop app with `agent-spawn`, in `repository`."""
 
     project: str
     repository: Path
@@ -179,23 +202,31 @@ class MandibleLedger:
         self.comment(issue, body)
         _mandible("issue", "close", issue, "--resolution", "delivered")
 
-    def tell(self, request: str, text: str) -> Told:
-        sent = json.loads(_mandible("message", "send", "--to", f"request:{request}", "--message", text, "--json"))["message"]
+    def tell(self, request: str, text: str) -> Told | Unanswered:
+        args = ("mandible", "message", "send", "--to", f"request:{request}", "--message", text, "--json")
+        result = _run(*args)
+        if result.returncode != 0:
+            if "code=unanswered_request" in result.stderr:
+                return Unanswered()
+            raise RuntimeError(_failure(args, result))
+        sent = json.loads(result.stdout)["message"]
         return Told(sent["short_id"], sent["recipient_agent_ref"], sent["reach"]["kind"])
 
     def reach(self, message: str) -> str:
         return json.loads(_mandible("message", "status", message, "--json"))["message"]["reach"]["kind"]
 
-    def start_session(self, label: str, prompt: str) -> str:
-        out = _command(
-            "agent-spawn", "create", "--provider", "claude", "--agent", "coordinator",
+    def start_session(self, label: str, prompt: str) -> Started | Refused:
+        args = (
+            "agent-spawn", "create", "--surface", "app", "--provider", "claude", "--agent", "coordinator",
             "--cwd", str(self.repository), "--label", label, prompt,
-            timeout=120,
         )
-        refs = [line.split(":", 1)[1].strip() for line in out.splitlines() if line.startswith("ref:")]
+        result = _run(*args, timeout=180)
+        if result.returncode != 0:
+            return Refused(result.stderr.strip() or result.stdout.strip())
+        refs = [line.split(":", 1)[1].strip() for line in result.stdout.splitlines() if line.startswith("ref:")]
         if len(refs) != 1:
-            raise RuntimeError(f"agent-spawn create printed no single ref: line: {out.strip()}")
-        return refs[0]
+            raise RuntimeError(f"agent-spawn create printed no single ref: line: {result.stdout.strip()}")
+        return Started(refs[0])
 
 
 Prepare = Callable[[Path], Path]
@@ -520,9 +551,12 @@ def _start_session(finding: Finding, ledger: Ledger, record: RunRecord) -> None:
         f"Read it with `mandible issue report {finding.issue}`. {repair}, before other work. "
         "Record on the issue what you could not do."
     )
-    finding.session = ledger.start_session(f"develop-run-{finding.issue}", prompt)
-    record.sessions[finding.issue] = finding.session
-    ledger.comment(finding.issue, f"The develop run started session `{finding.session}` for this issue.")
+    match ledger.start_session(f"develop-run {finding.issue}", prompt):
+        case Started(ref=ref):
+            finding.session = record.sessions[finding.issue] = ref
+            ledger.comment(finding.issue, f"The develop run started session `{ref}` for this issue.")
+        case Refused(reason=reason):
+            ledger.comment(finding.issue, f"The develop run could not start a session for this issue; the next run retries:\n\n```\n{reason}\n```")
 
 
 def _file(findings: Findings, finding: Finding, record: RunRecord) -> None:
@@ -631,17 +665,22 @@ def _blame(commit: Commit, tests: set[Failure], head: Commit, findings: Findings
 def _tell(finding: Finding, cause: Merge, request: str, ledger: Ledger, record: RunRecord) -> None:
     """Send the finding to the session that answers for its merge's request, and start a session when the message
     reached none."""
-    told = ledger.tell(
+    match ledger.tell(
         request,
         f"The develop run found that merge {cause.commit[:9]} (\"{cause.subject}\") breaks tests on develop: "
         f"issue {finding.issue}. Repair or revert it before other work, and record on the issue what you could not do.",
-    )
-    finding.message, finding.delivered = told.message, told.reach == "delivered"
-    ledger.comment(
-        finding.issue, f"The develop run told `{told.recipient}`, which answers for [request:{request}]; reach: {told.reach}."
-    )
-    if told.reach in UNREACHED:
-        _start_session(finding, ledger, record)
+    ):
+        case Told() as told:
+            finding.message, finding.delivered = told.message, told.reach == "delivered"
+            ledger.comment(
+                finding.issue,
+                f"The develop run told `{told.recipient}`, which answers for [request:{request}]; reach: {told.reach}.",
+            )
+            if told.reach in UNREACHED:
+                _start_session(finding, ledger, record)
+        case Unanswered():
+            ledger.comment(finding.issue, f"No session answers for [request:{request}].")
+            _start_session(finding, ledger, record)
 
 
 def serve(
